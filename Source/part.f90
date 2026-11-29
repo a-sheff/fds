@@ -4006,7 +4006,6 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      DO NMAT=1,SF%N_MATL
                         IF (ONE_D%MATL_COMP(NMAT)%RHO(1)<=TWENTY_EPSILON_EB) CYCLE
                         RHOCBAR = RHOCBAR + ONE_D%MATL_COMP(NMAT)%RHO(1)*MATERIAL(SF%MATL_INDEX(NMAT))%C_S(ITMP)
-                        RHOCBAR = RHOCBAR + LPC%DENSITY*MATERIAL(SF%MATL_INDEX(NMAT))%C_S(ITMP)
                      ENDDO
                      MCBAR = RHOCBAR*B1%AREA*(ONE_D%X(1)-ONE_D%X(0))
                      ARRAY_CASE = 3
@@ -4090,9 +4089,9 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                ! Build and solve implicit arrays for updating particle, gas, and wall temperatures
 
-               ITMP = INT(TMP_DROP)
+               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DROP)))
                H1 = H_SENS_Z(ITMP,Z_INDEX)+(TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z(ITMP+1,Z_INDEX)-H_SENS_Z(ITMP,Z_INDEX))
-               ITMP = INT(TMP_G)
+               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_G)))
                H2 = H_SENS_Z(ITMP,Z_INDEX)+(TMP_G-REAL(ITMP,EB))*(H_SENS_Z(ITMP+1,Z_INDEX)-H_SENS_Z(ITMP,Z_INDEX))
 
                AGHRHO = A_DROP*H_MASS*RHO_FILM/(1._EB+0.5_EB*LP%RVC*DT_SUBSTEP*A_DROP*WGT*H_MASS*RHO_FILM*(1._EB-Y_GAS)/RHO_G)
@@ -4169,7 +4168,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                EVAP_ALL: IF (M_VAP < M_DROP) THEN
                   TMP_DROP_NEW = TMP_DROP + (Q_TOT - M_VAP * H_V)/(C_DROP * (M_DROP - M_VAP))
-                  ITMP = NINT(TMP_DROP)
+                  ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
                   ITMP2 = MIN(I_BOIL,MAX(I_MELT,NINT(TMP_DROP_NEW)))
                   IF (ITMP/=ITMP2) THEN
                      C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,ITMP2):MAX(ITMP,ITMP2)))/REAL(ABS(ITMP2-ITMP)+1,EB)
@@ -4181,10 +4180,11 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      TMP_DROP_NEW = TMP_MELT
                   ELSEIF (TMP_DROP_NEW>T_BOIL_EFF) THEN
                      ! If the PARTICLE temperature reaches boiling, use only enough energy from gas to vaporize liquid
-                     ITMP = NINT(TMP_DROP)
-                     C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,I_BOIL):MAX(ITMP,ITMP2)))/REAL(ABS(I_BOIL-ITMP)+1,EB)
-                     M_VAP  = MIN(M_DROP,(Q_TOT-M_DROP*C_DROP2*(T_BOIL_EFF-TMP_DROP))/(H_V-C_DROP2*(T_BOIL_EFF-TMP_DROP)))
-                     IF (M_VAP == M_DROP) THEN
+                     ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
+                     C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,I_BOIL):MAX(ITMP,I_BOIL)))/REAL(ABS(I_BOIL-ITMP)+1,EB)
+                     M_VAP  = MAX(0._EB,MIN(M_DROP,(Q_TOT-M_DROP*C_DROP2*(T_BOIL_EFF-TMP_DROP))/ &
+                                                   MAX(TWENTY_EPSILON_EB,H_V-C_DROP2*(T_BOIL_EFF-TMP_DROP))))
+                     IF (M_VAP == M_DROP .AND. Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
                         Q_FRAC = M_VAP*H_V/Q_TOT
                         Q_RAD = Q_RAD*Q_FRAC
                         Q_CON_GAS = Q_CON_GAS*Q_FRAC
@@ -4193,10 +4193,12 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      TMP_DROP_NEW = T_BOIL_EFF
                   ENDIF
                ELSE EVAP_ALL
-                  Q_FRAC = M_VAP*H_V/Q_TOT
-                  Q_RAD = Q_RAD*Q_FRAC
-                  Q_CON_GAS = Q_CON_GAS*Q_FRAC
-                  Q_CON_WALL = Q_CON_WALL*Q_FRAC
+                  IF (Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
+                     Q_FRAC = M_VAP*H_V/Q_TOT
+                     Q_RAD = Q_RAD*Q_FRAC
+                     Q_CON_GAS = Q_CON_GAS*Q_FRAC
+                     Q_CON_WALL = Q_CON_WALL*Q_FRAC
+                  ENDIF
                   TMP_DROP_NEW = T_BOIL_EFF
                ENDIF EVAP_ALL
 
