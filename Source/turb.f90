@@ -960,91 +960,48 @@ SUBROUTINE TEST_FILTER(HAT,ORIG)
 
 REAL(EB), INTENT(IN) :: ORIG(0:IBP1,0:JBP1,0:KBP1)
 REAL(EB), INTENT(OUT) :: HAT(0:IBP1,0:JBP1,0:KBP1)
-INTEGER :: I, J, K, L, M, N
-REAL(EB), PARAMETER :: K1DM(3)=(/1.0_EB,1.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DM(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DM(I)*K1DM(J)*K1DM(K)/27._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DT(3)=(/1.0_EB,2.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DT(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DT(I)*K1DT(J)*K1DT(K)/64._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DS(3)=(/1.0_EB,4.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DS(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DS(I)*K1DS(J)*K1DS(K)/216._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
+INTEGER :: I, J, K
+REAL(EB) :: W0, W1
+REAL(EB), ALLOCATABLE :: ROW_Z(:), SLICE_XZ(:,:)
 
-! Traverse bulk of mesh
+! Traverse bulk of mesh via separable 3-pass tensor-product filter (exact algebraic identity)
 
-QUADRATURE_SELECT: SELECT CASE(TEST_FILTER_QUADRATURE)
+SELECT CASE(TEST_FILTER_QUADRATURE)
+   CASE(TRAPEZOID_QUADRATURE) ! (1, 2, 1) / 4
+      W0 = 0.25_EB
+      W1 = 0.50_EB
+   CASE(SIMPSON_QUADRATURE)   ! (1, 4, 1) / 6
+      W0 = 1._EB/6._EB
+      W1 = 4._EB/6._EB
+   CASE(MIDPOINT_QUADRATURE)  ! (1, 1, 1) / 3
+      W0 = 1._EB/3._EB
+      W1 = 1._EB/3._EB
+   CASE DEFAULT
+      W0 = 0.25_EB
+      W1 = 0.50_EB
+END SELECT
 
-   CASE(TRAPEZOID_QUADRATURE) ! default
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DT(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
+!$OMP PARALLEL PRIVATE(I, J, K, ROW_Z, SLICE_XZ)
+ALLOCATE(ROW_Z(0:IBP1), SLICE_XZ(1:IBP1-1, 0:JBP1))
+!$OMP DO SCHEDULE(STATIC)
+DO K = 1, KBP1-1
+   DO J = 0, JBP1
+      DO I = 0, IBP1
+         ROW_Z(I) = W0*(ORIG(I,J,K-1) + ORIG(I,J,K+1)) + W1*ORIG(I,J,K)
       ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
-   CASE(SIMPSON_QUADRATURE)
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DS(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
+      DO I = 1, IBP1-1
+         SLICE_XZ(I,J) = W0*(ROW_Z(I-1) + ROW_Z(I+1)) + W1*ROW_Z(I)
       ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
-   CASE(MIDPOINT_QUADRATURE)
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DM(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
+   ENDDO
+   DO J = 1, JBP1-1
+      DO I = 1, IBP1-1
+         HAT(I,J,K) = W0*(SLICE_XZ(I,J-1) + SLICE_XZ(I,J+1)) + W1*SLICE_XZ(I,J)
       ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
-END SELECT QUADRATURE_SELECT
+   ENDDO
+ENDDO
+!$OMP END DO
+DEALLOCATE(ROW_Z, SLICE_XZ)
+!$OMP END PARALLEL
 
 ! Traverse shell of mesh rather crudely.
 ! Edges and corners are calculated several times.

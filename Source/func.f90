@@ -1325,6 +1325,76 @@ SELECT CASE(IOR)
    CASE(3) ; IM1= 0 ; JM1= 0 ; KM1=-1 ; IP1=0 ; JP1=0 ; KP1=1 ; IP2=0 ; JP2=0 ; KP2=2
 END SELECT
 
+! Scalar fast-path for single-face calls (e.g. off-wall overrides inside OpenMP wall loops):
+! avoids GCC libgomp GOMP_parallel team creation/pthread_mutex_init overhead when IF(I2>1) is false.
+IF (I1==I2 .AND. J1==J2 .AND. K1==K2) THEN
+   I = I1 ; J = J1 ; K = K1
+   SELECT CASE(LIMITER)
+      CASE(CENTRAL_LIMITER)
+         F(I,J,K) = 0.5_EB*(U(I,J,K) + U(I+IP1,J+JP1,K+KP1))
+      CASE(GODUNOV_LIMITER)
+         IF (A(I,J,K)>0._EB) THEN
+            F(I,J,K) = U(I,J,K)
+         ELSE
+            F(I,J,K) = U(I+IP1,J+JP1,K+KP1)
+         ENDIF
+      CASE(SUPERBEE_LIMITER)
+         DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+         IF (A(I,J,K)>0._EB) THEN
+            DU_UP  = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+            R = DU_UP/(DU_LOC+SIGN(TWENTY_EPSILON_EB,DU_LOC))
+            B = MAX(0._EB,MIN(2._EB*R,1._EB),MIN(R,2._EB))
+            F(I,J,K) = U(I,J,K) + 0.5_EB*B*DU_LOC
+         ELSE
+            DU_UP  = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+            R = DU_UP/(DU_LOC+SIGN(TWENTY_EPSILON_EB,DU_LOC))
+            B = MAX(0._EB,MIN(2._EB*R,1._EB),MIN(R,2._EB))
+            F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*B*DU_LOC
+         ENDIF
+      CASE(MINMOD_LIMITER)
+         DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+         IF (A(I,J,K)>0._EB) THEN
+            DU_UP  = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+            R = DU_UP/(DU_LOC+SIGN(TWENTY_EPSILON_EB,DU_LOC))
+            B = MAX(0._EB,MIN(R,1._EB))
+            F(I,J,K) = U(I,J,K) + 0.5_EB*B*DU_LOC
+         ELSE
+            DU_UP  = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+            R = DU_UP/(DU_LOC+SIGN(TWENTY_EPSILON_EB,DU_LOC))
+            B = MAX(0._EB,MIN(R,1._EB))
+            F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*B*DU_LOC
+         ENDIF
+      CASE(CHARM_LIMITER)
+         DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+         IF (A(I,J,K)>0._EB) THEN
+            DU_UP  = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+            R = 0._EB
+            B = 0._EB
+            IF (ABS(DU_UP)>TWENTY_EPSILON_EB) R = DU_LOC/DU_UP
+            IF (R>0._EB) B = R*(3._EB*R+1._EB)/((R+1._EB)**2)
+            F(I,J,K) = U(I,J,K) + 0.5_EB*B*DU_UP
+         ELSE
+            DU_UP  = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+            R = 0._EB
+            B = 0._EB
+            IF (ABS(DU_UP)>TWENTY_EPSILON_EB) R = DU_LOC/DU_UP
+            IF (R>0._EB) B = R*(3._EB*R+1._EB)/((R+1._EB)**2)
+            F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*B*DU_UP
+         ENDIF
+      CASE(MP5_LIMITER)
+         IF (A(I,J,K)>0._EB) THEN
+            V = (/2._EB*U(I+IM1,J+JM1,K+KM1)-U(I,J,K),&
+                 U(I+IM1,J+JM1,K+KM1),U(I,J,K),U(I+IP1,J+JP1,K+KP1),U(I+IP2,J+JP2,K+KP2)/)
+            F(I,J,K) = MP5()
+         ELSE
+            V = (/2._EB*U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1),&
+                 U(I+IP2,J+JP2,K+KP2),U(I+IP1,J+JP1,K+KP1),U(I,J,K),U(I+IM1,J+JM1,K+KM1)/)
+            F(I,J,K) = MP5()
+         ENDIF
+   END SELECT
+   RETURN
+ENDIF
+
 !$OMP PARALLEL IF(I2>1)
 SELECT CASE(LIMITER)
    CASE(CENTRAL_LIMITER) ! central differencing
