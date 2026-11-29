@@ -1,0 +1,477 @@
+!> \brief Apple Silicon Unified-Memory Metal 4 GPU and Accelerate AMX sidecar interface
+
+MODULE APPLE_GPU
+
+USE PRECISION_PARAMETERS, ONLY: EB, FB
+USE ISO_C_BINDING, ONLY: C_INT, C_DOUBLE, C_FLOAT
+IMPLICIT NONE (TYPE,EXTERNAL)
+PRIVATE
+
+INTEGER, PARAMETER, PUBLIC :: FDS_BACKEND_CPU   = 0
+INTEGER, PARAMETER, PUBLIC :: FDS_BACKEND_ACCEL = 1
+INTEGER, PARAMETER, PUBLIC :: FDS_BACKEND_METAL = 2
+
+PUBLIC :: APPLE_PARSE_CLI_ARGS, APPLE_INIT_SUMMARY, APPLE_GET_BACKEND_MODE, &
+          APPLE_H3CZSS, APPLE_RADIATION_FVM_3D
+
+#ifdef WITH_APPLE_SILICON
+INTERFACE
+   SUBROUTINE C_APPLE_SET_MODE(MODE) BIND(C, NAME='fds_apple_set_mode')
+      IMPORT :: C_INT
+      INTEGER(C_INT), VALUE :: MODE
+   END SUBROUTINE C_APPLE_SET_MODE
+
+   FUNCTION C_APPLE_GET_MODE() RESULT(MODE) BIND(C, NAME='fds_apple_get_mode')
+      IMPORT :: C_INT
+      INTEGER(C_INT) :: MODE
+   END FUNCTION C_APPLE_GET_MODE
+
+   SUBROUTINE C_APPLE_INIT_SUMMARY(MY_RANK) BIND(C, NAME='fds_apple_init_summary')
+      IMPORT :: C_INT
+      INTEGER(C_INT), VALUE :: MY_RANK
+   END SUBROUTINE C_APPLE_INIT_SUMMARY
+
+   FUNCTION C_APPLE_POIS3D_SOLVE(NM, BDXS, BDXF, BDYS, BDYF, BDZS, BDZF, &
+                                 LDIMF, MDIMF, F_ARR, PERTRB, SAVE_F, HX_F) &
+                                 RESULT(OK) BIND(C, NAME='fds_apple_pois3d_solve')
+      IMPORT :: C_INT, C_DOUBLE
+      INTEGER(C_INT), VALUE :: NM, LDIMF, MDIMF
+      REAL(C_DOUBLE), INTENT(IN)    :: BDXS(*), BDXF(*), BDYS(*), BDYF(*), BDZS(*), BDZF(*)
+      REAL(C_DOUBLE), INTENT(INOUT) :: F_ARR(*)
+      REAL(C_DOUBLE), INTENT(OUT)   :: PERTRB
+      REAL(C_DOUBLE), INTENT(IN)    :: SAVE_F(*), HX_F(*)
+      INTEGER(C_INT) :: OK
+   END FUNCTION C_APPLE_POIS3D_SOLVE
+
+   FUNCTION C_APPLE_RADI3D_PREPARE(NM, IBAR, JBAR, KBAR, N_WALLS, N_CELLS_IC, &
+                                   DX64, DY64, DZ64, CELL_INDEX_F, CELL_SOLID_F, &
+                                   WALL_INFO_F, EXTCOE64, RTE_SRC64) &
+                                   RESULT(OK) BIND(C, NAME='fds_apple_radi3d_prepare_mesh')
+      IMPORT :: C_INT, C_DOUBLE
+      INTEGER(C_INT), VALUE :: NM, IBAR, JBAR, KBAR, N_WALLS, N_CELLS_IC
+      REAL(C_DOUBLE), INTENT(IN) :: DX64(*), DY64(*), DZ64(*)
+      INTEGER(C_INT), INTENT(IN) :: CELL_INDEX_F(*), CELL_SOLID_F(*), WALL_INFO_F(*)
+      REAL(C_DOUBLE), INTENT(IN) :: EXTCOE64(*), RTE_SRC64(*)
+      INTEGER(C_INT) :: OK
+   END FUNCTION C_APPLE_RADI3D_PREPARE
+
+   SUBROUTINE C_APPLE_RADI3D_ZERO_UIID(NM, IBAR, JBAR, KBAR) BIND(C, NAME='fds_apple_radi3d_zero_uiid')
+      IMPORT :: C_INT
+      INTEGER(C_INT), VALUE :: NM, IBAR, JBAR, KBAR
+   END SUBROUTINE C_APPLE_RADI3D_ZERO_UIID
+
+   SUBROUTINE C_APPLE_RADI3D_GET_UIID(NM, UIID_OUT64) BIND(C, NAME='fds_apple_radi3d_get_uiid')
+      IMPORT :: C_INT, C_DOUBLE
+      INTEGER(C_INT), VALUE :: NM
+      REAL(C_DOUBLE), INTENT(OUT) :: UIID_OUT64(*)
+   END SUBROUTINE C_APPLE_RADI3D_GET_UIID
+
+   FUNCTION C_APPLE_RADI3D_SWEEP_OCTANT(NM, N_WALLS, N_CELLS_IC, K_O, ISTEP, JSTEP, KSTEP, &
+                                        AMB_IL, RFPI, RPI, WEIGH_CYL, &
+                                        ANG_DLX, ANG_DLY, ANG_DLZ, ANG_RSA, &
+                                        WALL_RAD_OUT, WALL_IL_GAS, &
+                                        N_DONOR, DONOR_IIO, DONOR_JJO, DONOR_KKO, DONOR_IL) &
+                                        RESULT(OK) BIND(C, NAME='fds_apple_radi3d_sweep_octant')
+      IMPORT :: C_INT, C_DOUBLE, C_FLOAT
+      INTEGER(C_INT), VALUE :: NM, N_WALLS, N_CELLS_IC, K_O, ISTEP, JSTEP, KSTEP, N_DONOR
+      REAL(C_DOUBLE), VALUE :: AMB_IL, RFPI, RPI, WEIGH_CYL
+      REAL(C_DOUBLE), INTENT(IN)  :: ANG_DLX(*), ANG_DLY(*), ANG_DLZ(*), ANG_RSA(*)
+      REAL(C_FLOAT),  INTENT(IN)  :: WALL_RAD_OUT(*)
+      REAL(C_FLOAT),  INTENT(OUT) :: WALL_IL_GAS(*)
+      INTEGER(C_INT), INTENT(IN)  :: DONOR_IIO(*), DONOR_JJO(*), DONOR_KKO(*)
+      REAL(C_FLOAT),  INTENT(OUT) :: DONOR_IL(*)
+      INTEGER(C_INT) :: OK
+   END FUNCTION C_APPLE_RADI3D_SWEEP_OCTANT
+END INTERFACE
+#endif
+
+CONTAINS
+
+SUBROUTINE APPLE_PARSE_CLI_ARGS(FN_INPUT)
+CHARACTER(LEN=*), INTENT(INOUT) :: FN_INPUT
+INTEGER :: NARGS, IARG
+CHARACTER(LEN=256) :: ARG
+LOGICAL :: FOUND_FILE
+
+NARGS = COMMAND_ARGUMENT_COUNT()
+IF (NARGS == 0) THEN
+   FN_INPUT = ' '
+   RETURN
+ENDIF
+
+FOUND_FILE = .FALSE.
+DO IARG = 1, NARGS
+   ARG = ' '
+   CALL GET_COMMAND_ARGUMENT(IARG, ARG)
+   SELECT CASE (TRIM(ARG))
+      CASE ('--gpu', '--metal', '-g', '--g')
+#ifdef WITH_APPLE_SILICON
+         CALL C_APPLE_SET_MODE(INT(FDS_BACKEND_METAL, C_INT))
+#endif
+      CASE ('--accel', '--amx')
+#ifdef WITH_APPLE_SILICON
+         CALL C_APPLE_SET_MODE(INT(FDS_BACKEND_ACCEL, C_INT))
+#endif
+      CASE ('--cpu', '-c', '--c')
+#ifdef WITH_APPLE_SILICON
+         CALL C_APPLE_SET_MODE(INT(FDS_BACKEND_CPU, C_INT))
+#endif
+      CASE DEFAULT
+         IF (.NOT. FOUND_FILE) THEN
+            FN_INPUT = TRIM(ARG)
+            FOUND_FILE = .TRUE.
+         ENDIF
+   END SELECT
+ENDDO
+
+IF (.NOT. FOUND_FILE) FN_INPUT = ' '
+END SUBROUTINE APPLE_PARSE_CLI_ARGS
+
+
+SUBROUTINE APPLE_INIT_SUMMARY(MY_RANK)
+INTEGER, INTENT(IN) :: MY_RANK
+#ifdef WITH_APPLE_SILICON
+CALL C_APPLE_INIT_SUMMARY(INT(MY_RANK, C_INT))
+#else
+IF (.FALSE. .AND. MY_RANK < 0) RETURN
+#endif
+END SUBROUTINE APPLE_INIT_SUMMARY
+
+
+INTEGER FUNCTION APPLE_GET_BACKEND_MODE() RESULT(MODE)
+#ifdef WITH_APPLE_SILICON
+MODE = INT(C_APPLE_GET_MODE())
+#else
+MODE = FDS_BACKEND_CPU
+#endif
+END FUNCTION APPLE_GET_BACKEND_MODE
+
+
+LOGICAL FUNCTION APPLE_H3CZSS(NM, BDXS, BDXF, BDYS, BDYF, BDZS, BDZF, &
+                              LDIMF, MDIMF, F, PERTRB, SAVE1, HX) RESULT(HANDLED)
+INTEGER,  INTENT(IN)    :: NM, LDIMF, MDIMF
+REAL(EB), INTENT(IN)    :: BDXS(MDIMF,*), BDXF(MDIMF,*)
+REAL(EB), INTENT(IN)    :: BDYS(LDIMF,*), BDYF(LDIMF,*)
+REAL(EB), INTENT(IN)    :: BDZS(LDIMF,*), BDZF(LDIMF,*)
+REAL(EB), INTENT(INOUT) :: F(LDIMF,MDIMF,*)
+REAL(EB), INTENT(OUT)   :: PERTRB
+REAL(EB), INTENT(IN)    :: SAVE1(-3:*), HX(0:*)
+#ifdef WITH_APPLE_SILICON
+INTEGER(C_INT) :: RC
+HANDLED = .FALSE.
+IF (C_APPLE_GET_MODE() == INT(FDS_BACKEND_CPU, C_INT)) RETURN
+RC = C_APPLE_POIS3D_SOLVE(INT(NM, C_INT), BDXS, BDXF, BDYS, BDYF, BDZS, BDZF, &
+                          INT(LDIMF, C_INT), INT(MDIMF, C_INT), F, PERTRB, SAVE1(-3), HX(0))
+HANDLED = (RC /= 0_C_INT)
+#else
+PERTRB = 0._EB
+HANDLED = .FALSE.
+IF (.FALSE. .AND. NM < 0 .AND. LDIMF < 0 .AND. MDIMF < 0) THEN
+   IF (BDXS(1,1) > 0._EB .OR. BDXF(1,1) > 0._EB .OR. BDYS(1,1) > 0._EB .OR. &
+       BDYF(1,1) > 0._EB .OR. BDZS(1,1) > 0._EB .OR. BDZF(1,1) > 0._EB .OR. &
+       F(1,1,1) > 0._EB .OR. SAVE1(-3) > 0._EB .OR. HX(0) > 0._EB) RETURN
+ENDIF
+#endif
+END FUNCTION APPLE_H3CZSS
+
+
+LOGICAL FUNCTION APPLE_RADIATION_FVM_3D(NM, T, IBND, N_UPDATES, NRA, &
+                                        EXTCOE, RTE_SOURCE, OUTRAD_W, INRAD_W, &
+                                        BBFA, RPI_SIGMA, TMPA4, RFPI, RPI, WEIGH_CYL, &
+                                        WIDE_OR_WSGG) RESULT(HANDLED)
+#ifdef WITH_APPLE_SILICON
+USE GLOBAL_CONSTANTS, ONLY: NMESHES, T_BEGIN, NULL_BOUNDARY, OPEN_BOUNDARY, &
+                            MIRROR_BOUNDARY, INTERPOLATED_BOUNDARY, RADIATION_COMPLETED, ANGLE_INCREMENT
+USE RADCONS, ONLY: DLX, DLY, DLZ, DLN, DLM, RSA
+USE MESH_VARIABLES, ONLY: MESHES, OMESH_TYPE
+USE TYPES, ONLY: WALL_TYPE, BOUNDARY_COORD_TYPE, BOUNDARY_RADIA_TYPE, &
+                 BOUNDARY_PROP1_TYPE, VENTS_TYPE
+USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
+#endif
+INTEGER,  INTENT(IN)    :: NM, IBND, N_UPDATES, NRA
+REAL(EB), INTENT(IN)    :: T, BBFA, RPI_SIGMA, TMPA4, RFPI, RPI, WEIGH_CYL
+REAL(EB), CONTIGUOUS, INTENT(IN) :: EXTCOE(0:,0:,0:), RTE_SOURCE(0:,0:,0:)
+REAL(EB), INTENT(IN)    :: OUTRAD_W(:)
+REAL(EB), INTENT(INOUT) :: INRAD_W(:)
+LOGICAL,  INTENT(IN)    :: WIDE_OR_WSGG
+
+#ifdef WITH_APPLE_SILICON
+INTEGER, PARAMETER :: MAX_OCT_ANG = 32
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(BOUNDARY_RADIA_TYPE), POINTER :: BR
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
+TYPE(VENTS_TYPE), POINTER :: VT
+TYPE(OMESH_TYPE), POINTER :: M2
+
+INTEGER :: IBAR, JBAR, KBAR, N_WALLS, N_CELLS_IC, I_UIID, TARGET_SLOT
+INTEGER :: IW, NOM, LL, N, NSTART, NEND, NSTEP, OCT, A, K_O
+INTEGER :: ISTEP, JSTEP, KSTEP, IC, IOR, N_DONOR, D_IDX
+INTEGER(C_INT) :: RC
+REAL(EB) :: AMB_IL, TSI, TMP_EXT, SUM_ILR
+
+INTEGER(C_INT), ALLOCATABLE :: CELL_SOLID_I(:), WALL_INFO(:,:)
+INTEGER(C_INT), ALLOCATABLE :: DONOR_IIO(:), DONOR_JJO(:), DONOR_KKO(:), DONOR_NOM(:), DONOR_LL(:)
+INTEGER :: OCT_COUNT(0:7), OCT_ANGLES(MAX_OCT_ANG, 0:7)
+REAL(C_DOUBLE) :: ANG_DLX(MAX_OCT_ANG), ANG_DLY(MAX_OCT_ANG), ANG_DLZ(MAX_OCT_ANG), ANG_RSA(MAX_OCT_ANG)
+REAL(C_FLOAT), ALLOCATABLE :: WALL_RAD_OUT(:), WALL_IL_GAS(:), DONOR_IL(:)
+
+HANDLED = .FALSE.
+IF (C_APPLE_GET_MODE() /= INT(FDS_BACKEND_METAL, C_INT)) RETURN
+
+ASSOCIATE (M => MESHES(NM))
+   IBAR = M%IBAR
+   JBAR = M%JBAR
+   KBAR = M%KBAR
+   N_WALLS = M%N_EXTERNAL_WALL_CELLS + M%N_INTERNAL_WALL_CELLS
+   N_CELLS_IC = UBOUND(M%CELL, 1)
+
+   ! Verify octant angle count fits static register/buffer tile (<= 32 angles/octant)
+   IF (NRA > 8 * MAX_OCT_ANG) RETURN
+
+   ALLOCATE(CELL_SOLID_I(0:MAX(1,N_CELLS_IC)))
+   CELL_SOLID_I = 0_C_INT
+   DO IC = 1, N_CELLS_IC
+      IF (M%CELL(IC)%SOLID) CELL_SOLID_I(IC) = 1_C_INT
+   ENDDO
+
+   ALLOCATE(WALL_INFO(9, MAX(1,N_WALLS)))
+   WALL_INFO = 0_C_INT
+   DO IW = 1, N_WALLS
+      WC => M%WALL(IW)
+      IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) CYCLE
+      BC => M%BOUNDARY_COORD(WC%BC_INDEX)
+      SELECT CASE (WC%BOUNDARY_TYPE)
+         CASE (OPEN_BOUNDARY);         WALL_INFO(1, IW) = 1_C_INT
+         CASE (MIRROR_BOUNDARY);       WALL_INFO(1, IW) = 2_C_INT
+         CASE (INTERPOLATED_BOUNDARY); WALL_INFO(1, IW) = 3_C_INT
+         CASE DEFAULT;                 WALL_INFO(1, IW) = 4_C_INT
+      END SELECT
+      WALL_INFO(2, IW) = INT(BC%IOR, C_INT)
+      WALL_INFO(3, IW) = INT(BC%II,  C_INT)
+      WALL_INFO(4, IW) = INT(BC%JJ,  C_INT)
+      WALL_INFO(5, IW) = INT(BC%KK,  C_INT)
+      WALL_INFO(6, IW) = INT(BC%IIG, C_INT)
+      WALL_INFO(7, IW) = INT(BC%JJG, C_INT)
+      WALL_INFO(8, IW) = INT(BC%KKG, C_INT)
+      WALL_INFO(9, IW) = INT(M%CELL_INDEX(BC%IIG, BC%JJG, BC%KKG), C_INT)
+   ENDDO
+
+   RC = C_APPLE_RADI3D_PREPARE(INT(NM, C_INT), INT(IBAR, C_INT), INT(JBAR, C_INT), INT(KBAR, C_INT), &
+                               INT(N_WALLS, C_INT), INT(N_CELLS_IC, C_INT), &
+                               M%DX, M%DY, M%DZ, M%CELL_INDEX, CELL_SOLID_I, &
+                               WALL_INFO, EXTCOE, RTE_SOURCE)
+   IF (RC == 0_C_INT) THEN
+      DEALLOCATE(CELL_SOLID_I, WALL_INFO)
+      RETURN
+   ENDIF
+
+   ! Count multi-mesh donor interpolation cells
+   N_DONOR = 0
+   DO NOM = 1, NMESHES
+      IF (NM == NOM) CYCLE
+      N_DONOR = N_DONOR + M%OMESH(NOM)%NIC_S
+   ENDDO
+   ALLOCATE(DONOR_IIO(MAX(1,N_DONOR)), DONOR_JJO(MAX(1,N_DONOR)), DONOR_KKO(MAX(1,N_DONOR)), &
+            DONOR_NOM(MAX(1,N_DONOR)), DONOR_LL(MAX(1,N_DONOR)))
+   D_IDX = 0
+   DO NOM = 1, NMESHES
+      IF (NM == NOM) CYCLE
+      M2 => M%OMESH(NOM)
+      DO LL = 1, M2%NIC_S
+         D_IDX = D_IDX + 1
+         DONOR_IIO(D_IDX) = INT(M2%IIO_S(LL), C_INT)
+         DONOR_JJO(D_IDX) = INT(M2%JJO_S(LL), C_INT)
+         DONOR_KKO(D_IDX) = INT(M2%KKO_S(LL), C_INT)
+         DONOR_NOM(D_IDX) = NOM
+         DONOR_LL(D_IDX)  = LL
+      ENDDO
+   ENDDO
+
+   ALLOCATE(WALL_RAD_OUT(MAX_OCT_ANG * MAX(1,N_WALLS)))
+   ALLOCATE(WALL_IL_GAS(MAX_OCT_ANG  * MAX(1,N_WALLS)))
+   ALLOCATE(DONOR_IL(MAX_OCT_ANG     * MAX(1,N_DONOR)))
+
+   AMB_IL = BBFA * RPI_SIGMA * TMPA4
+
+   UPDATE_LOOP_GPU: DO I_UIID = 1, N_UPDATES
+      M%ANGLE_INC_COUNTER = MOD(M%ANGLE_INC_COUNTER, ANGLE_INCREMENT) + 1
+      IF (M%ANGLE_INC_COUNTER == ANGLE_INCREMENT) RADIATION_COMPLETED(NM) = .TRUE.
+
+      IF (WIDE_OR_WSGG) THEN
+         TARGET_SLOT = IBND
+      ELSE
+         TARGET_SLOT = M%ANGLE_INC_COUNTER
+      ENDIF
+      CALL C_APPLE_RADI3D_ZERO_UIID(INT(NM, C_INT), INT(IBAR, C_INT), INT(JBAR, C_INT), INT(KBAR, C_INT))
+
+      DO IW = 1, M%N_EXTERNAL_WALL_CELLS
+         WC => M%WALL(IW)
+         IF (WC%BOUNDARY_TYPE /= OPEN_BOUNDARY) CYCLE
+         BR => M%BOUNDARY_RADIA(WC%BR_INDEX)
+         BR%BAND(IBND)%ILW(M%ANGLE_INC_COUNTER) = 0._EB
+      ENDDO
+
+      NSTART = NRA - M%ANGLE_INC_COUNTER + 1
+      NEND   = 1
+      NSTEP  = -ANGLE_INCREMENT
+
+      ! Partition active angles into the 8 octants
+      OCT_COUNT = 0
+      DO N = NSTART, NEND, NSTEP
+         OCT = 0
+         IF (DLX(N) < 0._EB) OCT = IBSET(OCT, 0)
+         IF (DLY(N) < 0._EB) OCT = IBSET(OCT, 1)
+         IF (DLZ(N) < 0._EB) OCT = IBSET(OCT, 2)
+         IF (OCT_COUNT(OCT) >= MAX_OCT_ANG) THEN
+            DEALLOCATE(CELL_SOLID_I, WALL_INFO, DONOR_IIO, DONOR_JJO, DONOR_KKO, DONOR_NOM, DONOR_LL, &
+                       WALL_RAD_OUT, WALL_IL_GAS, DONOR_IL)
+            RETURN
+         ENDIF
+         OCT_COUNT(OCT) = OCT_COUNT(OCT) + 1
+         OCT_ANGLES(OCT_COUNT(OCT), OCT) = N
+      ENDDO
+
+      OCTANT_LOOP: DO OCT = 0, 7
+         K_O = OCT_COUNT(OCT)
+         IF (K_O == 0) CYCLE OCTANT_LOOP
+
+         ISTEP = MERGE(-1, 1, BTEST(OCT, 0))
+         JSTEP = MERGE(-1, 1, BTEST(OCT, 1))
+         KSTEP = MERGE(-1, 1, BTEST(OCT, 2))
+
+         DO A = 1, K_O
+            N = OCT_ANGLES(A, OCT)
+            ANG_DLX(A) = DLX(N)
+            ANG_DLY(A) = DLY(N)
+            ANG_DLZ(A) = DLZ(N)
+            ANG_RSA(A) = RSA(N)
+         ENDDO
+
+         ! Assemble outgoing boundary intensities for all K_O angles in octant OCT
+         DO IW = 1, N_WALLS
+            WC => M%WALL(IW)
+            IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) THEN
+               WALL_RAD_OUT((IW-1)*K_O + 1 : IW*K_O) = -1._FB
+               CYCLE
+            ENDIF
+            BC => M%BOUNDARY_COORD(WC%BC_INDEX)
+            BR => M%BOUNDARY_RADIA(WC%BR_INDEX)
+            B1 => M%BOUNDARY_PROP1(WC%B1_INDEX)
+            IOR = BC%IOR
+            ! All angles in octant OCT share the same sign of DLN(IOR, N)
+            IF (DLN(IOR, OCT_ANGLES(1, OCT)) < 0._EB) THEN
+               WALL_RAD_OUT((IW-1)*K_O + 1 : IW*K_O) = -1._FB
+               CYCLE
+            ENDIF
+            SELECT CASE (WC%BOUNDARY_TYPE)
+               CASE (OPEN_BOUNDARY)
+                  VT => M%VENTS(WC%VENT_INDEX)
+                  IF (VT%TMP_EXTERIOR > 0._EB) THEN
+                     TSI = T - T_BEGIN
+                     TMP_EXT = M%TMP_0(BC%KK) + EVALUATE_RAMP(TSI, VT%TMP_EXTERIOR_RAMP_INDEX) * &
+                               (VT%TMP_EXTERIOR - M%TMP_0(BC%KK))
+                     WALL_RAD_OUT((IW-1)*K_O + 1 : IW*K_O) = REAL(BBFA * RPI_SIGMA * TMP_EXT**4, FB)
+                  ELSE
+                     WALL_RAD_OUT((IW-1)*K_O + 1 : IW*K_O) = REAL(AMB_IL, FB)
+                  ENDIF
+               CASE (MIRROR_BOUNDARY)
+                  DO A = 1, K_O
+                     N = OCT_ANGLES(A, OCT)
+                     BR%BAND(IBND)%ILW(N) = BR%BAND(IBND)%ILW(DLM(N, ABS(IOR)))
+                     WALL_RAD_OUT((IW-1)*K_O + A) = REAL(BR%BAND(IBND)%ILW(N), FB)
+                  ENDDO
+               CASE (INTERPOLATED_BOUNDARY)
+                  NOM = M%EXTERNAL_WALL(IW)%NOM
+                  DO A = 1, K_O
+                     N = OCT_ANGLES(A, OCT)
+                     SUM_ILR = 0._EB
+                     DO LL = M%EXTERNAL_WALL(IW)%NIC_MIN, M%EXTERNAL_WALL(IW)%NIC_MAX
+                        SUM_ILR = SUM_ILR + M%OMESH(NOM)%IL_R(LL, N, IBND)
+                     ENDDO
+                     SUM_ILR = SUM_ILR / REAL(M%EXTERNAL_WALL(IW)%NIC_MAX - M%EXTERNAL_WALL(IW)%NIC_MIN + 1, EB)
+                     WALL_RAD_OUT((IW-1)*K_O + A) = REAL(SUM_ILR, FB)
+                  ENDDO
+               CASE DEFAULT ! Solid wall
+                  SUM_ILR = OUTRAD_W(IW) + RPI * (1._EB - B1%EMISSIVITY) * INRAD_W(IW)
+                  DO A = 1, K_O
+                     N = OCT_ANGLES(A, OCT)
+                     BR%BAND(IBND)%ILW(N) = SUM_ILR
+                     WALL_RAD_OUT((IW-1)*K_O + A) = REAL(SUM_ILR, FB)
+                  ENDDO
+            END SELECT
+         ENDDO
+
+         ! Dispatch zero-copy Metal 4 GPU wavefront sweep for all K_O angles in octant OCT
+         RC = C_APPLE_RADI3D_SWEEP_OCTANT(INT(NM, C_INT), INT(N_WALLS, C_INT), INT(N_CELLS_IC, C_INT), &
+                                          INT(K_O, C_INT), INT(ISTEP, C_INT), INT(JSTEP, C_INT), INT(KSTEP, C_INT), &
+                                          AMB_IL, RFPI, RPI, WEIGH_CYL, &
+                                          ANG_DLX, ANG_DLY, ANG_DLZ, ANG_RSA, &
+                                          WALL_RAD_OUT, WALL_IL_GAS, &
+                                          INT(N_DONOR, C_INT), DONOR_IIO, DONOR_JJO, DONOR_KKO, DONOR_IL)
+         IF (RC == 0_C_INT) THEN
+            DEALLOCATE(CELL_SOLID_I, WALL_INFO, DONOR_IIO, DONOR_JJO, DONOR_KKO, DONOR_NOM, DONOR_LL, &
+                       WALL_RAD_OUT, WALL_IL_GAS, DONOR_IL)
+            RETURN
+         ENDIF
+
+         ! Update incoming wall intensities & open boundaries from GPU gas-adjacent intensities
+         DO IW = 1, N_WALLS
+            WC => M%WALL(IW)
+            IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) CYCLE
+            BC => M%BOUNDARY_COORD(WC%BC_INDEX)
+            IOR = BC%IOR
+            IF (DLN(IOR, OCT_ANGLES(1, OCT)) >= 0._EB) CYCLE
+            BR => M%BOUNDARY_RADIA(WC%BR_INDEX)
+            IF (WC%BOUNDARY_TYPE == OPEN_BOUNDARY) THEN
+               IF (IW <= M%N_EXTERNAL_WALL_CELLS) THEN
+                  DO A = 1, K_O
+                     N = OCT_ANGLES(A, OCT)
+                     BR%BAND(IBND)%ILW(M%ANGLE_INC_COUNTER) = BR%BAND(IBND)%ILW(M%ANGLE_INC_COUNTER) &
+                                                              - DLN(IOR, N) * REAL(WALL_IL_GAS((IW-1)*K_O + A), EB)
+                  ENDDO
+               ENDIF
+            ELSE
+               DO A = 1, K_O
+                  N = OCT_ANGLES(A, OCT)
+                  INRAD_W(IW) = INRAD_W(IW) + DLN(IOR, N) * BR%BAND(IBND)%ILW(N)
+                  BR%BAND(IBND)%ILW(N) = REAL(WALL_IL_GAS((IW-1)*K_O + A), EB)
+                  INRAD_W(IW) = INRAD_W(IW) - DLN(IOR, N) * BR%BAND(IBND)%ILW(N)
+               ENDDO
+            ENDIF
+         ENDDO
+
+         ! Unpack multi-mesh donor boundary intensities
+         DO D_IDX = 1, N_DONOR
+            NOM = DONOR_NOM(D_IDX)
+            LL  = DONOR_LL(D_IDX)
+            DO A = 1, K_O
+               N = OCT_ANGLES(A, OCT)
+               M%OMESH(NOM)%IL_S(LL, N, IBND) = REAL(DONOR_IL((D_IDX-1)*K_O + A), EB)
+            ENDDO
+         ENDDO
+
+      ENDDO OCTANT_LOOP
+
+      ! Copy accumulated GPU UIID into mesh UIID(:,:,:,TARGET_SLOT)
+      CALL C_APPLE_RADI3D_GET_UIID(INT(NM, C_INT), M%UIID(:,:,:,TARGET_SLOT))
+
+   ENDDO UPDATE_LOOP_GPU
+
+   DEALLOCATE(CELL_SOLID_I, WALL_INFO, DONOR_IIO, DONOR_JJO, DONOR_KKO, DONOR_NOM, DONOR_LL, &
+              WALL_RAD_OUT, WALL_IL_GAS, DONOR_IL)
+END ASSOCIATE
+
+HANDLED = .TRUE.
+#else
+HANDLED = .FALSE.
+IF (.FALSE. .AND. NM < 0 .AND. IBND < 0 .AND. N_UPDATES < 0 .AND. NRA < 0 .AND. WIDE_OR_WSGG) THEN
+   IF (T > 0._EB .OR. BBFA > 0._EB .OR. RPI_SIGMA > 0._EB .OR. TMPA4 > 0._EB .OR. &
+       RFPI > 0._EB .OR. RPI > 0._EB .OR. WEIGH_CYL > 0._EB .OR. &
+       EXTCOE(0,0,0) > 0._EB .OR. RTE_SOURCE(0,0,0) > 0._EB .OR. &
+       OUTRAD_W(1) > 0._EB .OR. INRAD_W(1) > 0._EB) RETURN
+ENDIF
+#endif
+END FUNCTION APPLE_RADIATION_FVM_3D
+
+END MODULE APPLE_GPU

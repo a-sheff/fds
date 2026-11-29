@@ -14,6 +14,7 @@ option(USE_SUNDIALS        "Use the sundials library"                 ON)
 option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system" OFF)
 
 option(USE_OPENMP          "Use OpenMP"                               ON)
+option(USE_APPLE_SILICON   "Enable Apple Silicon Accelerate AMX and Metal GPU solvers" ON)
 
 # The existing FDS makefile links MKL statically, but this is optional and can
 # be changed to dynamic
@@ -32,6 +33,7 @@ add_executable(fds
     Source/data.f90
     Source/mesh.f90
     Source/func.f90
+    Source/m_apple_gpu.f90
     Source/gsmv.f90
     Source/smvv.f90
     Source/rcal.f90
@@ -115,6 +117,17 @@ if (USE_OPENMP)
     # Use OpenMP
     find_package(OpenMP REQUIRED)
     target_link_libraries(fds PUBLIC OpenMP::OpenMP_Fortran)
+endif()
+
+if (APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64" AND USE_APPLE_SILICON)
+    enable_language(OBJC)
+    target_sources(fds PRIVATE Source/metal_solver.m)
+    set_source_files_properties(Source/metal_solver.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-O3")
+    target_compile_definitions(fds PRIVATE WITH_APPLE_SILICON)
+    if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-mcpu=native>)
+    endif()
+    target_link_libraries(fds PRIVATE "-framework Accelerate" "-framework Metal" "-framework Foundation")
 endif()
 
 # Set compiler flags for various compilers
