@@ -3778,6 +3778,7 @@ USE TRAN, ONLY : GET_IJK
 USE COMPLEX_GEOMETRY, ONLY : CC_CGSC,CC_SOLID
 USE CC_SCALARS, ONLY : GET_CFACE_RAD_NVEC
 USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
+USE APPLE_GPU, ONLY : APPLE_RADIATION_FVM_3D
 REAL(EB) :: RAP, AX, AXU, AXD, AY, AYU, AYD, AZ, AZU, AZD, VC, RU, RD, RP, AFD, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,VC1,AY1,AZ1,DLO,COS_DLO,AILFU, &
@@ -3788,8 +3789,9 @@ INTEGER  :: N,NN,IIG,JJG,KKG,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             KSTART, KEND, KSTEP, NSTART, NEND, NSTEP, &
             I_UIID, N_UPDATES, IBND, NOM, ARRAY_INDEX,NRA, &
             IMIN, JMIN, KMIN, IMAX, JMAX, KMAX, N_SLICE, M_IJK, IJK, LL,IO
-INTEGER  :: IADD,IFACE,INDCF
-INTEGER, ALLOCATABLE :: IJK_SLICE(:,:)
+INTEGER  :: IADD,IFACE,INDCF,N_FWD_SLICES,SLICE_I0,SLICE_I1,IFWD,JFWD,KFWD
+INTEGER, ALLOCATABLE :: FWD_SLICE_IJK(:,:),FWD_SLICE_PTR(:)
+LOGICAL  :: GPU_RAD_DONE
 REAL(EB) :: XID,YJD,ZKD,KAPPA_PART_SINGLE,DLF,DLA(3),TSI,TMP_EXTERIOR,TEMP_ORIENTATION(3),&
             COS_DLO_ARR(NUMBER_RADIATION_ANGLES)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
@@ -3819,7 +3821,25 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: Z_ARRAY
 
 ALLOCATE(Z_ARRAY(N_TRACKED_SPECIES))
 
-ALLOCATE( IJK_SLICE(3, IBAR*KBAR) )
+IF (.NOT.CYLINDRICAL .AND. .NOT.TWO_D) THEN
+   N_FWD_SLICES = IBAR + JBAR + KBAR - 2
+   ALLOCATE(FWD_SLICE_IJK(3, IBAR*JBAR*KBAR))
+   ALLOCATE(FWD_SLICE_PTR(N_FWD_SLICES + 1))
+   M_IJK = 0
+   DO N_SLICE = 3, IBAR + JBAR + KBAR
+      FWD_SLICE_PTR(N_SLICE - 2) = M_IJK + 1
+      DO K = MAX(1, N_SLICE - IBAR - JBAR), MIN(KBAR, N_SLICE - 2)
+         DO J = MAX(1, N_SLICE - K - IBAR), MIN(JBAR, N_SLICE - K - 1)
+            I = N_SLICE - J - K
+            M_IJK = M_IJK + 1
+            FWD_SLICE_IJK(1, M_IJK) = I
+            FWD_SLICE_IJK(2, M_IJK) = J
+            FWD_SLICE_IJK(3, M_IJK) = K
+         ENDDO
+      ENDDO
+   ENDDO
+   FWD_SLICE_PTR(N_FWD_SLICES + 1) = M_IJK + 1
+ENDIF
 
 KFST4_GAS  => WORK1
 IL         => WORK2
@@ -4277,6 +4297,16 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       N_UPDATES = 1
       IF (INITIALIZATION_PHASE .OR. ICYC==1 .OR. UPDATE_ALL_ANGLES) N_UPDATES = ANGLE_INCREMENT
 
+      GPU_RAD_DONE = .FALSE.
+      IF (.NOT.CYLINDRICAL .AND. .NOT.TWO_D .AND. .NOT.CC_IBM .AND. &
+          .NOT.SOLID_PARTICLES .AND. .NOT.ORIENTED_PARTICLES .AND. N_RADF==0) THEN
+         GPU_RAD_DONE = APPLE_RADIATION_FVM_3D(NM, T, IBND, N_UPDATES, NRA, &
+                                               WORK4, RTE_SOURCE, OUTRAD_W, INRAD_W, &
+                                               BBFA, RPI_SIGMA, TMPA4, RFPI, RPI, WEIGH_CYL, &
+                                               (WIDE_BAND_MODEL .OR. WSGG_MODEL))
+      ENDIF
+
+      CPU_UPDATE_IF: IF (.NOT.GPU_RAD_DONE) THEN
       UPDATE_LOOP: DO I_UIID = 1,N_UPDATES
 
          ! Update counters inside the radiation routine
@@ -4480,130 +4510,209 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             ELSE GEOMETRY2  ! Sweep in 3D cartesian geometry
 
-               IPROP_LOOP: DO N_SLICE = ISTEP*ISTART + JSTEP*JSTART + KSTEP*KSTART, &
-                                        ISTEP*IEND + JSTEP*JEND + KSTEP*KEND
-                  M_IJK = 0
-                  DO K = KMIN, KMAX
-                     IF (ISTEP*JSTEP > 0) THEN ! I STARTS HIGH
-                        JSTART = MAX(JMIN, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMAX))
-                        JEND   = MIN(JMAX, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMIN))
-                     ELSE IF (ISTEP*JSTEP < 0) THEN ! I STARTS LOW
-                        JSTART = MAX(JMIN, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMIN))
-                        JEND   = MIN(JMAX, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMAX))
-                     ENDIF
-                     IF (JSTART > JEND) THEN
-                        CYCLE
-                     ENDIF
-                     DO J = JSTART, JEND
-                        I = ISTEP * (N_SLICE - J*JSTEP - K*KSTEP)
-                        M_IJK = M_IJK+1
-                        IJK_SLICE(:,M_IJK) = (/I,J,K/)
-                     ENDDO
-                  ENDDO
+               !$OMP PARALLEL PRIVATE(N_SLICE, SLICE_I0, SLICE_I1, M_IJK, IJK, IFWD, JFWD, KFWD, &
+               !$OMP& I, J, K, AY1, AX, VC1, AZ1, IC, ILXU, ILYU, AILFU, &
+               !$OMP& ILZU, VC, AY, AZ, AXU, AYU, AZU, AXD, AYD, AZD, AFD, &
+               !$OMP& IW, WC, BR, CF, CFA, BC, DLF, A_SUM, AIU_SUM, RAP, &
+               !$OMP& ICF, INDCF, IADD, IFACE)
 
-                  !$OMP PARALLEL DO SCHEDULE(GUIDED) &
-                  !$OMP& PRIVATE(I, J, K, AY1, AX, VC1, AZ1, IC, ILXU, ILYU, AILFU, &
-                  !$OMP& ILZU, VC, AY, AZ, AXU, AYU, AZU, AXD, AYD, AZD, AFD, &
-                  !$OMP& IW, WC, BR, CF, CFA, BC, DLF, A_SUM, AIU_SUM, RAP, &
-                  !$OMP& ICF, INDCF, IADD, IFACE )
+               IPROP_LOOP: DO N_SLICE = 1, N_FWD_SLICES
+                  SLICE_I0 = FWD_SLICE_PTR(N_SLICE)
+                  SLICE_I1 = FWD_SLICE_PTR(N_SLICE + 1) - 1
+                  M_IJK    = SLICE_I1 - SLICE_I0 + 1
 
-                  SLICE_LOOP: DO IJK = 1, M_IJK
-                     I = IJK_SLICE(1,IJK)
-                     J = IJK_SLICE(2,IJK)
-                     K = IJK_SLICE(3,IJK)
+                  IF (M_IJK >= 64) THEN
+                     !$OMP DO SCHEDULE(STATIC)
+                     SLICE_LOOP: DO IJK = SLICE_I0, SLICE_I1
+                        IFWD = FWD_SLICE_IJK(1,IJK)
+                        JFWD = FWD_SLICE_IJK(2,IJK)
+                        KFWD = FWD_SLICE_IJK(3,IJK)
+                        I = MERGE(IFWD, IBAR + 1 - IFWD, ISTEP > 0)
+                        J = MERGE(JFWD, JBAR + 1 - JFWD, JSTEP > 0)
+                        K = MERGE(KFWD, KBAR + 1 - KFWD, KSTEP > 0)
 
-                     AY1 = DZ(K) * ABS(DLY(N))
-                     AX  = DY(J) * DZ(K) * ABS(DLX(N))
-                     VC1 = DY(J) * DZ(K)
-                     AZ1 = DY(J) * ABS(DLZ(N))
-                     ILXU  = IL(I-ISTEP,J,K)
-                     ILYU  = IL(I,J-JSTEP,K)
-                     ILZU  = IL(I,J,K-KSTEP)
-                     IC = CELL_INDEX(I,J,K)
-                     IF (IC/=0) THEN
-                        IF (CELL(IC)%SOLID) CYCLE SLICE_LOOP
-                        IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
-                        IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
-                        IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
-                     ENDIF
-                     VC  = DX(I) * VC1
-                     AY  = DX(I) * AY1
-                     AZ  = DX(I) * AZ1
-
-                     ! With geom, downwind faces need to be separate from upwind
-                     AXU = AX; AXD = AX
-                     AYU = AY; AYD = AY
-                     AZU = AZ; AZD = AZ
-
-                     AILFU = 0._EB; AFD = 0._EB
-
-                     ! Cut face contributions
-                     IF (CC_IBM) THEN
-                        IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) CYCLE SLICE_LOOP
-                        INDCF = CCVAR(I,J,K,CC_IDCF)
-                        IF (INDCF>0) THEN ! otherwise can assume CC_GAS?
-                           CF => CUT_FACE(INDCF)
-                           ! Loop through CFACES and assign as upwind or downwind
-                           DO IFACE=1,CF%NFACE
-                              CFA => CFACE(CF%CFACE_INDEX(IFACE))
-                              BC => BOUNDARY_COORD(CFA%BC_INDEX)
-                              DLF = DOT_PRODUCT(FACE%NVEC_RAD(IAXIS:KAXIS,CF%FC(IFACE)),DLA)
-                              IF (DLF>0._EB) THEN ! upwind
-                                 BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
-                                 AILFU = AILFU + DLF*CFA%AREA*BR%BAND(IBND)%ILW(N)
-                              ELSEIF (DLF<0._EB) THEN ! downwind
-                                 AFD = AFD + ABS(DLF)*CFA%AREA
-                              ENDIF
-                           ENDDO
-
-                           ! Adjust gas phase areas based on apertures
-                           ! X axis
-                           IADD= -(1+ISTEP)/2 ! upwind
-                           ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
-                           IF (ICF>0) AXU = AXU*CUT_FACE(ICF)%ALPHA_CF
-                           IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXU = 0._EB
-                           IADD= (ISTEP-1)/2 ! downwind
-                           ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
-                           IF (ICF>0) AXD = AXD*CUT_FACE(ICF)%ALPHA_CF
-                           IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXD = 0._EB
-                           ! Y axis
-                           IADD= -(1+JSTEP)/2 ! upwind
-                           ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
-                           IF (ICF>0) AYU = AYU*CUT_FACE(ICF)%ALPHA_CF
-                           IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYU = 0._EB
-                           IADD= (JSTEP-1)/2 ! downwind
-                           ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
-                           IF (ICF>0) AYD = AYD*CUT_FACE(ICF)%ALPHA_CF
-                           IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYD = 0._EB
-                           ! Z axis
-                           IADD= -(1+KSTEP)/2 ! upwind
-                           ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
-                           IF (ICF>0) AZU = AZU*CUT_FACE(ICF)%ALPHA_CF
-                           IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZU = 0._EB
-                           IADD= (KSTEP-1)/2 ! downwind
-                           ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
-                           IF (ICF>0) AZD = AZD*CUT_FACE(ICF)%ALPHA_CF
-                           IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZD = 0._EB
-                           IF(ALL((/EXTCOE(I,J,K),AXD+AYD+AZD+AFD/)<TWO_EPSILON_EB)) CYCLE SLICE_LOOP
-                           ! Adjust volume
-                           IC = CCVAR(I,J,K,CC_IDCC)
-                           VC = VC*CUT_CELL(IC)%ALPHA_CC
-
+                        AY1 = DZ(K) * ABS(DLY(N))
+                        AX  = DY(J) * DZ(K) * ABS(DLX(N))
+                        VC1 = DY(J) * DZ(K)
+                        AZ1 = DY(J) * ABS(DLZ(N))
+                        ILXU  = IL(I-ISTEP,J,K)
+                        ILYU  = IL(I,J-JSTEP,K)
+                        ILZU  = IL(I,J,K-KSTEP)
+                        IC = CELL_INDEX(I,J,K)
+                        IF (IC/=0) THEN
+                           IF (CELL(IC)%SOLID) CYCLE SLICE_LOOP
+                           IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
+                           IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
+                           IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
                         ENDIF
-                     ENDIF
+                        VC  = DX(I) * VC1
+                        AY  = DX(I) * AY1
+                        AZ  = DX(I) * AZ1
 
-                     A_SUM = AXD + AYD + AZD + AFD
-                     AIU_SUM = AXU*ILXU + AYU*ILYU + AZU*ILZU + AILFU
+                        ! With geom, downwind faces need to be separate from upwind
+                        AXU = AX; AXD = AX
+                        AYU = AY; AYD = AY
+                        AZU = AZ; AZD = AZ
 
-                     IF (SOLID_PARTICLES) IL_UP(I,J,K) = MAX(0._EB,AIU_SUM/A_SUM)
-                     RAP = 1._EB/(A_SUM + EXTCOE(I,J,K)*VC*RSA(N))
-                     IL(I,J,K) = MAX(0._EB, RAP * (AIU_SUM + VC*RSA(N)*RFPI* &
-                                     RTE_SOURCE(I,J,K) ) )
+                        AILFU = 0._EB; AFD = 0._EB
 
-                  ENDDO SLICE_LOOP
-                  !$OMP END PARALLEL DO
+                        ! Cut face contributions
+                        IF (CC_IBM) THEN
+                           IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) CYCLE SLICE_LOOP
+                           INDCF = CCVAR(I,J,K,CC_IDCF)
+                           IF (INDCF>0) THEN ! otherwise can assume CC_GAS?
+                              CF => CUT_FACE(INDCF)
+                              ! Loop through CFACES and assign as upwind or downwind
+                              DO IFACE=1,CF%NFACE
+                                 CFA => CFACE(CF%CFACE_INDEX(IFACE))
+                                 BC => BOUNDARY_COORD(CFA%BC_INDEX)
+                                 DLF = DOT_PRODUCT(FACE%NVEC_RAD(IAXIS:KAXIS,CF%FC(IFACE)),DLA)
+                                 IF (DLF>0._EB) THEN ! upwind
+                                    BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
+                                    AILFU = AILFU + DLF*CFA%AREA*BR%BAND(IBND)%ILW(N)
+                                 ELSEIF (DLF<0._EB) THEN ! downwind
+                                    AFD = AFD + ABS(DLF)*CFA%AREA
+                                 ENDIF
+                              ENDDO
+
+                              ! Adjust gas phase areas based on apertures
+                              ! X axis
+                              IADD= -(1+ISTEP)/2 ! upwind
+                              ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
+                              IF (ICF>0) AXU = AXU*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXU = 0._EB
+                              IADD= (ISTEP-1)/2 ! downwind
+                              ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
+                              IF (ICF>0) AXD = AXD*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXD = 0._EB
+                              ! Y axis
+                              IADD= -(1+JSTEP)/2 ! upwind
+                              ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
+                              IF (ICF>0) AYU = AYU*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYU = 0._EB
+                              IADD= (JSTEP-1)/2 ! downwind
+                              ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
+                              IF (ICF>0) AYD = AYD*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYD = 0._EB
+                              ! Z axis
+                              IADD= -(1+KSTEP)/2 ! upwind
+                              ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
+                              IF (ICF>0) AZU = AZU*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZU = 0._EB
+                              IADD= (KSTEP-1)/2 ! downwind
+                              ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
+                              IF (ICF>0) AZD = AZD*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZD = 0._EB
+                              IF(ALL((/EXTCOE(I,J,K),AXD+AYD+AZD+AFD/)<TWO_EPSILON_EB)) CYCLE SLICE_LOOP
+                              ! Adjust volume
+                              IC = CCVAR(I,J,K,CC_IDCC)
+                              VC = VC*CUT_CELL(IC)%ALPHA_CC
+
+                           ENDIF
+                        ENDIF
+
+                        A_SUM = AXD + AYD + AZD + AFD
+                        AIU_SUM = AXU*ILXU + AYU*ILYU + AZU*ILZU + AILFU
+
+                        IF (SOLID_PARTICLES) IL_UP(I,J,K) = MAX(0._EB,AIU_SUM/A_SUM)
+                        RAP = 1._EB/(A_SUM + EXTCOE(I,J,K)*VC*RSA(N))
+                        IL(I,J,K) = MAX(0._EB, RAP * (AIU_SUM + VC*RSA(N)*RFPI* &
+                                        RTE_SOURCE(I,J,K) ) )
+
+                     ENDDO SLICE_LOOP
+                     !$OMP END DO
+                  ELSE
+                     !$OMP SINGLE
+                     SLICE_LOOP_SMALL: DO IJK = SLICE_I0, SLICE_I1
+                        IFWD = FWD_SLICE_IJK(1,IJK)
+                        JFWD = FWD_SLICE_IJK(2,IJK)
+                        KFWD = FWD_SLICE_IJK(3,IJK)
+                        I = MERGE(IFWD, IBAR + 1 - IFWD, ISTEP > 0)
+                        J = MERGE(JFWD, JBAR + 1 - JFWD, JSTEP > 0)
+                        K = MERGE(KFWD, KBAR + 1 - KFWD, KSTEP > 0)
+
+                        AY1 = DZ(K) * ABS(DLY(N))
+                        AX  = DY(J) * DZ(K) * ABS(DLX(N))
+                        VC1 = DY(J) * DZ(K)
+                        AZ1 = DY(J) * ABS(DLZ(N))
+                        ILXU  = IL(I-ISTEP,J,K)
+                        ILYU  = IL(I,J-JSTEP,K)
+                        ILZU  = IL(I,J,K-KSTEP)
+                        IC = CELL_INDEX(I,J,K)
+                        IF (IC/=0) THEN
+                           IF (CELL(IC)%SOLID) CYCLE SLICE_LOOP_SMALL
+                           IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
+                           IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
+                           IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
+                        ENDIF
+                        VC  = DX(I) * VC1
+                        AY  = DX(I) * AY1
+                        AZ  = DX(I) * AZ1
+
+                        AXU = AX; AXD = AX
+                        AYU = AY; AYD = AY
+                        AZU = AZ; AZD = AZ
+                        AILFU = 0._EB; AFD = 0._EB
+
+                        IF (CC_IBM) THEN
+                           IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) CYCLE SLICE_LOOP_SMALL
+                           INDCF = CCVAR(I,J,K,CC_IDCF)
+                           IF (INDCF>0) THEN
+                              CF => CUT_FACE(INDCF)
+                              DO IFACE=1,CF%NFACE
+                                 CFA => CFACE(CF%CFACE_INDEX(IFACE))
+                                 BC => BOUNDARY_COORD(CFA%BC_INDEX)
+                                 DLF = DOT_PRODUCT(FACE%NVEC_RAD(IAXIS:KAXIS,CF%FC(IFACE)),DLA)
+                                 IF (DLF>0._EB) THEN
+                                    BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
+                                    AILFU = AILFU + DLF*CFA%AREA*BR%BAND(IBND)%ILW(N)
+                                 ELSEIF (DLF<0._EB) THEN
+                                    AFD = AFD + ABS(DLF)*CFA%AREA
+                                 ENDIF
+                              ENDDO
+                              IADD= -(1+ISTEP)/2
+                              ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
+                              IF (ICF>0) AXU = AXU*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXU = 0._EB
+                              IADD= (ISTEP-1)/2
+                              ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
+                              IF (ICF>0) AXD = AXD*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXD = 0._EB
+                              IADD= -(1+JSTEP)/2
+                              ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
+                              IF (ICF>0) AYU = AYU*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYU = 0._EB
+                              IADD= (JSTEP-1)/2
+                              ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
+                              IF (ICF>0) AYD = AYD*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYD = 0._EB
+                              IADD= -(1+KSTEP)/2
+                              ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
+                              IF (ICF>0) AZU = AZU*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZU = 0._EB
+                              IADD= (KSTEP-1)/2
+                              ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
+                              IF (ICF>0) AZD = AZD*CUT_FACE(ICF)%ALPHA_CF
+                              IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZD = 0._EB
+                              IF(ALL((/EXTCOE(I,J,K),AXD+AYD+AZD+AFD/)<TWO_EPSILON_EB)) CYCLE SLICE_LOOP_SMALL
+                              IC = CCVAR(I,J,K,CC_IDCC)
+                              VC = VC*CUT_CELL(IC)%ALPHA_CC
+                           ENDIF
+                        ENDIF
+
+                        A_SUM = AXD + AYD + AZD + AFD
+                        AIU_SUM = AXU*ILXU + AYU*ILYU + AZU*ILZU + AILFU
+
+                        IF (SOLID_PARTICLES) IL_UP(I,J,K) = MAX(0._EB,AIU_SUM/A_SUM)
+                        RAP = 1._EB/(A_SUM + EXTCOE(I,J,K)*VC*RSA(N))
+                        IL(I,J,K) = MAX(0._EB, RAP * (AIU_SUM + VC*RSA(N)*RFPI* &
+                                        RTE_SOURCE(I,J,K) ) )
+                     ENDDO SLICE_LOOP_SMALL
+                     !$OMP END SINGLE
+                  ENDIF
 
                ENDDO IPROP_LOOP
+               !$OMP END PARALLEL
 
             ENDIF GEOMETRY2
 
@@ -4692,9 +4801,25 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             ! Calculate integrated intensity UIID
 
             IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
-               UIID(:,:,:,IBND) = UIID(:,:,:,IBND) + WEIGH_CYL*RSA(N)*IL
+               !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
+               DO K=0,KBP1
+                  DO J=0,JBP1
+                     DO I=0,IBP1
+                        UIID(I,J,K,IBND) = UIID(I,J,K,IBND) + WEIGH_CYL*RSA(N)*IL(I,J,K)
+                     ENDDO
+                  ENDDO
+               ENDDO
+               !$OMP END PARALLEL DO
             ELSE
-               UIID(:,:,:,ANGLE_INC_COUNTER) = UIID(:,:,:,ANGLE_INC_COUNTER) + WEIGH_CYL*RSA(N)*IL
+               !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
+               DO K=0,KBP1
+                  DO J=0,JBP1
+                     DO I=0,IBP1
+                        UIID(I,J,K,ANGLE_INC_COUNTER) = UIID(I,J,K,ANGLE_INC_COUNTER) + WEIGH_CYL*RSA(N)*IL(I,J,K)
+                     ENDDO
+                  ENDDO
+               ENDDO
+               !$OMP END PARALLEL DO
             ENDIF
 
             ! Interpolate boundary intensities onto other meshes.
@@ -4764,6 +4889,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
          ENDDO ANGLE_LOOP
 
       ENDDO UPDATE_LOOP
+      ENDIF CPU_UPDATE_IF
 
       ! Compute incoming flux on walls and particles
       DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
@@ -4905,7 +5031,8 @@ IF (SOLID_PARTICLES .AND. UPDATE_INTENSITY) THEN
    ENDDO PARTICLE_LOOP
 ENDIF
 
-DEALLOCATE(IJK_SLICE)
+IF (ALLOCATED(FWD_SLICE_IJK)) DEALLOCATE(FWD_SLICE_IJK)
+IF (ALLOCATED(FWD_SLICE_PTR)) DEALLOCATE(FWD_SLICE_PTR)
 
 ! Write out intensities to the radiation file (RADF)
 
