@@ -25,7 +25,10 @@
 #define APPLE_PAGE_ALIGN 16384UL
 #define MAX_OCT_ANGLES   32
 
-static int g_backend_mode = FDS_BACKEND_CPU;
+static int g_backend_mode = FDS_BACKEND_METAL;
+static int g_backend_explicit = 0;
+static int g_backend_env_checked = 0;
+static const char *g_backend_source = "default";
 static int g_metal_checked = 0;
 static int g_metal_ok = 0;
 static pthread_mutex_t g_init_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -33,7 +36,7 @@ static pthread_mutex_t g_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
 
-// Metal compute pipelines
+// Metal compute pipelines (Phase 1: Poisson + DOM Radiation)
 static id<MTLComputePipelineState> g_pso_pois_z_fwd = nil;
 static id<MTLComputePipelineState> g_pso_pois_y_fwd_T = nil;
 static id<MTLComputePipelineState> g_pso_pois_x_trid = nil;
@@ -46,6 +49,25 @@ static id<MTLComputePipelineState> g_pso_radi_wall_out = nil;
 static id<MTLComputePipelineState> g_pso_radi_slice = nil;
 static id<MTLComputePipelineState> g_pso_radi_accum_uiid = nil;
 static id<MTLComputePipelineState> g_pso_radi_wall_in = nil;
+
+// Metal compute pipelines (Phase 2: Batched HT1D + Explicit 3D Transport)
+static id<MTLComputePipelineState> g_pso_ht1d_cn = nil;
+static id<MTLComputePipelineState> g_pso_trans_build_rhoz = nil;
+static id<MTLComputePipelineState> g_pso_trans_flux_lim = nil;
+static id<MTLComputePipelineState> g_pso_trans_mw_corr = nil;
+static id<MTLComputePipelineState> g_pso_divg_diff_props = nil;
+static id<MTLComputePipelineState> g_pso_divg_kp_bc = nil;
+static id<MTLComputePipelineState> g_pso_divg_fluxes = nil;
+static id<MTLComputePipelineState> g_pso_divg_enthalpy_div = nil;
+static id<MTLComputePipelineState> g_pso_divg_species_adv_dp = nil;
+static id<MTLComputePipelineState> g_pso_velo_mudns_uc = nil;
+static id<MTLComputePipelineState> g_pso_velo_uc_bc = nil;
+static id<MTLComputePipelineState> g_pso_velo_uc_edges = nil;
+static id<MTLComputePipelineState> g_pso_velo_tf_x = nil;
+static id<MTLComputePipelineState> g_pso_velo_tf_y = nil;
+static id<MTLComputePipelineState> g_pso_velo_tf_z_deardorff = nil;
+static id<MTLComputePipelineState> g_pso_velo_vort_stress = nil;
+static id<MTLComputePipelineState> g_pso_velo_flux_xyz = nil;
 
 // Embedded Metal Shading Language (MSL) compute kernels compiled at runtime
 static NSString *const kFdsMetalShaderSource = @
@@ -428,6 +450,1161 @@ static NSString *const kFdsMetalShaderSource = @
 "    wall_il_gas[iw * p.k_o + a] = il_oct[c_idx * p.k_o + a];\n"
 "}\n";
 
+// Embedded Metal Shading Language (MSL) compute kernels for Phase 2:
+// Batched 1D Solid Conduction (HT1D) & Explicit 3D Transport (MASS, DIVG, VELO)
+static NSString *const kFdsPhase2ShaderSource = @
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"\n"
+"// =========================================================================\n"
+"// 1. Batched 1D Solid Wall Conduction (Crank-Nicolson Tridiagonal Solver)\n"
+"// =========================================================================\n"
+"struct Ht1dParams {\n"
+"    uint  n_lines;\n"
+"    uint  mat_stride;   // I_MAX_TEMP + 1\n"
+"    uint  i_max_temp;\n"
+"    uint  radiation;\n"
+"    uint  check_substep;\n"
+"    uint  wall_inc;\n"
+"    float dt_bc;\n"
+"    float sigma;\n"
+"    float tmp_min;\n"
+"    float tmp_max;\n"
+"};\n"
+"\n"
+"kernel void ht1d_crank_nicolson(\n"
+"    device float *tmp_all             [[buffer(0)]],\n"
+"    device float *dtmp_all            [[buffer(1)]],\n"
+"    device float *line_dyn            [[buffer(2)]],  // 16 floats/line\n"
+"    device const uint *line_meta      [[buffer(3)]],  // 3 uints/line: surf_slot, tmp_off, backing\n"
+"    device const uint *surf_uint      [[buffer(4)]],  // 4 uints/surf: nwp, rdx_off, rdxn_off, node_off\n"
+"    device const float *surf_flt      [[buffer(5)]],  // 4 floats/surf: dxf, dxb, delta_tmp_max, time_step_factor\n"
+"    device const float *surf_rdx      [[buffer(6)]],\n"
+"    device const float *surf_rdxn     [[buffer(7)]],\n"
+"    device const float *surf_dxwgt    [[buffer(8)]],\n"
+"    device const uint *node_mat_ptr   [[buffer(9)]],\n"
+"    device const uint *mat_idx_arr    [[buffer(10)]],\n"
+"    device const float *mat_rho_arr   [[buffer(11)]],\n"
+"    device const float *mat_vfrac_arr [[buffer(12)]],\n"
+"    device const float *mat_k_s       [[buffer(13)]],\n"
+"    device const float *mat_c_s       [[buffer(14)]],\n"
+"    constant Ht1dParams &p            [[buffer(15)]],\n"
+"    uint lid                          [[thread_position_in_grid]])\n"
+"{\n"
+"    if (lid >= p.n_lines) return;\n"
+"    uint surf_slot = line_meta[lid * 3u + 0u];\n"
+"    uint tmp_off   = line_meta[lid * 3u + 1u];\n"
+"    uint backing   = line_meta[lid * 3u + 2u]; // 0=INSULATED, 1=VOID, 2=EXPOSED\n"
+"\n"
+"    uint nwp      = surf_uint[surf_slot * 4u + 0u];\n"
+"    uint rdx_off  = surf_uint[surf_slot * 4u + 1u];\n"
+"    uint rdxn_off = surf_uint[surf_slot * 4u + 2u];\n"
+"    uint node_off = surf_uint[surf_slot * 4u + 3u];\n"
+"    if (nwp == 0u || nwp > 64u) return;\n"
+"\n"
+"    float dxf         = surf_flt[surf_slot * 4u + 0u];\n"
+"    float dxb         = surf_flt[surf_slot * 4u + 1u];\n"
+"    float dtmp_max_sf = surf_flt[surf_slot * 4u + 2u];\n"
+"    float ts_factor   = surf_flt[surf_slot * 4u + 3u];\n"
+"\n"
+"    uint db = lid * 16u;\n"
+"    float tmp_g      = line_dyn[db + 0u];\n"
+"    float htcf       = line_dyn[db + 1u];\n"
+"    float q_rad_in   = line_dyn[db + 2u];\n"
+"    float emiss_f    = line_dyn[db + 3u];\n"
+"    float q_liq_f    = line_dyn[db + 4u];\n"
+"    float tmp_gas_b  = line_dyn[db + 5u];\n"
+"    float htcb_in    = line_dyn[db + 6u];\n"
+"    float q_rad_in_b = line_dyn[db + 7u];\n"
+"    float emiss_b    = line_dyn[db + 8u];\n"
+"    float q_liq_b    = line_dyn[db + 9u];\n"
+"    float tmp_f      = line_dyn[db + 10u];\n"
+"    float tmp_b      = line_dyn[db + 11u];\n"
+"    float tmp_f_old  = tmp_f;\n"
+"\n"
+"    float tmp_l[66];\n"
+"    float dtmp_acc[66];\n"
+"    float ks[66];\n"
+"    float rcs[64];\n"
+"    float aas[64];\n"
+"    float bbs[64];\n"
+"    float ccs[64];\n"
+"    float ddt[64];\n"
+"\n"
+"    for (uint i = 0u; i <= nwp + 1u; ++i) {\n"
+"        tmp_l[i] = tmp_all[tmp_off + i];\n"
+"        dtmp_acc[i] = 0.0f;\n"
+"    }\n"
+"\n"
+"    float t_sub = 0.0f;\n"
+"    float dt_sub = p.dt_bc;\n"
+"    uint  n_sub = 1u;\n"
+"    uint  max_sub = (uint)max(1, (int)rint(ts_factor * (float)p.wall_inc));\n"
+"    float q_con_acc = 0.0f;\n"
+"    float q_rad_acc = 0.0f;\n"
+"\n"
+"    for (uint iter = 0u; iter < max_sub + 4u; ++iter) {\n"
+"        // 1. Evaluate temperature-dependent K_S and RHO_C_S\n"
+"        for (uint i = 1u; i <= nwp; ++i) {\n"
+"            int itmp = clamp((int)tmp_l[i], 0, (int)p.i_max_temp - 1);\n"
+"            uint m0 = node_mat_ptr[node_off + (i - 1u)];\n"
+"            uint m1 = node_mat_ptr[node_off + i];\n"
+"            float volsum = 0.0f;\n"
+"            float k_val = 0.0f;\n"
+"            float rc_val = 0.0f;\n"
+"            for (uint m = m0; m < m1; ++m) {\n"
+"                uint midx = mat_idx_arr[m];\n"
+"                float vf = mat_vfrac_arr[m];\n"
+"                float rv = mat_rho_arr[m];\n"
+"                uint tidx = midx * p.mat_stride + (uint)itmp;\n"
+"                volsum += vf;\n"
+"                k_val  = fma(vf, mat_k_s[tidx], k_val);\n"
+"                rc_val = fma(rv, mat_c_s[tidx], rc_val);\n"
+"            }\n"
+"            if (volsum > 0.0f) k_val /= volsum;\n"
+"            if (k_val  <= 1.0e-12f) k_val  = 10000.0f;\n"
+"            if (rc_val <= 1.0e-12f) rc_val = 0.001f;\n"
+"            ks[i] = k_val;\n"
+"            rcs[i - 1u] = rc_val;\n"
+"        }\n"
+"        ks[0] = ks[1];\n"
+"        ks[nwp + 1u] = ks[nwp];\n"
+"        for (uint i = 1u; i < nwp; ++i) {\n"
+"            float w = surf_dxwgt[rdxn_off + i];\n"
+"            ks[i] = 1.0f / (w / ks[i] + (1.0f - w) / ks[i + 1u]);\n"
+"        }\n"
+"\n"
+"        // 2. Backside HTC\n"
+"        float htcb = 0.0f;\n"
+"        float tgb  = tmp_gas_b;\n"
+"        float qrib = q_rad_in_b;\n"
+"        float em_b = emiss_b;\n"
+"        float qlb  = q_liq_b;\n"
+"        if (backing == 0u) {\n"
+"            htcb = 0.0f; qrib = 0.0f; em_b = 0.0f; qlb = 0.0f; tgb = tmp_b;\n"
+"        } else if (htcb_in >= 0.0f) {\n"
+"            htcb = htcb_in;\n"
+"        } else {\n"
+"            htcb = 1.31f * pow(fabs(tgb - tmp_b), 1.0f / 3.0f);\n"
+"        }\n"
+"\n"
+"        // 3. Adaptive substep check matching wall.f90:2337-2356\n"
+"        if (p.check_substep != 0u) {\n"
+"            float q_con_f_cur = htcf * (tmp_g - tmp_f);\n"
+"            float q_con_b_cur = htcb * (tgb - tmp_b);\n"
+"            float q_net_f = q_con_f_cur;\n"
+"            float q_net_b = q_con_b_cur;\n"
+"            if (p.radiation != 0u) {\n"
+"                float tf2 = tmp_f * tmp_f;\n"
+"                float tb2 = tmp_b * tmp_b;\n"
+"                q_net_f += q_rad_in - (emiss_f * p.sigma) * tf2 * tf2;\n"
+"                q_net_b += qrib     - (em_b    * p.sigma) * tb2 * tb2;\n"
+"            }\n"
+"            float max_dtmp = 0.0f;\n"
+"            if (nwp == 1u) {\n"
+"                float d1 = (p.dt_bc / rcs[0]) * (surf_rdx[rdx_off + 1u] * (q_net_f - q_net_b));\n"
+"                max_dtmp = fabs(d1);\n"
+"            } else {\n"
+"                float d1 = (p.dt_bc / rcs[0]) * (surf_rdx[rdx_off + 1u] * (ks[1] * surf_rdxn[rdxn_off + 1u] * (tmp_l[2] - tmp_l[1]) + q_net_f));\n"
+"                max_dtmp = max(max_dtmp, fabs(d1));\n"
+"                for (uint i = 2u; i < nwp; ++i) {\n"
+"                    float di = (p.dt_bc / rcs[i - 1u]) * (surf_rdx[rdx_off + i] * (\n"
+"                        ks[i]      * surf_rdxn[rdxn_off + i]      * (tmp_l[i + 1u] - tmp_l[i]) -\n"
+"                        ks[i - 1u] * surf_rdxn[rdxn_off + i - 1u] * (tmp_l[i] - tmp_l[i - 1u])));\n"
+"                    max_dtmp = max(max_dtmp, fabs(di));\n"
+"                }\n"
+"                float dn = (p.dt_bc / rcs[nwp - 1u]) * (surf_rdx[rdx_off + nwp] * (\n"
+"                    -q_net_b - ks[nwp - 1u] * surf_rdxn[rdxn_off + nwp - 1u] * (tmp_l[nwp] - tmp_l[nwp - 1u])));\n"
+"                max_dtmp = max(max_dtmp, fabs(dn));\n"
+"            }\n"
+"            float ratio = max(1.0e-12f, max_dtmp / dtmp_max_sf);\n"
+"            uint n_div = min(max_sub, (uint)max(1, (int)rint(ratio)));\n"
+"            dt_sub = min(p.dt_bc - t_sub, p.dt_bc / (float)n_div);\n"
+"            dt_sub = max(dt_sub, 1.0e-6f * p.dt_bc);\n"
+"        }\n"
+"        t_sub += dt_sub;\n"
+"\n"
+"        // 4. Assemble Crank-Nicolson tridiagonal matrix\n"
+"        float kodxf = ks[0] / dxf;\n"
+"        float kodxb = ks[nwp] / dxb;\n"
+"        for (uint i = 1u; i <= nwp; ++i) {\n"
+"            float inv_rc = 1.0f / rcs[i - 1u];\n"
+"            float rdx_i  = surf_rdx[rdx_off + i];\n"
+"            float bb = -0.5f * dt_sub * ks[i - 1u] * surf_rdxn[rdxn_off + i - 1u] * rdx_i * inv_rc;\n"
+"            float aa = -0.5f * dt_sub * ks[i]      * surf_rdxn[rdxn_off + i]      * rdx_i * inv_rc;\n"
+"            bbs[i - 1u] = bb;\n"
+"            aas[i - 1u] = aa;\n"
+"            ddt[i - 1u] = 1.0f - aa - bb;\n"
+"            ccs[i - 1u] = tmp_l[i] - aa * (tmp_l[i + 1u] - tmp_l[i]) + bb * (tmp_l[i] - tmp_l[i - 1u]);\n"
+"        }\n"
+"\n"
+"        float rfacf, rfacf2, qdxkf;\n"
+"        if (p.radiation == 0u) {\n"
+"            rfacf  = 0.5f * htcf;\n"
+"            rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);\n"
+"            qdxkf  = (htcf * tmp_g + q_liq_f) / (kodxf + rfacf);\n"
+"        } else {\n"
+"            float tf2 = tmp_f * tmp_f;\n"
+"            float em_sig_tf3 = (emiss_f * p.sigma) * tf2 * tmp_f;\n"
+"            rfacf  = 0.5f * htcf + 2.0f * em_sig_tf3;\n"
+"            rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);\n"
+"            qdxkf  = (htcf * tmp_g + q_liq_f + q_rad_in + 3.0f * em_sig_tf3 * tmp_f) / (kodxf + rfacf);\n"
+"        }\n"
+"\n"
+"        float rfacb, rfacb2, qdxkb;\n"
+"        if (p.radiation == 0u) {\n"
+"            rfacb  = 0.5f * htcb;\n"
+"            rfacb2 = (kodxb - rfacb) / (kodxb + rfacb);\n"
+"            qdxkb  = (htcb * tgb + qlb) / (kodxb + rfacb);\n"
+"        } else {\n"
+"            float tb2 = tmp_b * tmp_b;\n"
+"            float em_sig_tb3 = (em_b * p.sigma) * tb2 * tmp_b;\n"
+"            rfacb  = 0.5f * htcb + 2.0f * em_sig_tb3;\n"
+"            rfacb2 = (kodxb - rfacb) / (kodxb + rfacb);\n"
+"            qdxkb  = (htcb * tgb + qlb + qrib + 3.0f * em_sig_tb3 * tmp_b) / (kodxb + rfacb);\n"
+"        }\n"
+"\n"
+"        ccs[0]        -= bbs[0] * qdxkf;\n"
+"        ccs[nwp - 1u] -= aas[nwp - 1u] * qdxkb;\n"
+"        ddt[0]        += bbs[0] * rfacf2;\n"
+"        ddt[nwp - 1u] += aas[nwp - 1u] * rfacb2;\n"
+"\n"
+"        // 5. Thomas Tridiagonal Forward + Backward Sweep\n"
+"        for (uint i = 1u; i < nwp; ++i) {\n"
+"            float rr = bbs[i] / ddt[i - 1u];\n"
+"            ddt[i] -= rr * aas[i - 1u];\n"
+"            ccs[i] -= rr * ccs[i - 1u];\n"
+"        }\n"
+"        ccs[nwp - 1u] /= ddt[nwp - 1u];\n"
+"        for (int i = (int)nwp - 2; i >= 0; --i) {\n"
+"            ccs[i] = (ccs[i] - aas[i] * ccs[i + 1]) / ddt[i];\n"
+"        }\n"
+"\n"
+"        // 6. Update temperatures & fluxes\n"
+"        for (uint i = 1u; i <= nwp; ++i) {\n"
+"            float t_new = clamp(ccs[i - 1u], p.tmp_min, p.tmp_max);\n"
+"            dtmp_acc[i] += t_new - tmp_l[i];\n"
+"            tmp_l[i] = t_new;\n"
+"        }\n"
+"        float t0_new = max(p.tmp_min, tmp_l[1] * rfacf2 + qdxkf);\n"
+"        dtmp_acc[0] += t0_new - tmp_l[0];\n"
+"        tmp_l[0] = t0_new;\n"
+"        float tn_new = max(p.tmp_min, tmp_l[nwp] * rfacb2 + qdxkb);\n"
+"        dtmp_acc[nwp + 1u] += tn_new - tmp_l[nwp + 1u];\n"
+"        tmp_l[nwp + 1u] = tn_new;\n"
+"\n"
+"        q_con_acc += htcf * dt_sub * (tmp_g - 0.5f * tmp_f);\n"
+"        tmp_f_old = tmp_f;\n"
+"        tmp_f = 0.5f * (tmp_l[0] + tmp_l[1]);\n"
+"        tmp_b = 0.5f * (tmp_l[nwp] + tmp_l[nwp + 1u]);\n"
+"        q_con_acc -= 0.5f * htcf * dt_sub * tmp_f;\n"
+"        if (p.radiation != 0u) {\n"
+"            float tf2 = tmp_f_old * tmp_f_old;\n"
+"            float tf3 = tf2 * tmp_f_old;\n"
+"            q_rad_acc += dt_sub * (tf3 * tmp_f_old + 2.0f * tf3 * (tmp_f - tmp_f_old));\n"
+"        }\n"
+"        tmp_f = clamp(tmp_f, p.tmp_min, p.tmp_max);\n"
+"        tmp_b = clamp(tmp_b, p.tmp_min, p.tmp_max);\n"
+"        if (tmp_f == p.tmp_min || tmp_f == p.tmp_max) tmp_l[0] = 2.0f * tmp_f - tmp_l[1];\n"
+"        if (tmp_b == p.tmp_min || tmp_b == p.tmp_max) tmp_l[nwp + 1u] = 2.0f * tmp_b - tmp_l[nwp];\n"
+"\n"
+"        if (t_sub >= p.dt_bc * (1.0f - 1.0e-5f)) break;\n"
+"        n_sub += 1u;\n"
+"    }\n"
+"\n"
+"    for (uint i = 0u; i <= nwp + 1u; ++i) {\n"
+"        tmp_all[tmp_off + i]  = tmp_l[i];\n"
+"        dtmp_all[tmp_off + i] = dtmp_acc[i];\n"
+"    }\n"
+"    line_dyn[db + 10u] = tmp_f;\n"
+"    line_dyn[db + 11u] = tmp_b;\n"
+"    line_dyn[db + 12u] = tmp_f_old;\n"
+"    line_dyn[db + 13u] = q_con_acc / p.dt_bc;\n"
+"    line_dyn[db + 14u] = (p.radiation != 0u) ? ((q_rad_acc / p.dt_bc) * p.sigma * emiss_f) : 0.0f;\n"
+"    line_dyn[db + 15u] = (float)n_sub;\n"
+"}\n"
+"\n"
+"// =========================================================================\n"
+"// 2. Fused 3-Axis Flux Limiter & Species Scalar Builder (MASS + DIVG)\n"
+"// =========================================================================\n"
+"struct TransParams {\n"
+"    uint ibar, jbar, kbar;\n"
+"    uint nx_g, ny_g, nz_g;   // ibar+2, jbar+2, kbar+2\n"
+"    uint nx_p, ny_p, nz_p;   // ibar+4, jbar+4, kbar+4\n"
+"    uint nx_u, ny_v, nz_w;   // ibar+3, jbar+3, kbar+3\n"
+"    uint n_total_scalars;\n"
+"    uint n_tracked_species;\n"
+"    uint n_fields;           // fields to flux-limit\n"
+"    uint mw_corr;            // 1 if slot n_total_scalars holds RHO/MW\n"
+"    uint limiter;            // 0=CENTRAL, 1=GODUNOV, 2=MINMOD, 3=SUPERBEE, 4=CHARM\n"
+"    uint i_max_temp;\n"
+"    uint tab_stride;         // I_MAX_TEMP + 1\n"
+"    uint sim_mode;           // 0=DNS, 1=LES, 2=VLES/SVLES\n"
+"    uint const_gamma;\n"
+"    uint check_vn;\n"
+"    uint compute_enthalpy;\n"
+"    uint do_diff_zerosum;\n"
+"    uint n_ext_walls;\n"
+"    uint n_cells_ic;\n"
+"    uint n_edges;\n"
+"    float rsc_t;\n"
+"    float rpr_t;\n"
+"    float cpopr;\n"
+"    float c_deardorff;\n"
+"    float tf_w0;\n"
+"    float tf_w1;\n"
+"    float foth;\n"
+"};\n"
+"\n"
+"inline float eval_flux_limiter(float a, float um1, float u0, float up1, float up2, uint lim) {\n"
+"    if (lim == 0u) return 0.5f * (u0 + up1);\n"
+"    if (lim == 1u) return (a > 0.0f) ? u0 : up1;\n"
+"    float du_loc = up1 - u0;\n"
+"    float du_up  = (a > 0.0f) ? (u0 - um1) : (up2 - up1);\n"
+"    float b = 0.0f;\n"
+"    if (lim == 2u) { // MINMOD\n"
+"        float r = clamp(du_up / (du_loc + copysign(1.0e-12f, du_loc)), -1.0e6f, 1.0e6f);\n"
+"        b = max(0.0f, min(r, 1.0f));\n"
+"        return (a > 0.0f) ? fma(0.5f * b, du_loc, u0) : fma(-0.5f * b, du_loc, up1);\n"
+"    } else if (lim == 3u) { // SUPERBEE\n"
+"        float r = clamp(du_up / (du_loc + copysign(1.0e-12f, du_loc)), -1.0e6f, 1.0e6f);\n"
+"        b = max(0.0f, max(min(2.0f * r, 1.0f), min(r, 2.0f)));\n"
+"        return (a > 0.0f) ? fma(0.5f * b, du_loc, u0) : fma(-0.5f * b, du_loc, up1);\n"
+"    } else { // CHARM (lim == 4)\n"
+"        if (fabs(du_up) > 1.0e-12f) {\n"
+"            float r = du_loc / du_up;\n"
+"            if (r > 0.0f) {\n"
+"                if (r > 1.0e6f) {\n"
+"                    b = 3.0f;\n"
+"                } else {\n"
+"                    float rp1 = r + 1.0f;\n"
+"                    b = (r * (3.0f * r + 1.0f)) / (rp1 * rp1);\n"
+"                }\n"
+"            }\n"
+"        }\n"
+"        return (a > 0.0f) ? fma(0.5f * b, du_up, u0) : fma(-0.5f * b, du_up, up1);\n"
+"    }\n"
+"}\n"
+"\n"
+"// Build RHO*ZZ(:,:,:,0..n_total_scalars-1) and optional RHO/MW in slot n_total_scalars\n"
+"kernel void trans_build_rhoz(\n"
+"    device const float *rho     [[buffer(0)]],\n"
+"    device const float *zz      [[buffer(1)]],\n"
+"    device const float *mwr_z   [[buffer(2)]],\n"
+"    device float *scalar_pad    [[buffer(3)]],\n"
+"    constant TransParams &p     [[buffer(4)]],\n"
+"    uint idx                    [[thread_position_in_grid]])\n"
+"{\n"
+"    uint n_pad = p.nx_p * p.ny_p * p.nz_p;\n"
+"    if (idx >= n_pad) return;\n"
+"    float r = rho[idx];\n"
+"    float rmw = 0.0f;\n"
+"    for (uint n = 0u; n < p.n_total_scalars; ++n) {\n"
+"        float z = zz[n * n_pad + idx];\n"
+"        scalar_pad[n * n_pad + idx] = r * z;\n"
+"        if (p.mw_corr != 0u && n < p.n_tracked_species) {\n"
+"            rmw = fma(mwr_z[n], z, rmw);\n"
+"        }\n"
+"    }\n"
+"    if (p.mw_corr != 0u) {\n"
+"        scalar_pad[p.n_total_scalars * n_pad + idx] = r * rmw;\n"
+"    }\n"
+"}\n"
+"\n"
+"// Fused X+Y+Z Flux Limiter across all n_fields in a single GPU pass (with off-wall clamp!)\n"
+"kernel void trans_flux_limiter_3d(\n"
+"    device const float *u_vel         [[buffer(0)]],\n"
+"    device const float *v_vel         [[buffer(1)]],\n"
+"    device const float *w_vel         [[buffer(2)]],\n"
+"    device const float *sc_pad        [[buffer(3)]],\n"
+"    device float *fx                  [[buffer(4)]],\n"
+"    device float *fy                  [[buffer(5)]],\n"
+"    device float *fz                  [[buffer(6)]],\n"
+"    device const uchar *offwall_mask  [[buffer(7)]],\n"
+"    constant TransParams &p           [[buffer(8)]],\n"
+"    uint3 gid                         [[thread_position_in_grid]])\n"
+"{\n"
+"    uint i = gid.x;\n"
+"    uint j = gid.y;\n"
+"    uint k_tot = p.kbar + 1u;\n"
+"    uint s = gid.z / k_tot;\n"
+"    uint k = gid.z - s * k_tot;\n"
+"    if (i > p.ibar || j > p.jbar || s >= p.n_fields) return;\n"
+"\n"
+"    uint sJ_p = p.nx_p;\n"
+"    uint sK_p = p.nx_p * p.ny_p;\n"
+"    uint n_pad = sK_p * p.nz_p;\n"
+"    uint sJ_g = p.nx_g;\n"
+"    uint sK_g = p.nx_g * p.ny_g;\n"
+"    uint n_reg = sK_g * p.nz_g;\n"
+"\n"
+"    uint p_base = s * n_pad + (i + 1u) + (j + 1u) * sJ_p + (k + 1u) * sK_p;\n"
+"    uint g_cell = i + j * sJ_g + k * sK_g;\n"
+"    uint g_idx  = s * n_reg + g_cell;\n"
+"    float u0 = sc_pad[p_base];\n"
+"    uchar ow_c = offwall_mask[g_cell];\n"
+"\n"
+"    if (j >= 1u && k >= 1u) {\n"
+"        float a = u_vel[(i + 1u) + j * p.nx_u + k * (p.nx_u * p.ny_g)];\n"
+"        float up1 = sc_pad[p_base + 1u];\n"
+"        float um1 = (a > 0.0f && (ow_c & 1u) != 0u) ? u0 : sc_pad[p_base - 1u];\n"
+"        float up2 = (a < 0.0f && (offwall_mask[g_cell + 1u] & 2u) != 0u) ? up1 : sc_pad[p_base + 2u];\n"
+"        fx[g_idx] = eval_flux_limiter(a, um1, u0, up1, up2, p.limiter);\n"
+"    }\n"
+"    if (i >= 1u && k >= 1u) {\n"
+"        float a = v_vel[i + (j + 1u) * p.nx_g + k * (p.nx_g * p.ny_v)];\n"
+"        float up1 = sc_pad[p_base + sJ_p];\n"
+"        float um1 = (a > 0.0f && (ow_c & 4u) != 0u) ? u0 : sc_pad[p_base - sJ_p];\n"
+"        float up2 = (a < 0.0f && (offwall_mask[g_cell + sJ_g] & 8u) != 0u) ? up1 : sc_pad[p_base + 2u * sJ_p];\n"
+"        fy[g_idx] = eval_flux_limiter(a, um1, u0, up1, up2, p.limiter);\n"
+"    }\n"
+"    if (i >= 1u && j >= 1u) {\n"
+"        float a = w_vel[i + j * p.nx_g + (k + 1u) * sK_g];\n"
+"        float up1 = sc_pad[p_base + sK_p];\n"
+"        float um1 = (a > 0.0f && (ow_c & 16u) != 0u) ? u0 : sc_pad[p_base - sK_p];\n"
+"        float up2 = (a < 0.0f && (offwall_mask[g_cell + sK_g] & 32u) != 0u) ? up1 : sc_pad[p_base + 2u * sK_p];\n"
+"        fz[g_idx] = eval_flux_limiter(a, um1, u0, up1, up2, p.limiter);\n"
+"    }\n"
+"}\n"
+"\n"
+"// In-place GPU MAXLOC MW correction so SUM(RHO*ZZ/MW)_face == (RHO/MW)_face\n"
+"kernel void trans_mw_corr_3d(\n"
+"    device float *fx            [[buffer(0)]],\n"
+"    device float *fy            [[buffer(1)]],\n"
+"    device float *fz            [[buffer(2)]],\n"
+"    device const float *mwr_z   [[buffer(3)]],\n"
+"    constant TransParams &p     [[buffer(4)]],\n"
+"    uint3 gid                   [[thread_position_in_grid]])\n"
+"{\n"
+"    uint i = gid.x, j = gid.y, k = gid.z;\n"
+"    if (i > p.ibar || j > p.jbar || k > p.kbar) return;\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint n_reg = sK_g * p.nz_g;\n"
+"    uint gi = i + j * sJ_g + k * sK_g;\n"
+"    uint slot0 = p.n_total_scalars * n_reg + gi;\n"
+"    if (j >= 1u && k >= 1u) {\n"
+"        uint nm = 0u; float vm = fx[gi];\n"
+"        for (uint m = 1u; m < p.n_tracked_species; ++m) {\n"
+"            float v = fx[m * n_reg + gi]; if (v > vm) { vm = v; nm = m; }\n"
+"        }\n"
+"        float smw = 0.0f;\n"
+"        for (uint m = 0u; m < p.n_tracked_species; ++m) {\n"
+"            if (m != nm) smw = fma(fx[m * n_reg + gi], mwr_z[m], smw);\n"
+"        }\n"
+"        fx[nm * n_reg + gi] = max(0.0f, fx[slot0] - smw) / mwr_z[nm];\n"
+"    }\n"
+"    if (i >= 1u && k >= 1u) {\n"
+"        uint nm = 0u; float vm = fy[gi];\n"
+"        for (uint m = 1u; m < p.n_tracked_species; ++m) {\n"
+"            float v = fy[m * n_reg + gi]; if (v > vm) { vm = v; nm = m; }\n"
+"        }\n"
+"        float smw = 0.0f;\n"
+"        for (uint m = 0u; m < p.n_tracked_species; ++m) {\n"
+"            if (m != nm) smw = fma(fy[m * n_reg + gi], mwr_z[m], smw);\n"
+"        }\n"
+"        fy[nm * n_reg + gi] = max(0.0f, fy[slot0] - smw) / mwr_z[nm];\n"
+"    }\n"
+"    if (i >= 1u && j >= 1u) {\n"
+"        uint nm = 0u; float vm = fz[gi];\n"
+"        for (uint m = 1u; m < p.n_tracked_species; ++m) {\n"
+"            float v = fz[m * n_reg + gi]; if (v > vm) { vm = v; nm = m; }\n"
+"        }\n"
+"        float smw = 0.0f;\n"
+"        for (uint m = 0u; m < p.n_tracked_species; ++m) {\n"
+"            if (m != nm) smw = fma(fz[m * n_reg + gi], mwr_z[m], smw);\n"
+"        }\n"
+"        fz[nm * n_reg + gi] = max(0.0f, fz[slot0] - smw) / mwr_z[nm];\n"
+"    }\n"
+"}\n"
+"\n"
+"// =========================================================================\n"
+"// 3. Fused 3D DIVG Diffusion, Thermal Conductivity & Sensible Enthalpy\n"
+"// =========================================================================\n"
+"kernel void divg_diff_and_props(\n"
+"    device const float *rho        [[buffer(0)]],\n"
+"    device const float *tmp        [[buffer(1)]],\n"
+"    device const float *zz         [[buffer(2)]],\n"
+"    device const float *mu         [[buffer(3)]],\n"
+"    device const float *mu_dns     [[buffer(4)]],\n"
+"    device const int *cell_index   [[buffer(5)]],\n"
+"    device const uchar *cell_solid [[buffer(6)]],\n"
+"    device const float *dz_tab     [[buffer(7)]],\n"
+"    device const float *hsens_tab  [[buffer(8)]],\n"
+"    device const float *cpz_tab    [[buffer(9)]],\n"
+"    device const float *krsqmw_tab [[buffer(10)]],\n"
+"    device const float *rsq_mw     [[buffer(11)]],\n"
+"    device const float *sct_fac    [[buffer(12)]],\n"
+"    device float *rho_d            [[buffer(13)]],\n"
+"    device float *cp_out           [[buffer(14)]],\n"
+"    device float *rhg_out          [[buffer(15)]],\n"
+"    device float *kp_out           [[buffer(16)]],\n"
+"    device float *dzmax_out        [[buffer(17)]],\n"
+"    device float *rho_hs_pad       [[buffer(18)]],\n"
+"    constant TransParams &p        [[buffer(19)]],\n"
+"    uint3 gid                      [[thread_position_in_grid]])\n"
+"{\n"
+"    uint ix = gid.x, iy = gid.y, iz = gid.z;\n"
+"    if (ix >= p.nx_p || iy >= p.ny_p || iz >= p.nz_p) return;\n"
+"    uint n_pad = p.nx_p * p.ny_p * p.nz_p;\n"
+"    uint idx_p = ix + iy * p.nx_p + iz * (p.nx_p * p.ny_p);\n"
+"    float r = rho[idx_p];\n"
+"    float T = tmp[idx_p];\n"
+"\n"
+"    // A) Precompute RHO_H_S_P over full -1:IBP1+1 for ENTHALPY_ADVECTION_NEW\n"
+"    if (p.compute_enthalpy != 0u) {\n"
+"        int it_fl = clamp((int)T, 0, (int)p.i_max_temp - 1);\n"
+"        float frac = T - (float)it_fl;\n"
+"        float hs = 0.0f;\n"
+"        for (uint m = 0u; m < p.n_tracked_species; ++m) {\n"
+"            float z = zz[m * n_pad + idx_p];\n"
+"            uint off = m * p.tab_stride + (uint)it_fl;\n"
+"            float h0 = hsens_tab[off];\n"
+"            float h1 = hsens_tab[off + 1u];\n"
+"            hs = fma(z, fma(frac, h1 - h0, h0), hs);\n"
+"        }\n"
+"        rho_hs_pad[idx_p] = r * hs;\n"
+"    }\n"
+"\n"
+"    // B) Regular grid (0..IBP1, 0..JBP1, 0..KBP1)\n"
+"    if (ix < 1u || ix > p.nx_g || iy < 1u || iy > p.ny_g || iz < 1u || iz > p.nz_g) return;\n"
+"    uint I = ix - 1u, J = iy - 1u, K = iz - 1u;\n"
+"    uint n_reg = p.nx_g * p.ny_g * p.nz_g;\n"
+"    uint gi = I + J * p.nx_g + K * (p.nx_g * p.ny_g);\n"
+"    float mu_v = mu[gi];\n"
+"    float mud_v = mu_dns[gi];\n"
+"    float mu_turb = max(0.0f, mu_v - mud_v);\n"
+"    float dzm = 0.0f;\n"
+"\n"
+"    // Species diffusivity RHO_D\n"
+"    if (p.n_total_scalars > 1u) {\n"
+"        int it_fl = clamp((int)T, 0, (int)p.i_max_temp - 1);\n"
+"        float frac = T - (float)it_fl;\n"
+"        for (uint n = 0u; n < p.n_total_scalars; ++n) {\n"
+"            float rd;\n"
+"            if (p.sim_mode == 0u || p.sim_mode == 1u) {\n"
+"                uint off = n * p.tab_stride + (uint)it_fl;\n"
+"                float d0 = dz_tab[off];\n"
+"                float d1 = dz_tab[off + 1u];\n"
+"                rd = r * fma(frac, d1 - d0, d0);\n"
+"                if (p.sim_mode == 1u) rd = fma(mu_turb, sct_fac[n], rd);\n"
+"            } else {\n"
+"                rd = max(0.0f, mu_v) * p.rsc_t;\n"
+"            }\n"
+"            rho_d[n * n_reg + gi] = rd;\n"
+"            if (p.check_vn != 0u) dzm = max(dzm, rd / (r + 1.0e-12f));\n"
+"        }\n"
+"    }\n"
+"\n"
+"    // Interior CP, R_H_G, KP\n"
+"    bool interior = (I >= 1u && I <= p.ibar && J >= 1u && J <= p.jbar && K >= 1u && K <= p.kbar);\n"
+"    float kp = 0.0f;\n"
+"    if (p.sim_mode == 2u) {\n"
+"        kp = mu_v * p.cpopr;\n"
+"    }\n"
+"    if (interior) {\n"
+"        int it_ni = clamp((int)rint(T), 0, (int)p.i_max_temp);\n"
+"        float cp_v = 1.0f;\n"
+"        if (p.const_gamma == 0u) {\n"
+"            cp_v = 0.0f;\n"
+"            for (uint m = 0u; m < p.n_tracked_species; ++m) {\n"
+"                cp_v = fma(cpz_tab[m * p.tab_stride + (uint)it_ni], zz[m * n_pad + idx_p], cp_v);\n"
+"            }\n"
+"            cp_out[gi]  = cp_v;\n"
+"            rhg_out[gi] = 1.0f / (cp_v * T);\n"
+"        }\n"
+"        if (p.sim_mode == 0u || p.sim_mode == 1u) {\n"
+"            int ic = cell_index[gi];\n"
+"            bool is_solid = (ic > 0 && cell_solid[ic] != 0);\n"
+"            if (!is_solid) {\n"
+"                float num = 0.0f, den = 0.0f;\n"
+"                for (uint m = 0u; m < p.n_tracked_species; ++m) {\n"
+"                    float z = zz[m * n_pad + idx_p];\n"
+"                    num = fma(krsqmw_tab[m * p.tab_stride + (uint)it_ni], z, num);\n"
+"                    den = fma(rsq_mw[m], z, den);\n"
+"                }\n"
+"                kp = (den > 1.0e-12f) ? (num / den) : 0.0f;\n"
+"            }\n"
+"            if (p.sim_mode == 1u) {\n"
+"                kp += mu_turb * ((p.const_gamma == 0u) ? (cp_v * p.rpr_t) : p.cpopr);\n"
+"            }\n"
+"        }\n"
+"        if (p.check_vn != 0u && p.const_gamma == 0u) {\n"
+"            dzm = max(dzm, kp / (cp_v * r));\n"
+"        }\n"
+"    }\n"
+"    kp_out[gi] = kp;\n"
+"    if (p.check_vn != 0u) dzmax_out[gi] = dzm;\n"
+"}\n"
+"\n"
+"kernel void divg_kp_ext_bc(\n"
+"    device float *kp             [[buffer(0)]],\n"
+"    device const uint *ext_pairs [[buffer(1)]], // 2 uints/ext_wall: ghost_gi, gas_gi\n"
+"    constant TransParams &p      [[buffer(2)]],\n"
+"    uint iw                      [[thread_position_in_grid]])\n"
+"{\n"
+"    if (iw >= p.n_ext_walls) return;\n"
+"    kp[ext_pairs[iw * 2u + 0u]] = kp[ext_pairs[iw * 2u + 1u]];\n"
+"}\n"
+"\n"
+"kernel void divg_diff_and_kdtd_flux(\n"
+"    device const float *tmp     [[buffer(0)]],\n"
+"    device const float *zz      [[buffer(1)]],\n"
+"    device const float *rho_d   [[buffer(2)]],\n"
+"    device const float *kp      [[buffer(3)]],\n"
+"    device const float *rdxn    [[buffer(4)]],\n"
+"    device const float *rdyn    [[buffer(5)]],\n"
+"    device const float *rdzn    [[buffer(6)]],\n"
+"    device float *rd_dzdx       [[buffer(7)]],\n"
+"    device float *rd_dzdy       [[buffer(8)]],\n"
+"    device float *rd_dzdz       [[buffer(9)]],\n"
+"    device float *kdtdx         [[buffer(10)]],\n"
+"    device float *kdtdy         [[buffer(11)]],\n"
+"    device float *kdtdz         [[buffer(12)]],\n"
+"    constant TransParams &p     [[buffer(13)]],\n"
+"    uint3 gid                   [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x, J = gid.y, K = gid.z;\n"
+"    if (I > p.ibar || J > p.jbar || K > p.kbar) return;\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint n_reg = sK_g * p.nz_g;\n"
+"    uint gi = I + J * sJ_g + K * sK_g;\n"
+"\n"
+"    uint sJ_p = p.nx_p, sK_p = p.nx_p * p.ny_p;\n"
+"    uint n_pad = sK_p * p.nz_p;\n"
+"    uint pi = (I + 1u) + (J + 1u) * sJ_p + (K + 1u) * sK_p;\n"
+"\n"
+"    float rxn = rdxn[I], ryn = rdyn[J], rzn = rdzn[K];\n"
+"    float t0 = tmp[pi];\n"
+"    float k0 = kp[gi];\n"
+"    kdtdx[gi] = 0.5f * (kp[gi + 1u]   + k0) * ((tmp[pi + 1u]   - t0) * rxn);\n"
+"    kdtdy[gi] = 0.5f * (kp[gi + sJ_g] + k0) * ((tmp[pi + sJ_p] - t0) * ryn);\n"
+"    kdtdz[gi] = 0.5f * (kp[gi + sK_g] + k0) * ((tmp[pi + sK_p] - t0) * rzn);\n"
+"\n"
+"    if (p.n_total_scalars > 1u) {\n"
+"        uint nx_m = 0u, ny_m = 0u, nz_m = 0u;\n"
+"        float zx_m = -1.0e30f, zy_m = -1.0e30f, zz_m = -1.0e30f;\n"
+"        float dx_at_m = 0.0f, dy_at_m = 0.0f, dz_at_m = 0.0f;\n"
+"        float sum_dx = 0.0f, sum_dy = 0.0f, sum_dz = 0.0f;\n"
+"        for (uint n = 0u; n < p.n_total_scalars; ++n) {\n"
+"            uint gb = n * n_reg + gi;\n"
+"            uint pb = n * n_pad + pi;\n"
+"            float z0 = zz[pb];\n"
+"            float zx = zz[pb + 1u];\n"
+"            float zy = zz[pb + sJ_p];\n"
+"            float zz1 = zz[pb + sK_p];\n"
+"            float r0 = rho_d[gb];\n"
+"            float fxv = 0.5f * (rho_d[gb + 1u]   + r0) * ((zx  - z0) * rxn);\n"
+"            float fyv = 0.5f * (rho_d[gb + sJ_g] + r0) * ((zy  - z0) * ryn);\n"
+"            float fzv = 0.5f * (rho_d[gb + sK_g] + r0) * ((zz1 - z0) * rzn);\n"
+"            rd_dzdx[gb] = fxv;\n"
+"            rd_dzdy[gb] = fyv;\n"
+"            rd_dzdz[gb] = fzv;\n"
+"            if (p.do_diff_zerosum != 0u && n < p.n_tracked_species) {\n"
+"                sum_dx += fxv; sum_dy += fyv; sum_dz += fzv;\n"
+"                float sx = z0 + zx;  if (sx > zx_m) { zx_m = sx; nx_m = n; dx_at_m = fxv; }\n"
+"                float sy = z0 + zy;  if (sy > zy_m) { zy_m = sy; ny_m = n; dy_at_m = fyv; }\n"
+"                float sz = z0 + zz1; if (sz > zz_m) { zz_m = sz; nz_m = n; dz_at_m = fzv; }\n"
+"            }\n"
+"        }\n"
+"        if (p.do_diff_zerosum != 0u && p.n_tracked_species > 0u) {\n"
+"            rd_dzdx[nx_m * n_reg + gi] = -(sum_dx - dx_at_m);\n"
+"            rd_dzdy[ny_m * n_reg + gi] = -(sum_dy - dy_at_m);\n"
+"            rd_dzdz[nz_m * n_reg + gi] = -(sum_dz - dz_at_m);\n"
+"        }\n"
+"    }\n"
+"}\n"
+"\n"
+"// Fused interior enthalpy advection divergence U_DOT_DEL_RHO_H_S (eliminates 3D FX/FY/FZ readback!)\n"
+"kernel void divg_enthalpy_div(\n"
+"    device const float *u_vel         [[buffer(0)]],\n"
+"    device const float *v_vel         [[buffer(1)]],\n"
+"    device const float *w_vel         [[buffer(2)]],\n"
+"    device const float *rho_hs_pad    [[buffer(3)]],\n"
+"    device const float *fx            [[buffer(4)]],\n"
+"    device const float *fy            [[buffer(5)]],\n"
+"    device const float *fz            [[buffer(6)]],\n"
+"    device const uchar *wall_mask     [[buffer(7)]],\n"
+"    device const float *geom_1d       [[buffer(8)]],\n"
+"    device float *u_dot_del_hs        [[buffer(9)]],\n"
+"    constant TransParams &p           [[buffer(10)]],\n"
+"    uint3 gid                         [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x + 1u, J = gid.y + 1u, K = gid.z + 1u;\n"
+"    if (I > p.ibar || J > p.jbar || K > p.kbar) return;\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint gi = I + J * sJ_g + K * sK_g;\n"
+"    uchar wm = wall_mask[gi];\n"
+"    if ((wm & 64u) != 0u) { u_dot_del_hs[gi] = 0.0f; return; }\n"
+"    uint sJ_p = p.nx_p, sK_p = p.nx_p * p.ny_p;\n"
+"    float hs0 = rho_hs_pad[(I + 1u) + (J + 1u) * sJ_p + (K + 1u) * sK_p];\n"
+"    uint sK_u = p.nx_u * p.ny_g;\n"
+"    uint sK_v = p.nx_g * p.ny_v;\n"
+"    float du_p = ((wm &  1u) == 0u) ? (fx[gi]        - hs0) * u_vel[(I + 1u) + J * p.nx_u + K * sK_u] : 0.0f;\n"
+"    float du_m = ((wm &  2u) == 0u) ? (fx[gi - 1u]   - hs0) * u_vel[ I       + J * p.nx_u + K * sK_u] : 0.0f;\n"
+"    float dv_p = ((wm &  4u) == 0u) ? (fy[gi]        - hs0) * v_vel[I + (J + 1u) * p.nx_g + K * sK_v] : 0.0f;\n"
+"    float dv_m = ((wm &  8u) == 0u) ? (fy[gi - sJ_g] - hs0) * v_vel[I +  J       * p.nx_g + K * sK_v] : 0.0f;\n"
+"    float dw_p = ((wm & 16u) == 0u) ? (fz[gi]        - hs0) * w_vel[I + J * p.nx_g + (K + 1u) * sK_g] : 0.0f;\n"
+"    float dw_m = ((wm & 32u) == 0u) ? (fz[gi - sK_g] - hs0) * w_vel[I + J * p.nx_g +  K       * sK_g] : 0.0f;\n"
+"    float rx = geom_1d[I];\n"
+"    float ry = geom_1d[p.nx_g + J];\n"
+"    float rz = geom_1d[p.nx_g + p.ny_g + K];\n"
+"    u_dot_del_hs[gi] = fma(du_p - du_m, rx, fma(dv_p - dv_m, ry, (dw_p - dw_m) * rz));\n"
+"}\n"
+"\n"
+"// Fused interior species advection divergence contribution to DP across ALL tracked species!\n"
+"// Eliminates 12x 3D FX/FY/FZ readbacks AND N_TRACKED_SPECIES CPU passes in SPECIES_ADVECTION_PART_2.\n"
+"kernel void divg_species_adv_dp(\n"
+"    device const float *u_vel         [[buffer(0)]],\n"
+"    device const float *v_vel         [[buffer(1)]],\n"
+"    device const float *w_vel         [[buffer(2)]],\n"
+"    device const float *rho           [[buffer(3)]],\n"
+"    device const float *tmp           [[buffer(4)]],\n"
+"    device const float *zz            [[buffer(5)]],\n"
+"    device const float *rhg           [[buffer(6)]],\n"
+"    device const float *fx            [[buffer(7)]],\n"
+"    device const float *fy            [[buffer(8)]],\n"
+"    device const float *fz            [[buffer(9)]],\n"
+"    device const uchar *wall_mask     [[buffer(10)]],\n"
+"    device const float *geom_1d       [[buffer(11)]],\n"
+"    device const float *hsens_tab     [[buffer(12)]],\n"
+"    device const float *mwr_z         [[buffer(13)]],\n"
+"    device float *dp_spec_adv         [[buffer(14)]],\n"
+"    constant TransParams &p           [[buffer(15)]],\n"
+"    uint3 gid                         [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x + 1u, J = gid.y + 1u, K = gid.z + 1u;\n"
+"    if (I > p.ibar || J > p.jbar || K > p.kbar) return;\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint n_reg = sK_g * p.nz_g;\n"
+"    uint gi = I + J * sJ_g + K * sK_g;\n"
+"    uchar wm = wall_mask[gi];\n"
+"    if ((wm & 64u) != 0u) { dp_spec_adv[gi] = 0.0f; return; }\n"
+"\n"
+"    uint sJ_p = p.nx_p, sK_p = p.nx_p * p.ny_p;\n"
+"    uint n_pad = sK_p * p.nz_p;\n"
+"    uint pi = (I + 1u) + (J + 1u) * sJ_p + (K + 1u) * sK_p;\n"
+"    float r = rho[pi];\n"
+"    float T = tmp[pi];\n"
+"    float rhg_v = rhg[gi];\n"
+"    int it_fl = clamp((int)T, 0, (int)p.i_max_temp - 1);\n"
+"    float frac = T - (float)it_fl;\n"
+"\n"
+"    float rmw_sum = 0.0f;\n"
+"    for (uint m = 0u; m < p.n_tracked_species; ++m) {\n"
+"        rmw_sum = fma(zz[m * n_pad + pi], mwr_z[m], rmw_sum);\n"
+"    }\n"
+"    float inv_rmw = (rmw_sum > 1.0e-12f) ? (1.0f / rmw_sum) : 0.0f;\n"
+"\n"
+"    uint sK_u = p.nx_u * p.ny_g;\n"
+"    uint sK_v = p.nx_g * p.ny_v;\n"
+"    float u_p = ((wm &  1u) == 0u) ? u_vel[(I + 1u) + J * p.nx_u + K * sK_u] : 0.0f;\n"
+"    float u_m = ((wm &  2u) == 0u) ? u_vel[ I       + J * p.nx_u + K * sK_u] : 0.0f;\n"
+"    float v_p = ((wm &  4u) == 0u) ? v_vel[I + (J + 1u) * p.nx_g + K * sK_v] : 0.0f;\n"
+"    float v_m = ((wm &  8u) == 0u) ? v_vel[I +  J       * p.nx_g + K * sK_v] : 0.0f;\n"
+"    float w_p = ((wm & 16u) == 0u) ? w_vel[I + J * p.nx_g + (K + 1u) * sK_g] : 0.0f;\n"
+"    float w_m = ((wm & 32u) == 0u) ? w_vel[I + J * p.nx_g +  K       * sK_g] : 0.0f;\n"
+"    float rx = geom_1d[I];\n"
+"    float ry = geom_1d[p.nx_g + J];\n"
+"    float rz = geom_1d[p.nx_g + p.ny_g + K];\n"
+"\n"
+"    float dp_acc = 0.0f;\n"
+"    for (uint n = 0u; n < p.n_tracked_species; ++n) {\n"
+"        float rz0 = r * zz[n * n_pad + pi];\n"
+"        uint fn = n * n_reg + gi;\n"
+"        float du_p = (fx[fn]        - rz0) * u_p;\n"
+"        float du_m = (fx[fn - 1u]   - rz0) * u_m;\n"
+"        float dv_p = (fy[fn]        - rz0) * v_p;\n"
+"        float dv_m = (fy[fn - sJ_g] - rz0) * v_m;\n"
+"        float dw_p = (fz[fn]        - rz0) * w_p;\n"
+"        float dw_m = (fz[fn - sK_g] - rz0) * w_m;\n"
+"        float u_dot_del = fma(du_p - du_m, rx, fma(dv_p - dv_m, ry, (dw_p - dw_m) * rz));\n"
+"        uint hoff = n * p.tab_stride + (uint)it_fl;\n"
+"        float h0 = hsens_tab[hoff];\n"
+"        float hs_n = fma(frac, hsens_tab[hoff + 1u] - h0, h0);\n"
+"        float coeff = fma(-hs_n, rhg_v, mwr_z[n] * inv_rmw);\n"
+"        dp_acc = fma(coeff, -u_dot_del, dp_acc);\n"
+"    }\n"
+"    dp_spec_adv[gi] = dp_acc / r;\n"
+"}\n"
+"\n"
+"// =========================================================================\n"
+"// 4. Fused 3D VELO Deardorff Viscosity + Separable float4 TEST_FILTER\n"
+"// =========================================================================\n"
+"kernel void velo_mudns_and_uc(\n"
+"    device const float *u_vel       [[buffer(0)]],\n"
+"    device const float *v_vel       [[buffer(1)]],\n"
+"    device const float *w_vel       [[buffer(2)]],\n"
+"    device const float *tmp         [[buffer(3)]],\n"
+"    device const float *zz          [[buffer(4)]],\n"
+"    device const int *cell_index    [[buffer(5)]],\n"
+"    device const uchar *cell_solid  [[buffer(6)]],\n"
+"    device const float *mursqmw_tab [[buffer(7)]],\n"
+"    device const float *rsq_mw      [[buffer(8)]],\n"
+"    device float *mu_dns            [[buffer(9)]],\n"
+"    device float4 *uc0              [[buffer(10)]],\n"
+"    constant TransParams &p         [[buffer(11)]],\n"
+"    uint3 gid                       [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x, J = gid.y, K = gid.z;\n"
+"    if (I >= p.nx_g || J >= p.ny_g || K >= p.nz_g) return;\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint gi = I + J * sJ_g + K * sK_g;\n"
+"\n"
+"    if (I == 0u || I > p.ibar || J == 0u || J > p.jbar || K == 0u || K > p.kbar) {\n"
+"        uc0[gi] = float4(0.0f);\n"
+"        return;\n"
+"    }\n"
+"    uint ui = (I + 1u) + J * p.nx_u + K * (p.nx_u * p.ny_g);\n"
+"    uint vi = I + (J + 1u) * p.nx_g + K * (p.nx_g * p.ny_v);\n"
+"    uint wi = I + J * p.nx_g + (K + 1u) * sK_g;\n"
+"    uc0[gi] = float4(\n"
+"        0.5f * (u_vel[ui] + u_vel[ui - 1u]),\n"
+"        0.5f * (v_vel[vi] + v_vel[vi - p.nx_g]),\n"
+"        0.5f * (w_vel[wi] + w_vel[wi - sK_g]),\n"
+"        0.0f);\n"
+"\n"
+"    int ic = cell_index[gi];\n"
+"    if (ic > 0 && cell_solid[ic] != 0) return;\n"
+"    uint n_pad = p.nx_p * p.ny_p * p.nz_p;\n"
+"    uint pi = (I + 1u) + (J + 1u) * p.nx_p + (K + 1u) * (p.nx_p * p.ny_p);\n"
+"    int it_ni = clamp((int)rint(tmp[pi]), 0, (int)p.i_max_temp);\n"
+"    float num = 0.0f, den = 0.0f;\n"
+"    for (uint m = 0u; m < p.n_tracked_species; ++m) {\n"
+"        float z = zz[m * n_pad + pi];\n"
+"        num = fma(mursqmw_tab[m * p.tab_stride + (uint)it_ni], z, num);\n"
+"        den = fma(rsq_mw[m], z, den);\n"
+"    }\n"
+"    mu_dns[gi] = (den > 1.0e-12f) ? (num / den) : 0.0f;\n"
+"}\n"
+"\n"
+"kernel void velo_uc_ext_bc(\n"
+"    device float4 *uc0           [[buffer(0)]],\n"
+"    device const uint *ext_bc    [[buffer(1)]], // 3 uints: btype(0=skip,1=copy,2=interp), ghost_gi, gas_gi\n"
+"    device const float4 *ext_uvw [[buffer(2)]],\n"
+"    constant TransParams &p      [[buffer(3)]],\n"
+"    uint iw                      [[thread_position_in_grid]])\n"
+"{\n"
+"    if (iw >= p.n_ext_walls) return;\n"
+"    uint btype = ext_bc[iw * 3u + 0u];\n"
+"    if (btype == 1u) {\n"
+"        uc0[ext_bc[iw * 3u + 1u]] = uc0[ext_bc[iw * 3u + 2u]];\n"
+"    } else if (btype == 2u) {\n"
+"        uc0[ext_bc[iw * 3u + 1u]] = ext_uvw[iw];\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void velo_uc_fill_edges(\n"
+"    device float4 *a        [[buffer(0)]],\n"
+"    constant TransParams &p [[buffer(1)]],\n"
+"    uint tid                [[thread_position_in_grid]])\n"
+"{\n"
+"    uint sJ = p.nx_g, sK = p.nx_g * p.ny_g;\n"
+"    uint ibp1 = p.ibar + 1u, jbp1 = p.jbar + 1u, kbp1 = p.kbar + 1u;\n"
+"    uint idx1 = tid + 1u;\n"
+"    // x edges\n"
+"    if (idx1 <= p.ibar) {\n"
+"        a[idx1 + 0u   * sJ + 0u   * sK] = a[idx1 + 1u         * sJ + 0u         * sK] + a[idx1 + 0u   * sJ + 1u         * sK] - a[idx1 + 1u         * sJ + 1u         * sK];\n"
+"        a[idx1 + 0u   * sJ + kbp1 * sK] = a[idx1 + 1u         * sJ + kbp1       * sK] + a[idx1 + 0u   * sJ + (kbp1-1u)  * sK] - a[idx1 + 1u         * sJ + (kbp1-1u)  * sK];\n"
+"        a[idx1 + jbp1 * sJ + 0u   * sK] = a[idx1 + (jbp1-1u)  * sJ + 0u         * sK] + a[idx1 + jbp1 * sJ + 1u         * sK] - a[idx1 + (jbp1-1u)  * sJ + 1u         * sK];\n"
+"        a[idx1 + jbp1 * sJ + kbp1 * sK] = a[idx1 + (jbp1-1u)  * sJ + kbp1       * sK] + a[idx1 + jbp1 * sJ + (kbp1-1u)  * sK] - a[idx1 + (jbp1-1u)  * sJ + (kbp1-1u)  * sK];\n"
+"    }\n"
+"    // y edges\n"
+"    if (idx1 <= p.jbar) {\n"
+"        a[0u   + idx1 * sJ + 0u   * sK] = a[1u         + idx1 * sJ + 0u         * sK] + a[0u   + idx1 * sJ + 1u         * sK] - a[1u         + idx1 * sJ + 1u         * sK];\n"
+"        a[0u   + idx1 * sJ + kbp1 * sK] = a[1u         + idx1 * sJ + kbp1       * sK] + a[0u   + idx1 * sJ + (kbp1-1u)  * sK] - a[1u         + idx1 * sJ + (kbp1-1u)  * sK];\n"
+"        a[ibp1 + idx1 * sJ + 0u   * sK] = a[(ibp1-1u)  + idx1 * sJ + 0u         * sK] + a[ibp1 + idx1 * sJ + 1u         * sK] - a[(ibp1-1u)  + idx1 * sJ + 1u         * sK];\n"
+"        a[ibp1 + idx1 * sJ + kbp1 * sK] = a[(ibp1-1u)  + idx1 * sJ + kbp1       * sK] + a[ibp1 + idx1 * sJ + (kbp1-1u)  * sK] - a[(ibp1-1u)  + idx1 * sJ + (kbp1-1u)  * sK];\n"
+"    }\n"
+"    // z edges\n"
+"    if (idx1 <= p.kbar) {\n"
+"        a[0u   + 0u   * sJ + idx1 * sK] = a[1u         + 0u   * sJ + idx1 * sK] + a[0u   + 1u        * sJ + idx1 * sK] - a[1u         + 1u        * sJ + idx1 * sK];\n"
+"        a[0u   + jbp1 * sJ + idx1 * sK] = a[1u         + jbp1 * sJ + idx1 * sK] + a[0u   + (jbp1-1u) * sJ + idx1 * sK] - a[1u         + (jbp1-1u) * sJ + idx1 * sK];\n"
+"        a[ibp1 + 0u   * sJ + idx1 * sK] = a[(ibp1-1u)  + 0u   * sJ + idx1 * sK] + a[ibp1 + 1u        * sJ + idx1 * sK] - a[(ibp1-1u)  + 1u        * sJ + idx1 * sK];\n"
+"        a[ibp1 + jbp1 * sJ + idx1 * sK] = a[(ibp1-1u)  + jbp1 * sJ + idx1 * sK] + a[ibp1 + (jbp1-1u) * sJ + idx1 * sK] - a[(ibp1-1u)  + (jbp1-1u) * sJ + idx1 * sK];\n"
+"    }\n"
+"    // 8 corners (requires ibar,jbar,kbar >= 2)\n"
+"    if (tid == 0u && p.ibar >= 2u && p.jbar >= 2u && p.kbar >= 2u) {\n"
+"        a[0u   + 0u   * sJ + 0u   * sK] = 2.0f * a[1u        + 1u        * sJ + 1u        * sK] - a[2u        + 2u        * sJ + 2u        * sK];\n"
+"        a[ibp1 + 0u   * sJ + 0u   * sK] = 2.0f * a[(ibp1-1u) + 1u        * sJ + 1u        * sK] - a[(ibp1-2u) + 2u        * sJ + 2u        * sK];\n"
+"        a[0u   + jbp1 * sJ + 0u   * sK] = 2.0f * a[1u        + (jbp1-1u) * sJ + 1u        * sK] - a[2u        + (jbp1-2u) * sJ + 2u        * sK];\n"
+"        a[0u   + 0u   * sJ + kbp1 * sK] = 2.0f * a[1u        + 1u        * sJ + (kbp1-1u) * sK] - a[2u        + 2u        * sJ + (kbp1-2u) * sK];\n"
+"        a[ibp1 + jbp1 * sJ + 0u   * sK] = 2.0f * a[(ibp1-1u) + (jbp1-1u) * sJ + 1u        * sK] - a[(ibp1-2u) + (jbp1-2u) * sJ + 2u        * sK];\n"
+"        a[ibp1 + 0u   * sJ + kbp1 * sK] = 2.0f * a[(ibp1-1u) + 1u        * sJ + (kbp1-1u) * sK] - a[(ibp1-2u) + 2u        * sJ + (kbp1-2u) * sK];\n"
+"        a[0u   + jbp1 * sJ + kbp1 * sK] = 2.0f * a[1u        + (jbp1-1u) * sJ + (kbp1-1u) * sK] - a[2u        + (jbp1-2u) * sJ + (kbp1-2u) * sK];\n"
+"        a[ibp1 + jbp1 * sJ + kbp1 * sK] = 2.0f * a[(ibp1-1u) + (jbp1-1u) * sJ + (kbp1-1u) * sK] - a[(ibp1-2u) + (jbp1-2u) * sJ + (kbp1-2u) * sK];\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void velo_tf_x(\n"
+"    device const float4 *src [[buffer(0)]],\n"
+"    device float4 *dst       [[buffer(1)]],\n"
+"    constant TransParams &p  [[buffer(2)]],\n"
+"    uint3 gid                [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x + 1u, J = gid.y, K = gid.z;\n"
+"    if (I > p.ibar || J >= p.ny_g || K >= p.nz_g) return;\n"
+"    uint gi = I + J * p.nx_g + K * (p.nx_g * p.ny_g);\n"
+"    dst[gi] = fma(p.tf_w0, src[gi - 1u] + src[gi + 1u], p.tf_w1 * src[gi]);\n"
+"}\n"
+"\n"
+"kernel void velo_tf_y(\n"
+"    device const float4 *src [[buffer(0)]],\n"
+"    device float4 *dst       [[buffer(1)]],\n"
+"    constant TransParams &p  [[buffer(2)]],\n"
+"    uint3 gid                [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x + 1u, J = gid.y + 1u, K = gid.z;\n"
+"    if (I > p.ibar || J > p.jbar || K >= p.nz_g) return;\n"
+"    uint sJ = p.nx_g;\n"
+"    uint gi = I + J * sJ + K * (sJ * p.ny_g);\n"
+"    dst[gi] = fma(p.tf_w0, src[gi - sJ] + src[gi + sJ], p.tf_w1 * src[gi]);\n"
+"}\n"
+"\n"
+"kernel void velo_tf_z_deardorff(\n"
+"    device const float4 *uc0       [[buffer(0)]],\n"
+"    device const float4 *uc2       [[buffer(1)]],\n"
+"    device const float *rho        [[buffer(2)]],\n"
+"    device const float *mu_dns     [[buffer(3)]],\n"
+"    device const float *les_delta  [[buffer(4)]],\n"
+"    device float *mu_out           [[buffer(5)]],\n"
+"    constant TransParams &p        [[buffer(6)]],\n"
+"    uint3 gid                      [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x + 1u, J = gid.y + 1u, K = gid.z + 1u;\n"
+"    if (I > p.ibar || J > p.jbar || K > p.kbar) return;\n"
+"    uint sK = p.nx_g * p.ny_g;\n"
+"    uint gi = I + J * p.nx_g + K * sK;\n"
+"    float4 uhat = fma(p.tf_w0, uc2[gi - sK] + uc2[gi + sK], p.tf_w1 * uc2[gi]);\n"
+"    float3 diff = uc0[gi].xyz - uhat.xyz;\n"
+"    float ksgs  = 0.5f * dot(diff, diff);\n"
+"    uint pi = (I + 1u) + (J + 1u) * p.nx_p + (K + 1u) * (p.nx_p * p.ny_p);\n"
+"    mu_out[gi] = mu_dns[gi] + rho[pi] * p.c_deardorff * les_delta[gi] * sqrt(ksgs);\n"
+"}\n"
+"\n"
+"// =========================================================================\n"
+"// 5. Fused 3D VELO Vorticity, Stress Tensor & Momentum Flux (FVX, FVY, FVZ)\n"
+"// =========================================================================\n"
+"kernel void velo_vort_stress(\n"
+"    device const float *u_vel [[buffer(0)]],\n"
+"    device const float *v_vel [[buffer(1)]],\n"
+"    device const float *w_vel [[buffer(2)]],\n"
+"    device const float *mu    [[buffer(3)]],\n"
+"    device const float *rdxn  [[buffer(4)]],\n"
+"    device const float *rdyn  [[buffer(5)]],\n"
+"    device const float *rdzn  [[buffer(6)]],\n"
+"    device float *omx         [[buffer(7)]],\n"
+"    device float *omy         [[buffer(8)]],\n"
+"    device float *omz         [[buffer(9)]],\n"
+"    device float *txy         [[buffer(10)]],\n"
+"    device float *txz         [[buffer(11)]],\n"
+"    device float *tyz         [[buffer(12)]],\n"
+"    constant TransParams &p   [[buffer(13)]],\n"
+"    uint3 gid                 [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x, J = gid.y, K = gid.z;\n"
+"    if (I > p.ibar || J > p.jbar || K > p.kbar) return;\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint gi = I + J * sJ_g + K * sK_g;\n"
+"\n"
+"    uint ui = (I + 1u) + J * p.nx_u + K * (p.nx_u * p.ny_g);\n"
+"    uint vi = I + (J + 1u) * p.nx_g + K * (p.nx_g * p.ny_v);\n"
+"    uint wi = I + J * p.nx_g + (K + 1u) * sK_g;\n"
+"\n"
+"    float rxn = rdxn[I], ryn = rdyn[J], rzn = rdzn[K];\n"
+"    float u0 = u_vel[ui], v0 = v_vel[vi], w0 = w_vel[wi];\n"
+"    float dudy = ryn * (u_vel[ui + p.nx_u] - u0);\n"
+"    float dvdx = rxn * (v_vel[vi + 1u]     - v0);\n"
+"    float dudz = rzn * (u_vel[ui + p.nx_u * p.ny_g] - u0);\n"
+"    float dwdx = rxn * (w_vel[wi + 1u]     - w0);\n"
+"    float dvdz = rzn * (v_vel[vi + p.nx_g * p.ny_v] - v0);\n"
+"    float dwdy = ryn * (w_vel[wi + p.nx_g] - w0);\n"
+"\n"
+"    omx[gi] = dwdy - dvdz;\n"
+"    omy[gi] = dudz - dwdx;\n"
+"    omz[gi] = dvdx - dudy;\n"
+"\n"
+"    float m000 = mu[gi];\n"
+"    float m100 = mu[gi + 1u];\n"
+"    float m010 = mu[gi + sJ_g];\n"
+"    float m001 = mu[gi + sK_g];\n"
+"    float m110 = mu[gi + 1u + sJ_g];\n"
+"    float m101 = mu[gi + 1u + sK_g];\n"
+"    float m011 = mu[gi + sJ_g + sK_g];\n"
+"    float mux = 0.25f * (m010 + m000 + m001 + m011);\n"
+"    float muy = 0.25f * (m100 + m000 + m001 + m101);\n"
+"    float muz = 0.25f * (m100 + m000 + m010 + m110);\n"
+"\n"
+"    txy[gi] = muz * (dvdx + dudy);\n"
+"    txz[gi] = muy * (dudz + dwdx);\n"
+"    tyz[gi] = mux * (dvdz + dwdy);\n"
+"}\n"
+"\n"
+"kernel void velo_flux_xyz(\n"
+"    device const float *u_vel        [[buffer(0)]],\n"
+"    device const float *v_vel        [[buffer(1)]],\n"
+"    device const float *w_vel        [[buffer(2)]],\n"
+"    device const float *rho          [[buffer(3)]],\n"
+"    device const float *mu           [[buffer(4)]],\n"
+"    device const float *dp           [[buffer(5)]],\n"
+"    device const float *omx          [[buffer(6)]],\n"
+"    device const float *omy          [[buffer(7)]],\n"
+"    device const float *omz          [[buffer(8)]],\n"
+"    device const float *txy          [[buffer(9)]],\n"
+"    device const float *txz          [[buffer(10)]],\n"
+"    device const float *tyz          [[buffer(11)]],\n"
+"    device const int *cell_index     [[buffer(12)]],\n"
+"    device const int *cell_edge_idx  [[buffer(13)]], // 12 ints per cell_ic\n"
+"    device const float4 *edge_omega  [[buffer(14)]], // (-2, -1, +1, +2) -> (x, y, z, w)\n"
+"    device const float4 *edge_tau    [[buffer(15)]],\n"
+"    device const float *geom_1d      [[buffer(16)]], // packed: rdx,rdy,rdz,rdxn,rdyn,rdzn,rho0,gx,gy,gz\n"
+"    device float *fvx                [[buffer(17)]],\n"
+"    device float *fvy                [[buffer(18)]],\n"
+"    device float *fvz                [[buffer(19)]],\n"
+"    constant TransParams &p          [[buffer(20)]],\n"
+"    uint3 gid                        [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x, J = gid.y, K = gid.z;\n"
+"    if (I > p.ibar || J > p.jbar || K > p.kbar) return;\n"
+"\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint gi = I + J * sJ_g + K * sK_g;\n"
+"    uint sJ_p = p.nx_p, sK_p = p.nx_p * p.ny_p;\n"
+"    uint pi = (I + 1u) + (J + 1u) * sJ_p + (K + 1u) * sK_p;\n"
+"\n"
+"    uint off_rdy  = p.nx_g;\n"
+"    uint off_rdz  = off_rdy  + p.ny_g;\n"
+"    uint off_rdxn = off_rdz  + p.nz_g;\n"
+"    uint off_rdyn = off_rdxn + (p.ibar + 1u);\n"
+"    uint off_rdzn = off_rdyn + (p.jbar + 1u);\n"
+"    uint off_rho0 = off_rdzn + (p.kbar + 1u);\n"
+"    uint off_gx   = off_rho0 + p.nz_g;\n"
+"    uint off_gy   = off_gx   + (p.ibar + 1u);\n"
+"    uint off_gz   = off_gy   + (p.ibar + 1u);\n"
+"\n"
+"    float rdx_i  = geom_1d[I];\n"
+"    float rdy_j  = geom_1d[off_rdy  + J];\n"
+"    float rdz_k  = geom_1d[off_rdz  + K];\n"
+"    float rdxn_i = geom_1d[off_rdxn + I];\n"
+"    float rdyn_j = geom_1d[off_rdyn + J];\n"
+"    float rdzn_k = geom_1d[off_rdzn + K];\n"
+"    float rho0_k = geom_1d[off_rho0 + K];\n"
+"    float gx_i   = geom_1d[off_gx   + I];\n"
+"    float gy_i   = geom_1d[off_gy   + I];\n"
+"    float gz_i   = geom_1d[off_gz   + I];\n"
+"\n"
+"    uint sJ_u = p.nx_u, sK_u = p.nx_u * p.ny_g;\n"
+"    uint sJ_v = p.nx_g, sK_v = p.nx_g * p.ny_v;\n"
+"    uint ui = (I + 1u) + J * sJ_u + K * sK_u;\n"
+"    uint vi = I + (J + 1u) * sJ_v + K * sK_v;\n"
+"    uint wi = I + J * sJ_g + (K + 1u) * sK_g;\n"
+"\n"
+"    int ic = cell_index[gi];\n"
+"    uint ic_off = (ic > 0) ? ((uint)ic * 12u) : 0u;\n"
+"    float r000 = rho[pi];\n"
+"    float m000 = mu[gi];\n"
+"    float d000 = dp[gi];\n"
+"\n"
+"    // 1. FVX (I=0..IBAR, J=1..JBAR, K=1..KBAR)\n"
+"    if (J >= 1u && K >= 1u) {\n"
+"        float wp = w_vel[wi]        + w_vel[wi + 1u];\n"
+"        float wm = w_vel[wi - sK_g] + w_vel[wi - sK_g + 1u];\n"
+"        float vp = v_vel[vi]        + v_vel[vi + 1u];\n"
+"        float vm = v_vel[vi - sJ_v] + v_vel[vi - sJ_v + 1u];\n"
+"        float omyp = omy[gi],        omym = omy[gi - sK_g];\n"
+"        float omzp = omz[gi],        omzm = omz[gi - sJ_g];\n"
+"        float txzp = txz[gi],        txzm = txz[gi - sK_g];\n"
+"        float txyp = txy[gi],        txym = txy[gi - sJ_g];\n"
+"        if (ic > 0) {\n"
+"            int ieyp = cell_edge_idx[ic_off + 7u];\n"
+"            int ieym = cell_edge_idx[ic_off + 5u];\n"
+"            int iezp = cell_edge_idx[ic_off + 11u];\n"
+"            int iezm = cell_edge_idx[ic_off + 9u];\n"
+"            if (ieyp > 0 && edge_omega[ieyp].y > -1.0e5f) { omyp = edge_omega[ieyp].y; txzp = edge_tau[ieyp].y; }\n"
+"            if (ieym > 0 && edge_omega[ieym].z > -1.0e5f) { omym = edge_omega[ieym].z; txzm = edge_tau[ieym].z; }\n"
+"            if (iezp > 0 && edge_omega[iezp].x > -1.0e5f) { omzp = edge_omega[iezp].x; txyp = edge_tau[iezp].x; }\n"
+"            if (iezm > 0 && edge_omega[iezm].w > -1.0e5f) { omzm = edge_omega[iezm].w; txym = edge_tau[iezm].w; }\n"
+"        }\n"
+"        float womy = fma(wp, omyp, wm * omym);\n"
+"        float vomz = fma(vp, omzp, vm * omzm);\n"
+"        float rrho = 2.0f / (r000 + rho[pi + 1u]);\n"
+"        float dvdy_p = (v_vel[vi + 1u] - v_vel[vi + 1u - sJ_v]) * rdy_j;\n"
+"        float dwdz_p = (w_vel[wi + 1u] - w_vel[wi + 1u - sK_g]) * rdz_k;\n"
+"        float txxp = mu[gi + 1u] * (p.foth * dp[gi + 1u] - 2.0f * (dvdy_p + dwdz_p));\n"
+"        float dvdy_m = (v_vel[vi] - v_vel[vi - sJ_v]) * rdy_j;\n"
+"        float dwdz_m = (w_vel[wi] - w_vel[wi - sK_g]) * rdz_k;\n"
+"        float txxm = m000 * (p.foth * d000 - 2.0f * (dvdy_m + dwdz_m));\n"
+"        float vtrm = rdxn_i * (txxp - txxm) + rdy_j * (txyp - txym) + rdz_k * (txzp - txzm);\n"
+"        fvx[gi] = 0.25f * (womy - vomz) - gx_i + rrho * (gx_i * rho0_k - vtrm);\n"
+"    }\n"
+"\n"
+"    // 2. FVY (I=1..IBAR, J=0..JBAR, K=1..KBAR)\n"
+"    if (I >= 1u && K >= 1u) {\n"
+"        float up = u_vel[ui]        + u_vel[ui + sJ_u];\n"
+"        float um = u_vel[ui - 1u]   + u_vel[ui - 1u + sJ_u];\n"
+"        float wp = w_vel[wi]        + w_vel[wi + sJ_g];\n"
+"        float wm = w_vel[wi - sK_g] + w_vel[wi - sK_g + sJ_g];\n"
+"        float omxp = omx[gi],        omxm = omx[gi - sK_g];\n"
+"        float omzp = omz[gi],        omzm = omz[gi - 1u];\n"
+"        float tyzp = tyz[gi],        tyzm = tyz[gi - sK_g];\n"
+"        float txyp = txy[gi],        txym = txy[gi - 1u];\n"
+"        if (ic > 0) {\n"
+"            int iexp = cell_edge_idx[ic_off + 3u];\n"
+"            int iexm = cell_edge_idx[ic_off + 1u];\n"
+"            int iezp = cell_edge_idx[ic_off + 11u];\n"
+"            int iezm = cell_edge_idx[ic_off + 10u];\n"
+"            if (iexp > 0 && edge_omega[iexp].x > -1.0e5f) { omxp = edge_omega[iexp].x; tyzp = edge_tau[iexp].x; }\n"
+"            if (iexm > 0 && edge_omega[iexm].w > -1.0e5f) { omxm = edge_omega[iexm].w; tyzm = edge_tau[iexm].w; }\n"
+"            if (iezp > 0 && edge_omega[iezp].y > -1.0e5f) { omzp = edge_omega[iezp].y; txyp = edge_tau[iezp].y; }\n"
+"            if (iezm > 0 && edge_omega[iezm].z > -1.0e5f) { omzm = edge_omega[iezm].z; txym = edge_tau[iezm].z; }\n"
+"        }\n"
+"        float womx = fma(wp, omxp, wm * omxm);\n"
+"        float uomz = fma(up, omzp, um * omzm);\n"
+"        float rrho = 2.0f / (r000 + rho[pi + sJ_p]);\n"
+"        float dudx_p = (u_vel[ui + sJ_u] - u_vel[ui + sJ_u - 1u]) * rdx_i;\n"
+"        float dwdz_p = (w_vel[wi + sJ_g] - w_vel[wi + sJ_g - sK_g]) * rdz_k;\n"
+"        float tyyp = mu[gi + sJ_g] * (p.foth * dp[gi + sJ_g] - 2.0f * (dudx_p + dwdz_p));\n"
+"        float dudx_m = (u_vel[ui] - u_vel[ui - 1u]) * rdx_i;\n"
+"        float dwdz_m = (w_vel[wi] - w_vel[wi - sK_g]) * rdz_k;\n"
+"        float tyym = m000 * (p.foth * d000 - 2.0f * (dudx_m + dwdz_m));\n"
+"        float vtrm = rdx_i * (txyp - txym) + rdyn_j * (tyyp - tyym) + rdz_k * (tyzp - tyzm);\n"
+"        fvy[gi] = 0.25f * (uomz - womx) - gy_i + rrho * (gy_i * rho0_k - vtrm);\n"
+"    }\n"
+"\n"
+"    // 3. FVZ (I=1..IBAR, J=1..JBAR, K=0..KBAR)\n"
+"    if (I >= 1u && J >= 1u) {\n"
+"        float up = u_vel[ui]        + u_vel[ui + sK_u];\n"
+"        float um = u_vel[ui - 1u]   + u_vel[ui - 1u + sK_u];\n"
+"        float vp = v_vel[vi]        + v_vel[vi + sK_v];\n"
+"        float vm = v_vel[vi - sJ_v] + v_vel[vi - sJ_v + sK_v];\n"
+"        float omyp = omy[gi],        omym = omy[gi - 1u];\n"
+"        float omxp = omx[gi],        omxm = omx[gi - sJ_g];\n"
+"        float txzp = txz[gi],        txzm = txz[gi - 1u];\n"
+"        float tyzp = tyz[gi],        tyzm = tyz[gi - sJ_g];\n"
+"        if (ic > 0) {\n"
+"            int iexp = cell_edge_idx[ic_off + 3u];\n"
+"            int iexm = cell_edge_idx[ic_off + 2u];\n"
+"            int ieyp = cell_edge_idx[ic_off + 7u];\n"
+"            int ieym = cell_edge_idx[ic_off + 6u];\n"
+"            if (iexp > 0 && edge_omega[iexp].y > -1.0e5f) { omxp = edge_omega[iexp].y; tyzp = edge_tau[iexp].y; }\n"
+"            if (iexm > 0 && edge_omega[iexm].z > -1.0e5f) { omxm = edge_omega[iexm].z; tyzm = edge_tau[iexm].z; }\n"
+"            if (ieyp > 0 && edge_omega[ieyp].x > -1.0e5f) { omyp = edge_omega[ieyp].x; txzp = edge_tau[ieyp].x; }\n"
+"            if (ieym > 0 && edge_omega[ieym].w > -1.0e5f) { omym = edge_omega[ieym].w; txzm = edge_tau[ieym].w; }\n"
+"        }\n"
+"        float uomy = fma(up, omyp, um * omym);\n"
+"        float vomx = fma(vp, omxp, vm * omxm);\n"
+"        float rrho = 2.0f / (r000 + rho[pi + sK_p]);\n"
+"        float dudx_p = (u_vel[ui + sK_u] - u_vel[ui + sK_u - 1u]) * rdx_i;\n"
+"        float dvdy_p = (v_vel[vi + sK_v] - v_vel[vi + sK_v - sJ_v]) * rdy_j;\n"
+"        float tzzp = mu[gi + sK_g] * (p.foth * dp[gi + sK_g] - 2.0f * (dudx_p + dvdy_p));\n"
+"        float dudx_m = (u_vel[ui] - u_vel[ui - 1u]) * rdx_i;\n"
+"        float dvdy_m = (v_vel[vi] - v_vel[vi - sJ_v]) * rdy_j;\n"
+"        float tzzm = m000 * (p.foth * d000 - 2.0f * (dudx_m + dvdy_m));\n"
+"        float vtrm = rdx_i * (txzp - txzm) + rdy_j * (tyzp - tyzm) + rdzn_k * (tzzp - tzzm);\n"
+"        float rho0_avg = 0.5f * (rho0_k + geom_1d[off_rho0 + K + 1u]);\n"
+"        fvz[gi] = 0.25f * (vomx - uomy) - gz_i + rrho * (gz_i * rho0_avg - vtrm);\n"
+"    }\n"
+"}\n";
+
 static void *aligned_shared_alloc(size_t nbytes, size_t *out_aligned_bytes) {
     size_t sz = (nbytes < APPLE_PAGE_ALIGN) ? APPLE_PAGE_ALIGN
               : ((nbytes + APPLE_PAGE_ALIGN - 1UL) & ~(APPLE_PAGE_ALIGN - 1UL));
@@ -436,6 +1613,22 @@ static void *aligned_shared_alloc(size_t nbytes, size_t *out_aligned_bytes) {
     memset(ptr, 0, sz);
     if (out_aligned_bytes) *out_aligned_bytes = sz;
     return ptr;
+}
+
+static void fast_f64_to_f32(const double *src, float *dst, size_t n) {
+    if (n == 0) return;
+    fenv_t saved;
+    feholdexcept(&saved);
+    vDSP_vdpsp(src, 1, dst, 1, (vDSP_Length)n);
+    fesetenv(&saved);
+}
+
+static void fast_f32_to_f64(const float *src, double *dst, size_t n) {
+    if (n == 0) return;
+    fenv_t saved;
+    feholdexcept(&saved);
+    vDSP_vspdp(src, 1, dst, 1, (vDSP_Length)n);
+    fesetenv(&saved);
 }
 
 static int ensure_metal_initialized(void) {
@@ -466,31 +1659,57 @@ static int ensure_metal_initialized(void) {
         opts.mathMode = MTLMathModeFast;
         id<MTLLibrary> lib = [g_device newLibraryWithSource:kFdsMetalShaderSource options:opts error:&err];
         if (!lib) {
-            fprintf(stderr, " [Apple Metal] Shader compilation failed: %s\n",
+            fprintf(stderr, " [Apple Metal] Phase 1 shader compilation failed: %s\n",
                     err ? [[err localizedDescription] UTF8String] : "unknown");
             fesetenv(&saved_fenv);
             pthread_mutex_unlock(&g_init_lock);
             return 0;
         }
-        #define MAKE_PSO(var, fn_name) do { \
-            id<MTLFunction> fn = [lib newFunctionWithName:@fn_name]; \
+        id<MTLLibrary> lib2 = [g_device newLibraryWithSource:kFdsPhase2ShaderSource options:opts error:&err];
+        if (!lib2) {
+            fprintf(stderr, " [Apple Metal] Phase 2 shader compilation failed: %s\n",
+                    err ? [[err localizedDescription] UTF8String] : "unknown");
+            fesetenv(&saved_fenv);
+            pthread_mutex_unlock(&g_init_lock);
+            return 0;
+        }
+        #define MAKE_PSO(library, var, fn_name) do { \
+            id<MTLFunction> fn = [library newFunctionWithName:@fn_name]; \
             if (!fn) { fprintf(stderr, " [Apple Metal] Missing kernel %s\n", fn_name); fesetenv(&saved_fenv); pthread_mutex_unlock(&g_init_lock); return 0; } \
             var = [g_device newComputePipelineStateWithFunction:fn error:&err]; \
             if (!var) { fprintf(stderr, " [Apple Metal] Pipeline error %s\n", fn_name); fesetenv(&saved_fenv); pthread_mutex_unlock(&g_init_lock); return 0; } \
         } while (0)
 
-        MAKE_PSO(g_pso_pois_z_fwd,      "pois_z_fwd");
-        MAKE_PSO(g_pso_pois_y_fwd_T,    "pois_y_fwd_T");
-        MAKE_PSO(g_pso_pois_x_trid,     "pois_x_trid");
-        MAKE_PSO(g_pso_pois_x_trid_per, "pois_x_trid_per");
-        MAKE_PSO(g_pso_pois_y_inv_T,    "pois_y_inv_T");
-        MAKE_PSO(g_pso_pois_z_inv,      "pois_z_inv");
+        MAKE_PSO(lib,  g_pso_pois_z_fwd,           "pois_z_fwd");
+        MAKE_PSO(lib,  g_pso_pois_y_fwd_T,         "pois_y_fwd_T");
+        MAKE_PSO(lib,  g_pso_pois_x_trid,          "pois_x_trid");
+        MAKE_PSO(lib,  g_pso_pois_x_trid_per,      "pois_x_trid_per");
+        MAKE_PSO(lib,  g_pso_pois_y_inv_T,         "pois_y_inv_T");
+        MAKE_PSO(lib,  g_pso_pois_z_inv,           "pois_z_inv");
 
-        MAKE_PSO(g_pso_radi_init_oct,   "radi_init_oct");
-        MAKE_PSO(g_pso_radi_wall_out,   "radi_wall_out");
-        MAKE_PSO(g_pso_radi_slice,      "radi_wavefront_slice");
-        MAKE_PSO(g_pso_radi_accum_uiid, "radi_accum_uiid");
-        MAKE_PSO(g_pso_radi_wall_in,    "radi_wall_in");
+        MAKE_PSO(lib,  g_pso_radi_init_oct,        "radi_init_oct");
+        MAKE_PSO(lib,  g_pso_radi_wall_out,        "radi_wall_out");
+        MAKE_PSO(lib,  g_pso_radi_slice,           "radi_wavefront_slice");
+        MAKE_PSO(lib,  g_pso_radi_accum_uiid,      "radi_accum_uiid");
+        MAKE_PSO(lib,  g_pso_radi_wall_in,         "radi_wall_in");
+
+        MAKE_PSO(lib2, g_pso_ht1d_cn,              "ht1d_crank_nicolson");
+        MAKE_PSO(lib2, g_pso_trans_build_rhoz,     "trans_build_rhoz");
+        MAKE_PSO(lib2, g_pso_trans_flux_lim,       "trans_flux_limiter_3d");
+        MAKE_PSO(lib2, g_pso_trans_mw_corr,        "trans_mw_corr_3d");
+        MAKE_PSO(lib2, g_pso_divg_diff_props,      "divg_diff_and_props");
+        MAKE_PSO(lib2, g_pso_divg_kp_bc,           "divg_kp_ext_bc");
+        MAKE_PSO(lib2, g_pso_divg_fluxes,          "divg_diff_and_kdtd_flux");
+        MAKE_PSO(lib2, g_pso_divg_enthalpy_div,    "divg_enthalpy_div");
+        MAKE_PSO(lib2, g_pso_divg_species_adv_dp,  "divg_species_adv_dp");
+        MAKE_PSO(lib2, g_pso_velo_mudns_uc,        "velo_mudns_and_uc");
+        MAKE_PSO(lib2, g_pso_velo_uc_bc,           "velo_uc_ext_bc");
+        MAKE_PSO(lib2, g_pso_velo_uc_edges,        "velo_uc_fill_edges");
+        MAKE_PSO(lib2, g_pso_velo_tf_x,            "velo_tf_x");
+        MAKE_PSO(lib2, g_pso_velo_tf_y,            "velo_tf_y");
+        MAKE_PSO(lib2, g_pso_velo_tf_z_deardorff,  "velo_tf_z_deardorff");
+        MAKE_PSO(lib2, g_pso_velo_vort_stress,     "velo_vort_stress");
+        MAKE_PSO(lib2, g_pso_velo_flux_xyz,        "velo_flux_xyz");
         #undef MAKE_PSO
 
         g_metal_ok = 1;
@@ -500,25 +1719,36 @@ static int ensure_metal_initialized(void) {
     return g_metal_ok;
 }
 
+static void resolve_env_backend_once(void) {
+    if (g_backend_env_checked || g_backend_explicit) return;
+    g_backend_env_checked = 1;
+    const char *env = getenv("FDS_BACKEND");
+    if (!env || env[0] == '\0') return;
+    if (strcasecmp(env, "cpu") == 0 || strcmp(env, "0") == 0) {
+        g_backend_mode = FDS_BACKEND_CPU;
+        g_backend_source = "env";
+    } else if (strcasecmp(env, "accel") == 0 || strcasecmp(env, "amx") == 0 || strcmp(env, "1") == 0) {
+        g_backend_mode = FDS_BACKEND_ACCEL;
+        g_backend_source = "env";
+    } else if (strcasecmp(env, "gpu") == 0 || strcasecmp(env, "metal") == 0 || strcmp(env, "2") == 0) {
+        g_backend_mode = FDS_BACKEND_METAL;
+        g_backend_source = "env";
+    }
+}
+
 void fds_apple_set_mode(int mode) {
     g_backend_mode = mode;
+    g_backend_explicit = 1;
+    g_backend_source = "CLI";
 }
 
 int fds_apple_get_mode(void) {
+    resolve_env_backend_once();
     return g_backend_mode;
 }
 
 void fds_apple_init_summary(int my_rank) {
-    if (g_backend_mode == FDS_BACKEND_CPU) {
-        const char *env = getenv("FDS_BACKEND");
-        if (env) {
-            if (strcasecmp(env, "gpu") == 0 || strcasecmp(env, "metal") == 0) {
-                g_backend_mode = FDS_BACKEND_METAL;
-            } else if (strcasecmp(env, "accel") == 0 || strcasecmp(env, "amx") == 0) {
-                g_backend_mode = FDS_BACKEND_ACCEL;
-            }
-        }
-    }
+    resolve_env_backend_once();
     if (g_backend_mode == FDS_BACKEND_METAL) {
         if (!ensure_metal_initialized()) {
             if (my_rank == 0) {
@@ -531,12 +1761,13 @@ void fds_apple_init_summary(int my_rank) {
         @autoreleasepool {
             if (g_backend_mode == FDS_BACKEND_METAL && g_device) {
                 double ws_gb = (double)[g_device recommendedMaxWorkingSetSize] / (1024.0 * 1024.0 * 1024.0);
-                fprintf(stderr, " Apple Silicon GPU : %s (Unified Memory=%s, MaxWorkingSet=%.1f GB, Mode=Metal4+AMX)\n",
+                fprintf(stderr, " Apple Silicon GPU : %s (Unified Memory=%s, MaxWorkingSet=%.1f GB, Mode=Metal4+AMX [%s])\n",
                         [[g_device name] UTF8String],
                         [g_device hasUnifiedMemory] ? "YES" : "NO",
-                        ws_gb);
+                        ws_gb, g_backend_source);
             } else {
-                fprintf(stderr, " Apple Silicon CPU : Accelerate AMX + NEON FP64 Backend Active\n");
+                fprintf(stderr, " Apple Silicon CPU : Accelerate AMX + NEON FP64 Backend Active [%s]\n",
+                        g_backend_source);
             }
         }
     }
@@ -1624,6 +2855,1301 @@ int fds_apple_radi3d_sweep_octant(
                    (size_t)k_o * sizeof(float));
         }
     }
+    return 1;
+}
+
+// ============================================================================
+// Phase 2A: Zero-Copy Unified Memory Batched 1D Solid Conduction (HT1D)
+// ============================================================================
+
+typedef struct {
+    int ready;
+    int n_matl;
+    int i_max_temp;
+    float *mat_k_s;      id<MTLBuffer> buf_mat_k_s;
+    float *mat_c_s;      id<MTLBuffer> buf_mat_c_s;
+} Ht1dMatlCache;
+
+static Ht1dMatlCache g_ht1d_matl = {0};
+static pthread_mutex_t g_ht1d_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+    int ready;
+    int n_lines;
+    int total_tmp_len;
+    int n_surfs;
+    int total_rdx;
+    int total_rdxn;
+    int total_nodes;
+    int total_nmats;
+
+    uint32_t *line_meta;     id<MTLBuffer> buf_line_meta;
+    uint32_t *surf_uint;     id<MTLBuffer> buf_surf_uint;
+    float    *surf_flt;      id<MTLBuffer> buf_surf_flt;
+    float    *surf_rdx;      id<MTLBuffer> buf_surf_rdx;
+    float    *surf_rdxn;     id<MTLBuffer> buf_surf_rdxn;
+    float    *surf_dxwgt;    id<MTLBuffer> buf_surf_dxwgt;
+    uint32_t *node_mat_ptr;  id<MTLBuffer> buf_node_mat_ptr;
+    uint32_t *mat_idx_arr;   id<MTLBuffer> buf_mat_idx_arr;
+    float    *mat_rho_arr;   id<MTLBuffer> buf_mat_rho_arr;
+    float    *mat_vfrac_arr; id<MTLBuffer> buf_mat_vfrac_arr;
+
+    float    *tmp_all;       id<MTLBuffer> buf_tmp_all;
+    float    *dtmp_all;      id<MTLBuffer> buf_dtmp_all;
+    float    *line_dyn;      id<MTLBuffer> buf_line_dyn;
+} Ht1dMeshCache;
+
+static Ht1dMeshCache **g_ht1d_cache = NULL;
+static int g_ht1d_cap = 0;
+
+static void free_ht1d_mesh_cache(Ht1dMeshCache *c) {
+    if (!c) return;
+    c->buf_line_meta = nil; c->buf_surf_uint = nil; c->buf_surf_flt = nil;
+    c->buf_surf_rdx = nil; c->buf_surf_rdxn = nil; c->buf_surf_dxwgt = nil;
+    c->buf_node_mat_ptr = nil; c->buf_mat_idx_arr = nil;
+    c->buf_mat_rho_arr = nil; c->buf_mat_vfrac_arr = nil;
+    c->buf_tmp_all = nil; c->buf_dtmp_all = nil; c->buf_line_dyn = nil;
+    free(c->line_meta); c->line_meta = NULL;
+    free(c->surf_uint); c->surf_uint = NULL;
+    free(c->surf_flt);  c->surf_flt  = NULL;
+    free(c->surf_rdx);  c->surf_rdx  = NULL;
+    free(c->surf_rdxn); c->surf_rdxn = NULL;
+    free(c->surf_dxwgt); c->surf_dxwgt = NULL;
+    free(c->node_mat_ptr); c->node_mat_ptr = NULL;
+    free(c->mat_idx_arr);  c->mat_idx_arr  = NULL;
+    free(c->mat_rho_arr);  c->mat_rho_arr  = NULL;
+    free(c->mat_vfrac_arr); c->mat_vfrac_arr = NULL;
+    free(c->tmp_all);  c->tmp_all  = NULL;
+    free(c->dtmp_all); c->dtmp_all = NULL;
+    free(c->line_dyn); c->line_dyn = NULL;
+    c->ready = 0; c->n_lines = 0; c->total_tmp_len = 0; c->n_surfs = 0;
+    c->total_rdx = 0; c->total_rdxn = 0; c->total_nodes = 0; c->total_nmats = 0;
+}
+
+static id<MTLBuffer> wrap_shared_buf(void *ptr, size_t aligned_sz) {
+    return [g_device newBufferWithBytesNoCopy:ptr
+                                       length:aligned_sz
+                                      options:MTLResourceStorageModeShared
+                                  deallocator:nil];
+}
+
+int fds_apple_ht1d_upload_materials(int n_matl, int i_max_temp,
+                                    const double *mat_k_s64, const double *mat_c_s64) {
+    if (!ensure_metal_initialized()) return 0;
+    if (n_matl <= 0 || i_max_temp <= 0) return 0;
+    pthread_mutex_lock(&g_ht1d_lock);
+    if (g_ht1d_matl.ready && g_ht1d_matl.n_matl == n_matl && g_ht1d_matl.i_max_temp == i_max_temp) {
+        pthread_mutex_unlock(&g_ht1d_lock);
+        return 1;
+    }
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        g_ht1d_matl.buf_mat_k_s = nil;
+        g_ht1d_matl.buf_mat_c_s = nil;
+        free(g_ht1d_matl.mat_k_s);
+        free(g_ht1d_matl.mat_c_s);
+        size_t total = (size_t)n_matl * (size_t)(i_max_temp + 1);
+        size_t sz = 0;
+        g_ht1d_matl.mat_k_s = (float *)aligned_shared_alloc(total * sizeof(float), &sz);
+        g_ht1d_matl.buf_mat_k_s = wrap_shared_buf(g_ht1d_matl.mat_k_s, sz);
+        g_ht1d_matl.mat_c_s = (float *)aligned_shared_alloc(total * sizeof(float), &sz);
+        g_ht1d_matl.buf_mat_c_s = wrap_shared_buf(g_ht1d_matl.mat_c_s, sz);
+        fast_f64_to_f32(mat_k_s64, g_ht1d_matl.mat_k_s, total);
+        fast_f64_to_f32(mat_c_s64, g_ht1d_matl.mat_c_s, total);
+        g_ht1d_matl.n_matl = n_matl;
+        g_ht1d_matl.i_max_temp = i_max_temp;
+        g_ht1d_matl.ready = 1;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_ht1d_lock);
+    return 1;
+}
+
+int fds_apple_ht1d_prepare_mesh(
+    int nm, int n_lines, int total_tmp_len, int n_surfs,
+    int total_rdx, int total_rdxn, int total_nodes, int total_nmats,
+    const uint32_t *line_meta_in, const uint32_t *surf_uint_in, const float *surf_flt_in,
+    const float *surf_rdx_in, const float *surf_rdxn_in, const float *surf_dxwgt_in,
+    const uint32_t *node_mat_ptr_in, const uint32_t *mat_idx_in,
+    const float *mat_rho_in, const float *mat_vfrac_in)
+{
+    if (!ensure_metal_initialized()) return 0;
+    if (nm < 0 || n_lines <= 0 || total_tmp_len <= 0 || n_surfs <= 0) return 0;
+
+    pthread_mutex_lock(&g_ht1d_lock);
+    if (nm >= g_ht1d_cap) {
+        int new_cap = (nm + 8 > g_ht1d_cap * 2) ? (nm + 8) : (g_ht1d_cap * 2);
+        Ht1dMeshCache **nc = (Ht1dMeshCache **)calloc((size_t)new_cap, sizeof(Ht1dMeshCache *));
+        if (g_ht1d_cache) {
+            memcpy(nc, g_ht1d_cache, (size_t)g_ht1d_cap * sizeof(Ht1dMeshCache *));
+            free(g_ht1d_cache);
+        }
+        g_ht1d_cache = nc;
+        g_ht1d_cap = new_cap;
+    }
+    if (!g_ht1d_cache[nm]) {
+        g_ht1d_cache[nm] = (Ht1dMeshCache *)calloc(1, sizeof(Ht1dMeshCache));
+    }
+    Ht1dMeshCache *c = g_ht1d_cache[nm];
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        free_ht1d_mesh_cache(c);
+        size_t sz = 0;
+        #define ALLOC_COPY_BUF(ptr, buf, type, count, src) do { \
+            size_t cnt_ = ((size_t)(count) > 0) ? (size_t)(count) : 1UL; \
+            c->ptr = (type *)aligned_shared_alloc(cnt_ * sizeof(type), &sz); \
+            c->buf = wrap_shared_buf(c->ptr, sz); \
+            if ((count) > 0 && (src) != NULL) memcpy(c->ptr, (src), (size_t)(count) * sizeof(type)); \
+        } while (0)
+
+        ALLOC_COPY_BUF(line_meta,     buf_line_meta,     uint32_t, n_lines * 3,    line_meta_in);
+        ALLOC_COPY_BUF(surf_uint,     buf_surf_uint,     uint32_t, n_surfs * 4,    surf_uint_in);
+        ALLOC_COPY_BUF(surf_flt,      buf_surf_flt,      float,    n_surfs * 4,    surf_flt_in);
+        ALLOC_COPY_BUF(surf_rdx,      buf_surf_rdx,      float,    total_rdx,      surf_rdx_in);
+        ALLOC_COPY_BUF(surf_rdxn,     buf_surf_rdxn,     float,    total_rdxn,     surf_rdxn_in);
+        ALLOC_COPY_BUF(surf_dxwgt,    buf_surf_dxwgt,    float,    total_rdxn,     surf_dxwgt_in);
+        ALLOC_COPY_BUF(node_mat_ptr,  buf_node_mat_ptr,  uint32_t, total_nodes + 1, node_mat_ptr_in);
+        ALLOC_COPY_BUF(mat_idx_arr,   buf_mat_idx_arr,   uint32_t, total_nmats,    mat_idx_in);
+        ALLOC_COPY_BUF(mat_rho_arr,   buf_mat_rho_arr,   float,    total_nmats,    mat_rho_in);
+        ALLOC_COPY_BUF(mat_vfrac_arr, buf_mat_vfrac_arr, float,    total_nmats,    mat_vfrac_in);
+
+        c->tmp_all  = (float *)aligned_shared_alloc((size_t)total_tmp_len * sizeof(float), &sz);
+        c->buf_tmp_all  = wrap_shared_buf(c->tmp_all, sz);
+        c->dtmp_all = (float *)aligned_shared_alloc((size_t)total_tmp_len * sizeof(float), &sz);
+        c->buf_dtmp_all = wrap_shared_buf(c->dtmp_all, sz);
+        c->line_dyn = (float *)aligned_shared_alloc((size_t)n_lines * 16UL * sizeof(float), &sz);
+        c->buf_line_dyn = wrap_shared_buf(c->line_dyn, sz);
+        #undef ALLOC_COPY_BUF
+
+        c->n_lines = n_lines;
+        c->total_tmp_len = total_tmp_len;
+        c->n_surfs = n_surfs;
+        c->total_rdx = total_rdx;
+        c->total_rdxn = total_rdxn;
+        c->total_nodes = total_nodes;
+        c->total_nmats = total_nmats;
+        c->ready = 1;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_ht1d_lock);
+    return 1;
+}
+
+int fds_apple_ht1d_solve_batch(
+    int nm, int n_lines, int total_tmp_len,
+    int radiation, int check_substep, int wall_inc,
+    double dt_bc, double sigma, double tmp_min, double tmp_max,
+    float *tmp_all_io, float *dtmp_all_out, float *line_dyn_io)
+{
+    if (!g_ht1d_matl.ready || !g_ht1d_cache || nm >= g_ht1d_cap || !g_ht1d_cache[nm] || !g_ht1d_cache[nm]->ready)
+        return 0;
+    Ht1dMeshCache *c = g_ht1d_cache[nm];
+    if (c->n_lines != n_lines || c->total_tmp_len != total_tmp_len) return 0;
+
+    memcpy(c->tmp_all,  tmp_all_io,  (size_t)total_tmp_len * sizeof(float));
+    memcpy(c->line_dyn, line_dyn_io, (size_t)n_lines * 16UL * sizeof(float));
+
+    struct {
+        uint32_t n_lines, mat_stride, i_max_temp, radiation, check_substep, wall_inc;
+        float    dt_bc, sigma, tmp_min, tmp_max;
+    } hp = {
+        (uint32_t)n_lines, (uint32_t)(g_ht1d_matl.i_max_temp + 1), (uint32_t)g_ht1d_matl.i_max_temp,
+        (uint32_t)(radiation != 0 ? 1 : 0), (uint32_t)(check_substep != 0 ? 1 : 0), (uint32_t)wall_inc,
+        (float)dt_bc, (float)sigma, (float)tmp_min, (float)tmp_max
+    };
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_ht1d_cn];
+        [enc setBuffer:c->buf_tmp_all            offset:0 atIndex:0];
+        [enc setBuffer:c->buf_dtmp_all           offset:0 atIndex:1];
+        [enc setBuffer:c->buf_line_dyn           offset:0 atIndex:2];
+        [enc setBuffer:c->buf_line_meta          offset:0 atIndex:3];
+        [enc setBuffer:c->buf_surf_uint          offset:0 atIndex:4];
+        [enc setBuffer:c->buf_surf_flt           offset:0 atIndex:5];
+        [enc setBuffer:c->buf_surf_rdx           offset:0 atIndex:6];
+        [enc setBuffer:c->buf_surf_rdxn          offset:0 atIndex:7];
+        [enc setBuffer:c->buf_surf_dxwgt         offset:0 atIndex:8];
+        [enc setBuffer:c->buf_node_mat_ptr       offset:0 atIndex:9];
+        [enc setBuffer:c->buf_mat_idx_arr        offset:0 atIndex:10];
+        [enc setBuffer:c->buf_mat_rho_arr        offset:0 atIndex:11];
+        [enc setBuffer:c->buf_mat_vfrac_arr      offset:0 atIndex:12];
+        [enc setBuffer:g_ht1d_matl.buf_mat_k_s   offset:0 atIndex:13];
+        [enc setBuffer:g_ht1d_matl.buf_mat_c_s   offset:0 atIndex:14];
+        [enc setBytes:&hp length:sizeof(hp)               atIndex:15];
+        NSUInteger tgs = (n_lines < 128) ? 64UL : 128UL;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_lines, 1, 1)
+       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    memcpy(tmp_all_io,   c->tmp_all,  (size_t)total_tmp_len * sizeof(float));
+    memcpy(dtmp_all_out, c->dtmp_all, (size_t)total_tmp_len * sizeof(float));
+    memcpy(line_dyn_io,  c->line_dyn, (size_t)n_lines * 16UL * sizeof(float));
+    return 1;
+}
+
+// ============================================================================
+// Phase 2B: Zero-Copy Unified Memory Explicit 3D Transport (MASS, DIVG, VELO)
+// ============================================================================
+
+typedef struct {
+    int ready;
+    int i_max_temp;
+    int n_total_scalars;
+    int n_tracked_species;
+    float *dz_tab;      id<MTLBuffer> buf_dz_tab;
+    float *hsens_tab;   id<MTLBuffer> buf_hsens_tab;
+    float *cpz_tab;     id<MTLBuffer> buf_cpz_tab;
+    float *krsqmw_tab;  id<MTLBuffer> buf_krsqmw_tab;
+    float *mursqmw_tab; id<MTLBuffer> buf_mursqmw_tab;
+    float *rsq_mw;      id<MTLBuffer> buf_rsq_mw;
+    float *mwr_z;       id<MTLBuffer> buf_mwr_z;
+    float *sct_fac;     id<MTLBuffer> buf_sct_fac;
+} ThermoTableCache;
+
+static ThermoTableCache g_thermo = {0};
+static pthread_mutex_t g_trans_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+    int ready;
+    int ibar, jbar, kbar;
+    int nx_g, ny_g, nz_g;
+    int nx_p, ny_p, nz_p;
+    int nx_u, ny_v, nz_w;
+    int n_total_scalars;
+    int n_tracked_species;
+    int divg_state_resident;
+
+    // Velocity & state buffers (shared across MASS, DIVG, VELO!)
+    float *u_f32;          id<MTLBuffer> buf_u;
+    float *v_f32;          id<MTLBuffer> buf_v;
+    float *w_f32;          id<MTLBuffer> buf_w;
+    float *rho_f32;        id<MTLBuffer> buf_rho;
+    float *tmp_f32;        id<MTLBuffer> buf_tmp;
+    float *zz_f32;         id<MTLBuffer> buf_zz;
+    float *mu_f32;         id<MTLBuffer> buf_mu;
+    float *mu_dns_f32;     id<MTLBuffer> buf_mu_dns;
+    float *dp_f32;         id<MTLBuffer> buf_dp;
+
+    // Transport work & output buffers
+    float *scalar_pad;     id<MTLBuffer> buf_scalar_pad; // (n_total_scalars + 1) * n_pad
+    float *rho_hs_pad;     id<MTLBuffer> buf_rho_hs_pad; // n_pad
+    float *rho_d;          id<MTLBuffer> buf_rho_d;      // n_total_scalars * n_reg
+    float *rd_dzdx;        id<MTLBuffer> buf_rd_dzdx;    // n_total_scalars * n_reg (dedicated so fx/fy/fz free!)
+    float *rd_dzdy;        id<MTLBuffer> buf_rd_dzdy;
+    float *rd_dzdz;        id<MTLBuffer> buf_rd_dzdz;
+    float *fx;             id<MTLBuffer> buf_fx;         // (n_total_scalars + 1) * n_reg
+    float *fy;             id<MTLBuffer> buf_fy;
+    float *fz;             id<MTLBuffer> buf_fz;
+    float *cp;             id<MTLBuffer> buf_cp;
+    float *rhg;            id<MTLBuffer> buf_rhg;
+    float *kp;             id<MTLBuffer> buf_kp;
+    float *dzmax;          id<MTLBuffer> buf_dzmax;
+    float *kdtdx;          id<MTLBuffer> buf_kdtdx;
+    float *kdtdy;          id<MTLBuffer> buf_kdtdy;
+    float *kdtdz;          id<MTLBuffer> buf_kdtdz;
+    float *u_dot_del_hs;   id<MTLBuffer> buf_u_dot_del_hs; // Fused enthalpy advection divergence
+    float *dp_spec_adv;    id<MTLBuffer> buf_dp_spec_adv;  // Fused species advection DP contribution
+
+    // VELO Deardorff & Momentum Flux buffers (omx/omy/omz/txy/txz/tyz & uc0/1/2 stay GPU-resident!)
+    float *les_delta;      id<MTLBuffer> buf_les_delta;
+    float *uc0;            id<MTLBuffer> buf_uc0; // float4 * n_reg
+    float *uc1;            id<MTLBuffer> buf_uc1;
+    float *uc2;            id<MTLBuffer> buf_uc2;
+    float *omx;            id<MTLBuffer> buf_omx;
+    float *omy;            id<MTLBuffer> buf_omy;
+    float *omz;            id<MTLBuffer> buf_omz;
+    float *txy;            id<MTLBuffer> buf_txy;
+    float *txz;            id<MTLBuffer> buf_txz;
+    float *tyz;            id<MTLBuffer> buf_tyz;
+    float *fvx;            id<MTLBuffer> buf_fvx;
+    float *fvy;            id<MTLBuffer> buf_fvy;
+    float *fvz;            id<MTLBuffer> buf_fvz;
+
+    // 1D geometry (packed: rdx, rdy, rdz, rdxn, rdyn, rdzn, rho0, gx, gy, gz)
+    int    geom_1d_len;
+    float *geom_1d;        id<MTLBuffer> buf_geom_1d;
+    float *rdxn_f32;       id<MTLBuffer> buf_rdxn;
+    float *rdyn_f32;       id<MTLBuffer> buf_rdyn;
+    float *rdzn_f32;       id<MTLBuffer> buf_rdzn;
+
+    // Cached static mesh topology (uploaded once per topo_ver!)
+    int      topo_ver;
+    int      n_cells_ic_cur;
+    int      n_ext_walls_cur;
+    int      n_edges_cur;
+    int      n_cells_ic_cap;
+    int      n_ext_walls_cap;
+    int      n_edges_cap;
+    int32_t *cell_index;   id<MTLBuffer> buf_cell_index;
+    uint8_t *cell_solid;   id<MTLBuffer> buf_cell_solid;
+    int32_t *cell_edge;    id<MTLBuffer> buf_cell_edge;
+    uint8_t *cell_wall_mask;    id<MTLBuffer> buf_cell_wall_mask;
+    uint8_t *cell_offwall_mask; id<MTLBuffer> buf_cell_offwall_mask;
+    uint32_t *ext_pairs;   id<MTLBuffer> buf_ext_pairs;
+    uint32_t *ext_bc;      id<MTLBuffer> buf_ext_bc;
+    float   *ext_uvw;      id<MTLBuffer> buf_ext_uvw;
+    float   *edge_omega;   id<MTLBuffer> buf_edge_omega;
+    float   *edge_tau;     id<MTLBuffer> buf_edge_tau;
+
+    // Cross-routine Unified Memory residency tags (COMPUTE_VISCOSITY -> MASS -> VELOCITY_FLUX)
+    const double *res_u;
+    const double *res_v;
+    const double *res_w;
+    const double *res_rho;
+    const double *res_zz;
+    int res_uvw_valid;
+    int res_rhozz_valid;
+    int divg_enth_ready;
+    int divg_spec_ready;
+} TransportMeshCache;
+
+static TransportMeshCache **g_trans_cache = NULL;
+static int g_trans_cap = 0;
+
+typedef struct {
+    uint32_t ibar, jbar, kbar;
+    uint32_t nx_g, ny_g, nz_g;
+    uint32_t nx_p, ny_p, nz_p;
+    uint32_t nx_u, ny_v, nz_w;
+    uint32_t n_total_scalars;
+    uint32_t n_tracked_species;
+    uint32_t n_fields;
+    uint32_t mw_corr;
+    uint32_t limiter;
+    uint32_t i_max_temp;
+    uint32_t tab_stride;
+    uint32_t sim_mode;
+    uint32_t const_gamma;
+    uint32_t check_vn;
+    uint32_t compute_enthalpy;
+    uint32_t do_diff_zerosum;
+    uint32_t n_ext_walls;
+    uint32_t n_cells_ic;
+    uint32_t n_edges;
+    float rsc_t;
+    float rpr_t;
+    float cpopr;
+    float c_deardorff;
+    float tf_w0;
+    float tf_w1;
+    float foth;
+} TransParamsC;
+
+static TransportMeshCache *get_or_init_transport_cache(
+    int nm, int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species)
+{
+    if (!ensure_metal_initialized()) return NULL;
+    if (nm < 0 || ibar <= 0 || jbar <= 0 || kbar <= 0 || n_total_scalars <= 0) return NULL;
+
+    pthread_mutex_lock(&g_trans_lock);
+    if (nm >= g_trans_cap) {
+        int new_cap = (nm + 8 > g_trans_cap * 2) ? (nm + 8) : (g_trans_cap * 2);
+        TransportMeshCache **nc = (TransportMeshCache **)calloc((size_t)new_cap, sizeof(TransportMeshCache *));
+        if (g_trans_cache) {
+            memcpy(nc, g_trans_cache, (size_t)g_trans_cap * sizeof(TransportMeshCache *));
+            free(g_trans_cache);
+        }
+        g_trans_cache = nc;
+        g_trans_cap = new_cap;
+    }
+    if (!g_trans_cache[nm]) {
+        g_trans_cache[nm] = (TransportMeshCache *)calloc(1, sizeof(TransportMeshCache));
+    }
+    TransportMeshCache *c = g_trans_cache[nm];
+    if (c->ready && c->ibar == ibar && c->jbar == jbar && c->kbar == kbar &&
+        c->n_total_scalars == n_total_scalars && c->n_tracked_species == n_tracked_species) {
+        pthread_mutex_unlock(&g_trans_lock);
+        return c;
+    }
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        // Free previous allocations if dimensions changed
+        #define FREE_TBUF(p, b) do { c->b = nil; free(c->p); c->p = NULL; } while (0)
+        FREE_TBUF(u_f32, buf_u); FREE_TBUF(v_f32, buf_v); FREE_TBUF(w_f32, buf_w);
+        FREE_TBUF(rho_f32, buf_rho); FREE_TBUF(tmp_f32, buf_tmp); FREE_TBUF(zz_f32, buf_zz);
+        FREE_TBUF(mu_f32, buf_mu); FREE_TBUF(mu_dns_f32, buf_mu_dns); FREE_TBUF(dp_f32, buf_dp);
+        FREE_TBUF(scalar_pad, buf_scalar_pad); FREE_TBUF(rho_hs_pad, buf_rho_hs_pad);
+        FREE_TBUF(rho_d, buf_rho_d);
+        FREE_TBUF(rd_dzdx, buf_rd_dzdx); FREE_TBUF(rd_dzdy, buf_rd_dzdy); FREE_TBUF(rd_dzdz, buf_rd_dzdz);
+        FREE_TBUF(fx, buf_fx); FREE_TBUF(fy, buf_fy); FREE_TBUF(fz, buf_fz);
+        FREE_TBUF(cp, buf_cp); FREE_TBUF(rhg, buf_rhg); FREE_TBUF(kp, buf_kp); FREE_TBUF(dzmax, buf_dzmax);
+        FREE_TBUF(kdtdx, buf_kdtdx); FREE_TBUF(kdtdy, buf_kdtdy); FREE_TBUF(kdtdz, buf_kdtdz);
+        FREE_TBUF(u_dot_del_hs, buf_u_dot_del_hs); FREE_TBUF(dp_spec_adv, buf_dp_spec_adv);
+        FREE_TBUF(les_delta, buf_les_delta);
+        FREE_TBUF(uc0, buf_uc0); FREE_TBUF(uc1, buf_uc1); FREE_TBUF(uc2, buf_uc2);
+        FREE_TBUF(omx, buf_omx); FREE_TBUF(omy, buf_omy); FREE_TBUF(omz, buf_omz);
+        FREE_TBUF(txy, buf_txy); FREE_TBUF(txz, buf_txz); FREE_TBUF(tyz, buf_tyz);
+        FREE_TBUF(fvx, buf_fvx); FREE_TBUF(fvy, buf_fvy); FREE_TBUF(fvz, buf_fvz);
+        FREE_TBUF(geom_1d, buf_geom_1d); FREE_TBUF(rdxn_f32, buf_rdxn);
+        FREE_TBUF(rdyn_f32, buf_rdyn); FREE_TBUF(rdzn_f32, buf_rdzn);
+        FREE_TBUF(cell_index, buf_cell_index); FREE_TBUF(cell_solid, buf_cell_solid);
+        FREE_TBUF(cell_edge, buf_cell_edge);
+        FREE_TBUF(cell_wall_mask, buf_cell_wall_mask); FREE_TBUF(cell_offwall_mask, buf_cell_offwall_mask);
+        FREE_TBUF(ext_pairs, buf_ext_pairs);
+        FREE_TBUF(ext_bc, buf_ext_bc); FREE_TBUF(ext_uvw, buf_ext_uvw);
+        FREE_TBUF(edge_omega, buf_edge_omega); FREE_TBUF(edge_tau, buf_edge_tau);
+        #undef FREE_TBUF
+
+        c->ibar = ibar; c->jbar = jbar; c->kbar = kbar;
+        c->nx_g = ibar + 2; c->ny_g = jbar + 2; c->nz_g = kbar + 2;
+        c->nx_p = ibar + 4; c->ny_p = jbar + 4; c->nz_p = kbar + 4;
+        c->nx_u = ibar + 3; c->ny_v = jbar + 3; c->nz_w = kbar + 3;
+        c->n_total_scalars = n_total_scalars;
+        c->n_tracked_species = n_tracked_species;
+
+        size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+        size_t n_pad = (size_t)c->nx_p * (size_t)c->ny_p * (size_t)c->nz_p;
+        size_t n_u   = (size_t)c->nx_u * (size_t)c->ny_g * (size_t)c->nz_g;
+        size_t n_v   = (size_t)c->nx_g * (size_t)c->ny_v * (size_t)c->nz_g;
+        size_t n_w   = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_w;
+        size_t n_sc  = (size_t)n_total_scalars;
+        size_t sz = 0;
+
+        #define ALLOC_TBUF(p, b, type, cnt) do { \
+            c->p = (type *)aligned_shared_alloc((cnt) * sizeof(type), &sz); \
+            c->b = wrap_shared_buf(c->p, sz); \
+        } while (0)
+
+        ALLOC_TBUF(u_f32, buf_u, float, n_u);
+        ALLOC_TBUF(v_f32, buf_v, float, n_v);
+        ALLOC_TBUF(w_f32, buf_w, float, n_w);
+        ALLOC_TBUF(rho_f32, buf_rho, float, n_pad);
+        ALLOC_TBUF(tmp_f32, buf_tmp, float, n_pad);
+        ALLOC_TBUF(zz_f32, buf_zz, float, n_pad * n_sc);
+        ALLOC_TBUF(mu_f32, buf_mu, float, n_reg);
+        ALLOC_TBUF(mu_dns_f32, buf_mu_dns, float, n_reg);
+        ALLOC_TBUF(dp_f32, buf_dp, float, n_reg);
+
+        ALLOC_TBUF(scalar_pad, buf_scalar_pad, float, n_pad * (n_sc + 1UL));
+        ALLOC_TBUF(rho_hs_pad, buf_rho_hs_pad, float, n_pad);
+        ALLOC_TBUF(rho_d, buf_rho_d, float, n_reg * n_sc);
+        ALLOC_TBUF(rd_dzdx, buf_rd_dzdx, float, n_reg * n_sc);
+        ALLOC_TBUF(rd_dzdy, buf_rd_dzdy, float, n_reg * n_sc);
+        ALLOC_TBUF(rd_dzdz, buf_rd_dzdz, float, n_reg * n_sc);
+        ALLOC_TBUF(fx, buf_fx, float, n_reg * (n_sc + 1UL));
+        ALLOC_TBUF(fy, buf_fy, float, n_reg * (n_sc + 1UL));
+        ALLOC_TBUF(fz, buf_fz, float, n_reg * (n_sc + 1UL));
+        ALLOC_TBUF(cp, buf_cp, float, n_reg);
+        ALLOC_TBUF(rhg, buf_rhg, float, n_reg);
+        ALLOC_TBUF(kp, buf_kp, float, n_reg);
+        ALLOC_TBUF(dzmax, buf_dzmax, float, n_reg);
+        ALLOC_TBUF(kdtdx, buf_kdtdx, float, n_reg);
+        ALLOC_TBUF(kdtdy, buf_kdtdy, float, n_reg);
+        ALLOC_TBUF(kdtdz, buf_kdtdz, float, n_reg);
+        ALLOC_TBUF(u_dot_del_hs, buf_u_dot_del_hs, float, n_reg);
+        ALLOC_TBUF(dp_spec_adv, buf_dp_spec_adv, float, n_reg);
+
+        ALLOC_TBUF(les_delta, buf_les_delta, float, n_reg);
+        ALLOC_TBUF(uc0, buf_uc0, float, n_reg * 4UL);
+        ALLOC_TBUF(uc1, buf_uc1, float, n_reg * 4UL);
+        ALLOC_TBUF(uc2, buf_uc2, float, n_reg * 4UL);
+        ALLOC_TBUF(omx, buf_omx, float, n_reg);
+        ALLOC_TBUF(omy, buf_omy, float, n_reg);
+        ALLOC_TBUF(omz, buf_omz, float, n_reg);
+        ALLOC_TBUF(txy, buf_txy, float, n_reg);
+        ALLOC_TBUF(txz, buf_txz, float, n_reg);
+        ALLOC_TBUF(tyz, buf_tyz, float, n_reg);
+        ALLOC_TBUF(fvx, buf_fvx, float, n_reg);
+        ALLOC_TBUF(fvy, buf_fvy, float, n_reg);
+        ALLOC_TBUF(fvz, buf_fvz, float, n_reg);
+
+        c->geom_1d_len = c->nx_g + c->ny_g + c->nz_g + (ibar + 1) + (jbar + 1) + (kbar + 1) + c->nz_g + 3 * (ibar + 1);
+        ALLOC_TBUF(geom_1d, buf_geom_1d, float, (size_t)c->geom_1d_len);
+        ALLOC_TBUF(rdxn_f32, buf_rdxn, float, (size_t)(ibar + 1));
+        ALLOC_TBUF(rdyn_f32, buf_rdyn, float, (size_t)(jbar + 1));
+        ALLOC_TBUF(rdzn_f32, buf_rdzn, float, (size_t)(kbar + 1));
+        ALLOC_TBUF(cell_index, buf_cell_index, int32_t, n_reg);
+        ALLOC_TBUF(cell_wall_mask, buf_cell_wall_mask, uint8_t, n_reg);
+        ALLOC_TBUF(cell_offwall_mask, buf_cell_offwall_mask, uint8_t, n_reg);
+        #undef ALLOC_TBUF
+
+        c->topo_ver = -1;
+        c->n_cells_ic_cur = 0; c->n_ext_walls_cur = 0; c->n_edges_cur = 0;
+        c->n_cells_ic_cap = 0;
+        c->n_ext_walls_cap = 0;
+        c->n_edges_cap = 0;
+        c->res_uvw_valid = 0;
+        c->res_rhozz_valid = 0;
+        c->divg_enth_ready = 0;
+        c->divg_spec_ready = 0;
+        c->divg_state_resident = 0;
+        c->ready = 1;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_trans_lock);
+    return c;
+}
+
+static void ensure_trans_topo_caps(TransportMeshCache *c, int n_cells_ic, int n_ext_walls, int n_edges) {
+    size_t sz = 0;
+    if (n_cells_ic + 1 > c->n_cells_ic_cap) {
+        int cap = (n_cells_ic + 64 > c->n_cells_ic_cap * 2) ? (n_cells_ic + 64) : (c->n_cells_ic_cap * 2);
+        c->buf_cell_solid = nil; free(c->cell_solid);
+        c->buf_cell_edge  = nil; free(c->cell_edge);
+        c->cell_solid = (uint8_t *)aligned_shared_alloc((size_t)cap * sizeof(uint8_t), &sz);
+        c->buf_cell_solid = wrap_shared_buf(c->cell_solid, sz);
+        c->cell_edge  = (int32_t *)aligned_shared_alloc((size_t)cap * 12UL * sizeof(int32_t), &sz);
+        c->buf_cell_edge  = wrap_shared_buf(c->cell_edge, sz);
+        c->n_cells_ic_cap = cap;
+    }
+    if (n_ext_walls > c->n_ext_walls_cap) {
+        int cap = (n_ext_walls + 64 > c->n_ext_walls_cap * 2) ? (n_ext_walls + 64) : (c->n_ext_walls_cap * 2);
+        c->buf_ext_pairs = nil; free(c->ext_pairs);
+        c->buf_ext_bc    = nil; free(c->ext_bc);
+        c->buf_ext_uvw   = nil; free(c->ext_uvw);
+        c->ext_pairs = (uint32_t *)aligned_shared_alloc((size_t)cap * 2UL * sizeof(uint32_t), &sz);
+        c->buf_ext_pairs = wrap_shared_buf(c->ext_pairs, sz);
+        c->ext_bc    = (uint32_t *)aligned_shared_alloc((size_t)cap * 3UL * sizeof(uint32_t), &sz);
+        c->buf_ext_bc    = wrap_shared_buf(c->ext_bc, sz);
+        c->ext_uvw   = (float *)aligned_shared_alloc((size_t)cap * 4UL * sizeof(float), &sz);
+        c->buf_ext_uvw   = wrap_shared_buf(c->ext_uvw, sz);
+        c->n_ext_walls_cap = cap;
+    }
+    if (n_edges + 1 > c->n_edges_cap) {
+        int cap = (n_edges + 64 > c->n_edges_cap * 2) ? (n_edges + 64) : (c->n_edges_cap * 2);
+        c->buf_edge_omega = nil; free(c->edge_omega);
+        c->buf_edge_tau   = nil; free(c->edge_tau);
+        c->edge_omega = (float *)aligned_shared_alloc((size_t)cap * 4UL * sizeof(float), &sz);
+        c->buf_edge_omega = wrap_shared_buf(c->edge_omega, sz);
+        c->edge_tau   = (float *)aligned_shared_alloc((size_t)cap * 4UL * sizeof(float), &sz);
+        c->buf_edge_tau   = wrap_shared_buf(c->edge_tau, sz);
+        c->n_edges_cap = cap;
+    }
+}
+
+static TransParamsC make_trans_params(const TransportMeshCache *c) {
+    TransParamsC p;
+    memset(&p, 0, sizeof(p));
+    p.ibar = (uint32_t)c->ibar; p.jbar = (uint32_t)c->jbar; p.kbar = (uint32_t)c->kbar;
+    p.nx_g = (uint32_t)c->nx_g; p.ny_g = (uint32_t)c->ny_g; p.nz_g = (uint32_t)c->nz_g;
+    p.nx_p = (uint32_t)c->nx_p; p.ny_p = (uint32_t)c->ny_p; p.nz_p = (uint32_t)c->nz_p;
+    p.nx_u = (uint32_t)c->nx_u; p.ny_v = (uint32_t)c->ny_v; p.nz_w = (uint32_t)c->nz_w;
+    p.n_total_scalars   = (uint32_t)c->n_total_scalars;
+    p.n_tracked_species = (uint32_t)c->n_tracked_species;
+    p.i_max_temp        = (uint32_t)g_thermo.i_max_temp;
+    p.tab_stride        = (uint32_t)(g_thermo.i_max_temp + 1);
+    return p;
+}
+
+int fds_apple_set_thermo_tables(
+    int i_max_temp, int n_total_scalars, int n_tracked_species,
+    const double *dz_tab64, const double *hsens_tab64, const double *cpz_tab64,
+    const double *krsqmw_tab64, const double *mursqmw_tab64,
+    const double *rsq_mw64, const double *mwr_z64, const double *sct_fac64)
+{
+    if (!ensure_metal_initialized()) return 0;
+    pthread_mutex_lock(&g_trans_lock);
+    if (g_thermo.ready && g_thermo.i_max_temp == i_max_temp &&
+        g_thermo.n_total_scalars == n_total_scalars && g_thermo.n_tracked_species == n_tracked_species) {
+        pthread_mutex_unlock(&g_trans_lock);
+        return 1;
+    }
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        size_t stride = (size_t)(i_max_temp + 1);
+        size_t n_tab  = stride * (size_t)n_total_scalars;
+        size_t sz = 0;
+        #define UPLOAD_TAB(p, b, cnt, src64) do { \
+            g_thermo.b = nil; free(g_thermo.p); \
+            size_t c_ = ((cnt) > 0) ? (cnt) : 1UL; \
+            g_thermo.p = (float *)aligned_shared_alloc(c_ * sizeof(float), &sz); \
+            g_thermo.b = wrap_shared_buf(g_thermo.p, sz); \
+            if ((cnt) > 0 && (src64)) fast_f64_to_f32((src64), g_thermo.p, (cnt)); \
+        } while (0)
+
+        UPLOAD_TAB(dz_tab,      buf_dz_tab,      n_tab,                      dz_tab64);
+        UPLOAD_TAB(hsens_tab,   buf_hsens_tab,   n_tab,                      hsens_tab64);
+        UPLOAD_TAB(cpz_tab,     buf_cpz_tab,     n_tab,                      cpz_tab64);
+        UPLOAD_TAB(krsqmw_tab,  buf_krsqmw_tab,  n_tab,                      krsqmw_tab64);
+        UPLOAD_TAB(mursqmw_tab, buf_mursqmw_tab, n_tab,                      mursqmw_tab64);
+        UPLOAD_TAB(rsq_mw,      buf_rsq_mw,      (size_t)n_tracked_species,  rsq_mw64);
+        UPLOAD_TAB(mwr_z,       buf_mwr_z,       (size_t)n_tracked_species,  mwr_z64);
+        UPLOAD_TAB(sct_fac,     buf_sct_fac,     (size_t)n_total_scalars,    sct_fac64);
+        #undef UPLOAD_TAB
+
+        g_thermo.i_max_temp        = i_max_temp;
+        g_thermo.n_total_scalars   = n_total_scalars;
+        g_thermo.n_tracked_species = n_tracked_species;
+        g_thermo.ready             = 1;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_trans_lock);
+    return 1;
+}
+
+// 0. Static Topology & 1D Geometry Upload (called ONCE per mesh, or only when OBST_CREATED_OR_REMOVED!)
+int fds_apple_upload_trans_topo(
+    int nm, int topo_ver,
+    int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
+    int n_cells_ic, int n_ext_walls, int n_edges,
+    const int32_t *cell_index_in, const int32_t *cell_solid_in, const int32_t *cell_edge_in,
+    const int32_t *wall_mask_in, const int32_t *offwall_mask_in,
+    const uint32_t *ext_pairs_in, const uint32_t *ext_bc_in,
+    const double *rdx64, const double *rdy64, const double *rdz64,
+    const double *rdxn64, const double *rdyn64, const double *rdzn64,
+    const double *rho0_64, const double *les_delta64)
+{
+    TransportMeshCache *c = get_or_init_transport_cache(nm, ibar, jbar, kbar, n_total_scalars, n_tracked_species);
+    if (!c) return 0;
+    if (c->topo_ver == topo_ver) return 1;
+
+    size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        ensure_trans_topo_caps(c, n_cells_ic, n_ext_walls > 0 ? n_ext_walls : 1, n_edges > 0 ? n_edges : 1);
+    }
+
+    memcpy(c->cell_index, cell_index_in, n_reg * sizeof(int32_t));
+    for (int ic = 0; ic <= n_cells_ic; ++ic) c->cell_solid[ic] = (cell_solid_in[ic] != 0) ? 1u : 0u;
+    memcpy(c->cell_edge, cell_edge_in, (size_t)(n_cells_ic + 1) * 12UL * sizeof(int32_t));
+    for (size_t gi = 0; gi < n_reg; ++gi) {
+        c->cell_wall_mask[gi]    = (uint8_t)(wall_mask_in[gi] & 0xFF);
+        c->cell_offwall_mask[gi] = (uint8_t)(offwall_mask_in[gi] & 0xFF);
+    }
+    if (n_ext_walls > 0) {
+        memcpy(c->ext_pairs, ext_pairs_in, (size_t)n_ext_walls * 2UL * sizeof(uint32_t));
+        memcpy(c->ext_bc,    ext_bc_in,    (size_t)n_ext_walls * 3UL * sizeof(uint32_t));
+    }
+
+    // Pack static 1D geometry into geom_1d (gx, gy, gz are updated per VELO_FLUX call)
+    float *g = c->geom_1d;
+    fast_f64_to_f32(rdx64,   g, (size_t)c->nx_g); g += c->nx_g;
+    fast_f64_to_f32(rdy64,   g, (size_t)c->ny_g); g += c->ny_g;
+    fast_f64_to_f32(rdz64,   g, (size_t)c->nz_g); g += c->nz_g;
+    fast_f64_to_f32(rdxn64,  g, (size_t)(ibar + 1)); memcpy(c->rdxn_f32, g, (size_t)(ibar + 1) * sizeof(float)); g += (ibar + 1);
+    fast_f64_to_f32(rdyn64,  g, (size_t)(jbar + 1)); memcpy(c->rdyn_f32, g, (size_t)(jbar + 1) * sizeof(float)); g += (jbar + 1);
+    fast_f64_to_f32(rdzn64,  g, (size_t)(kbar + 1)); memcpy(c->rdzn_f32, g, (size_t)(kbar + 1) * sizeof(float)); g += (kbar + 1);
+    fast_f64_to_f32(rho0_64, g, (size_t)c->nz_g);
+    fast_f64_to_f32(les_delta64, c->les_delta, n_reg);
+
+    c->n_cells_ic_cur  = n_cells_ic;
+    c->n_ext_walls_cur = n_ext_walls;
+    c->n_edges_cur     = n_edges;
+    c->topo_ver        = topo_ver;
+    fesetenv(&saved);
+    return 1;
+}
+
+// 1. MASS_FINITE_DIFFERENCES: Zero-Upload Resident RHO*ZZ + 3-Axis Flux Limiter (with off-wall clamp!) + GPU MW Correction
+int fds_apple_mass_flux_3d(
+    int nm, int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
+    int mw_corr, int limiter, int allow_reuse,
+    const double *u64, const double *v64, const double *w64,
+    const double *rho64, const double *zz64,
+    double *fx_spec64, double *fy_spec64, double *fz_spec64)
+{
+    if (!g_thermo.ready) return 0;
+    TransportMeshCache *c = get_or_init_transport_cache(nm, ibar, jbar, kbar, n_total_scalars, n_tracked_species);
+    if (!c || c->topo_ver < 0) return 0;
+
+    size_t n_u   = (size_t)c->nx_u * (size_t)c->ny_g * (size_t)c->nz_g;
+    size_t n_v   = (size_t)c->nx_g * (size_t)c->ny_v * (size_t)c->nz_g;
+    size_t n_w   = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_w;
+    size_t n_pad = (size_t)c->nx_p * (size_t)c->ny_p * (size_t)c->nz_p;
+    size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+    size_t n_sc  = (size_t)n_total_scalars;
+    uint32_t n_fields = (uint32_t)(n_total_scalars + (mw_corr ? 1 : 0));
+
+    // Reuse U/V/W and RHO/ZZ directly from COMPUTE_VISCOSITY when pointers match!
+    int reuse_uvw   = allow_reuse && c->res_uvw_valid && c->res_u == u64 && c->res_v == v64 && c->res_w == w64;
+    int reuse_rhozz = allow_reuse && c->res_rhozz_valid && c->res_rho == rho64 && c->res_zz == zz64;
+    if (!reuse_uvw) {
+        fast_f64_to_f32(u64, c->u_f32, n_u);
+        fast_f64_to_f32(v64, c->v_f32, n_v);
+        fast_f64_to_f32(w64, c->w_f32, n_w);
+        c->res_u = u64; c->res_v = v64; c->res_w = w64;
+        c->res_uvw_valid = allow_reuse ? 1 : 0;
+    }
+    if (!reuse_rhozz) {
+        fast_f64_to_f32(rho64, c->rho_f32, n_pad);
+        fast_f64_to_f32(zz64,  c->zz_f32,  n_pad * n_sc);
+    }
+    // DENSITY updates RHO/ZZ immediately after MASS_FINITE_DIFFERENCES
+    c->res_rhozz_valid = 0;
+
+    TransParamsC tp = make_trans_params(c);
+    tp.n_fields = n_fields;
+    tp.mw_corr  = (uint32_t)(mw_corr ? 1 : 0);
+    tp.limiter  = (uint32_t)limiter;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+
+        [enc setComputePipelineState:g_pso_trans_build_rhoz];
+        [enc setBuffer:c->buf_rho          offset:0 atIndex:0];
+        [enc setBuffer:c->buf_zz           offset:0 atIndex:1];
+        [enc setBuffer:g_thermo.buf_mwr_z  offset:0 atIndex:2];
+        [enc setBuffer:c->buf_scalar_pad   offset:0 atIndex:3];
+        [enc setBytes:&tp length:sizeof(tp)         atIndex:4];
+        [enc dispatchThreads:MTLSizeMake(n_pad, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        [enc setComputePipelineState:g_pso_trans_flux_lim];
+        [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
+        [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
+        [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
+        [enc setBuffer:c->buf_scalar_pad        offset:0 atIndex:3];
+        [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
+        [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
+        [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
+        [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
+        [enc setBytes:&tp length:sizeof(tp)              atIndex:8];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)((kbar + 1) * (int)n_fields))
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+
+        if (mw_corr) {
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            [enc setComputePipelineState:g_pso_trans_mw_corr];
+            [enc setBuffer:c->buf_fx          offset:0 atIndex:0];
+            [enc setBuffer:c->buf_fy          offset:0 atIndex:1];
+            [enc setBuffer:c->buf_fz          offset:0 atIndex:2];
+            [enc setBuffer:g_thermo.buf_mwr_z offset:0 atIndex:3];
+            [enc setBytes:&tp length:sizeof(tp)        atIndex:4];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        }
+
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    // Note: slot 0 (RHO/MW) stays GPU-only -- eliminates 3 full 3D FP32->FP64 readbacks!
+    fast_f32_to_f64(c->fx, fx_spec64, n_reg * n_sc);
+    fast_f32_to_f64(c->fy, fy_spec64, n_reg * n_sc);
+    fast_f32_to_f64(c->fz, fz_spec64, n_reg * n_sc);
+    return 1;
+}
+
+// 2. DIVERGENCE_PART_1: Single-Command-Buffer Fused Diffusion + Zero-Sum + Thermal + Enthalpy Div + Species Adv DP!
+int fds_apple_divg_diff_thermal_3d(
+    int nm, int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
+    int sim_mode, int const_gamma, int check_vn, int compute_enthalpy,
+    int do_diff_zerosum, int mw_corr, int limiter,
+    double rsc_t, double rpr_t, double cpopr,
+    const double *u64, const double *v64, const double *w64,
+    const double *rho64, const double *tmp64, const double *zz64,
+    const double *mu64, const double *mu_dns64,
+    double *rd_dzdx64, double *rd_dzdy64, double *rd_dzdz64,
+    double *rhg64, double *kp64,
+    double *kdtdx64, double *kdtdy64, double *kdtdz64,
+    double *dzmax64)
+{
+    if (!g_thermo.ready) return 0;
+    TransportMeshCache *c = get_or_init_transport_cache(nm, ibar, jbar, kbar, n_total_scalars, n_tracked_species);
+    if (!c || c->topo_ver < 0) return 0;
+
+    size_t n_u   = (size_t)c->nx_u * (size_t)c->ny_g * (size_t)c->nz_g;
+    size_t n_v   = (size_t)c->nx_g * (size_t)c->ny_v * (size_t)c->nz_g;
+    size_t n_w   = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_w;
+    size_t n_pad = (size_t)c->nx_p * (size_t)c->ny_p * (size_t)c->nz_p;
+    size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+    size_t n_sc  = (size_t)n_total_scalars;
+
+    // Invalidate VELO->MASS residency tags (DIVG runs at end of half-step)
+    c->res_uvw_valid   = 0;
+    c->res_rhozz_valid = 0;
+    c->divg_enth_ready = 0;
+    c->divg_spec_ready = 0;
+
+    // Upload dynamic 3D fields ONCE for the ENTIRE DIVERGENCE_PART_1 call! (Zero static topo copy!)
+    fast_f64_to_f32(u64,      c->u_f32,      n_u);
+    fast_f64_to_f32(v64,      c->v_f32,      n_v);
+    fast_f64_to_f32(w64,      c->w_f32,      n_w);
+    fast_f64_to_f32(rho64,    c->rho_f32,    n_pad);
+    fast_f64_to_f32(tmp64,    c->tmp_f32,    n_pad);
+    fast_f64_to_f32(zz64,     c->zz_f32,     n_pad * n_sc);
+    fast_f64_to_f32(mu64,     c->mu_f32,     n_reg);
+    fast_f64_to_f32(mu_dns64, c->mu_dns_f32, n_reg);
+
+    int n_ext_walls = c->n_ext_walls_cur;
+    TransParamsC tp = make_trans_params(c);
+    tp.sim_mode         = (uint32_t)sim_mode;
+    tp.const_gamma      = (uint32_t)(const_gamma ? 1 : 0);
+    tp.check_vn         = (uint32_t)(check_vn ? 1 : 0);
+    tp.compute_enthalpy = (uint32_t)(compute_enthalpy ? 1 : 0);
+    tp.do_diff_zerosum  = (uint32_t)(do_diff_zerosum ? 1 : 0);
+    tp.n_ext_walls      = (uint32_t)(n_ext_walls > 0 ? n_ext_walls : 0);
+    tp.rsc_t            = (float)rsc_t;
+    tp.rpr_t            = (float)rpr_t;
+    tp.cpopr            = (float)cpopr;
+
+    int do_gpu_enth = (compute_enthalpy && limiter >= 0) ? 1 : 0;
+    int do_gpu_spec = (!const_gamma && limiter >= 0) ? 1 : 0;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+
+        // Pass 1: RHO_D, CP, R_H_G, KP, D_Z_MAX, and RHO_H_S_P
+        [enc setComputePipelineState:g_pso_divg_diff_props];
+        [enc setBuffer:c->buf_rho              offset:0 atIndex:0];
+        [enc setBuffer:c->buf_tmp              offset:0 atIndex:1];
+        [enc setBuffer:c->buf_zz               offset:0 atIndex:2];
+        [enc setBuffer:c->buf_mu               offset:0 atIndex:3];
+        [enc setBuffer:c->buf_mu_dns           offset:0 atIndex:4];
+        [enc setBuffer:c->buf_cell_index       offset:0 atIndex:5];
+        [enc setBuffer:c->buf_cell_solid       offset:0 atIndex:6];
+        [enc setBuffer:g_thermo.buf_dz_tab     offset:0 atIndex:7];
+        [enc setBuffer:g_thermo.buf_hsens_tab  offset:0 atIndex:8];
+        [enc setBuffer:g_thermo.buf_cpz_tab    offset:0 atIndex:9];
+        [enc setBuffer:g_thermo.buf_krsqmw_tab offset:0 atIndex:10];
+        [enc setBuffer:g_thermo.buf_rsq_mw     offset:0 atIndex:11];
+        [enc setBuffer:g_thermo.buf_sct_fac    offset:0 atIndex:12];
+        [enc setBuffer:c->buf_rho_d            offset:0 atIndex:13];
+        [enc setBuffer:c->buf_cp               offset:0 atIndex:14];
+        [enc setBuffer:c->buf_rhg              offset:0 atIndex:15];
+        [enc setBuffer:c->buf_kp               offset:0 atIndex:16];
+        [enc setBuffer:c->buf_dzmax            offset:0 atIndex:17];
+        [enc setBuffer:c->buf_rho_hs_pad       offset:0 atIndex:18];
+        [enc setBytes:&tp length:sizeof(tp)             atIndex:19];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)c->nx_p, (NSUInteger)c->ny_p, (NSUInteger)c->nz_p)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        // Pass 2: External boundary KP ghost copy (DNS/LES)
+        if ((sim_mode == 0 || sim_mode == 1) && n_ext_walls > 0) {
+            [enc setComputePipelineState:g_pso_divg_kp_bc];
+            [enc setBuffer:c->buf_kp        offset:0 atIndex:0];
+            [enc setBuffer:c->buf_ext_pairs offset:0 atIndex:1];
+            [enc setBytes:&tp length:sizeof(tp)      atIndex:2];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_ext_walls, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        }
+
+        // Pass 3: RHO_D_DZDX/Y/Z (+ in-register MAXLOC zero-sum!) and KDTDX/Y/Z
+        [enc setComputePipelineState:g_pso_divg_fluxes];
+        [enc setBuffer:c->buf_tmp      offset:0 atIndex:0];
+        [enc setBuffer:c->buf_zz       offset:0 atIndex:1];
+        [enc setBuffer:c->buf_rho_d    offset:0 atIndex:2];
+        [enc setBuffer:c->buf_kp       offset:0 atIndex:3];
+        [enc setBuffer:c->buf_rdxn     offset:0 atIndex:4];
+        [enc setBuffer:c->buf_rdyn     offset:0 atIndex:5];
+        [enc setBuffer:c->buf_rdzn     offset:0 atIndex:6];
+        [enc setBuffer:c->buf_rd_dzdx  offset:0 atIndex:7];
+        [enc setBuffer:c->buf_rd_dzdy  offset:0 atIndex:8];
+        [enc setBuffer:c->buf_rd_dzdz  offset:0 atIndex:9];
+        [enc setBuffer:c->buf_kdtdx    offset:0 atIndex:10];
+        [enc setBuffer:c->buf_kdtdy    offset:0 atIndex:11];
+        [enc setBuffer:c->buf_kdtdz    offset:0 atIndex:12];
+        [enc setBytes:&tp length:sizeof(tp)     atIndex:13];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+
+        // Pass 4: Fused Enthalpy Advection Flux Limiter + Interior Divergence (ZERO FX/FY/FZ readback!)
+        if (do_gpu_enth) {
+            TransParamsC tp_e = tp;
+            tp_e.n_fields = 1u;
+            tp_e.limiter  = (uint32_t)limiter;
+            [enc setComputePipelineState:g_pso_trans_flux_lim];
+            [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
+            [enc setBuffer:c->buf_rho_hs_pad        offset:0 atIndex:3];
+            [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
+            [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
+            [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
+            [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
+            [enc setBytes:&tp_e length:sizeof(tp_e)          atIndex:8];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            [enc setComputePipelineState:g_pso_divg_enthalpy_div];
+            [enc setBuffer:c->buf_u              offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v              offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w              offset:0 atIndex:2];
+            [enc setBuffer:c->buf_rho_hs_pad     offset:0 atIndex:3];
+            [enc setBuffer:c->buf_fx             offset:0 atIndex:4];
+            [enc setBuffer:c->buf_fy             offset:0 atIndex:5];
+            [enc setBuffer:c->buf_fz             offset:0 atIndex:6];
+            [enc setBuffer:c->buf_cell_wall_mask offset:0 atIndex:7];
+            [enc setBuffer:c->buf_geom_1d        offset:0 atIndex:8];
+            [enc setBuffer:c->buf_u_dot_del_hs   offset:0 atIndex:9];
+            [enc setBytes:&tp_e length:sizeof(tp_e)       atIndex:10];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        }
+
+        // Pass 5: Fused Species Advection + MW Correction + Interior DP Contribution (1 readback instead of 12!)
+        if (do_gpu_spec) {
+            if (do_gpu_enth) {
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            }
+            uint32_t n_fields = (uint32_t)(n_total_scalars + (mw_corr ? 1 : 0));
+            TransParamsC tp_s = tp;
+            tp_s.n_fields = n_fields;
+            tp_s.mw_corr  = (uint32_t)(mw_corr ? 1 : 0);
+            tp_s.limiter  = (uint32_t)limiter;
+
+            [enc setComputePipelineState:g_pso_trans_build_rhoz];
+            [enc setBuffer:c->buf_rho          offset:0 atIndex:0];
+            [enc setBuffer:c->buf_zz           offset:0 atIndex:1];
+            [enc setBuffer:g_thermo.buf_mwr_z  offset:0 atIndex:2];
+            [enc setBuffer:c->buf_scalar_pad   offset:0 atIndex:3];
+            [enc setBytes:&tp_s length:sizeof(tp_s)     atIndex:4];
+            [enc dispatchThreads:MTLSizeMake(n_pad, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            [enc setComputePipelineState:g_pso_trans_flux_lim];
+            [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
+            [enc setBuffer:c->buf_scalar_pad        offset:0 atIndex:3];
+            [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
+            [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
+            [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
+            [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
+            [enc setBytes:&tp_s length:sizeof(tp_s)          atIndex:8];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)((kbar + 1) * (int)n_fields))
+           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            if (mw_corr) {
+                [enc setComputePipelineState:g_pso_trans_mw_corr];
+                [enc setBuffer:c->buf_fx          offset:0 atIndex:0];
+                [enc setBuffer:c->buf_fy          offset:0 atIndex:1];
+                [enc setBuffer:c->buf_fz          offset:0 atIndex:2];
+                [enc setBuffer:g_thermo.buf_mwr_z offset:0 atIndex:3];
+                [enc setBytes:&tp_s length:sizeof(tp_s)    atIndex:4];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+               threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            }
+
+            [enc setComputePipelineState:g_pso_divg_species_adv_dp];
+            [enc setBuffer:c->buf_u              offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v              offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w              offset:0 atIndex:2];
+            [enc setBuffer:c->buf_rho            offset:0 atIndex:3];
+            [enc setBuffer:c->buf_tmp            offset:0 atIndex:4];
+            [enc setBuffer:c->buf_zz             offset:0 atIndex:5];
+            [enc setBuffer:c->buf_rhg            offset:0 atIndex:6];
+            [enc setBuffer:c->buf_fx             offset:0 atIndex:7];
+            [enc setBuffer:c->buf_fy             offset:0 atIndex:8];
+            [enc setBuffer:c->buf_fz             offset:0 atIndex:9];
+            [enc setBuffer:c->buf_cell_wall_mask offset:0 atIndex:10];
+            [enc setBuffer:c->buf_geom_1d        offset:0 atIndex:11];
+            [enc setBuffer:g_thermo.buf_hsens_tab offset:0 atIndex:12];
+            [enc setBuffer:g_thermo.buf_mwr_z    offset:0 atIndex:13];
+            [enc setBuffer:c->buf_dp_spec_adv    offset:0 atIndex:14];
+            [enc setBytes:&tp_s length:sizeof(tp_s)       atIndex:15];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        }
+
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    if (n_total_scalars > 1) {
+        fast_f32_to_f64(c->rd_dzdx, rd_dzdx64, n_reg * n_sc);
+        fast_f32_to_f64(c->rd_dzdy, rd_dzdy64, n_reg * n_sc);
+        fast_f32_to_f64(c->rd_dzdz, rd_dzdz64, n_reg * n_sc);
+    }
+    if (!const_gamma) {
+        fast_f32_to_f64(c->rhg, rhg64, n_reg);
+    }
+    fast_f32_to_f64(c->kp,    kp64,    n_reg);
+    fast_f32_to_f64(c->kdtdx, kdtdx64, n_reg);
+    fast_f32_to_f64(c->kdtdy, kdtdy64, n_reg);
+    fast_f32_to_f64(c->kdtdz, kdtdz64, n_reg);
+    if (check_vn) {
+        fast_f32_to_f64(c->dzmax, dzmax64, n_reg);
+    }
+    c->divg_enth_ready = do_gpu_enth;
+    c->divg_spec_ready = do_gpu_spec;
+    c->divg_state_resident = 1;
+    return 1;
+}
+
+// 3. Zero-Dispatch Fetch of Precomputed Fused Enthalpy Advection Divergence
+int fds_apple_divg_fetch_enthalpy_div(int nm, double *u_dot_del_hs64) {
+    if (!g_trans_cache || nm >= g_trans_cap || !g_trans_cache[nm] || !g_trans_cache[nm]->divg_enth_ready)
+        return 0;
+    TransportMeshCache *c = g_trans_cache[nm];
+    size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+    fast_f32_to_f64(c->u_dot_del_hs, u_dot_del_hs64, n_reg);
+    c->divg_enth_ready = 0;
+    return 1;
+}
+
+// 4. Zero-Dispatch Fetch of Precomputed Fused Species Advection DP Contribution
+int fds_apple_divg_fetch_species_adv_dp(int nm, double *dp_spec_adv64) {
+    if (!g_trans_cache || nm >= g_trans_cap || !g_trans_cache[nm] || !g_trans_cache[nm]->divg_spec_ready)
+        return 0;
+    TransportMeshCache *c = g_trans_cache[nm];
+    size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+    fast_f32_to_f64(c->dp_spec_adv, dp_spec_adv64, n_reg);
+    c->divg_spec_ready = 0;
+    c->divg_state_resident = 0;
+    return 1;
+}
+
+// 5. COMPUTE_VISCOSITY (Deardorff): Fused MU_DNS + U_C + FILL_EDGES + Separable float4 TEST_FILTER + MU
+// Keeps (U, V, W, RHO, ZZ) resident in Unified Memory for zero-upload MASS_FINITE_DIFFERENCES & VELOCITY_FLUX!
+int fds_apple_velo_deardorff_3d(
+    int nm, int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
+    int has_interp_ext, int allow_reuse,
+    double c_deardorff, double tf_w0, double tf_w1,
+    const double *u64, const double *v64, const double *w64,
+    const double *rho64, const double *tmp64, const double *zz64,
+    const float *ext_uvw_in,
+    double *mu_dns64, double *mu64)
+{
+    if (!g_thermo.ready) return 0;
+    TransportMeshCache *c = get_or_init_transport_cache(nm, ibar, jbar, kbar, n_total_scalars, n_tracked_species);
+    if (!c || c->topo_ver < 0) return 0;
+
+    size_t n_u   = (size_t)c->nx_u * (size_t)c->ny_g * (size_t)c->nz_g;
+    size_t n_v   = (size_t)c->nx_g * (size_t)c->ny_v * (size_t)c->nz_g;
+    size_t n_w   = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_w;
+    size_t n_pad = (size_t)c->nx_p * (size_t)c->ny_p * (size_t)c->nz_p;
+    size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+    size_t n_sc  = (size_t)n_total_scalars;
+
+    fast_f64_to_f32(u64,       c->u_f32,      n_u);
+    fast_f64_to_f32(v64,       c->v_f32,      n_v);
+    fast_f64_to_f32(w64,       c->w_f32,      n_w);
+    fast_f64_to_f32(rho64,     c->rho_f32,    n_pad);
+    fast_f64_to_f32(tmp64,     c->tmp_f32,    n_pad);
+    fast_f64_to_f32(zz64,      c->zz_f32,     n_pad * n_sc);
+    fast_f64_to_f32(mu_dns64,  c->mu_dns_f32, n_reg);
+    fast_f64_to_f32(mu64,      c->mu_f32,     n_reg);
+
+    // Publish Unified Memory residency tags for zero-upload MASS & VELOCITY_FLUX!
+    c->res_u = u64; c->res_v = v64; c->res_w = w64;
+    c->res_rho = rho64; c->res_zz = zz64;
+    c->res_uvw_valid   = allow_reuse ? 1 : 0;
+    c->res_rhozz_valid = allow_reuse ? 1 : 0;
+
+    int n_ext_walls = c->n_ext_walls_cur;
+    if (has_interp_ext && n_ext_walls > 0) {
+        memcpy(c->ext_uvw, ext_uvw_in, (size_t)n_ext_walls * 4UL * sizeof(float));
+    }
+
+    TransParamsC tp = make_trans_params(c);
+    tp.n_ext_walls = (uint32_t)(n_ext_walls > 0 ? n_ext_walls : 0);
+    tp.c_deardorff = (float)c_deardorff;
+    tp.tf_w0       = (float)tf_w0;
+    tp.tf_w1       = (float)tf_w1;
+
+    int max_dim = ibar;
+    if (jbar > max_dim) max_dim = jbar;
+    if (kbar > max_dim) max_dim = kbar;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+
+        // 1. MU_DNS + UC0 interior
+        [enc setComputePipelineState:g_pso_velo_mudns_uc];
+        [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
+        [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
+        [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
+        [enc setBuffer:c->buf_tmp               offset:0 atIndex:3];
+        [enc setBuffer:c->buf_zz                offset:0 atIndex:4];
+        [enc setBuffer:c->buf_cell_index        offset:0 atIndex:5];
+        [enc setBuffer:c->buf_cell_solid        offset:0 atIndex:6];
+        [enc setBuffer:g_thermo.buf_mursqmw_tab offset:0 atIndex:7];
+        [enc setBuffer:g_thermo.buf_rsq_mw      offset:0 atIndex:8];
+        [enc setBuffer:c->buf_mu_dns            offset:0 atIndex:9];
+        [enc setBuffer:c->buf_uc0               offset:0 atIndex:10];
+        [enc setBytes:&tp length:sizeof(tp)              atIndex:11];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)c->nx_g, (NSUInteger)c->ny_g, (NSUInteger)c->nz_g)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        // 2. External mesh boundary ghost fill
+        if (n_ext_walls > 0) {
+            [enc setComputePipelineState:g_pso_velo_uc_bc];
+            [enc setBuffer:c->buf_uc0     offset:0 atIndex:0];
+            [enc setBuffer:c->buf_ext_bc  offset:0 atIndex:1];
+            [enc setBuffer:c->buf_ext_uvw offset:0 atIndex:2];
+            [enc setBytes:&tp length:sizeof(tp)    atIndex:3];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_ext_walls, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        }
+
+        // 3. FILL_EDGES (12 edges + 8 corners)
+        [enc setComputePipelineState:g_pso_velo_uc_edges];
+        [enc setBuffer:c->buf_uc0 offset:0 atIndex:0];
+        [enc setBytes:&tp length:sizeof(tp) atIndex:1];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)max_dim, 1, 1)
+       threadsPerThreadgroup:MTLSizeMake((max_dim < 64) ? 32UL : 64UL, 1, 1)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        // 4. Separable 1D X test filter (float4)
+        [enc setComputePipelineState:g_pso_velo_tf_x];
+        [enc setBuffer:c->buf_uc0 offset:0 atIndex:0];
+        [enc setBuffer:c->buf_uc1 offset:0 atIndex:1];
+        [enc setBytes:&tp length:sizeof(tp) atIndex:2];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)c->ny_g, (NSUInteger)c->nz_g)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        // 5. Separable 1D Y test filter (float4)
+        [enc setComputePipelineState:g_pso_velo_tf_y];
+        [enc setBuffer:c->buf_uc1 offset:0 atIndex:0];
+        [enc setBuffer:c->buf_uc2 offset:0 atIndex:1];
+        [enc setBytes:&tp length:sizeof(tp) atIndex:2];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)c->nz_g)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        // 6. Separable 1D Z test filter + Deardorff KSGS & MU
+        [enc setComputePipelineState:g_pso_velo_tf_z_deardorff];
+        [enc setBuffer:c->buf_uc0       offset:0 atIndex:0];
+        [enc setBuffer:c->buf_uc2       offset:0 atIndex:1];
+        [enc setBuffer:c->buf_rho       offset:0 atIndex:2];
+        [enc setBuffer:c->buf_mu_dns    offset:0 atIndex:3];
+        [enc setBuffer:c->buf_les_delta offset:0 atIndex:4];
+        [enc setBuffer:c->buf_mu        offset:0 atIndex:5];
+        [enc setBytes:&tp length:sizeof(tp)      atIndex:6];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    fast_f32_to_f64(c->mu_dns_f32, mu_dns64, n_reg);
+    fast_f32_to_f64(c->mu_f32,     mu64,     n_reg);
+    return 1;
+}
+
+// 6. VELOCITY_FLUX: Zero-Topology-Copy + Resident U/V/W Vorticity/Stress + Momentum Flux (FVX, FVY, FVZ)
+int fds_apple_velo_flux_3d(
+    int nm, int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
+    int allow_reuse, double foth,
+    const double *u64, const double *v64, const double *w64,
+    const double *rho64, const double *mu64, const double *dp64,
+    const double *gx64, const double *gy64, const double *gz64,
+    const float *edge_omega_in, const float *edge_tau_in,
+    double *fvx64, double *fvy64, double *fvz64)
+{
+    TransportMeshCache *c = get_or_init_transport_cache(nm, ibar, jbar, kbar, n_total_scalars, n_tracked_species);
+    if (!c || c->topo_ver < 0) return 0;
+
+    size_t n_u   = (size_t)c->nx_u * (size_t)c->ny_g * (size_t)c->nz_g;
+    size_t n_v   = (size_t)c->nx_g * (size_t)c->ny_v * (size_t)c->nz_g;
+    size_t n_w   = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_w;
+    size_t n_pad = (size_t)c->nx_p * (size_t)c->ny_p * (size_t)c->nz_p;
+    size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+
+    // Reuse U/V/W resident from COMPUTE_VISCOSITY / MASS_FINITE_DIFFERENCES!
+    int reuse_uvw = allow_reuse && c->res_uvw_valid && c->res_u == u64 && c->res_v == v64 && c->res_w == w64;
+    if (!reuse_uvw) {
+        fast_f64_to_f32(u64, c->u_f32, n_u);
+        fast_f64_to_f32(v64, c->v_f32, n_v);
+        fast_f64_to_f32(w64, c->w_f32, n_w);
+    }
+    c->res_uvw_valid = 0;
+
+    fast_f64_to_f32(rho64, c->rho_f32, n_pad);
+    fast_f64_to_f32(mu64,  c->mu_f32,  n_reg);
+    fast_f64_to_f32(dp64,  c->dp_f32,  n_reg);
+
+    // Update ONLY time-varying gravity tail (gx, gy, gz) in geom_1d (~1 KB)
+    int off_gx = c->nx_g + c->ny_g + c->nz_g + (ibar + 1) + (jbar + 1) + (kbar + 1) + c->nz_g;
+    float *g = c->geom_1d + off_gx;
+    fast_f64_to_f32(gx64, g, (size_t)(ibar + 1)); g += (ibar + 1);
+    fast_f64_to_f32(gy64, g, (size_t)(ibar + 1)); g += (ibar + 1);
+    fast_f64_to_f32(gz64, g, (size_t)(ibar + 1));
+
+    int n_edges = c->n_edges_cur;
+    memcpy(c->edge_omega, edge_omega_in, (size_t)(n_edges + 1) * 4UL * sizeof(float));
+    memcpy(c->edge_tau,   edge_tau_in,   (size_t)(n_edges + 1) * 4UL * sizeof(float));
+
+    memset(c->fvx, 0, n_reg * sizeof(float));
+    memset(c->fvy, 0, n_reg * sizeof(float));
+    memset(c->fvz, 0, n_reg * sizeof(float));
+
+    TransParamsC tp = make_trans_params(c);
+    tp.n_cells_ic = (uint32_t)c->n_cells_ic_cur;
+    tp.n_edges    = (uint32_t)n_edges;
+    tp.foth       = (float)foth;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+
+        // Pass 1: Vorticity & Stress Tensor (GPU-resident only!)
+        [enc setComputePipelineState:g_pso_velo_vort_stress];
+        [enc setBuffer:c->buf_u    offset:0 atIndex:0];
+        [enc setBuffer:c->buf_v    offset:0 atIndex:1];
+        [enc setBuffer:c->buf_w    offset:0 atIndex:2];
+        [enc setBuffer:c->buf_mu   offset:0 atIndex:3];
+        [enc setBuffer:c->buf_rdxn offset:0 atIndex:4];
+        [enc setBuffer:c->buf_rdyn offset:0 atIndex:5];
+        [enc setBuffer:c->buf_rdzn offset:0 atIndex:6];
+        [enc setBuffer:c->buf_omx  offset:0 atIndex:7];
+        [enc setBuffer:c->buf_omy  offset:0 atIndex:8];
+        [enc setBuffer:c->buf_omz  offset:0 atIndex:9];
+        [enc setBuffer:c->buf_txy  offset:0 atIndex:10];
+        [enc setBuffer:c->buf_txz  offset:0 atIndex:11];
+        [enc setBuffer:c->buf_tyz  offset:0 atIndex:12];
+        [enc setBytes:&tp length:sizeof(tp) atIndex:13];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        // Pass 2: FVX, FVY, FVZ
+        [enc setComputePipelineState:g_pso_velo_flux_xyz];
+        [enc setBuffer:c->buf_u          offset:0 atIndex:0];
+        [enc setBuffer:c->buf_v          offset:0 atIndex:1];
+        [enc setBuffer:c->buf_w          offset:0 atIndex:2];
+        [enc setBuffer:c->buf_rho        offset:0 atIndex:3];
+        [enc setBuffer:c->buf_mu         offset:0 atIndex:4];
+        [enc setBuffer:c->buf_dp         offset:0 atIndex:5];
+        [enc setBuffer:c->buf_omx        offset:0 atIndex:6];
+        [enc setBuffer:c->buf_omy        offset:0 atIndex:7];
+        [enc setBuffer:c->buf_omz        offset:0 atIndex:8];
+        [enc setBuffer:c->buf_txy        offset:0 atIndex:9];
+        [enc setBuffer:c->buf_txz        offset:0 atIndex:10];
+        [enc setBuffer:c->buf_tyz        offset:0 atIndex:11];
+        [enc setBuffer:c->buf_cell_index offset:0 atIndex:12];
+        [enc setBuffer:c->buf_cell_edge  offset:0 atIndex:13];
+        [enc setBuffer:c->buf_edge_omega offset:0 atIndex:14];
+        [enc setBuffer:c->buf_edge_tau   offset:0 atIndex:15];
+        [enc setBuffer:c->buf_geom_1d    offset:0 atIndex:16];
+        [enc setBuffer:c->buf_fvx        offset:0 atIndex:17];
+        [enc setBuffer:c->buf_fvy        offset:0 atIndex:18];
+        [enc setBuffer:c->buf_fvz        offset:0 atIndex:19];
+        [enc setBytes:&tp length:sizeof(tp)       atIndex:20];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    fast_f32_to_f64(c->fvx, fvx64, n_reg);
+    fast_f32_to_f64(c->fvy, fvy64, n_reg);
+    fast_f32_to_f64(c->fvz, fvz64, n_reg);
     return 1;
 }
 
