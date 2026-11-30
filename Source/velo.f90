@@ -128,11 +128,8 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       UP => WORK1
       VP => WORK2
       WP => WORK3
-      UP=0._EB
-      VP=0._EB
-      WP=0._EB
 
-      !$OMP PARALLEL
+      !$OMP PARALLEL IF(IBAR*JBAR*KBAR>=16384)
 
       !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K)
       DO K=1,KBAR
@@ -161,6 +158,10 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
                UP(BC%II,BC%JJ,BC%KK) = UP(BC%IIG,BC%JJG,BC%KKG)
                VP(BC%II,BC%JJ,BC%KK) = VP(BC%IIG,BC%JJG,BC%KKG)
                WP(BC%II,BC%JJ,BC%KK) = WP(BC%IIG,BC%JJG,BC%KKG)
+            CASE DEFAULT
+               UP(BC%II,BC%JJ,BC%KK) = 0._EB
+               VP(BC%II,BC%JJ,BC%KK) = 0._EB
+               WP(BC%II,BC%JJ,BC%KK) = 0._EB
          END SELECT
       ENDDO
       !$OMP END DO
@@ -176,15 +177,12 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       UP_HAT => WORK4
       VP_HAT => WORK5
       WP_HAT => WORK6
-      UP_HAT=0._EB
-      VP_HAT=0._EB
-      WP_HAT=0._EB
 
-      CALL TEST_FILTER(UP_HAT,UP)
-      CALL TEST_FILTER(VP_HAT,VP)
-      CALL TEST_FILTER(WP_HAT,WP)
+      CALL TEST_FILTER(UP_HAT,UP,EXTRAPOLATE_GHOSTS=.FALSE.)
+      CALL TEST_FILTER(VP_HAT,VP,EXTRAPOLATE_GHOSTS=.FALSE.)
+      CALL TEST_FILTER(WP_HAT,WP,EXTRAPOLATE_GHOSTS=.FALSE.)
 
-      !$OMP PARALLEL DO PRIVATE(DELTA, KSGS, NU_EDDY) SCHEDULE(STATIC)
+      !$OMP PARALLEL DO PRIVATE(DELTA, KSGS, NU_EDDY) SCHEDULE(STATIC) IF(IBAR*JBAR*KBAR>=16384)
       DO K=1,KBAR
          DO J=1,JBAR
             DO I=1,IBAR
@@ -192,6 +190,7 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
                KSGS = 0.5_EB*( (UP(I,J,K)-UP_HAT(I,J,K))**2 + (VP(I,J,K)-VP_HAT(I,J,K))**2 + (WP(I,J,K)-WP_HAT(I,J,K))**2 )
                NU_EDDY = C_DEARDORFF*DELTA*SQRT(KSGS)
                MU(I,J,K) = MU_DNS(I,J,K) + RHOP(I,J,K)*NU_EDDY
+               KRES(I,J,K) = 0.5_EB*(UP(I,J,K)**2 + VP(I,J,K)**2 + WP(I,J,K)**2)
             ENDDO
          ENDDO
       ENDDO
@@ -281,18 +280,22 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
 
 END SELECT SELECT_TURB
 
-! Compute resolved kinetic energy per unit mass
+! Compute resolved kinetic energy per unit mass (already fused into DEARDORFF loop above)
 
-DO K=1,KBAR
-   DO J=1,JBAR
-      DO I=1,IBAR
-         U2 = 0.25_EB*(UU(I-1,J,K)+UU(I,J,K))**2
-         V2 = 0.25_EB*(VV(I,J-1,K)+VV(I,J,K))**2
-         W2 = 0.25_EB*(WW(I,J,K-1)+WW(I,J,K))**2
-         KRES(I,J,K) = 0.5_EB*(U2+V2+W2)
+IF (TURB_MODEL /= DEARDORFF) THEN
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,U2,V2,W2) IF(IBAR*JBAR*KBAR>=16384)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            U2 = 0.25_EB*(UU(I-1,J,K)+UU(I,J,K))**2
+            V2 = 0.25_EB*(VV(I,J-1,K)+VV(I,J,K))**2
+            W2 = 0.25_EB*(WW(I,J,K-1)+WW(I,J,K))**2
+            KRES(I,J,K) = 0.5_EB*(U2+V2+W2)
+         ENDDO
       ENDDO
    ENDDO
-ENDDO
+   !$OMP END PARALLEL DO
+ENDIF
 
 IF (CC_IBM) THEN
    T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
@@ -572,8 +575,9 @@ REAL(EB) :: MUX,MUY,MUZ,UP,UM,VP,VM,WP,WM,VTRM,OMXP,OMXM,OMYP,OMYM,OMZP,OMZM,TXY
             DTXYDY,DTXZDZ,DTYZDZ,DTXYDX,DTXZDX,DTYZDY, &
             DUDX,DVDY,DWDZ,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY, &
             VOMZ,WOMY,UOMY,VOMX,UOMZ,WOMX, &
-            RRHO,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),TXXP,TXXM,TYYP,TYYM,TZZP,TZZM,DTXXDX,DTYYDY,DTZZDZ,T_NOW
-INTEGER :: I,J,K,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,IC,IC1,IC2
+            RRHO,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),DTXXDX,DTYYDY,DTZZDZ,T_NOW
+REAL(EB), ALLOCATABLE :: TXX_ROW(:),TYY_M(:),TYY_P(:),TZZ_M(:,:),TZZ_P_ROW(:)
+INTEGER :: I,J,K,K_PREV,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,IC,IC1,IC2
 REAL(EB), POINTER, DIMENSION(:,:,:) :: TXY,TXZ,TYZ,OMX,OMY,OMZ,UU,VV,WW,RHOP,DP
 
 T_NOW=CURRENT_TIME()
@@ -655,11 +659,19 @@ ENDIF
 ! Compute x-direction flux term FVX
 
 !$OMP PARALLEL PRIVATE(WP,WM,VP,VM,UP,UM,OMXP,OMXM,OMYP,OMYM,OMZP,OMZM,TXZP,TXZM,TXYP,TXYM,TYZP,TYZM, &
-!$OMP& IC,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,RRHO,DUDX,DVDY,DWDZ,VTRM)
+!$OMP& IC,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,RRHO,DUDX,DVDY,DWDZ,VTRM,K_PREV, &
+!$OMP& TXX_ROW,TYY_M,TYY_P,TZZ_M,TZZ_P_ROW) IF(IBAR*JBAR*KBAR>=16384)
 
-!$OMP DO SCHEDULE(STATIC) PRIVATE(WOMY, VOMZ, TXXP, TXXM, DTXXDX, DTXYDY, DTXZDZ)
+ALLOCATE(TXX_ROW(0:IBP1),TYY_M(1:IBAR),TYY_P(1:IBAR),TZZ_M(1:IBAR,1:JBAR),TZZ_P_ROW(1:IBAR))
+
+!$OMP DO SCHEDULE(STATIC) PRIVATE(WOMY, VOMZ, DTXXDX, DTXYDY, DTXZDZ)
 DO K=1,KBAR
    DO J=1,JBAR
+      DO I=0,IBP1
+         DVDY = (VV(I,J,K)-VV(I,J-1,K))*RDY(J)
+         DWDZ = (WW(I,J,K)-WW(I,J,K-1))*RDZ(K)
+         TXX_ROW(I) = MU(I,J,K)*( FOTH*DP(I,J,K) - 2._EB*(DVDY+DWDZ) )
+      ENDDO
       DO I=0,IBAR
          WP    = WW(I,J,K)   + WW(I+1,J,K)
          WM    = WW(I,J,K-1) + WW(I+1,J,K-1)
@@ -674,36 +686,40 @@ DO K=1,KBAR
          TXYP  = TXY(I,J,K)
          TXYM  = TXY(I,J-1,K)
          IC    = CELL_INDEX(I,J,K)
-         IEYP  = CELL(IC)%EDGE_INDEX(8)
-         IEYM  = CELL(IC)%EDGE_INDEX(6)
-         IEZP  = CELL(IC)%EDGE_INDEX(12)
-         IEZM  = CELL(IC)%EDGE_INDEX(10)
-         IF (EDGE(IEYP)%OMEGA(-1)>-1.E5_EB) THEN
-            OMYP = EDGE(IEYP)%OMEGA(-1)
-            TXZP = EDGE(IEYP)%TAU(-1)
-         ENDIF
-         IF (EDGE(IEYM)%OMEGA( 1)>-1.E5_EB) THEN
-            OMYM = EDGE(IEYM)%OMEGA( 1)
-            TXZM = EDGE(IEYM)%TAU( 1)
-         ENDIF
-         IF (EDGE(IEZP)%OMEGA(-2)>-1.E5_EB) THEN
-            OMZP = EDGE(IEZP)%OMEGA(-2)
-            TXYP = EDGE(IEZP)%TAU(-2)
-         ENDIF
-         IF (EDGE(IEZM)%OMEGA( 2)>-1.E5_EB) THEN
-            OMZM = EDGE(IEZM)%OMEGA( 2)
-            TXYM = EDGE(IEZM)%TAU( 2)
+         IF (IC/=0) THEN
+            IEYP = CELL(IC)%EDGE_INDEX(8)
+            IEYM = CELL(IC)%EDGE_INDEX(6)
+            IEZP = CELL(IC)%EDGE_INDEX(12)
+            IEZM = CELL(IC)%EDGE_INDEX(10)
+            IF (IEYP/=0) THEN
+               IF (EDGE(IEYP)%OMEGA(-1)>-1.E5_EB) THEN
+                  OMYP = EDGE(IEYP)%OMEGA(-1)
+                  TXZP = EDGE(IEYP)%TAU(-1)
+               ENDIF
+            ENDIF
+            IF (IEYM/=0) THEN
+               IF (EDGE(IEYM)%OMEGA( 1)>-1.E5_EB) THEN
+                  OMYM = EDGE(IEYM)%OMEGA( 1)
+                  TXZM = EDGE(IEYM)%TAU( 1)
+               ENDIF
+            ENDIF
+            IF (IEZP/=0) THEN
+               IF (EDGE(IEZP)%OMEGA(-2)>-1.E5_EB) THEN
+                  OMZP = EDGE(IEZP)%OMEGA(-2)
+                  TXYP = EDGE(IEZP)%TAU(-2)
+               ENDIF
+            ENDIF
+            IF (IEZM/=0) THEN
+               IF (EDGE(IEZM)%OMEGA( 2)>-1.E5_EB) THEN
+                  OMZM = EDGE(IEZM)%OMEGA( 2)
+                  TXYM = EDGE(IEZM)%TAU( 2)
+               ENDIF
+            ENDIF
          ENDIF
          WOMY  = WP*OMYP + WM*OMYM
          VOMZ  = VP*OMZP + VM*OMZM
          RRHO  = 2._EB/(RHOP(I,J,K)+RHOP(I+1,J,K))
-         DVDY  = (VV(I+1,J,K)-VV(I+1,J-1,K))*RDY(J)
-         DWDZ  = (WW(I+1,J,K)-WW(I+1,J,K-1))*RDZ(K)
-         TXXP  = MU(I+1,J,K)*( FOTH*DP(I+1,J,K) - 2._EB*(DVDY+DWDZ) )
-         DVDY  = (VV(I,J,K)-VV(I,J-1,K))*RDY(J)
-         DWDZ  = (WW(I,J,K)-WW(I,J,K-1))*RDZ(K)
-         TXXM  = MU(I,J,K)  *( FOTH*DP(I,J,K)   - 2._EB*(DVDY+DWDZ) )
-         DTXXDX= RDXN(I)*(TXXP-TXXM)
+         DTXXDX= RDXN(I)*(TXX_ROW(I+1)-TXX_ROW(I))
          DTXYDY= RDY(J) *(TXYP-TXYM)
          DTXZDZ= RDZ(K) *(TXZP-TXZM)
          VTRM  = DTXXDX + DTXYDY + DTXZDZ
@@ -715,9 +731,19 @@ ENDDO
 
 ! Compute y-direction flux term FVY
 
-!$OMP DO SCHEDULE(STATIC) PRIVATE(WOMX, UOMZ, TYYP, TYYM, DTXYDX, DTYYDY, DTYZDZ)
+!$OMP DO SCHEDULE(STATIC) PRIVATE(WOMX, UOMZ, DTXYDX, DTYYDY, DTYZDZ)
 DO K=1,KBAR
+   DO I=1,IBAR
+      DUDX = (UU(I,0,K)-UU(I-1,0,K))*RDX(I)
+      DWDZ = (WW(I,0,K)-WW(I,0,K-1))*RDZ(K)
+      TYY_M(I) = MU(I,0,K)*( FOTH*DP(I,0,K) - 2._EB*(DUDX+DWDZ) )
+   ENDDO
    DO J=0,JBAR
+      DO I=1,IBAR
+         DUDX = (UU(I,J+1,K)-UU(I-1,J+1,K))*RDX(I)
+         DWDZ = (WW(I,J+1,K)-WW(I,J+1,K-1))*RDZ(K)
+         TYY_P(I) = MU(I,J+1,K)*( FOTH*DP(I,J+1,K) - 2._EB*(DUDX+DWDZ) )
+      ENDDO
       DO I=1,IBAR
          UP    = UU(I,J,K)   + UU(I,J+1,K)
          UM    = UU(I-1,J,K) + UU(I-1,J+1,K)
@@ -732,40 +758,45 @@ DO K=1,KBAR
          TXYP  = TXY(I,J,K)
          TXYM  = TXY(I-1,J,K)
          IC    = CELL_INDEX(I,J,K)
-         IEXP  = CELL(IC)%EDGE_INDEX(4)
-         IEXM  = CELL(IC)%EDGE_INDEX(2)
-         IEZP  = CELL(IC)%EDGE_INDEX(12)
-         IEZM  = CELL(IC)%EDGE_INDEX(11)
-         IF (EDGE(IEXP)%OMEGA(-2)>-1.E5_EB) THEN
-            OMXP = EDGE(IEXP)%OMEGA(-2)
-            TYZP = EDGE(IEXP)%TAU(-2)
-         ENDIF
-         IF (EDGE(IEXM)%OMEGA( 2)>-1.E5_EB) THEN
-            OMXM = EDGE(IEXM)%OMEGA( 2)
-            TYZM = EDGE(IEXM)%TAU( 2)
-         ENDIF
-         IF (EDGE(IEZP)%OMEGA(-1)>-1.E5_EB) THEN
-            OMZP = EDGE(IEZP)%OMEGA(-1)
-            TXYP = EDGE(IEZP)%TAU(-1)
-         ENDIF
-         IF (EDGE(IEZM)%OMEGA( 1)>-1.E5_EB) THEN
-            OMZM = EDGE(IEZM)%OMEGA( 1)
-            TXYM = EDGE(IEZM)%TAU( 1)
+         IF (IC/=0) THEN
+            IEXP = CELL(IC)%EDGE_INDEX(4)
+            IEXM = CELL(IC)%EDGE_INDEX(2)
+            IEZP = CELL(IC)%EDGE_INDEX(12)
+            IEZM = CELL(IC)%EDGE_INDEX(11)
+            IF (IEXP/=0) THEN
+               IF (EDGE(IEXP)%OMEGA(-2)>-1.E5_EB) THEN
+                  OMXP = EDGE(IEXP)%OMEGA(-2)
+                  TYZP = EDGE(IEXP)%TAU(-2)
+               ENDIF
+            ENDIF
+            IF (IEXM/=0) THEN
+               IF (EDGE(IEXM)%OMEGA( 2)>-1.E5_EB) THEN
+                  OMXM = EDGE(IEXM)%OMEGA( 2)
+                  TYZM = EDGE(IEXM)%TAU( 2)
+               ENDIF
+            ENDIF
+            IF (IEZP/=0) THEN
+               IF (EDGE(IEZP)%OMEGA(-1)>-1.E5_EB) THEN
+                  OMZP = EDGE(IEZP)%OMEGA(-1)
+                  TXYP = EDGE(IEZP)%TAU(-1)
+               ENDIF
+            ENDIF
+            IF (IEZM/=0) THEN
+               IF (EDGE(IEZM)%OMEGA( 1)>-1.E5_EB) THEN
+                  OMZM = EDGE(IEZM)%OMEGA( 1)
+                  TXYM = EDGE(IEZM)%TAU( 1)
+               ENDIF
+            ENDIF
          ENDIF
          WOMX  = WP*OMXP + WM*OMXM
          UOMZ  = UP*OMZP + UM*OMZM
          RRHO  = 2._EB/(RHOP(I,J,K)+RHOP(I,J+1,K))
-         DUDX  = (UU(I,J+1,K)-UU(I-1,J+1,K))*RDX(I)
-         DWDZ  = (WW(I,J+1,K)-WW(I,J+1,K-1))*RDZ(K)
-         TYYP  = MU(I,J+1,K)*( FOTH*DP(I,J+1,K) - 2._EB*(DUDX+DWDZ) )
-         DUDX  = (UU(I,J,K)-UU(I-1,J,K))*RDX(I)
-         DWDZ  = (WW(I,J,K)-WW(I,J,K-1))*RDZ(K)
-         TYYM  = MU(I,J,K)  *( FOTH*DP(I,J,K)   - 2._EB*(DUDX+DWDZ) )
          DTXYDX= RDX(I) *(TXYP-TXYM)
-         DTYYDY= RDYN(J)*(TYYP-TYYM)
+         DTYYDY= RDYN(J)*(TYY_P(I)-TYY_M(I))
          DTYZDZ= RDZ(K) *(TYZP-TYZM)
          VTRM  = DTXYDX + DTYYDY + DTYZDZ
          FVY(I,J,K) = 0.25_EB*(UOMZ - WOMX) - GY(I) + RRHO*(GY(I)*RHO_0(K) - VTRM)
+         TYY_M(I) = TYY_P(I)
       ENDDO
    ENDDO
 ENDDO
@@ -773,9 +804,24 @@ ENDDO
 
 ! Compute z-direction flux term FVZ
 
-!$OMP DO SCHEDULE(STATIC) PRIVATE(UOMY, VOMX, TZZP, TZZM, DTXZDX, DTYZDY, DTZZDZ)
+K_PREV = -2
+!$OMP DO SCHEDULE(STATIC) PRIVATE(UOMY, VOMX, DTXZDX, DTYZDY, DTZZDZ)
 DO K=0,KBAR
+   IF (K/=K_PREV+1) THEN
+      DO J=1,JBAR
+         DO I=1,IBAR
+            DUDX = (UU(I,J,K)-UU(I-1,J,K))*RDX(I)
+            DVDY = (VV(I,J,K)-VV(I,J-1,K))*RDY(J)
+            TZZ_M(I,J) = MU(I,J,K)*( FOTH*DP(I,J,K) - 2._EB*(DUDX+DVDY) )
+         ENDDO
+      ENDDO
+   ENDIF
    DO J=1,JBAR
+      DO I=1,IBAR
+         DUDX = (UU(I,J,K+1)-UU(I-1,J,K+1))*RDX(I)
+         DVDY = (VV(I,J,K+1)-VV(I,J-1,K+1))*RDY(J)
+         TZZ_P_ROW(I) = MU(I,J,K+1)*( FOTH*DP(I,J,K+1) - 2._EB*(DUDX+DVDY) )
+      ENDDO
       DO I=1,IBAR
          UP    = UU(I,J,K)   + UU(I,J,K+1)
          UM    = UU(I-1,J,K) + UU(I-1,J,K+1)
@@ -790,44 +836,52 @@ DO K=0,KBAR
          TYZP  = TYZ(I,J,K)
          TYZM  = TYZ(I,J-1,K)
          IC    = CELL_INDEX(I,J,K)
-         IEXP  = CELL(IC)%EDGE_INDEX(4)
-         IEXM  = CELL(IC)%EDGE_INDEX(3)
-         IEYP  = CELL(IC)%EDGE_INDEX(8)
-         IEYM  = CELL(IC)%EDGE_INDEX(7)
-         IF (EDGE(IEXP)%OMEGA(-1)>-1.E5_EB) THEN
-            OMXP = EDGE(IEXP)%OMEGA(-1)
-            TYZP = EDGE(IEXP)%TAU(-1)
-         ENDIF
-         IF (EDGE(IEXM)%OMEGA( 1)>-1.E5_EB) THEN
-            OMXM = EDGE(IEXM)%OMEGA( 1)
-            TYZM = EDGE(IEXM)%TAU( 1)
-         ENDIF
-         IF (EDGE(IEYP)%OMEGA(-2)>-1.E5_EB) THEN
-            OMYP = EDGE(IEYP)%OMEGA(-2)
-            TXZP = EDGE(IEYP)%TAU(-2)
-         ENDIF
-         IF (EDGE(IEYM)%OMEGA( 2)>-1.E5_EB) THEN
-            OMYM = EDGE(IEYM)%OMEGA( 2)
-            TXZM = EDGE(IEYM)%TAU( 2)
+         IF (IC/=0) THEN
+            IEXP = CELL(IC)%EDGE_INDEX(4)
+            IEXM = CELL(IC)%EDGE_INDEX(3)
+            IEYP = CELL(IC)%EDGE_INDEX(8)
+            IEYM = CELL(IC)%EDGE_INDEX(7)
+            IF (IEXP/=0) THEN
+               IF (EDGE(IEXP)%OMEGA(-1)>-1.E5_EB) THEN
+                  OMXP = EDGE(IEXP)%OMEGA(-1)
+                  TYZP = EDGE(IEXP)%TAU(-1)
+               ENDIF
+            ENDIF
+            IF (IEXM/=0) THEN
+               IF (EDGE(IEXM)%OMEGA( 1)>-1.E5_EB) THEN
+                  OMXM = EDGE(IEXM)%OMEGA( 1)
+                  TYZM = EDGE(IEXM)%TAU( 1)
+               ENDIF
+            ENDIF
+            IF (IEYP/=0) THEN
+               IF (EDGE(IEYP)%OMEGA(-2)>-1.E5_EB) THEN
+                  OMYP = EDGE(IEYP)%OMEGA(-2)
+                  TXZP = EDGE(IEYP)%TAU(-2)
+               ENDIF
+            ENDIF
+            IF (IEYM/=0) THEN
+               IF (EDGE(IEYM)%OMEGA( 2)>-1.E5_EB) THEN
+                  OMYM = EDGE(IEYM)%OMEGA( 2)
+                  TXZM = EDGE(IEYM)%TAU( 2)
+               ENDIF
+            ENDIF
          ENDIF
          UOMY  = UP*OMYP + UM*OMYM
          VOMX  = VP*OMXP + VM*OMXM
          RRHO  = 2._EB/(RHOP(I,J,K)+RHOP(I,J,K+1))
-         DUDX  = (UU(I,J,K+1)-UU(I-1,J,K+1))*RDX(I)
-         DVDY  = (VV(I,J,K+1)-VV(I,J-1,K+1))*RDY(J)
-         TZZP  = MU(I,J,K+1)*( FOTH*DP(I,J,K+1) - 2._EB*(DUDX+DVDY) )
-         DUDX  = (UU(I,J,K)-UU(I-1,J,K))*RDX(I)
-         DVDY  = (VV(I,J,K)-VV(I,J-1,K))*RDY(J)
-         TZZM  = MU(I,J,K)  *( FOTH*DP(I,J,K)   - 2._EB*(DUDX+DVDY) )
          DTXZDX= RDX(I) *(TXZP-TXZM)
          DTYZDY= RDY(J) *(TYZP-TYZM)
-         DTZZDZ= RDZN(K)*(TZZP-TZZM)
+         DTZZDZ= RDZN(K)*(TZZ_P_ROW(I)-TZZ_M(I,J))
          VTRM  = DTXZDX + DTYZDY + DTZZDZ
          FVZ(I,J,K) = 0.25_EB*(VOMX - UOMY) - GZ(I) + RRHO*(GZ(I)*0.5_EB*(RHO_0(K)+RHO_0(K+1)) - VTRM)
+         TZZ_M(I,J) = TZZ_P_ROW(I)
       ENDDO
    ENDDO
+   K_PREV = K
 ENDDO
 !$OMP END DO NOWAIT
+
+DEALLOCATE(TXX_ROW,TYY_M,TYY_P,TZZ_M,TZZ_P_ROW)
 
 !$OMP END PARALLEL
 

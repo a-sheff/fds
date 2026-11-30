@@ -956,101 +956,78 @@ A(IBP1,JBP1,KBP1) = 2._EB*A(IBP1-1,JBP1-1,KBP1-1) - A(IBP1-2,JBP1-2,KBP1-2)
 END SUBROUTINE FILL_EDGES
 
 
-SUBROUTINE TEST_FILTER(HAT,ORIG)
+SUBROUTINE TEST_FILTER(HAT,ORIG,EXTRAPOLATE_GHOSTS)
 
 REAL(EB), INTENT(IN) :: ORIG(0:IBP1,0:JBP1,0:KBP1)
 REAL(EB), INTENT(OUT) :: HAT(0:IBP1,0:JBP1,0:KBP1)
-INTEGER :: I, J, K, L, M, N
-REAL(EB), PARAMETER :: K1DM(3)=(/1.0_EB,1.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DM(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DM(I)*K1DM(J)*K1DM(K)/27._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DT(3)=(/1.0_EB,2.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DT(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DT(I)*K1DT(J)*K1DT(K)/64._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DS(3)=(/1.0_EB,4.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DS(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DS(I)*K1DS(J)*K1DS(K)/216._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
+LOGICAL, INTENT(IN), OPTIONAL :: EXTRAPOLATE_GHOSTS
+INTEGER :: I, J, K, IM, IC, IP, ITMP
+REAL(EB) :: W0, W1
+REAL(EB), ALLOCATABLE :: ROW_Z(:), ROW_XZ(:,:)
+LOGICAL :: DO_GHOSTS
 
-! Traverse bulk of mesh
+DO_GHOSTS = .TRUE.
+IF (PRESENT(EXTRAPOLATE_GHOSTS)) DO_GHOSTS = EXTRAPOLATE_GHOSTS
+
+! Traverse bulk of mesh via L1-resident separable 3-pass tensor-product filter (Z -> X -> Y)
 
 QUADRATURE_SELECT: SELECT CASE(TEST_FILTER_QUADRATURE)
-
-   CASE(TRAPEZOID_QUADRATURE) ! default
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DT(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
-   CASE(SIMPSON_QUADRATURE)
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DS(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
-   CASE(MIDPOINT_QUADRATURE)
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DM(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
+   CASE(TRAPEZOID_QUADRATURE) ! (1, 2, 1) / 4
+      W0 = 0.25_EB
+      W1 = 0.50_EB
+   CASE(SIMPSON_QUADRATURE)   ! (1, 4, 1) / 6
+      W0 = 1._EB/6._EB
+      W1 = 4._EB/6._EB
+   CASE(MIDPOINT_QUADRATURE)  ! (1, 1, 1) / 3
+      W0 = 1._EB/3._EB
+      W1 = 1._EB/3._EB
+   CASE DEFAULT
+      W0 = 0.25_EB
+      W1 = 0.50_EB
 END SELECT QUADRATURE_SELECT
+
+!$OMP PARALLEL DEFAULT(SHARED) PRIVATE(I,J,K,IM,IC,IP,ITMP,ROW_Z,ROW_XZ) IF((IBP1-1)*(JBP1-1)*(KBP1-1)>=16384)
+ALLOCATE(ROW_Z(0:IBP1), ROW_XZ(1:IBP1-1,0:2))
+!$OMP DO SCHEDULE(STATIC)
+DO K = 1,KBP1-1
+   DO J = 0,1
+      DO I = 0,IBP1
+         ROW_Z(I) = W0*(ORIG(I,J,K-1) + ORIG(I,J,K+1)) + W1*ORIG(I,J,K)
+      ENDDO
+      DO I = 1,IBP1-1
+         ROW_XZ(I,J) = W0*(ROW_Z(I-1) + ROW_Z(I+1)) + W1*ROW_Z(I)
+      ENDDO
+   ENDDO
+   IM = 0
+   IC = 1
+   IP = 2
+   DO J = 1,JBP1-1
+      DO I = 0,IBP1
+         ROW_Z(I) = W0*(ORIG(I,J+1,K-1) + ORIG(I,J+1,K+1)) + W1*ORIG(I,J+1,K)
+      ENDDO
+      DO I = 1,IBP1-1
+         ROW_XZ(I,IP) = W0*(ROW_Z(I-1) + ROW_Z(I+1)) + W1*ROW_Z(I)
+      ENDDO
+      DO I = 1,IBP1-1
+         HAT(I,J,K) = W0*(ROW_XZ(I,IM) + ROW_XZ(I,IP)) + W1*ROW_XZ(I,IC)
+      ENDDO
+      ITMP = IM
+      IM   = IC
+      IC   = IP
+      IP   = ITMP
+   ENDDO
+ENDDO
+!$OMP END DO
+DEALLOCATE(ROW_Z, ROW_XZ)
+!$OMP END PARALLEL
+
+IF (.NOT.DO_GHOSTS) RETURN
 
 ! Traverse shell of mesh rather crudely.
 ! Edges and corners are calculated several times.
 
-!$OMP PARALLEL
-!$OMP DO SCHEDULE(static)
+!$OMP PARALLEL IF((IBP1+1)*(JBP1+1)*(KBP1+1)>=16384)
+!$OMP DO SCHEDULE(STATIC)
 DO K = 0,KBP1
    DO J = 0,JBP1
       HAT(0,J,K) = 2._EB * HAT(0+1,J,K) - HAT(0+2,J,K)
@@ -1059,7 +1036,7 @@ DO K = 0,KBP1
 END DO
 !$OMP END DO
 
-!$OMP DO SCHEDULE(static)
+!$OMP DO SCHEDULE(STATIC)
 DO K = 0,KBP1
    DO I = 0,IBP1
       HAT(I,0,K) = 2._EB * HAT(I,0+1,K) - HAT(I,0+2,K)
@@ -1068,7 +1045,7 @@ DO K = 0,KBP1
 END DO
 !$OMP END DO
 
-!$OMP DO SCHEDULE(static)
+!$OMP DO SCHEDULE(STATIC)
 DO J = 0,JBP1
    DO I = 0,IBP1
       HAT(I,J,0) = 2._EB * HAT(I,J,0+1) - HAT(I,J,0+2)
