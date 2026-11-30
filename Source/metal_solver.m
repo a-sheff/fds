@@ -69,6 +69,19 @@ static id<MTLComputePipelineState> g_pso_velo_tf_z_deardorff = nil;
 static id<MTLComputePipelineState> g_pso_velo_vort_stress = nil;
 static id<MTLComputePipelineState> g_pso_velo_flux_xyz = nil;
 
+// Metal compute pipelines (Phase 3A: Compacted Active-Cell Combustion)
+static id<MTLComputePipelineState> g_pso_fire_compact = nil;
+static id<MTLComputePipelineState> g_pso_fire_prep_indirect = nil;
+static id<MTLComputePipelineState> g_pso_fire_edc = nil;
+
+// Metal compute pipelines (Phase 3B: Pyrolyzing & Charring HT1D)
+static id<MTLComputePipelineState> g_pso_ht1d_pyro_16 = nil;
+static id<MTLComputePipelineState> g_pso_ht1d_pyro_64 = nil;
+
+// Metal compute pipelines (Phase 3C: Lagrangian Sprinkler & Suppression Droplets)
+static id<MTLComputePipelineState> g_pso_part_move_gas = nil;
+static id<MTLComputePipelineState> g_pso_part_evap_cell = nil;
+
 // Embedded Metal Shading Language (MSL) compute kernels compiled at runtime
 static NSString *const kFdsMetalShaderSource = @
 "#include <metal_stdlib>\n"
@@ -1605,6 +1618,2089 @@ static NSString *const kFdsPhase2ShaderSource = @
 "    }\n"
 "}\n";
 
+// Phase 3 MSL Kernels: Compacted Active-Cell Combustion (FIRE)
+static NSString *const kFdsPhase3ShaderSource = @
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"\n"
+"#define FIRE_MAX_REAC 8u\n"
+"#define FIRE_MAX_SPEC 16u\n"
+"\n"
+"struct FireParams {\n"
+"    uint ibar, jbar, kbar;\n"
+"    uint nx_g, ny_g, nz_g;\n"
+"    uint nx_p, ny_p, nz_p;\n"
+"    uint n_tracked_species;\n"
+"    uint n_reactions;\n"
+"    uint max_priority;\n"
+"    uint n_sub;\n"
+"    uint i_max_temp;\n"
+"    uint tab_stride;\n"
+"    uint sim_mode;       // 0=DNS, 1=LES/other\n"
+"    uint suppression;    // 0/1\n"
+"    uint extinct_mod;    // 1=EXTINCT_1, 2=EXTINCT_2\n"
+"    uint variable_cft;   // 0/1\n"
+"    uint fuel_mask;\n"
+"    uint air_mask;\n"
+"    uint out_stride;     // 5 + n_tracked_species\n"
+"    float dt;\n"
+"    float dt_sub;\n"
+"    float zeta_0;\n"
+"    float fixed_mix_time;\n"
+"    float tau_chem;\n"
+"    float tau_flame;\n"
+"    float turb_flame_speed;\n"
+"    float c_deardorff;\n"
+"    float grav;\n"
+"    float zz_min_global;\n"
+"    float dzz_clip;\n"
+"    float chi_r_min;\n"
+"    float chi_r_max;\n"
+"    float free_burn_temp;\n"
+"    float tmpa;\n"
+"    float r1_cft;\n"
+"    float r1_y_o2_min;\n"
+"    float r1_chi_r_t;\n"
+"};\n"
+"\n"
+"struct FireReacInfo {\n"
+"    int   fuel_idx;\n"
+"    int   air_idx;\n"
+"    uint  priority;\n"
+"    uint  n_smix_r;\n"
+"    int   reactant_idx[FIRE_MAX_SPEC];\n"
+"    float a_prime;\n"
+"    float rho_exp;\n"
+"    float hoc;\n"
+"    float ait;\n"
+"    float cft;\n"
+"    float chi_r_t;\n"
+"    float nu_mw[FIRE_MAX_SPEC];\n"
+"};\n"
+"\n"
+"struct FireSpecInfo {\n"
+"    float h_f[FIRE_MAX_SPEC];\n"
+"    float rcon[FIRE_MAX_SPEC];\n"
+"    float z2y_o2[FIRE_MAX_SPEC];\n"
+"};\n"
+"\n"
+"inline void fire_realizable_mf(thread float *zz, uint ns) {\n"
+"    uint nmax = 0u;\n"
+"    float vmax = -1.0f;\n"
+"    float sum_all = 0.0f;\n"
+"    for (uint n = 0u; n < ns; ++n) {\n"
+"        float v = clamp(zz[n], 0.0f, 1.0f);\n"
+"        zz[n] = v;\n"
+"        sum_all += v;\n"
+"        if (v > vmax) { vmax = v; nmax = n; }\n"
+"    }\n"
+"    float sum_other = sum_all - zz[nmax];\n"
+"    zz[nmax] = 1.0f - sum_other;\n"
+"}\n"
+"\n"
+"inline float fire_get_enthalpy(\n"
+"    thread const float *z_in, float T, uint ns, uint i_max_temp, uint tab_stride,\n"
+"    device const float *cpbar_tab, device const float *cpz_tab)\n"
+"{\n"
+"    if (T >= (float)i_max_temp) {\n"
+"        float s_bar = 0.0f, s_cp = 0.0f;\n"
+"        for (uint n = 0u; n < ns; ++n) {\n"
+"            uint off = n * tab_stride + i_max_temp;\n"
+"            s_bar = fma(cpbar_tab[off], z_in[n], s_bar);\n"
+"            s_cp  = fma(cpz_tab[off],   z_in[n], s_cp);\n"
+"        }\n"
+"        return s_bar * (float)i_max_temp + s_cp * (T - (float)i_max_temp);\n"
+"    } else {\n"
+"        int it = max(0, (int)T);\n"
+"        float dt = T - (float)it;\n"
+"        float h0 = 0.0f, h1 = 0.0f;\n"
+"        for (uint n = 0u; n < ns; ++n) {\n"
+"            uint off = n * tab_stride + (uint)it;\n"
+"            h0 = fma(cpbar_tab[off],      z_in[n], h0);\n"
+"            h1 = fma(cpbar_tab[off + 1u], z_in[n], h1);\n"
+"        }\n"
+"        return fma(dt, h1 - h0, h0) * T;\n"
+"    }\n"
+"}\n"
+"\n"
+"// Pass 1: Scan 3D interior grid, detect active reacting cells, compact into Unified Memory\n"
+"kernel void fire_compact_active_3d(\n"
+"    device const float *zz           [[buffer(0)]],\n"
+"    device const uchar *wall_mask    [[buffer(1)]],\n"
+"    device const FireReacInfo *reacs [[buffer(2)]],\n"
+"    device atomic_uint *active_cnt   [[buffer(3)]],\n"
+"    device uint *active_ijk          [[buffer(4)]],\n"
+"    constant FireParams &p           [[buffer(5)]],\n"
+"    uint3 gid                        [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x + 1u, J = gid.y + 1u, K = gid.z + 1u;\n"
+"    if (I > p.ibar || J > p.jbar || K > p.kbar) return;\n"
+"    uint gi = I + J * p.nx_g + K * (p.nx_g * p.ny_g);\n"
+"    if ((wall_mask[gi] & 64u) != 0u) return;\n"
+"\n"
+"    uint sJ_p = p.nx_p, sK_p = p.nx_p * p.ny_p;\n"
+"    uint n_pad = sK_p * p.nz_p;\n"
+"    uint pi = (I + 1u) + (J + 1u) * sJ_p + (K + 1u) * sK_p;\n"
+"\n"
+"    for (uint nr = 0u; nr < p.n_reactions; ++nr) {\n"
+"        uint nsr = reacs[nr].n_smix_r;\n"
+"        bool present = true;\n"
+"        for (uint m = 0u; m < nsr; ++m) {\n"
+"            int ridx = reacs[nr].reactant_idx[m];\n"
+"            if (ridx < 0 || zz[(uint)ridx * n_pad + pi] < p.zz_min_global) {\n"
+"                present = false;\n"
+"                break;\n"
+"            }\n"
+"        }\n"
+"        if (present) {\n"
+"            uint slot = atomic_fetch_add_explicit(active_cnt, 1u, memory_order_relaxed);\n"
+"            active_ijk[slot] = (I & 0x3FFu) | ((J & 0x3FFu) << 10u) | ((K & 0x3FFu) << 20u);\n"
+"            return;\n"
+"        }\n"
+"    }\n"
+"}\n"
+"\n"
+"// Pass 2: Prepare indirect threadgroup dispatch args (1 thread, zero CPU sync!)\n"
+"kernel void fire_prep_indirect(\n"
+"    device const uint *active_cnt [[buffer(0)]],\n"
+"    device uint *indirect_args    [[buffer(1)]],\n"
+"    uint tid                      [[thread_position_in_grid]])\n"
+"{\n"
+"    if (tid == 0u) {\n"
+"        uint cnt = active_cnt[0];\n"
+"        indirect_args[0] = (cnt + 63u) >> 6u;\n"
+"        indirect_args[1] = 1u;\n"
+"        indirect_args[2] = 1u;\n"
+"    }\n"
+"}\n"
+"\n"
+"// Pass 3: Compacted Fast-Chemistry EDC + Extinction + Species/Divergence Source Terms\n"
+"kernel void fire_edc_fast_compacted(\n"
+"    device const uint *active_cnt     [[buffer(0)]],\n"
+"    device const uint *active_ijk     [[buffer(1)]],\n"
+"    device const float *zz_3d         [[buffer(2)]],\n"
+"    device const float *rho_3d        [[buffer(3)]],\n"
+"    device const float *tmp_3d        [[buffer(4)]],\n"
+"    device const float *mu_3d         [[buffer(5)]],\n"
+"    device const float *les_delta     [[buffer(6)]],\n"
+"    device const float *geom_1d       [[buffer(7)]],\n"
+"    device const float *dz_tab        [[buffer(8)]],\n"
+"    device const float *hsens_tab     [[buffer(9)]],\n"
+"    device const float *cpz_tab       [[buffer(10)]],\n"
+"    device const float *cpbar_tab     [[buffer(11)]],\n"
+"    device const FireReacInfo *reacs  [[buffer(12)]],\n"
+"    device const FireSpecInfo *sinfo  [[buffer(13)]],\n"
+"    device uint *out_gi               [[buffer(14)]],\n"
+"    device float *out_vals            [[buffer(15)]],\n"
+"    constant FireParams &p            [[buffer(16)]],\n"
+"    uint nc                           [[thread_position_in_grid]])\n"
+"{\n"
+"    uint n_active = active_cnt[0];\n"
+"    if (nc >= n_active) return;\n"
+"\n"
+"    uint packed = active_ijk[nc];\n"
+"    uint I = packed & 0x3FFu;\n"
+"    uint J = (packed >> 10u) & 0x3FFu;\n"
+"    uint K = (packed >> 20u) & 0x3FFu;\n"
+"\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint gi = I + J * sJ_g + K * sK_g;\n"
+"    uint sJ_p = p.nx_p, sK_p = p.nx_p * p.ny_p;\n"
+"    uint n_pad = sK_p * p.nz_p;\n"
+"    uint pi = (I + 1u) + (J + 1u) * sJ_p + (K + 1u) * sK_p;\n"
+"\n"
+"    float rho_in = rho_3d[pi];\n"
+"    float tmp_in = tmp_3d[pi];\n"
+"    float mu_in  = mu_3d[gi];\n"
+"    float delta  = les_delta[gi];\n"
+"    float rx = geom_1d[I];\n"
+"    float ry = geom_1d[p.nx_g + J];\n"
+"    float rz = geom_1d[p.nx_g + p.ny_g + K];\n"
+"    float cell_vol  = 1.0f / (rx * ry * rz);\n"
+"    float cell_mass = rho_in * cell_vol;\n"
+"\n"
+"    uint ns = p.n_tracked_species;\n"
+"    uint nr_tot = p.n_reactions;\n"
+"    float zz_0[FIRE_MAX_SPEC];\n"
+"    float zz_mixed[FIRE_MAX_SPEC];\n"
+"    float zz_get[FIRE_MAX_SPEC];\n"
+"    for (uint n = 0u; n < ns; ++n) {\n"
+"        float z = zz_3d[n * n_pad + pi];\n"
+"        zz_0[n] = z;\n"
+"        zz_mixed[n] = z;\n"
+"        zz_get[n] = z;\n"
+"    }\n"
+"\n"
+"    // 1. Mixing time (FDS Tech Guide Eq. 5.13-5.16)\n"
+"    float tau_mix;\n"
+"    if (p.fixed_mix_time > 0.0f) {\n"
+"        tau_mix = p.fixed_mix_time;\n"
+"    } else {\n"
+"        int it_ni = clamp((int)rint(tmp_in), 0, (int)p.i_max_temp - 1);\n"
+"        float d_f = 0.0f;\n"
+"        for (uint nr = 0u; nr < nr_tot; ++nr) {\n"
+"            int fidx = reacs[nr].fuel_idx;\n"
+"            if (fidx >= 0) {\n"
+"                d_f = max(d_f, dz_tab[(uint)fidx * p.tab_stride + (uint)it_ni]);\n"
+"            }\n"
+"        }\n"
+"        float tau_d = (delta * delta) / max(d_f, 1.0e-12f);\n"
+"        if (p.sim_mode == 0u) {\n"
+"            tau_mix = max(p.tau_chem, tau_d);\n"
+"        } else {\n"
+"            float r_ksgs = mu_in / (rho_in * p.c_deardorff * delta);\n"
+"            float k_sgs  = r_ksgs * r_ksgs;\n"
+"            float tau_u  = 0.4f * delta / sqrt((2.0f / 3.0f) * (k_sgs + 1.0e-10f));\n"
+"            float tau_g  = sqrt(2.0f * delta / (p.grav + 1.0e-10f));\n"
+"            float tau_min = max(p.tau_chem, delta / p.turb_flame_speed);\n"
+"            tau_mix = max(tau_min, min(min(tau_d, tau_u), min(tau_g, p.tau_flame)));\n"
+"        }\n"
+"    }\n"
+"\n"
+"    // 2. Explicit Euler Fast-Chemistry Substep Loop\n"
+"    bool extinct = false;\n"
+"    float zeta_0 = p.zeta_0;\n"
+"    float q_reac_sum[FIRE_MAX_REAC];\n"
+"    for (uint nr = 0u; nr < nr_tot; ++nr) q_reac_sum[nr] = 0.0f;\n"
+"\n"
+"    for (uint sub = 0u; sub < p.n_sub; ++sub) {\n"
+"        if (p.suppression != 0u) {\n"
+"            for (uint nr = 0u; nr < nr_tot; ++nr) {\n"
+"                int fidx = reacs[nr].fuel_idx;\n"
+"                int aidx = reacs[nr].air_idx;\n"
+"                if (aidx >= 0 && fidx >= 0) {\n"
+"                    if (zz_0[fidx] > p.zz_min_global && zz_0[aidx] > p.zz_min_global) {\n"
+"                        extinct = (tmp_in < reacs[nr].ait);\n"
+"                        if (!extinct) break;\n"
+"                    }\n"
+"                }\n"
+"            }\n"
+"        }\n"
+"        if (extinct) break;\n"
+"\n"
+"        float total_mixed_mass_0 = (1.0f - zeta_0) * cell_mass;\n"
+"        float zeta = max(0.0f, zeta_0 * exp(-p.dt_sub / tau_mix));\n"
+"        float total_mixed_mass = (1.0f - zeta) * cell_mass;\n"
+"        float inv_tmm = 1.0f / max(total_mixed_mass, 1.0e-12f);\n"
+"        float dm_entrain = (zeta_0 - zeta) * cell_mass;\n"
+"        float zz_hat[FIRE_MAX_SPEC];\n"
+"        for (uint n = 0u; n < ns; ++n) {\n"
+"            float mm = max(0.0f, zz_mixed[n] * total_mixed_mass_0 + dm_entrain * zz_0[n]);\n"
+"            zz_hat[n] = mm * inv_tmm;\n"
+"        }\n"
+"        fire_realizable_mf(zz_hat, ns);\n"
+"\n"
+"        // Fast reactions by PRIORITY = 1..max_priority\n"
+"        for (uint pty = 1u; pty <= p.max_priority; ++pty) {\n"
+"            float zz_new[FIRE_MAX_SPEC];\n"
+"            for (uint n = 0u; n < ns; ++n) zz_new[n] = zz_hat[n];\n"
+"            float q_ro[FIRE_MAX_REAC];\n"
+"            for (uint nr = 0u; nr < nr_tot; ++nr) q_ro[nr] = 0.0f;\n"
+"\n"
+"            for (uint outer_it = 0u; outer_it < nr_tot; ++outer_it) {\n"
+"                float dzz[FIRE_MAX_SPEC];\n"
+"                for (uint n = 0u; n < ns; ++n) dzz[n] = 0.0f;\n"
+"                float q_rtmp[FIRE_MAX_REAC];\n"
+"                for (uint nr = 0u; nr < nr_tot; ++nr) q_rtmp[nr] = 0.0f;\n"
+"                bool rpres = false;\n"
+"                for (uint nr = 0u; nr < nr_tot; ++nr) {\n"
+"                    if (reacs[nr].priority != pty) continue;\n"
+"                    int fidx = reacs[nr].fuel_idx;\n"
+"                    int aidx = reacs[nr].air_idx;\n"
+"                    float dz_f = (aidx >= 0) ? (zz_new[fidx] * zz_new[aidx]) : zz_new[fidx];\n"
+"                    if (dz_f > 1.0e-12f) rpres = true;\n"
+"                    float aa = reacs[nr].a_prime * ((reacs[nr].rho_exp == 0.0f) ? 1.0f : pow(rho_in, reacs[nr].rho_exp));\n"
+"                    float aa_dz = aa * dz_f;\n"
+"                    for (uint n = 0u; n < ns; ++n) {\n"
+"                        dzz[n] = fma(aa_dz, reacs[nr].nu_mw[n], dzz[n]);\n"
+"                    }\n"
+"                    q_rtmp[nr] = reacs[nr].hoc * aa_dz;\n"
+"                }\n"
+"                if (rpres) {\n"
+"                    float dt_min = 1.0e30f;\n"
+"                    for (uint n = 0u; n < ns; ++n) {\n"
+"                        if (dzz[n] < 0.0f) {\n"
+"                            float dt_t = -zz_new[n] / dzz[n];\n"
+"                            if (dt_t < dt_min) dt_min = dt_t;\n"
+"                        }\n"
+"                    }\n"
+"                    for (uint n = 0u; n < ns; ++n) zz_new[n] = fma(dzz[n], dt_min, zz_new[n]);\n"
+"                    for (uint nr = 0u; nr < nr_tot; ++nr) q_ro[nr] = fma(q_rtmp[nr], dt_min, q_ro[nr]);\n"
+"                } else {\n"
+"                    break;\n"
+"                }\n"
+"            }\n"
+"            for (uint n = 0u; n < ns; ++n) zz_hat[n] = zz_new[n];\n"
+"            for (uint nr = 0u; nr < nr_tot; ++nr) q_reac_sum[nr] = fma(q_ro[nr], total_mixed_mass, q_reac_sum[nr]);\n"
+"        }\n"
+"\n"
+"        fire_realizable_mf(zz_hat, ns);\n"
+"        for (uint n = 0u; n < ns; ++n) {\n"
+"            zz_mixed[n] = zz_hat[n];\n"
+"            zz_get[n]   = fma(zeta, zz_0[n], (1.0f - zeta) * zz_hat[n]);\n"
+"        }\n"
+"        zeta_0 = zeta;\n"
+"    }\n"
+"\n"
+"    // 3. Heat release rate Q_OUT\n"
+"    float q_out = 0.0f;\n"
+"    for (uint n = 0u; n < ns; ++n) {\n"
+"        q_out = fma(sinfo->h_f[n], zz_get[n] - zz_0[n], q_out);\n"
+"    }\n"
+"    q_out = -rho_in * q_out / p.dt;\n"
+"\n"
+"    // 4. Extinction model (EXTINCT_1 or EXTINCT_2)\n"
+"    if (p.suppression != 0u && !extinct) {\n"
+"        if (p.extinct_mod == 1u) {\n"
+"            float y_o2 = 0.0f;\n"
+"            for (uint n = 0u; n < ns; ++n) y_o2 = fma(sinfo->z2y_o2[n], zz_0[n], y_o2);\n"
+"            float tfac = (tmp_in < p.free_burn_temp) ? ((p.r1_cft - tmp_in) / (p.r1_cft - p.tmpa)) : 0.0f;\n"
+"            if (y_o2 < p.r1_y_o2_min * tfac) extinct = true;\n"
+"        } else if (p.extinct_mod == 2u) {\n"
+"            float sum_cft = 0.0f, sum_zz = 0.0f;\n"
+"            for (uint nr = 0u; nr < nr_tot; ++nr) {\n"
+"                if (reacs[nr].priority != 1u) continue;\n"
+"                int fidx = reacs[nr].fuel_idx;\n"
+"                if (fidx >= 0) {\n"
+"                    sum_cft = fma(zz_0[fidx], reacs[nr].cft, sum_cft);\n"
+"                    sum_zz += zz_0[fidx];\n"
+"                }\n"
+"            }\n"
+"            if (sum_zz < 1.0e-12f) {\n"
+"                extinct = true;\n"
+"            } else {\n"
+"                float cft = sum_cft / sum_zz;\n"
+"                if (p.variable_cft != 0u) {\n"
+"                    float tmp_inf = cft - 425.0f;\n"
+"                    cft = tmp_inf + (1700.0f - tmp_inf) * exp(-sqrt(tau_mix / 1.45e-3f));\n"
+"                }\n"
+"                float phi_tilde = 0.0f;\n"
+"                for (uint nr = 0u; nr < nr_tot; ++nr) {\n"
+"                    int aidx = reacs[nr].air_idx;\n"
+"                    if (aidx >= 0 && zz_0[aidx] > 1.0e-12f) {\n"
+"                        phi_tilde = (zz_0[aidx] - zz_mixed[aidx]) / zz_0[aidx];\n"
+"                        break;\n"
+"                    }\n"
+"                }\n"
+"                if (phi_tilde < 1.0e-12f) {\n"
+"                    extinct = true;\n"
+"                } else {\n"
+"                    float zhat0[FIRE_MAX_SPEC], zhat[FIRE_MAX_SPEC];\n"
+"                    float s0 = 0.0f, s1 = 0.0f;\n"
+"                    for (uint n = 0u; n < ns; ++n) {\n"
+"                        uint bit = 1u << n;\n"
+"                        if ((p.fuel_mask & bit) != 0u) {\n"
+"                            zhat0[n] = zz_0[n];\n"
+"                            zhat[n]  = zz_mixed[n];\n"
+"                        } else if ((p.air_mask & bit) != 0u) {\n"
+"                            zhat0[n] = phi_tilde * zz_0[n];\n"
+"                            zhat[n]  = 0.0f;\n"
+"                        } else {\n"
+"                            zhat0[n] = phi_tilde * zz_0[n];\n"
+"                            zhat[n]  = (phi_tilde - 1.0f) * zz_0[n] + zz_mixed[n];\n"
+"                        }\n"
+"                        s0 += zhat0[n];\n"
+"                        s1 += zhat[n];\n"
+"                    }\n"
+"                    float inv_s0 = 1.0f / s0;\n"
+"                    float inv_s1 = 1.0f / s1;\n"
+"                    for (uint n = 0u; n < ns; ++n) {\n"
+"                        zhat0[n] *= inv_s0;\n"
+"                        zhat[n]  *= inv_s1;\n"
+"                    }\n"
+"                    float h_0    = fire_get_enthalpy(zhat0, tmp_in, ns, p.i_max_temp, p.tab_stride, cpbar_tab, cpz_tab);\n"
+"                    float h_crit = fire_get_enthalpy(zhat,  cft,    ns, p.i_max_temp, p.tab_stride, cpbar_tab, cpz_tab);\n"
+"                    if (h_0 < h_crit) extinct = true;\n"
+"                }\n"
+"            }\n"
+"        }\n"
+"    }\n"
+"\n"
+"    if (extinct) {\n"
+"        for (uint n = 0u; n < ns; ++n) zz_get[n] = zz_0[n];\n"
+"        q_out = 0.0f;\n"
+"        for (uint nr = 0u; nr < nr_tot; ++nr) q_reac_sum[nr] = 0.0f;\n"
+"    }\n"
+"\n"
+"    // 5. Reaction rate-weighted radiative fraction CHI_R\n"
+"    float q_sum_cr = 0.0f, cr_sum = 0.0f;\n"
+"    for (uint nr = 0u; nr < nr_tot; ++nr) {\n"
+"        if (q_reac_sum[nr] > 1.0e-12f) {\n"
+"            cr_sum   = fma(q_reac_sum[nr], reacs[nr].chi_r_t, cr_sum);\n"
+"            q_sum_cr += q_reac_sum[nr];\n"
+"        }\n"
+"    }\n"
+"    float chi_r_out = (q_sum_cr > 0.0f) ? (cr_sum / q_sum_cr) : p.r1_chi_r_t;\n"
+"    chi_r_out = clamp(chi_r_out, p.chi_r_min, p.chi_r_max);\n"
+"\n"
+"    // 6. SET_SPECIES_SOURCE_TERM_CELL (D_SOURCE & M_DOT_PPP deltas)\n"
+"    float dzz_fin[FIRE_MAX_SPEC];\n"
+"    bool any_dzz = false;\n"
+"    for (uint n = 0u; n < ns; ++n) {\n"
+"        float dz = zz_get[n] - zz_0[n];\n"
+"        dzz_fin[n] = dz;\n"
+"        if (fabs(dz) > p.dzz_clip) any_dzz = true;\n"
+"    }\n"
+"    float d_src_add = 0.0f;\n"
+"    uint ob = nc * p.out_stride;\n"
+"    out_gi[nc] = gi;\n"
+"    out_vals[ob + 0u] = q_out;\n"
+"    out_vals[ob + 1u] = chi_r_out;\n"
+"    out_vals[ob + 2u] = tau_mix;\n"
+"    out_vals[ob + 4u] = any_dzz ? 1.0f : 0.0f;\n"
+"\n"
+"    if (any_dzz) {\n"
+"        int it_ni = clamp((int)rint(tmp_in), 0, (int)p.i_max_temp);\n"
+"        int it_fl = clamp((int)tmp_in, 0, (int)p.i_max_temp - 1);\n"
+"        float frac = tmp_in - (float)it_fl;\n"
+"        float cp = 0.0f, rsum_loc = 0.0f;\n"
+"        for (uint n = 0u; n < ns; ++n) {\n"
+"            cp       = fma(cpz_tab[n * p.tab_stride + (uint)it_ni], zz_get[n], cp);\n"
+"            rsum_loc = fma(sinfo->rcon[n], zz_get[n], rsum_loc);\n"
+"        }\n"
+"        float inv_rsum  = 1.0f / rsum_loc;\n"
+"        float inv_cpt   = 1.0f / (cp * tmp_in);\n"
+"        float inv_dt    = 1.0f / p.dt;\n"
+"        float rho_invdt = rho_in * inv_dt;\n"
+"        for (uint n = 0u; n < ns; ++n) {\n"
+"            uint hoff = n * p.tab_stride + (uint)it_fl;\n"
+"            float h0 = hsens_tab[hoff];\n"
+"            float hs_n = fma(frac, hsens_tab[hoff + 1u] - h0, h0);\n"
+"            d_src_add = fma((sinfo->rcon[n] * inv_rsum - hs_n * inv_cpt) * inv_dt, dzz_fin[n], d_src_add);\n"
+"            out_vals[ob + 5u + n] = rho_invdt * dzz_fin[n];\n"
+"        }\n"
+"    } else {\n"
+"        for (uint n = 0u; n < ns; ++n) out_vals[ob + 5u + n] = 0.0f;\n"
+"    }\n"
+"    out_vals[ob + 3u] = d_src_add;\n"
+"}\n"
+"\n"
+"// =========================================================================\n"
+"// Phase 3B: Batched Pyrolyzing & Charring 1D Wall Conduction (Arrhenius)\n"
+"// =========================================================================\n"
+"#define PYRO_MAX_NWP    64u\n"
+"#define PYRO_MAX_MATL   8u\n"
+"#define PYRO_MAX_LAYERS 8u\n"
+"#define PYRO_MAX_REAC   4u\n"
+"#define PYRO_MAX_RES    4u\n"
+"#define PYRO_MAX_SPEC   16u\n"
+"#define PYRO_MAX_PRIM   8u\n"
+"\n"
+"struct PyroParams {\n"
+"    uint  n_lines;\n"
+"    uint  n_tracked_species;\n"
+"    uint  n_species;\n"
+"    uint  i_max_temp;\n"
+"    uint  mat_stride;   // I_MAX_TEMP + 1\n"
+"    uint  radiation;\n"
+"    uint  check_substep;\n"
+"    uint  wall_inc;\n"
+"    uint  flux_stride;  // 2 * n_tracked_species + PYRO_MAX_MATL\n"
+"    float dt_bc;\n"
+"    float sigma;\n"
+"    float tmp_min;\n"
+"    float tmp_max;\n"
+"};\n"
+"\n"
+"struct PyroMatlInfo {\n"
+"    uint  n_reac, allow_shrink, allow_swell, _pad0;\n"
+"    float rho_s, emissivity, renode_dt, _pad1;\n"
+"    float ln_a[PYRO_MAX_REAC];\n"
+"    float e_over_r0[PYRO_MAX_REAC];\n"
+"    float n_s[PYRO_MAX_REAC];\n"
+"    float n_t[PYRO_MAX_REAC];\n"
+"    float n_o2[PYRO_MAX_REAC];\n"
+"    float gas_diff_depth[PYRO_MAX_REAC];\n"
+"    float max_rate[PYRO_MAX_REAC];\n"
+"    uint  n_res[PYRO_MAX_REAC];\n"
+"    float nu_res[PYRO_MAX_REAC * PYRO_MAX_RES];\n"
+"    float nu_gas[PYRO_MAX_REAC * PYRO_MAX_SPEC];\n"
+"    float nu_gas_adj[PYRO_MAX_REAC * PYRO_MAX_SPEC];\n"
+"    uint  n_prim[PYRO_MAX_REAC];\n"
+"    uint  prim_idx[PYRO_MAX_REAC * PYRO_MAX_PRIM];\n"
+"    float prim_coef[PYRO_MAX_REAC * PYRO_MAX_PRIM];\n"
+"};\n"
+"\n"
+"struct PyroSurfInfo {\n"
+"    uint  n_layers, n_matl, emiss_spec, emiss_b_spec;\n"
+"    float layer_divide, remesh_ratio, dtmp_max, ts_factor;\n"
+"    uint  matl_global[PYRO_MAX_MATL];\n"
+"    float rho_adj[PYRO_MAX_LAYERS * PYRO_MAX_MATL];\n"
+"    float delam_tmp[PYRO_MAX_LAYERS];\n"
+"    float delam_rho[PYRO_MAX_LAYERS];\n"
+"    int   res_local[PYRO_MAX_MATL * PYRO_MAX_REAC * PYRO_MAX_RES];\n"
+"};\n"
+"\n"
+"struct PyroLineMeta {\n"
+"    uint surf_id, nwp, tmp_off, x_off, rho_off, dxo_off, backing, _pad;\n"
+"};\n"
+"\n"
+"inline float pyro_interp_hg(device const float *spec_h_g, uint sp, float T, uint i_max_temp, uint stride) {\n"
+"    int it = clamp((int)T, 0, (int)i_max_temp - 1);\n"
+"    float f = T - (float)it;\n"
+"    uint off = sp * stride + (uint)it;\n"
+"    float h0 = spec_h_g[off];\n"
+"    return fma(f, spec_h_g[off + 1u] - h0, h0);\n"
+"}\n"
+"\n"
+"inline float pyro_compute_x_div(uint n_layers, thread const float *lthick, float layer_divide, uint backing) {\n"
+"    if (backing == 1u || layer_divide >= (float)n_layers) return 1.0e30f;\n"
+"    float thickness = 0.0f;\n"
+"    for (uint nl = 0u; nl < n_layers; ++nl) thickness += lthick[nl];\n"
+"    if (layer_divide < 0.0f) return 0.5f * thickness;\n"
+"    float x_div = 0.0f;\n"
+"    for (uint nl = 0u; nl < n_layers; ++nl) {\n"
+"        if (layer_divide >= (float)(nl + 1u)) {\n"
+"            x_div += lthick[nl];\n"
+"        } else {\n"
+"            x_div += (layer_divide - floor(layer_divide)) * lthick[nl];\n"
+"            break;\n"
+"        }\n"
+"    }\n"
+"    return x_div;\n"
+"}\n"
+"\n"
+"inline bool pyro_eval_kinetics(\n"
+"    uint nwp, uint n_matl, uint n_spec, float dt_sub, float tmp_g, float x_o2_surf, float x_div,\n"
+"    thread const float *x_cur, device const float *rho_base, device float *rho_dot_base,\n"
+"    thread const float *tmp_l,\n"
+"    device const PyroSurfInfo &sf, device const PyroMatlInfo *matls,\n"
+"    device const float *mat_h_r, device const float *spec_h_g,\n"
+"    constant PyroParams &p,\n"
+"    thread float *q_s, thread float &q_dot_g_pp, thread float &q_dot_o2_pp,\n"
+"    thread float *m_dot_g_act, thread float *m_dot_g_adj, thread float *m_dot_s)\n"
+"{\n"
+"    q_dot_g_pp = 0.0f;\n"
+"    q_dot_o2_pp = 0.0f;\n"
+"    for (uint s = 0u; s < n_spec; ++s) { m_dot_g_act[s] = 0.0f; m_dot_g_adj[s] = 0.0f; }\n"
+"    for (uint n = 0u; n < n_matl; ++n) m_dot_s[n] = 0.0f;\n"
+"    float inv_dt = 1.0f / dt_sub;\n"
+"    bool any_kin = false;\n"
+"\n"
+"    for (uint i = 0u; i < nwp; ++i) {\n"
+"        for (uint n = 0u; n < n_matl; ++n) rho_dot_base[n * nwp + i] = 0.0f;\n"
+"        float q_s_i = 0.0f;\n"
+"        float T_s = tmp_l[i + 1u];\n"
+"        float x_lo = x_cur[i], x_hi = x_cur[i + 1u];\n"
+"        float dx_i = x_hi - x_lo;\n"
+"        float mf = (x_hi <= x_div) ? 1.0f : ((x_lo < x_div) ? ((x_div - x_lo) / dx_i) : 0.0f);\n"
+"        float gf = mf * dx_i;\n"
+"        float depth = 0.5f * (x_lo + x_hi);\n"
+"        float inv_T = 1.0f / T_s;\n"
+"        int it_ni = -1;\n"
+"\n"
+"        for (uint n = 0u; n < n_matl; ++n) {\n"
+"            float rho_n = rho_base[n * nwp + i];\n"
+"            if (rho_n <= 1.0e-12f) continue;\n"
+"            uint gm = sf.matl_global[n];\n"
+"            uint nr = matls[gm].n_reac;\n"
+"            if (nr == 0u) continue;\n"
+"\n"
+"            float r_reac[PYRO_MAX_REAC];\n"
+"            float r_sum = 0.0f;\n"
+"            float ln_rho = 0.0f;\n"
+"            bool have_ln_rho = false;\n"
+"            float ln_T = 0.0f;\n"
+"            bool have_ln_T = false;\n"
+"            for (uint j = 0u; j < nr; ++j) {\n"
+"                float ns_j = matls[gm].n_s[j];\n"
+"                float nt_j = matls[gm].n_t[j];\n"
+"                float lr = fma(-matls[gm].e_over_r0[j], inv_T, matls[gm].ln_a[j]);\n"
+"                if (fabs(nt_j) >= 1.0e-12f) {\n"
+"                    if (!have_ln_T) { ln_T = log(T_s); have_ln_T = true; }\n"
+"                    lr = fma(nt_j, ln_T, lr);\n"
+"                }\n"
+"                float rate;\n"
+"                if (fabs(ns_j - 1.0f) < 1.0e-6f) {\n"
+"                    rate = (lr < -80.0f) ? 0.0f : (rho_n * exp(min(lr, 80.0f)));\n"
+"                } else {\n"
+"                    if (!have_ln_rho) { ln_rho = log(rho_n); have_ln_rho = true; }\n"
+"                    lr = fma(ns_j, ln_rho, lr);\n"
+"                    rate = (lr < -80.0f) ? 0.0f : exp(min(lr, 80.0f));\n"
+"                }\n"
+"                if (matls[gm].n_o2[j] > 0.0f && rate > 0.0f) {\n"
+"                    float xo2 = x_o2_surf * exp(-depth / (1.0e-12f + matls[gm].gas_diff_depth[j]));\n"
+"                    rate *= (xo2 > 0.0f) ? pow(xo2, matls[gm].n_o2[j]) : 0.0f;\n"
+"                }\n"
+"                rate = min(rate, matls[gm].max_rate[j]);\n"
+"                r_reac[j] = rate;\n"
+"                r_sum += rate;\n"
+"            }\n"
+"            if (r_sum < 1.0e-12f) continue;\n"
+"            any_kin = true;\n"
+"            if (it_ni < 0) it_ni = clamp((int)rint(T_s), 0, (int)p.i_max_temp);\n"
+"            float rho_dot_tot = min(r_sum, rho_n * inv_dt);\n"
+"            float scale = rho_dot_tot / r_sum;\n"
+"\n"
+"            for (uint j = 0u; j < nr; ++j) {\n"
+"                float rj = r_reac[j] * scale;\n"
+"                if (rj <= 0.0f) continue;\n"
+"                float rj_gf = rj * gf;\n"
+"                rho_dot_base[n * nwp + i] += rj;\n"
+"                m_dot_s[n] -= rj_gf;\n"
+"                uint nres = matls[gm].n_res[j];\n"
+"                for (uint nn = 0u; nn < nres; ++nn) {\n"
+"                    int rloc = sf.res_local[(n * PYRO_MAX_REAC + j) * PYRO_MAX_RES + nn];\n"
+"                    if (rloc >= 0 && rloc < (int)n_matl) {\n"
+"                        float nu_r = matls[gm].nu_res[j * PYRO_MAX_RES + nn];\n"
+"                        rho_dot_base[(uint)rloc * nwp + i] -= nu_r * rj;\n"
+"                        m_dot_s[(uint)rloc] = fma(nu_r, rj_gf, m_dot_s[(uint)rloc]);\n"
+"                    }\n"
+"                }\n"
+"                float hr = mat_h_r[(gm * PYRO_MAX_REAC + j) * p.mat_stride + (uint)it_ni];\n"
+"                q_s_i = fma(-rj, hr, q_s_i);\n"
+"                if (matls[gm].n_o2[j] > 0.0f) q_dot_o2_pp = fma(-rj_gf, hr, q_dot_o2_pp);\n"
+"                if (gf > 0.0f) {\n"
+"                    for (uint s = 0u; s < n_spec; ++s) {\n"
+"                        m_dot_g_act[s] = fma(matls[gm].nu_gas[j * PYRO_MAX_SPEC + s],     rj_gf, m_dot_g_act[s]);\n"
+"                        m_dot_g_adj[s] = fma(matls[gm].nu_gas_adj[j * PYRO_MAX_SPEC + s], rj_gf, m_dot_g_adj[s]);\n"
+"                    }\n"
+"                    uint npr = matls[gm].n_prim[j];\n"
+"                    for (uint pp = 0u; pp < npr; ++pp) {\n"
+"                        uint sp = matls[gm].prim_idx[j * PYRO_MAX_PRIM + pp];\n"
+"                        float cf = matls[gm].prim_coef[j * PYRO_MAX_PRIM + pp];\n"
+"                        float hsb = pyro_interp_hg(spec_h_g, sp, T_s,   p.i_max_temp, p.mat_stride);\n"
+"                        float hs  = pyro_interp_hg(spec_h_g, sp, tmp_g, p.i_max_temp, p.mat_stride);\n"
+"                        q_dot_g_pp = fma(cf * rj_gf, hs - hsb, q_dot_g_pp);\n"
+"                    }\n"
+"                }\n"
+"            }\n"
+"        }\n"
+"        q_s[i] = q_s_i;\n"
+"    }\n"
+"    return any_kin;\n"
+"}\n"
+"\n"
+"template<uint MAX_NWP>\n"
+"inline void ht1d_pyro_impl(\n"
+"    device float *tmp_all,\n"
+"    device float *dtmp_all,\n"
+"    device float *rho_all,\n"
+"    device float *rho_dot_all,\n"
+"    device float *x_all,\n"
+"    device const float *dx_old_all,\n"
+"    device float *line_dyn,\n"
+"    device float *layer_flt,\n"
+"    device const uint *layer_int,\n"
+"    device float *out_flux,\n"
+"    device float *ks_all,\n"
+"    device float *rcs_all,\n"
+"    device const PyroLineMeta *line_meta,\n"
+"    device const PyroSurfInfo *surf_info,\n"
+"    device const PyroMatlInfo *matl_info,\n"
+"    device const float *mat_k_s,\n"
+"    device const float *mat_c_s,\n"
+"    device const float *mat_h_r,\n"
+"    device const float *spec_h_g,\n"
+"    constant PyroParams &p,\n"
+"    uint e)\n"
+"{\n"
+"    if (e >= p.n_lines) return;\n"
+"    PyroLineMeta lm = line_meta[e];\n"
+"    uint nwp = lm.nwp;\n"
+"    if (nwp == 0u || nwp > MAX_NWP) return;\n"
+"    device const PyroSurfInfo &sf = surf_info[lm.surf_id];\n"
+"    uint n_layers = sf.n_layers;\n"
+"    uint n_matl   = sf.n_matl;\n"
+"    uint n_spec   = p.n_tracked_species;\n"
+"\n"
+"    uint db = e * 20u;\n"
+"    float tmp_f       = line_dyn[db + 0u];\n"
+"    float tmp_b       = line_dyn[db + 1u];\n"
+"    float tmp_g       = line_dyn[db + 2u];\n"
+"    float htcf        = line_dyn[db + 3u];\n"
+"    float q_rad_in    = line_dyn[db + 4u];\n"
+"    float emiss_f     = line_dyn[db + 5u];\n"
+"    float q_liq_f     = line_dyn[db + 6u];\n"
+"    float tmp_gas_b   = line_dyn[db + 7u];\n"
+"    float htcb_in     = line_dyn[db + 8u];\n"
+"    float emiss_b     = line_dyn[db + 9u];\n"
+"    float q_rad_in_b  = line_dyn[db + 10u];\n"
+"    float q_liq_b     = line_dyn[db + 11u];\n"
+"    float area_adj    = line_dyn[db + 12u];\n"
+"    float x_o2_surf   = line_dyn[db + 13u];\n"
+"    float tmp_f_old   = tmp_f;\n"
+"    line_dyn[db + 19u] = 0.0f;\n"
+"\n"
+"    device float *rho_base     = rho_all     + lm.rho_off;\n"
+"    device float *rho_dot_base = rho_dot_all + lm.rho_off;\n"
+"    device float *x_l          = x_all       + lm.x_off;\n"
+"    device const float *dx_old = dx_old_all  + lm.dxo_off;\n"
+"    device float *ks_prev      = ks_all      + lm.tmp_off;\n"
+"    device float *rcs_prev     = rcs_all     + lm.dxo_off;\n"
+"    device float *lf           = layer_flt   + e * 32u;\n"
+"    device const uint *li      = layer_int   + e * 16u;\n"
+"\n"
+"    float tmp_l[MAX_NWP + 2u];\n"
+"    float x_cur[MAX_NWP + 1u];\n"
+"    float ks_cur[MAX_NWP + 2u];\n"
+"    float rcs_cur[MAX_NWP];\n"
+"    float q_s[MAX_NWP];\n"
+"    float aas[MAX_NWP];\n"
+"    float ccs[MAX_NWP];\n"
+"    uchar layer_idx[MAX_NWP + 2u];\n"
+"\n"
+"    for (uint i = 0u; i <= nwp + 1u; ++i) {\n"
+"        tmp_l[i]  = tmp_all[lm.tmp_off + i];\n"
+"        ks_cur[i] = ks_prev[i];\n"
+"    }\n"
+"    for (uint i = 0u; i <= nwp; ++i) x_cur[i] = x_l[i];\n"
+"    for (uint i = 0u; i < nwp; ++i) rcs_cur[i] = rcs_prev[i];\n"
+"\n"
+"    uint  l_ncells[PYRO_MAX_LAYERS];\n"
+"    float l_thick[PYRO_MAX_LAYERS];\n"
+"    float l_thick_old[PYRO_MAX_LAYERS];\n"
+"    float l_min_thick[PYRO_MAX_LAYERS];\n"
+"    float l_min_mass[PYRO_MAX_LAYERS];\n"
+"    uint  l_remesh_nwp[PYRO_MAX_LAYERS];\n"
+"    uint ii_lay = 0u;\n"
+"    for (uint nl = 0u; nl < n_layers; ++nl) {\n"
+"        uint nc = li[nl];\n"
+"        l_ncells[nl]     = nc;\n"
+"        l_remesh_nwp[nl] = li[8u + nl];\n"
+"        l_thick[nl]      = lf[nl];\n"
+"        l_thick_old[nl]  = lf[8u + nl];\n"
+"        l_min_thick[nl]  = lf[16u + nl];\n"
+"        l_min_mass[nl]   = lf[24u + nl];\n"
+"        for (uint c = 0u; c < nc; ++c) {\n"
+"            layer_idx[ii_lay + 1u] = (uchar)nl;\n"
+"            ++ii_lay;\n"
+"        }\n"
+"    }\n"
+"    layer_idx[0] = layer_idx[1];\n"
+"    layer_idx[nwp + 1u] = layer_idx[nwp];\n"
+"\n"
+"    float q_dot_g_net = 0.0f, q_dot_o2_net = 0.0f;\n"
+"    float mg_act_net[PYRO_MAX_SPEC], mg_adj_net[PYRO_MAX_SPEC], ms_net[PYRO_MAX_MATL];\n"
+"    for (uint s = 0u; s < n_spec; ++s) { mg_act_net[s] = 0.0f; mg_adj_net[s] = 0.0f; }\n"
+"    for (uint n = 0u; n < n_matl; ++n) ms_net[n] = 0.0f;\n"
+"\n"
+"    float q_con_acc = 0.0f, q_rad_acc = 0.0f;\n"
+"    float t_sub = 0.0f, dt_sub = p.dt_bc;\n"
+"    uint  n_sub = 1u;\n"
+"    uint  max_sub = (uint)max(1, (int)rint(sf.ts_factor * (float)p.wall_inc));\n"
+"    float inv_dt_bc = 1.0f / p.dt_bc;\n"
+"    bool  step_any_pyro = false;\n"
+"    bool  step_any_regrid = false;\n"
+"\n"
+"    for (uint iter = 0u; iter < max_sub + 4u; ++iter) {\n"
+"        for (uint nl = 0u; nl < n_layers; ++nl) {\n"
+"            if (l_ncells[nl] > 0u && l_thick[nl] <= l_min_thick[nl]) {\n"
+"                line_dyn[db + 19u] = -1.0f;\n"
+"                return;\n"
+"            }\n"
+"        }\n"
+"\n"
+"        float dxf = x_cur[1] - x_cur[0];\n"
+"        float dxb = x_cur[nwp] - x_cur[nwp - 1u];\n"
+"        float x_div = pyro_compute_x_div(n_layers, l_thick, sf.layer_divide, lm.backing);\n"
+"\n"
+"        float htcb = 0.0f, tgb = tmp_gas_b, qrib = q_rad_in_b, em_b = emiss_b, qlb = q_liq_b;\n"
+"        if (lm.backing == 0u) {\n"
+"            htcb = 0.0f; qrib = 0.0f; em_b = 0.0f; qlb = 0.0f; tgb = tmp_b;\n"
+"        } else {\n"
+"            if (em_b < 0.0f || (sf.emiss_b_spec == 0u && lm.backing == 1u)) {\n"
+"                float vs = 0.0f, es = 0.0f;\n"
+"                for (uint n = 0u; n < n_matl; ++n) {\n"
+"                    float rn = rho_base[n * nwp + (nwp - 1u)];\n"
+"                    if (rn <= 1.0e-12f) continue;\n"
+"                    uint gm = sf.matl_global[n];\n"
+"                    float vf = rn / matl_info[gm].rho_s;\n"
+"                    vs += vf;\n"
+"                    es = fma(vf, matl_info[gm].emissivity, es);\n"
+"                }\n"
+"                em_b = (vs > 0.0f) ? (es / vs) : 1.0f;\n"
+"            }\n"
+"            if (lm.backing == 1u) {\n"
+"                float tgb2 = tgb * tgb;\n"
+"                qrib = em_b * p.sigma * tgb2 * tgb2;\n"
+"            }\n"
+"            htcb = (htcb_in >= 0.0f) ? htcb_in : (1.31f * pow(fabs(tgb - tmp_b), 1.0f / 3.0f));\n"
+"        }\n"
+"\n"
+"        float q_dot_g_pp, q_dot_o2_pp;\n"
+"        float mg_act[PYRO_MAX_SPEC], mg_adj[PYRO_MAX_SPEC], ms_pp[PYRO_MAX_MATL];\n"
+"        bool any_kin = pyro_eval_kinetics(nwp, n_matl, n_spec, dt_sub, tmp_g, x_o2_surf, x_div,\n"
+"                                          x_cur, rho_base, rho_dot_base, tmp_l,\n"
+"                                          sf, matl_info, mat_h_r, spec_h_g, p,\n"
+"                                          q_s, q_dot_g_pp, q_dot_o2_pp, mg_act, mg_adj, ms_pp);\n"
+"\n"
+"        if (p.check_substep != 0u) {\n"
+"            float q_net_f = htcf * (tmp_g - tmp_f);\n"
+"            float q_net_b = htcb * (tgb - tmp_b);\n"
+"            if (p.radiation != 0u) {\n"
+"                float tf2 = tmp_f * tmp_f, tb2 = tmp_b * tmp_b;\n"
+"                q_net_f += q_rad_in - (emiss_f * p.sigma) * tf2 * tf2;\n"
+"                q_net_b += qrib     - (em_b    * p.sigma) * tb2 * tb2;\n"
+"            }\n"
+"            float max_dtmp = 0.0f;\n"
+"            if (nwp == 1u) {\n"
+"                float d1 = (p.dt_bc / rcs_cur[0]) * ((q_net_f - q_net_b) / dxf + q_s[0]);\n"
+"                max_dtmp = fabs(d1);\n"
+"            } else {\n"
+"                float rdxn_1 = 2.0f / (x_cur[2] - x_cur[0]);\n"
+"                float d1 = (p.dt_bc / rcs_cur[0]) * ((ks_cur[1] * rdxn_1 * (tmp_l[2] - tmp_l[1]) + q_net_f) / dxf + q_s[0]);\n"
+"                max_dtmp = max(max_dtmp, fabs(d1));\n"
+"                for (uint i = 2u; i < nwp; ++i) {\n"
+"                    float rdx_i   = 1.0f / (x_cur[i] - x_cur[i - 1u]);\n"
+"                    float rdxn_hi = 2.0f / (x_cur[i + 1u] - x_cur[i - 1u]);\n"
+"                    float rdxn_lo = 2.0f / (x_cur[i] - x_cur[i - 2u]);\n"
+"                    float di = (p.dt_bc / rcs_cur[i - 1u]) * (rdx_i * (\n"
+"                        ks_cur[i]      * rdxn_hi * (tmp_l[i + 1u] - tmp_l[i]) -\n"
+"                        ks_cur[i - 1u] * rdxn_lo * (tmp_l[i] - tmp_l[i - 1u])) + q_s[i - 1u]);\n"
+"                    max_dtmp = max(max_dtmp, fabs(di));\n"
+"                }\n"
+"                float rdxn_nm1 = 2.0f / (x_cur[nwp] - x_cur[nwp - 2u]);\n"
+"                float dn = (p.dt_bc / rcs_cur[nwp - 1u]) * ((\n"
+"                    -q_net_b - ks_cur[nwp - 1u] * rdxn_nm1 * (tmp_l[nwp] - tmp_l[nwp - 1u])) / dxb + q_s[nwp - 1u]);\n"
+"                max_dtmp = max(max_dtmp, fabs(dn));\n"
+"            }\n"
+"            float dt_old = dt_sub;\n"
+"            float ratio = max(1.0e-12f, max_dtmp / sf.dtmp_max);\n"
+"            uint n_div = min(max_sub, (uint)max(1, (int)rint(ratio)));\n"
+"            dt_sub = min(p.dt_bc - t_sub, p.dt_bc / (float)n_div);\n"
+"            dt_sub = max(dt_sub, 1.0e-6f * p.dt_bc);\n"
+"            if (dt_sub != dt_old && any_kin) {\n"
+"                any_kin = pyro_eval_kinetics(nwp, n_matl, n_spec, dt_sub, tmp_g, x_o2_surf, x_div,\n"
+"                                             x_cur, rho_base, rho_dot_base, tmp_l,\n"
+"                                             sf, matl_info, mat_h_r, spec_h_g, p,\n"
+"                                             q_s, q_dot_g_pp, q_dot_o2_pp, mg_act, mg_adj, ms_pp);\n"
+"            }\n"
+"        }\n"
+"        t_sub += dt_sub;\n"
+"\n"
+"        if (any_kin) {\n"
+"            step_any_pyro = true;\n"
+"            float w_dt = dt_sub * inv_dt_bc;\n"
+"            q_dot_g_net  = fma(q_dot_g_pp,  w_dt, q_dot_g_net);\n"
+"            q_dot_o2_net = fma(q_dot_o2_pp, w_dt, q_dot_o2_net);\n"
+"            for (uint s = 0u; s < n_spec; ++s) {\n"
+"                mg_act_net[s] = fma(mg_act[s],            w_dt, mg_act_net[s]);\n"
+"                mg_adj_net[s] = fma(mg_adj[s] * area_adj, w_dt, mg_adj_net[s]);\n"
+"            }\n"
+"            for (uint n = 0u; n < n_matl; ++n) {\n"
+"                ms_net[n] = fma(ms_pp[n], w_dt, ms_net[n]);\n"
+"            }\n"
+"\n"
+"            float layer_mass[PYRO_MAX_LAYERS];\n"
+"            for (uint nl = 0u; nl < n_layers; ++nl) layer_mass[nl] = 0.0f;\n"
+"            float x_new_prev = 0.0f;\n"
+"            bool any_regrid = false;\n"
+"\n"
+"            // Use aas[] temporarily to store x_new[1..nwp] (aas[i] = x_new[i+1])\n"
+"            for (uint i = 0u; i < nwp; ++i) {\n"
+"                uint nl = (uint)layer_idx[i + 1u];\n"
+"                float dx_i = x_cur[i + 1u] - x_cur[i];\n"
+"                float node_rdt = 1.0e9f;\n"
+"                bool any_rd = false;\n"
+"                for (uint n = 0u; n < n_matl; ++n) {\n"
+"                    if (fabs(rho_dot_base[n * nwp + i]) >= 1.0e-12f) { any_rd = true; break; }\n"
+"                }\n"
+"                float rf = 1.0f;\n"
+"                if (!any_rd) {\n"
+"                    for (uint n = 0u; n < n_matl; ++n) {\n"
+"                        float rn = rho_base[n * nwp + i];\n"
+"                        rho_dot_base[n * nwp + i] = rn;\n"
+"                        layer_mass[nl] = fma(rn, dx_i, layer_mass[nl]);\n"
+"                    }\n"
+"                } else {\n"
+"                    rf = 0.0f;\n"
+"                    bool no_shrink = false, no_swell = false;\n"
+"                    for (uint n = 0u; n < n_matl; ++n) {\n"
+"                        float rd = rho_dot_base[n * nwp + i];\n"
+"                        float rn = max(0.0f, rho_base[n * nwp + i] - dt_sub * rd);\n"
+"                        rho_dot_base[n * nwp + i] = rn;\n"
+"                        layer_mass[nl] = fma(rn, dx_i, layer_mass[nl]);\n"
+"                        uint gm = sf.matl_global[n];\n"
+"                        if (rd > 1.0e-12f) node_rdt = min(node_rdt, matl_info[gm].renode_dt);\n"
+"                        rf += rn / sf.rho_adj[nl * PYRO_MAX_MATL + n];\n"
+"                        if (rn > 1.0e-12f) {\n"
+"                            if (matl_info[gm].allow_shrink == 0u) no_shrink = true;\n"
+"                            if (matl_info[gm].allow_swell  == 0u) no_swell  = true;\n"
+"                        }\n"
+"                    }\n"
+"                    if (no_shrink) rf = max(rf, 1.0f);\n"
+"                    if (no_swell)  rf = min(rf, 1.0f);\n"
+"                    if (fabs(rf - 1.0f) >= 1.0e-12f) {\n"
+"                        any_regrid = true;\n"
+"                        if (rf > 1.0e-12f) {\n"
+"                            float inv_rf = 1.0f / rf;\n"
+"                            for (uint n = 0u; n < n_matl; ++n) rho_dot_base[n * nwp + i] *= inv_rf;\n"
+"                        }\n"
+"                    }\n"
+"                }\n"
+"                float dx_new_i = dx_i * rf;\n"
+"                x_new_prev += dx_new_i;\n"
+"                aas[i] = x_new_prev;\n"
+"\n"
+"                if (dx_new_i < 1.0e-12f) { line_dyn[db + 19u] = -1.0f; return; }\n"
+"                if (l_ncells[nl] > 1u) {\n"
+"                    float rmr = dx_new_i / dx_old[i];\n"
+"                    if (fabs(rmr - 1.0f) > sf.remesh_ratio) { line_dyn[db + 19u] = -1.0f; return; }\n"
+"                    if (rmr < 1.0f && fabs(rmr - 1.0f) > 1.0e-12f) {\n"
+"                        if (i > 0u && layer_idx[i] == layer_idx[i + 1u]) {\n"
+"                            if (fabs(tmp_l[i] * (1.0f - rmr) + tmp_l[i + 1u] * rmr - tmp_l[i + 1u]) > node_rdt) {\n"
+"                                line_dyn[db + 19u] = -1.0f; return;\n"
+"                            }\n"
+"                        }\n"
+"                        if (i + 1u < nwp && layer_idx[i + 1u] == layer_idx[i + 2u]) {\n"
+"                            if (fabs(tmp_l[i + 2u] * (1.0f - rmr) + tmp_l[i + 1u] * rmr - tmp_l[i + 1u]) > node_rdt) {\n"
+"                                line_dyn[db + 19u] = -1.0f; return;\n"
+"                            }\n"
+"                        }\n"
+"                    }\n"
+"                }\n"
+"                if (fabs(rf - 1.0f) >= 1.0e-12f) q_s[i] /= rf;\n"
+"            }\n"
+"\n"
+"            uint idx_l = 0u;\n"
+"            for (uint nl = 0u; nl < n_layers; ++nl) {\n"
+"                uint nc = l_ncells[nl];\n"
+"                if (nc == 0u) continue;\n"
+"                float x_start = (idx_l == 0u) ? 0.0f : aas[idx_l - 1u];\n"
+"                float new_lt  = aas[idx_l + nc - 1u] - x_start;\n"
+"                l_thick[nl] = new_lt;\n"
+"                if (new_lt <= l_min_thick[nl] || layer_mass[nl] <= l_min_mass[nl]) {\n"
+"                    line_dyn[db + 19u] = -1.0f; return;\n"
+"                }\n"
+"                float rho_end = 0.0f;\n"
+"                uint i_end = idx_l + nc - 1u;\n"
+"                for (uint n = 0u; n < n_matl; ++n) rho_end += rho_dot_base[n * nwp + i_end];\n"
+"                if (tmp_l[i_end + 1u] > sf.delam_tmp[nl] || rho_end < sf.delam_rho[nl]) {\n"
+"                    line_dyn[db + 19u] = -1.0f; return;\n"
+"                }\n"
+"                float min_dxo = dx_old[idx_l];\n"
+"                for (uint c = 1u; c < nc; ++c) min_dxo = min(min_dxo, dx_old[idx_l + c]);\n"
+"                if ((l_thick_old[nl] - new_lt) > 1.5f * min_dxo || l_remesh_nwp[nl] > nc) {\n"
+"                    line_dyn[db + 19u] = -1.0f; return;\n"
+"                }\n"
+"                idx_l += nc;\n"
+"            }\n"
+"\n"
+"            // Passed all remesh/layer checks: commit rho_new -> rho_base and x_new -> x_cur\n"
+"            for (uint n = 0u; n < n_matl; ++n) {\n"
+"                uint nb = n * nwp;\n"
+"                for (uint i = 0u; i < nwp; ++i) rho_base[nb + i] = rho_dot_base[nb + i];\n"
+"            }\n"
+"            if (any_regrid) {\n"
+"                step_any_regrid = true;\n"
+"                x_cur[0] = 0.0f;\n"
+"                for (uint i = 0u; i < nwp; ++i) x_cur[i + 1u] = aas[i];\n"
+"                dxf = x_cur[1] - x_cur[0];\n"
+"                dxb = x_cur[nwp] - x_cur[nwp - 1u];\n"
+"            }\n"
+"        } else {\n"
+"            // No kinetics this substep: still check delamination temperature & layer bounds\n"
+"            uint idx_l = 0u;\n"
+"            for (uint nl = 0u; nl < n_layers; ++nl) {\n"
+"                uint nc = l_ncells[nl];\n"
+"                if (nc == 0u) continue;\n"
+"                uint i_end = idx_l + nc - 1u;\n"
+"                if (tmp_l[i_end + 1u] > sf.delam_tmp[nl] || l_remesh_nwp[nl] > nc) {\n"
+"                    line_dyn[db + 19u] = -1.0f; return;\n"
+"                }\n"
+"                idx_l += nc;\n"
+"            }\n"
+"        }\n"
+"\n"
+"        // Solid thermal conductivity & volumetric heat capacity\n"
+"        for (uint i = 0u; i < nwp; ++i) {\n"
+"            int itmp = clamp((int)tmp_l[i + 1u], 0, (int)p.i_max_temp - 1);\n"
+"            uint nl = (uint)layer_idx[i + 1u];\n"
+"            float volsum = 0.0f, k_val = 0.0f, rc_val = 0.0f;\n"
+"            for (uint n = 0u; n < n_matl; ++n) {\n"
+"                float rn = rho_base[n * nwp + i];\n"
+"                if (rn <= 1.0e-12f) continue;\n"
+"                uint gm = sf.matl_global[n];\n"
+"                float vf = rn / sf.rho_adj[nl * PYRO_MAX_MATL + n];\n"
+"                uint tidx = gm * p.mat_stride + (uint)itmp;\n"
+"                volsum += vf;\n"
+"                k_val  = fma(vf, mat_k_s[tidx], k_val);\n"
+"                rc_val = fma(rn, mat_c_s[tidx], rc_val);\n"
+"            }\n"
+"            if (volsum > 0.0f) k_val /= volsum;\n"
+"            if (k_val  <= 1.0e-12f) k_val  = 10000.0f;\n"
+"            if (rc_val <= 1.0e-12f) rc_val = 0.001f;\n"
+"            ks_cur[i + 1u] = k_val;\n"
+"            rcs_cur[i] = rc_val;\n"
+"        }\n"
+"        ks_cur[0] = ks_cur[1];\n"
+"        ks_cur[nwp + 1u] = ks_cur[nwp];\n"
+"        for (uint i = 1u; i < nwp; ++i) {\n"
+"            float dxw = (x_cur[i] - x_cur[i - 1u]) / (x_cur[i + 1u] - x_cur[i - 1u]);\n"
+"            ks_cur[i] = 1.0f / (dxw / ks_cur[i] + (1.0f - dxw) / ks_cur[i + 1u]);\n"
+"        }\n"
+"\n"
+"        if (sf.emiss_spec == 0u) {\n"
+"            float vs = 0.0f, es = 0.0f;\n"
+"            for (uint n = 0u; n < n_matl; ++n) {\n"
+"                float rn = rho_base[n * nwp];\n"
+"                if (rn <= 1.0e-12f) continue;\n"
+"                uint gm = sf.matl_global[n];\n"
+"                float vf = rn / matl_info[gm].rho_s;\n"
+"                vs += vf;\n"
+"                es = fma(vf, matl_info[gm].emissivity, es);\n"
+"            }\n"
+"            if (vs > 0.0f) emiss_f = es / vs;\n"
+"        }\n"
+"\n"
+"        float kodxf = ks_cur[0] / dxf;\n"
+"        float kodxb = ks_cur[nwp] / dxb;\n"
+"\n"
+"        float rfacf, rfacf2, qdxkf;\n"
+"        if (p.radiation == 0u) {\n"
+"            rfacf  = 0.5f * htcf;\n"
+"            rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);\n"
+"            qdxkf  = (htcf * tmp_g + q_liq_f) / (kodxf + rfacf);\n"
+"        } else {\n"
+"            float tf2 = tmp_f * tmp_f;\n"
+"            float em_sig_tf3 = (emiss_f * p.sigma) * tf2 * tmp_f;\n"
+"            rfacf  = 0.5f * htcf + 2.0f * em_sig_tf3;\n"
+"            rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);\n"
+"            qdxkf  = (htcf * tmp_g + q_liq_f + q_rad_in + 3.0f * em_sig_tf3 * tmp_f) / (kodxf + rfacf);\n"
+"        }\n"
+"\n"
+"        float rfacb, rfacb2, qdxkb;\n"
+"        if (p.radiation == 0u) {\n"
+"            rfacb  = 0.5f * htcb;\n"
+"            rfacb2 = (kodxb - rfacb) / (kodxb + rfacb);\n"
+"            qdxkb  = (htcb * tgb + qlb) / (kodxb + rfacb);\n"
+"        } else {\n"
+"            float tb2 = tmp_b * tmp_b;\n"
+"            float em_sig_tb3 = (em_b * p.sigma) * tb2 * tmp_b;\n"
+"            rfacb  = 0.5f * htcb + 2.0f * em_sig_tb3;\n"
+"            rfacb2 = (kodxb - rfacb) / (kodxb + rfacb);\n"
+"            qdxkb  = (htcb * tgb + qlb + qrib + 3.0f * em_sig_tb3 * tmp_b) / (kodxb + rfacb);\n"
+"        }\n"
+"\n"
+"        // Fused Crank-Nicolson assembly + Thomas forward elimination (zero bbs/ddt arrays)\n"
+"        for (uint i = 0u; i < nwp; ++i) {\n"
+"            float inv_rc  = 1.0f / rcs_cur[i];\n"
+"            float rdx_i   = 1.0f / (x_cur[i + 1u] - x_cur[i]);\n"
+"            float rdxn_lo = (i == 0u) ? (1.0f / dxf) : (2.0f / (x_cur[i + 1u] - x_cur[i - 1u]));\n"
+"            float rdxn_hi = (i + 1u == nwp) ? (1.0f / dxb) : (2.0f / (x_cur[i + 2u] - x_cur[i]));\n"
+"            float fac     = -0.5f * dt_sub * rdx_i * inv_rc;\n"
+"            float bb      = fac * ks_cur[i]      * rdxn_lo;\n"
+"            float aa      = fac * ks_cur[i + 1u] * rdxn_hi;\n"
+"            float dd      = 1.0f - aa - bb;\n"
+"            float cc      = tmp_l[i + 1u] - aa * (tmp_l[i + 2u] - tmp_l[i + 1u]) + bb * (tmp_l[i + 1u] - tmp_l[i])\n"
+"                            + dt_sub * q_s[i] * inv_rc;\n"
+"            if (i == 0u) {\n"
+"                dd += bb * rfacf2;\n"
+"                cc -= bb * qdxkf;\n"
+"            }\n"
+"            if (i + 1u == nwp) {\n"
+"                dd += aa * rfacb2;\n"
+"                cc -= aa * qdxkb;\n"
+"            }\n"
+"            if (i > 0u) {\n"
+"                dd -= bb * aas[i - 1u];\n"
+"                cc -= bb * ccs[i - 1u];\n"
+"            }\n"
+"            float inv_dd = 1.0f / dd;\n"
+"            aas[i] = aa * inv_dd;\n"
+"            ccs[i] = cc * inv_dd;\n"
+"        }\n"
+"        for (int i = (int)nwp - 2; i >= 0; --i) {\n"
+"            ccs[i] = fma(-aas[i], ccs[i + 1], ccs[i]);\n"
+"        }\n"
+"\n"
+"        for (uint i = 1u; i <= nwp; ++i) {\n"
+"            tmp_l[i] = clamp(ccs[i - 1u], p.tmp_min, p.tmp_max);\n"
+"        }\n"
+"        tmp_l[0]        = max(p.tmp_min, tmp_l[1]   * rfacf2 + qdxkf);\n"
+"        tmp_l[nwp + 1u] = max(p.tmp_min, tmp_l[nwp] * rfacb2 + qdxkb);\n"
+"\n"
+"        q_con_acc += htcf * dt_sub * (tmp_g - 0.5f * tmp_f);\n"
+"        tmp_f_old = tmp_f;\n"
+"        tmp_f = 0.5f * (tmp_l[0] + tmp_l[1]);\n"
+"        tmp_b = 0.5f * (tmp_l[nwp] + tmp_l[nwp + 1u]);\n"
+"        q_con_acc -= 0.5f * htcf * dt_sub * tmp_f;\n"
+"        if (p.radiation != 0u) {\n"
+"            float tf2 = tmp_f_old * tmp_f_old;\n"
+"            float tf3 = tf2 * tmp_f_old;\n"
+"            q_rad_acc += dt_sub * (tf3 * tmp_f_old + 2.0f * tf3 * (tmp_f - tmp_f_old));\n"
+"        }\n"
+"        tmp_f = clamp(tmp_f, p.tmp_min, p.tmp_max);\n"
+"        tmp_b = clamp(tmp_b, p.tmp_min, p.tmp_max);\n"
+"        if (tmp_f == p.tmp_min || tmp_f == p.tmp_max) tmp_l[0] = 2.0f * tmp_f - tmp_l[1];\n"
+"        if (tmp_b == p.tmp_min || tmp_b == p.tmp_max) tmp_l[nwp + 1u] = 2.0f * tmp_b - tmp_l[nwp];\n"
+"\n"
+"        if (t_sub >= p.dt_bc * (1.0f - 1.0e-5f)) break;\n"
+"        n_sub += 1u;\n"
+"    }\n"
+"\n"
+"    for (uint i = 0u; i <= nwp + 1u; ++i) {\n"
+"        float t_old = tmp_all[lm.tmp_off + i];\n"
+"        dtmp_all[lm.tmp_off + i] = tmp_l[i] - t_old;\n"
+"        tmp_all[lm.tmp_off + i]  = tmp_l[i];\n"
+"        ks_prev[i]               = ks_cur[i];\n"
+"    }\n"
+"    for (uint i = 0u; i < nwp; ++i) rcs_prev[i] = rcs_cur[i];\n"
+"    if (step_any_regrid) {\n"
+"        for (uint i = 0u; i <= nwp; ++i) x_l[i] = x_cur[i];\n"
+"        for (uint nl = 0u; nl < n_layers; ++nl) lf[nl] = l_thick[nl];\n"
+"    }\n"
+"\n"
+"    uint out_flags = (step_any_pyro ? 1u : 0u) | (step_any_regrid ? 2u : 0u);\n"
+"    line_dyn[db + 10u] = tmp_f;\n"
+"    line_dyn[db + 11u] = tmp_b;\n"
+"    line_dyn[db + 12u] = tmp_f_old;\n"
+"    line_dyn[db + 13u] = q_con_acc * inv_dt_bc;\n"
+"    line_dyn[db + 14u] = (p.radiation != 0u) ? ((q_rad_acc * inv_dt_bc) * p.sigma * emiss_f) : 0.0f;\n"
+"    line_dyn[db + 15u] = emiss_f;\n"
+"    line_dyn[db + 16u] = q_dot_g_net;\n"
+"    line_dyn[db + 17u] = q_dot_o2_net;\n"
+"    line_dyn[db + 18u] = (float)n_sub;\n"
+"    line_dyn[db + 19u] = (float)out_flags;\n"
+"\n"
+"    if (step_any_pyro) {\n"
+"        uint fb = e * p.flux_stride;\n"
+"        for (uint s = 0u; s < n_spec; ++s) {\n"
+"            out_flux[fb + s]          = mg_act_net[s];\n"
+"            out_flux[fb + n_spec + s] = mg_adj_net[s];\n"
+"        }\n"
+"        for (uint n = 0u; n < n_matl; ++n) {\n"
+"            out_flux[fb + 2u * n_spec + n] = ms_net[n];\n"
+"        }\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void ht1d_pyro_crank_nicolson_16(\n"
+"    device float *tmp_all                  [[buffer(0)]],\n"
+"    device float *dtmp_all                 [[buffer(1)]],\n"
+"    device float *rho_all                  [[buffer(2)]],\n"
+"    device float *rho_dot_all              [[buffer(3)]],\n"
+"    device float *x_all                    [[buffer(4)]],\n"
+"    device const float *dx_old_all         [[buffer(5)]],\n"
+"    device float *line_dyn                 [[buffer(6)]],\n"
+"    device float *layer_flt                [[buffer(7)]],\n"
+"    device const uint *layer_int           [[buffer(8)]],\n"
+"    device float *out_flux                 [[buffer(9)]],\n"
+"    device float *ks_all                   [[buffer(10)]],\n"
+"    device float *rcs_all                  [[buffer(11)]],\n"
+"    device const PyroLineMeta *line_meta   [[buffer(12)]],\n"
+"    device const PyroSurfInfo *surf_info   [[buffer(13)]],\n"
+"    device const PyroMatlInfo *matl_info   [[buffer(14)]],\n"
+"    device const float *mat_k_s            [[buffer(15)]],\n"
+"    device const float *mat_c_s            [[buffer(16)]],\n"
+"    device const float *mat_h_r            [[buffer(17)]],\n"
+"    device const float *spec_h_g           [[buffer(18)]],\n"
+"    constant PyroParams &p                 [[buffer(19)]],\n"
+"    uint e                                 [[thread_position_in_grid]])\n"
+"{\n"
+"    ht1d_pyro_impl<16u>(tmp_all, dtmp_all, rho_all, rho_dot_all, x_all, dx_old_all,\n"
+"                        line_dyn, layer_flt, layer_int, out_flux, ks_all, rcs_all,\n"
+"                        line_meta, surf_info, matl_info, mat_k_s, mat_c_s, mat_h_r, spec_h_g, p, e);\n"
+"}\n"
+"\n"
+"kernel void ht1d_pyro_crank_nicolson_64(\n"
+"    device float *tmp_all                  [[buffer(0)]],\n"
+"    device float *dtmp_all                 [[buffer(1)]],\n"
+"    device float *rho_all                  [[buffer(2)]],\n"
+"    device float *rho_dot_all              [[buffer(3)]],\n"
+"    device float *x_all                    [[buffer(4)]],\n"
+"    device const float *dx_old_all         [[buffer(5)]],\n"
+"    device float *line_dyn                 [[buffer(6)]],\n"
+"    device float *layer_flt                [[buffer(7)]],\n"
+"    device const uint *layer_int           [[buffer(8)]],\n"
+"    device float *out_flux                 [[buffer(9)]],\n"
+"    device float *ks_all                   [[buffer(10)]],\n"
+"    device float *rcs_all                  [[buffer(11)]],\n"
+"    device const PyroLineMeta *line_meta   [[buffer(12)]],\n"
+"    device const PyroSurfInfo *surf_info   [[buffer(13)]],\n"
+"    device const PyroMatlInfo *matl_info   [[buffer(14)]],\n"
+"    device const float *mat_k_s            [[buffer(15)]],\n"
+"    device const float *mat_c_s            [[buffer(16)]],\n"
+"    device const float *mat_h_r            [[buffer(17)]],\n"
+"    device const float *spec_h_g           [[buffer(18)]],\n"
+"    constant PyroParams &p                 [[buffer(19)]],\n"
+"    uint e                                 [[thread_position_in_grid]])\n"
+"{\n"
+"    ht1d_pyro_impl<64u>(tmp_all, dtmp_all, rho_all, rho_dot_all, x_all, dx_old_all,\n"
+"                        line_dyn, layer_flt, layer_int, out_flux, ks_all, rcs_all,\n"
+"                        line_meta, surf_info, matl_info, mat_k_s, mat_c_s, mat_h_r, spec_h_g, p, e);\n"
+"}\n";
+
+// Phase 3C: Metal 4 Lagrangian Sprinkler & Suppression Droplet Kernels
+static NSString *const kFdsPartShaderSource = @
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"\n"
+"#define PART_MAX_SPEC 16u\n"
+"#define PART_MAX_PRIM 32u\n"
+"\n"
+"struct PartLpcInfo {\n"
+"    uint  drag_law, breakup, evap_model, array_idx;\n"
+"    int   z_idx, y_idx, cond_idx, _pad0;\n"
+"    float density, kill_radius, user_drag_coef, pri_bu_time;\n"
+"    float pri_bu_fac, dense_vf, surf_tens, adjust_evap;\n"
+"    float htc_gas, mtc_gas, _pad1, _pad2;\n"
+"};\n"
+"\n"
+"struct PartEvapSpecInfo {\n"
+"    uint  is_evap, y_idx;\n"
+"    int   cond_idx, _pad0;\n"
+"    float tmp_melt, tmp_v, mw_drop, _pad1;\n"
+"};\n"
+"\n"
+"struct PartSpecGlobal {\n"
+"    float mw_z[PART_MAX_SPEC];\n"
+"    float rcon_z[PART_MAX_SPEC];\n"
+"    float mw_prim[PART_MAX_PRIM];\n"
+"    float z2y[PART_MAX_PRIM * PART_MAX_SPEC];\n"
+"};\n"
+"\n"
+"struct PartMoveParams {\n"
+"    uint  n_elig, ibar, jbar, kbar;\n"
+"    uint  nx_g, ny_g, nz_g, n_tot;\n"
+"    uint  nx_p, ny_p, nz_p, n_pad;\n"
+"    uint  nx_u, ny_v, _pad2, _pad3;\n"
+"    uint  n_tracked_species, i_max_temp, tab_stride, n_zone;\n"
+"    uint  n_lp_arr, near_wall_interp, particle_drag, particle_cfl;\n"
+"    int   ci_lo, ci_hi, cj_lo, cj_hi, ck_lo, ck_hi;\n"
+"    uint  off_x, off_y, off_z, off_xc, off_yc, off_zc;\n"
+"    uint  off_dx, off_dy, off_dz, off_dxn, off_dyn, off_dzn;\n"
+"    uint  off_rdx, off_rdy, off_rdz, off_rrn;\n"
+"    uint  off_ci, off_cj, off_ck, _pad0;\n"
+"    float xs, ys, zs, rdxint, rdyint, rdzint;\n"
+"    float dt, t_cur, t_span, gx, gy, gz, tmp_min, _pad1;\n"
+"};\n"
+"\n"
+"struct PartEvapParams {\n"
+"    uint  n_occ, n_elig, z_idx, n_tracked_species;\n"
+"    uint  n_species, i_max_temp, tab_stride, particle_cfl;\n"
+"    float dt, p_stp, r0, tmpa;\n"
+"    float tmp_min, sphere_film_fac, dy_min_blow, _pad0;\n"
+"};\n"
+"\n"
+"inline void part_get_ijk(\n"
+"    float px, float py, float pz,\n"
+"    device const float *gf, constant PartMoveParams &p,\n"
+"    thread float &xi, thread float &yj, thread float &zk,\n"
+"    thread int &ii, thread int &jj, thread int &kk)\n"
+"{\n"
+"    int idx_i = clamp((int)floor((px - p.xs) * p.rdxint), p.ci_lo, p.ci_hi) - p.ci_lo;\n"
+"    int idx_j = clamp((int)floor((py - p.ys) * p.rdyint), p.cj_lo, p.cj_hi) - p.cj_lo;\n"
+"    int idx_k = clamp((int)floor((pz - p.zs) * p.rdzint), p.ck_lo, p.ck_hi) - p.ck_lo;\n"
+"    xi = gf[p.off_ci + (uint)idx_i];\n"
+"    yj = gf[p.off_cj + (uint)idx_j];\n"
+"    zk = gf[p.off_ck + (uint)idx_k];\n"
+"    ii = (int)floor(xi + 1.0f);\n"
+"    jj = (int)floor(yj + 1.0f);\n"
+"    kk = (int)floor(zk + 1.0f);\n"
+"}\n"
+"\n"
+"inline float part_eval_axis_tlw(\n"
+"    uint axis, int il, int jl, int kl,\n"
+"    int iig_old, int jjg_old, int kkg_old,\n"
+"    float px, float py, float pz, uchar wmask,\n"
+"    device const float *vel, device const float *gf,\n"
+"    constant PartMoveParams &p, thread float *wgt_out)\n"
+"{\n"
+"    device const float *xf = (axis == 0u) ? (gf + p.off_x)  : (gf + p.off_xc);\n"
+"    device const float *yf = (axis == 1u) ? (gf + p.off_y)  : (gf + p.off_yc);\n"
+"    device const float *zf = (axis == 2u) ? (gf + p.off_z)  : (gf + p.off_zc);\n"
+"    device const float *xg = gf + p.off_x;\n"
+"    device const float *yg = gf + p.off_y;\n"
+"    device const float *zg = gf + p.off_z;\n"
+"\n"
+"    float P = (px - xf[il]) / (xf[il + 1] - xf[il]);\n"
+"    float R = (py - yf[jl]) / (yf[jl + 1] - yf[jl]);\n"
+"    float S = (pz - zf[kl]) / (zf[kl + 1] - zf[kl]);\n"
+"\n"
+"    float vc[8];\n"
+"    uint sx = (axis == 0u) ? p.nx_u : p.nx_g;\n"
+"    uint sy = (axis == 1u) ? p.ny_v : p.ny_g;\n"
+"    uint sk = sx * sy;\n"
+"    int ioff = (axis == 0u) ? (il + 1) : il;\n"
+"    int joff = (axis == 1u) ? (jl + 1) : jl;\n"
+"    int koff = (axis == 2u) ? (kl + 1) : kl;\n"
+"    for (uint dk = 0u; dk < 2u; ++dk) {\n"
+"        uint kb = (uint)(koff + (int)dk) * sk;\n"
+"        for (uint dj = 0u; dj < 2u; ++dj) {\n"
+"            uint jb = kb + (uint)(joff + (int)dj) * sx;\n"
+"            vc[0u + dj * 2u + dk * 4u] = vel[jb + (uint)ioff];\n"
+"            vc[1u + dj * 2u + dk * 4u] = vel[jb + (uint)(ioff + 1)];\n"
+"        }\n"
+"    }\n"
+"\n"
+"    if (p.near_wall_interp != 0u) {\n"
+"        if (axis != 0u && iig_old > il && (wmask & 2u)) {\n"
+"            float bx = xg[iig_old - 1];\n"
+"            P = (px - bx) / (xf[il + 1] - bx);\n"
+"            vc[0] = 0.0f; vc[2] = 0.0f; vc[4] = 0.0f; vc[6] = 0.0f;\n"
+"        }\n"
+"        if (axis != 0u && iig_old == il && (wmask & 1u)) {\n"
+"            float bx = xg[iig_old];\n"
+"            P = (px - xf[il]) / (bx - xf[il]);\n"
+"            vc[1] = 0.0f; vc[3] = 0.0f; vc[5] = 0.0f; vc[7] = 0.0f;\n"
+"        }\n"
+"        if (axis != 1u && jjg_old > jl && (wmask & 8u)) {\n"
+"            float by = yg[jjg_old - 1];\n"
+"            R = (py - by) / (yf[jl + 1] - by);\n"
+"            vc[0] = 0.0f; vc[1] = 0.0f; vc[4] = 0.0f; vc[5] = 0.0f;\n"
+"        }\n"
+"        if (axis != 1u && jjg_old == jl && (wmask & 4u)) {\n"
+"            float by = yg[jjg_old];\n"
+"            R = (py - yf[jl]) / (by - yf[jl]);\n"
+"            vc[2] = 0.0f; vc[3] = 0.0f; vc[6] = 0.0f; vc[7] = 0.0f;\n"
+"        }\n"
+"        if (axis != 2u && kkg_old > kl && (wmask & 32u)) {\n"
+"            float bz = zg[kkg_old - 1];\n"
+"            S = (pz - bz) / (zf[kl + 1] - bz);\n"
+"            vc[0] = 0.0f; vc[1] = 0.0f; vc[2] = 0.0f; vc[3] = 0.0f;\n"
+"        }\n"
+"        if (axis != 2u && kkg_old == kl && (wmask & 16u)) {\n"
+"            float bz = zg[kkg_old];\n"
+"            S = (pz - zf[kl]) / (bz - zf[kl]);\n"
+"            vc[4] = 0.0f; vc[5] = 0.0f; vc[6] = 0.0f; vc[7] = 0.0f;\n"
+"        }\n"
+"    } else {\n"
+"        if (axis != 0u && iig_old > il  && (wmask & 2u))  P = 1.0f;\n"
+"        if (axis != 0u && iig_old == il && (wmask & 1u))  P = 0.0f;\n"
+"        if (axis != 1u && jjg_old > jl  && (wmask & 8u))  R = 1.0f;\n"
+"        if (axis != 1u && jjg_old == jl && (wmask & 4u))  R = 0.0f;\n"
+"        if (axis != 2u && kkg_old > kl  && (wmask & 32u)) S = 1.0f;\n"
+"        if (axis != 2u && kkg_old == kl && (wmask & 16u)) S = 0.0f;\n"
+"    }\n"
+"\n"
+"    float PP = 1.0f - P, RR = 1.0f - R, SS = 1.0f - S;\n"
+"    wgt_out[0] = PP * RR * SS;\n"
+"    wgt_out[1] = P  * RR * SS;\n"
+"    wgt_out[2] = PP * R  * SS;\n"
+"    wgt_out[3] = P  * R  * SS;\n"
+"    wgt_out[4] = PP * RR * S;\n"
+"    wgt_out[5] = P  * RR * S;\n"
+"    wgt_out[6] = PP * R  * S;\n"
+"    wgt_out[7] = P  * R  * S;\n"
+"    float acc = 0.0f;\n"
+"    for (uint m = 0u; m < 8u; ++m) acc = fma(vc[m], wgt_out[m], acc);\n"
+"    return acc;\n"
+"}\n"
+"\n"
+"inline void part_scatter_drag(\n"
+"    uint axis, int il, int jl, int kl, float lp_force,\n"
+"    thread const float *wgt, device const float *gf,\n"
+"    constant PartMoveParams &p, device atomic_float *fv_d)\n"
+"{\n"
+"    if (fabs(lp_force) <= 1.0e-30f) return;\n"
+"    device const float *dx1 = (axis == 0u) ? (gf + p.off_dxn) : (gf + p.off_dx);\n"
+"    device const float *dx2 = (axis == 1u) ? (gf + p.off_dyn) : (gf + p.off_dy);\n"
+"    device const float *dx3 = (axis == 2u) ? (gf + p.off_dzn) : (gf + p.off_dz);\n"
+"    float sum_vw = 0.0f;\n"
+"    for (uint dk = 0u; dk < 2u; ++dk) {\n"
+"        float d3 = dx3[kl + (int)dk];\n"
+"        for (uint dj = 0u; dj < 2u; ++dj) {\n"
+"            float d23 = dx2[jl + (int)dj] * d3;\n"
+"            sum_vw = fma(dx1[il]     * d23, wgt[0u + dj * 2u + dk * 4u], sum_vw);\n"
+"            sum_vw = fma(dx1[il + 1] * d23, wgt[1u + dj * 2u + dk * 4u], sum_vw);\n"
+"        }\n"
+"    }\n"
+"    float inv_sum = (sum_vw > 1.0e-12f) ? (-lp_force / sum_vw) : 0.0f;\n"
+"    if (inv_sum == 0.0f) return;\n"
+"    uint sk = p.nx_g * p.ny_g;\n"
+"    for (uint dk = 0u; dk < 2u; ++dk) {\n"
+"        uint kb = (uint)(kl + (int)dk) * sk;\n"
+"        for (uint dj = 0u; dj < 2u; ++dj) {\n"
+"            uint jb = kb + (uint)(jl + (int)dj) * p.nx_g;\n"
+"            for (uint di = 0u; di < 2u; ++di) {\n"
+"                float w = wgt[di + dj * 2u + dk * 4u];\n"
+"                if (w > 0.0f) {\n"
+"                    atomic_fetch_add_explicit(&fv_d[jb + (uint)(il + (int)di)], inv_sum * w, memory_order_relaxed);\n"
+"                }\n"
+"            }\n"
+"        }\n"
+"    }\n"
+"}\n"
+"\n"
+"inline float part_drag_coef(float re, uint drag_law, float kn) {\n"
+"    if (re < 1.0e-12f) return 0.0f;\n"
+"    if (drag_law == 0u) {\n"
+"        if (re < 1.0f) {\n"
+"            float cun = (kn > 0.0f) ? (1.0f + 1.257f * kn + 0.4f * kn * exp(-1.1f / kn)) : 1.0f;\n"
+"            return 24.0f / (re * cun);\n"
+"        } else if (re < 1000.0f) {\n"
+"            return 24.0f * (0.85f + 0.15f * pow(re, 0.687f)) / re;\n"
+"        } else {\n"
+"            return 0.44f;\n"
+"        }\n"
+"    } else if (drag_law == 1u) {\n"
+"        if (re <= 1.0f) return 10.0f / pow(re, 0.8f);\n"
+"        if (re < 1000.0f) return 10.0f * (0.6f + 0.4f * pow(re, 0.8f)) / re;\n"
+"        return 1.0f;\n"
+"    }\n"
+"    return 1.0f;\n"
+"}\n"
+"\n"
+"inline float part_shape_deform(float re, float we, float c_drag) {\n"
+"    if (we <= 2.0f) return c_drag;\n"
+"    float were02 = we * pow(re, 0.2f);\n"
+"    float dc_star = 0.0038f * were02 + 3.0e-5f * were02 * were02 + 9.0e-7f * were02 * were02 * were02;\n"
+"    float fsn = 1.0f + 0.15f * pow(re, 0.687f);\n"
+"    float cd_new = (1.0f / (3.0f * re)) * (dc_star * (8.0f * re + 72.0f - 72.0f * fsn) + 72.0f * fsn);\n"
+"    cd_new = max(c_drag, min(8.0f / 3.0f, cd_new));\n"
+"    float E = 1.0f - 0.75f * tanh(0.07f * we);\n"
+"    return cd_new * pow(E, -2.0f / 3.0f);\n"
+"}\n"
+"\n"
+"kernel void part_move_gas_3d(\n"
+"    device float *p_flt                      [[buffer(0)]],\n"
+"    device int   *p_int                      [[buffer(1)]],\n"
+"    device float *p_out                      [[buffer(2)]],\n"
+"    device int   *p_stat                     [[buffer(3)]],\n"
+"    device atomic_float *fvx_d               [[buffer(4)]],\n"
+"    device atomic_float *fvy_d               [[buffer(5)]],\n"
+"    device atomic_float *fvz_d               [[buffer(6)]],\n"
+"    device const float *u_f                  [[buffer(7)]],\n"
+"    device const float *v_f                  [[buffer(8)]],\n"
+"    device const float *w_f                  [[buffer(9)]],\n"
+"    device const float *rho_f                [[buffer(10)]],\n"
+"    device const float *tmp_f                [[buffer(11)]],\n"
+"    device const float *zz_f                 [[buffer(12)]],\n"
+"    device const float *mursqmw_tab          [[buffer(13)]],\n"
+"    device const float *rsq_mw               [[buffer(14)]],\n"
+"    device const float *gf                   [[buffer(15)]],\n"
+"    device const int   *cell_index           [[buffer(16)]],\n"
+"    device const uchar *wall_mask            [[buffer(17)]],\n"
+"    device const int   *pzone                [[buffer(18)]],\n"
+"    device const float *pbar                 [[buffer(19)]],\n"
+"    device const float *avg_drop_den         [[buffer(20)]],\n"
+"    device const PartLpcInfo *lpc_arr        [[buffer(21)]],\n"
+"    constant PartMoveParams &p               [[buffer(22)]],\n"
+"    uint e                                   [[thread_position_in_grid]])\n"
+"{\n"
+"    if (e >= p.n_elig) return;\n"
+"    uint fb = e * 12u, ib = e * 4u, ob = e * 8u;\n"
+"    float x0    = p_flt[fb + 0u], y0 = p_flt[fb + 1u], z0 = p_flt[fb + 2u];\n"
+"    float u0    = p_flt[fb + 3u], v0 = p_flt[fb + 4u], w0 = p_flt[fb + 5u];\n"
+"    float r_d   = p_flt[fb + 6u], mass = p_flt[fb + 7u];\n"
+"    float pwt   = p_flt[fb + 8u], rvc0 = p_flt[fb + 9u];\n"
+"    float m_dot = p_flt[fb + 10u], t_ins = p_flt[fb + 11u];\n"
+"    uint  cls   = (uint)p_int[ib + 0u];\n"
+"    int   iig0  = p_int[ib + 1u], jjg0 = p_int[ib + 2u], kkg0 = p_int[ib + 3u];\n"
+"    PartLpcInfo lpc = lpc_arr[cls];\n"
+"\n"
+"    float dx0 = gf[p.off_dx + (uint)iig0];\n"
+"    float dy0 = gf[p.off_dy + (uint)jjg0];\n"
+"    float dz0 = gf[p.off_dz + (uint)kkg0];\n"
+"    float dt_cfl = min(dx0 / (fabs(u0) + 1.0e-12f), min(dy0 / (fabs(v0) + 1.0e-12f), dz0 / (fabs(w0) + 1.0e-12f)));\n"
+"    uint n_iter = max(1u, (uint)ceil(p.dt / (0.90f * dt_cfl)));\n"
+"    if (n_iter > 8u) { p_stat[e] = 1; return; }\n"
+"    float dt_p = p.dt / (float)n_iter;\n"
+"    uint sk = p.nx_g * p.ny_g;\n"
+"    float a_drag = 3.141592653589793f * r_d * r_d;\n"
+"\n"
+"    // For n_iter > 1, pass 0 dry-runs to guarantee zero partial drag commit if any substep hits a wall\n"
+"    uint n_passes = (n_iter == 1u) ? 1u : 2u;\n"
+"    float px = x0, py = y0, pz = z0, pu = u0, pv = v0, pw = w0, rvc = rvc0;\n"
+"    int iig = iig0, jjg = jjg0, kkg = kkg0;\n"
+"    float acc_x_tot = 0.0f, acc_y_tot = 0.0f, acc_z_tot = 0.0f;\n"
+"    float c_drag_last = 0.0f, re_last = 0.0f, utang_last = 0.0f, max_cfl = 0.0f;\n"
+"\n"
+"    for (uint pass = 0u; pass < n_passes; ++pass) {\n"
+"        bool commit_drag = (pass == n_passes - 1u) && (p.particle_drag != 0u);\n"
+"        px = x0; py = y0; pz = z0; pu = u0; pv = v0; pw = w0; rvc = rvc0;\n"
+"        acc_x_tot = 0.0f; acc_y_tot = 0.0f; acc_z_tot = 0.0f; max_cfl = 0.0f;\n"
+"\n"
+"        for (uint it = 0u; it < n_iter; ++it) {\n"
+"            float xi, yj, zk;\n"
+"            int iig_old, jjg_old, kkg_old;\n"
+"            part_get_ijk(px, py, pz, gf, p, xi, yj, zk, iig_old, jjg_old, kkg_old);\n"
+"            if (iig_old < 1 || iig_old > (int)p.ibar || jjg_old < 1 || jjg_old > (int)p.jbar || kkg_old < 1 || kkg_old > (int)p.kbar) {\n"
+"                p_stat[e] = 1; return;\n"
+"            }\n"
+"            uint gi_old = (uint)iig_old + (uint)jjg_old * p.nx_g + (uint)kkg_old * sk;\n"
+"            uchar wm = wall_mask[gi_old];\n"
+"            if ((wm & 64u) != 0u || (wm & 128u) != 0u) { p_stat[e] = 1; return; }\n"
+"            int ic_old = cell_index[gi_old];\n"
+"\n"
+"            int iix = (int)floor(xi + 0.5f);\n"
+"            int jjy = (int)floor(yj + 0.5f);\n"
+"            int kkz = (int)floor(zk + 0.5f);\n"
+"            int il0 = (int)floor(xi), jl1 = (int)floor(yj), kl2 = (int)floor(zk);\n"
+"            float wgt0[8], wgt1[8], wgt2[8];\n"
+"            float ubar = part_eval_axis_tlw(0u, il0, jjy, kkz, iig_old, jjg_old, kkg_old, px, py, pz, wm, u_f, gf, p, wgt0);\n"
+"            float vbar = part_eval_axis_tlw(1u, iix, jl1, kkz, iig_old, jjg_old, kkg_old, px, py, pz, wm, v_f, gf, p, wgt1);\n"
+"            float wbar = part_eval_axis_tlw(2u, iix, jjy, kl2, iig_old, jjg_old, kkg_old, px, py, pz, wm, w_f, gf, p, wgt2);\n"
+"\n"
+"            uint pi_old = (uint)(iig_old + 1) + (uint)(jjg_old + 1) * p.nx_p + (uint)(kkg_old + 1) * (p.nx_p * p.ny_p);\n"
+"            float rho_g = rho_f[pi_old];\n"
+"            float urel = pu - ubar, vrel = pv - vbar, wrel = pw - wbar;\n"
+"            float qrel = sqrt(urel * urel + vrel * vrel + wrel * wrel);\n"
+"            utang_last = qrel;\n"
+"\n"
+"            float c_drag = lpc.user_drag_coef;\n"
+"            float re = 0.0f;\n"
+"            if (lpc.drag_law != 2u) {\n"
+"                float tmp_g = max(p.tmp_min, tmp_f[pi_old]);\n"
+"                int it_ni = clamp((int)rint(tmp_g), 0, (int)p.i_max_temp);\n"
+"                float mu_num = 0.0f, mu_den = 0.0f;\n"
+"                for (uint n = 0u; n < p.n_tracked_species; ++n) {\n"
+"                    float zn = zz_f[n * p.n_pad + pi_old];\n"
+"                    mu_num = fma(mursqmw_tab[n * p.tab_stride + (uint)it_ni], zn, mu_num);\n"
+"                    mu_den = fma(rsq_mw[n], zn, mu_den);\n"
+"                }\n"
+"                float mu_film = mu_num / mu_den;\n"
+"                re = rho_g * qrel * 2.0f * r_d / mu_film;\n"
+"                float kn = 0.0f;\n"
+"                if (re < 1.0f) {\n"
+"                    int pz_i = clamp(pzone[gi_old], 0, (int)p.n_zone);\n"
+"                    float pb = pbar[(uint)pz_i * p.nz_g + (uint)kkg_old];\n"
+"                    kn = mu_film * sqrt(1.5707963267948966f / (pb * rho_g)) / (2.0f * r_d);\n"
+"                }\n"
+"                c_drag = part_drag_coef(re, lpc.drag_law, kn);\n"
+"                if ((p.t_cur - t_ins) < lpc.pri_bu_time) {\n"
+"                    c_drag *= lpc.pri_bu_fac;\n"
+"                } else {\n"
+"                    float wake_vel = 1.0f;\n"
+"                    if (p.n_lp_arr > 0u && lpc.array_idx < p.n_lp_arr) {\n"
+"                        float dvf = min(1.0f, avg_drop_den[lpc.array_idx * p.n_tot + gi_old] / lpc.density);\n"
+"                        if (dvf > lpc.dense_vf) {\n"
+"                            float lodm = max(1.0e-12f, pow(3.141592653589793f / (6.0f * dvf), 1.0f / 3.0f) - 0.5f);\n"
+"                            float relod = re / (16.0f * lodm);\n"
+"                            float erel = exp(-relod);\n"
+"                            wake_vel = max(0.15f, 1.0f - 0.5f * c_drag * (1.0f - erel));\n"
+"                            c_drag = c_drag * wake_vel * (1.0f + (relod / lodm) * erel);\n"
+"                        }\n"
+"                    }\n"
+"                    if (lpc.breakup != 0u) {\n"
+"                        float wv = wake_vel * qrel;\n"
+"                        float re_w = rho_g * wv * 2.0f * r_d / mu_film;\n"
+"                        float we_g = rho_g * wv * wv * 2.0f * r_d / lpc.surf_tens;\n"
+"                        c_drag = part_shape_deform(re_w, we_g, c_drag);\n"
+"                        float t_bag = p.t_span, t_str = p.t_span;\n"
+"                        if (we_g >= 12.0f) t_bag = 1.72f * 1.7321f * sqrt(lpc.density * r_d * r_d * r_d / (2.0f * lpc.surf_tens));\n"
+"                        if (re_w > 0.0f && (we_g / sqrt(re_w)) >= 1.0f && wv > 0.0f) t_str = 1.7321f * (r_d / wv) * sqrt(lpc.density / rho_g);\n"
+"                        if ((p.t_cur - t_ins) > min(t_bag, t_str)) { p_stat[e] = 1; return; }\n"
+"                    }\n"
+"                }\n"
+"            }\n"
+"            c_drag_last = c_drag; re_last = re;\n"
+"\n"
+"            float beta = 0.5f * rho_g * c_drag * a_drag * qrel / mass;\n"
+"            float u_old = pu, v_old = pv, w_old = pw;\n"
+"            float ax_i = 0.0f, ay_i = 0.0f, az_i = 0.0f;\n"
+"            if (beta > 1.0e-12f) {\n"
+"                float eb = exp(-beta * dt_p);\n"
+"                float inv_b = 1.0f / beta;\n"
+"                pu = ubar + (urel - p.gx * inv_b) * eb + p.gx * inv_b;\n"
+"                pv = vbar + (vrel - p.gy * inv_b) * eb + p.gy * inv_b;\n"
+"                pw = wbar + (wrel - p.gz * inv_b) * eb + p.gz * inv_b;\n"
+"                float mpom = pwt * rvc / rho_g;\n"
+"                float inv_dtp = 1.0f / dt_p;\n"
+"                ax_i = mpom * (mass * ((u_old - pu) * inv_dtp + p.gx) + m_dot * urel);\n"
+"                ay_i = mpom * (mass * ((v_old - pv) * inv_dtp + p.gy) + m_dot * vrel);\n"
+"                az_i = mpom * (mass * ((w_old - pw) * inv_dtp + p.gz) + m_dot * wrel);\n"
+"            } else {\n"
+"                pu = u_old + dt_p * p.gx;\n"
+"                pv = v_old + dt_p * p.gy;\n"
+"                pw = w_old + dt_p * p.gz;\n"
+"            }\n"
+"            px += 0.5f * dt_p * (pu + u_old);\n"
+"            py += 0.5f * dt_p * (pv + v_old);\n"
+"            pz += 0.5f * dt_p * (pw + w_old);\n"
+"            if (p.particle_cfl != 0u) {\n"
+"                float cfl_i = max(fabs(pu) * gf[p.off_rdx + (uint)iig_old],\n"
+"                              max(fabs(pv) * gf[p.off_rdy + (uint)jjg_old],\n"
+"                                  fabs(pw) * gf[p.off_rdz + (uint)kkg_old]));\n"
+"                max_cfl = max(max_cfl, cfl_i);\n"
+"            }\n"
+"\n"
+"            // Check new cell for solid/boundary/exit before committing drag!\n"
+"            float xi_n, yj_n, zk_n;\n"
+"            part_get_ijk(px, py, pz, gf, p, xi_n, yj_n, zk_n, iig, jjg, kkg);\n"
+"            if (iig < 1 || iig > (int)p.ibar || jjg < 1 || jjg > (int)p.jbar || kkg < 1 || kkg > (int)p.kbar) {\n"
+"                p_stat[e] = 1; return;\n"
+"            }\n"
+"            uint gi_new = (uint)iig + (uint)jjg * p.nx_g + (uint)kkg * sk;\n"
+"            int ic_new = cell_index[gi_new];\n"
+"            if ((wall_mask[gi_new] & 64u) != 0u) { p_stat[e] = 1; return; }\n"
+"            if (ic_old != 0 && ic_new != 0 && (iig != iig_old || jjg != jjg_old || kkg != kkg_old)) {\n"
+"                p_stat[e] = 1; return;\n"
+"            }\n"
+"\n"
+"            acc_x_tot += ax_i; acc_y_tot += ay_i; acc_z_tot += az_i;\n"
+"            if (commit_drag) {\n"
+"                float inv_rvc = 1.0f / rvc;\n"
+"                part_scatter_drag(0u, il0, jjy, kkz, ax_i * inv_rvc, wgt0, gf, p, fvx_d);\n"
+"                part_scatter_drag(1u, iix, jl1, kkz, ay_i * inv_rvc, wgt1, gf, p, fvy_d);\n"
+"                part_scatter_drag(2u, iix, jjy, kl2, az_i * inv_rvc, wgt2, gf, p, fvz_d);\n"
+"            }\n"
+"            rvc = gf[p.off_rdx + (uint)iig] * gf[p.off_rrn + (uint)iig] * gf[p.off_rdy + (uint)jjg] * gf[p.off_rdz + (uint)kkg];\n"
+"        }\n"
+"    }\n"
+"\n"
+"    p_flt[fb + 0u] = px; p_flt[fb + 1u] = py; p_flt[fb + 2u] = pz;\n"
+"    p_flt[fb + 3u] = pu; p_flt[fb + 4u] = pv; p_flt[fb + 5u] = pw;\n"
+"    p_flt[fb + 9u] = rvc;\n"
+"    p_int[ib + 1u] = iig; p_int[ib + 2u] = jjg; p_int[ib + 3u] = kkg;\n"
+"    p_out[ob + 0u] = acc_x_tot; p_out[ob + 1u] = acc_y_tot; p_out[ob + 2u] = acc_z_tot;\n"
+"    p_out[ob + 3u] = c_drag_last; p_out[ob + 4u] = re_last; p_out[ob + 5u] = utang_last;\n"
+"    p_out[ob + 6u] = max_cfl; p_out[ob + 7u] = 0.0f;\n"
+"    p_stat[e] = 0;\n"
+"}\n"
+"\n"
+"// ---------------- Phase 3C-2: Cell-Bucketed Race-Free Evaporation ----------------\n"
+"inline float part_interp_tab(device const float *tab, uint base, float T, uint i_max_temp) {\n"
+"    if (T <= 0.0f) return tab[base];\n"
+"    if (T >= (float)i_max_temp) return tab[base + i_max_temp];\n"
+"    uint it = (uint)T;\n"
+"    float fr = T - (float)it;\n"
+"    float v0 = tab[base + it];\n"
+"    return fma(fr, tab[base + it + 1u] - v0, v0);\n"
+"}\n"
+"\n"
+"inline float part_get_cpbar_interp(thread const float *zz, float T, uint ns, uint i_max_temp, uint stride, device const float *cpbar_tab) {\n"
+"    int it = clamp((int)T, 0, (int)i_max_temp - 1);\n"
+"    float dt = T - (float)it;\n"
+"    float c0 = 0.0f, c1 = 0.0f;\n"
+"    for (uint n = 0u; n < ns; ++n) {\n"
+"        uint off = n * stride + (uint)it;\n"
+"        c0 = fma(cpbar_tab[off],      zz[n], c0);\n"
+"        c1 = fma(cpbar_tab[off + 1u], zz[n], c1);\n"
+"    }\n"
+"    return fma(dt, c1 - c0, c0);\n"
+"}\n"
+"\n"
+"inline float part_get_enthalpy_gas(thread const float *zz, float T, uint ns, uint i_max_temp, uint stride,\n"
+"                                   device const float *cpbar_tab, device const float *cpz_tab) {\n"
+"    if (T >= (float)i_max_temp) {\n"
+"        float h0 = 0.0f, cp = 0.0f;\n"
+"        for (uint n = 0u; n < ns; ++n) {\n"
+"            uint off = n * stride + i_max_temp;\n"
+"            h0 = fma(cpbar_tab[off], zz[n], h0);\n"
+"            cp = fma(cpz_tab[off],   zz[n], cp);\n"
+"        }\n"
+"        return h0 * (float)i_max_temp + cp * (T - (float)i_max_temp);\n"
+"    }\n"
+"    return part_get_cpbar_interp(zz, max(0.0f, T), ns, i_max_temp, stride, cpbar_tab) * T;\n"
+"}\n"
+"\n"
+"inline float part_get_enthalpy_z(uint z, float T, uint i_max_temp, uint stride,\n"
+"                                 device const float *cpbar_tab, device const float *cpz_tab) {\n"
+"    if (T >= (float)i_max_temp) {\n"
+"        uint off = z * stride + i_max_temp;\n"
+"        return cpbar_tab[off] * (float)i_max_temp + cpz_tab[off] * (T - (float)i_max_temp);\n"
+"    }\n"
+"    int it = clamp((int)T, 0, (int)i_max_temp - 1);\n"
+"    uint off = z * stride + (uint)it;\n"
+"    float c0 = cpbar_tab[off];\n"
+"    return fma(T - (float)it, cpbar_tab[off + 1u] - c0, c0) * T;\n"
+"}\n"
+"\n"
+"inline float part_get_cpbar_ni(thread const float *zz, float T, uint ns, uint i_max_temp, uint stride, device const float *cpbar_tab) {\n"
+"    int it = clamp((int)rint(T), 0, (int)i_max_temp);\n"
+"    float c = 0.0f;\n"
+"    for (uint n = 0u; n < ns; ++n) c = fma(cpbar_tab[n * stride + (uint)it], zz[n], c);\n"
+"    return c;\n"
+"}\n"
+"\n"
+"inline void part_get_equil(\n"
+"    float mw, float tmp_l, float pres_in, float p_stp, float r0,\n"
+"    uint i_max_temp, uint hv_base, device const float *hv_tabs,\n"
+"    thread float &h_v, thread float &h_v_eff, thread float &t_boil_eff, thread float &x_eq)\n"
+"{\n"
+"    // Match Fortran GET_EQUIL_DATA assumed-shape 1-based slice of H_V(0:I_MAX_TEMP)\n"
+"    int i_l = clamp((int)rint(tmp_l) - 1, 0, (int)i_max_temp - 1);\n"
+"    int i_b = clamp((int)rint(t_boil_eff) - 1, 0, (int)i_max_temp - 1);\n"
+"    h_v = hv_tabs[hv_base + (uint)i_l];\n"
+"    h_v_eff = hv_tabs[hv_base + (uint)i_b];\n"
+"    float dhor = h_v_eff * mw / r0;\n"
+"    t_boil_eff = max(0.0f, dhor * t_boil_eff / (dhor - t_boil_eff * log(pres_in / p_stp) + 1.0e-12f));\n"
+"    int i_b2 = clamp((int)rint(t_boil_eff) - 1, 0, (int)i_max_temp - 1);\n"
+"    h_v_eff = 0.5f * (h_v + hv_tabs[hv_base + (uint)i_b2]);\n"
+"    x_eq = min(1.0f, exp((h_v_eff * mw / r0) * (1.0f / t_boil_eff - 1.0f / tmp_l)));\n"
+"}\n"
+"\n"
+"inline float part_f_b(float b) {\n"
+"    return (b <= 0.0f) ? 1.0f : (pow(1.0f + b, 0.7f) * log(1.0f + b) / b);\n"
+"}\n"
+"\n"
+"kernel void part_evap_cell_3d(\n"
+"    device const float *c_in                 [[buffer(0)]],\n"
+"    device float *c_zz                       [[buffer(1)]],\n"
+"    device const uint *c_ptr                 [[buffer(2)]],\n"
+"    device float *c_out                      [[buffer(3)]],\n"
+"    device int   *c_stat                     [[buffer(4)]],\n"
+"    device const float *d_in                 [[buffer(5)]],\n"
+"    device const uint  *d_int                [[buffer(6)]],\n"
+"    device float *d_out                      [[buffer(7)]],\n"
+"    device const float *dz_tab               [[buffer(8)]],\n"
+"    device const float *hsens_tab            [[buffer(9)]],\n"
+"    device const float *cpz_tab              [[buffer(10)]],\n"
+"    device const float *cpbar_tab            [[buffer(11)]],\n"
+"    device const float *krsqmw_tab           [[buffer(12)]],\n"
+"    device const float *mursqmw_tab          [[buffer(13)]],\n"
+"    device const float *rsq_mw               [[buffer(14)]],\n"
+"    device const float *mwr_z                [[buffer(15)]],\n"
+"    device const float *hv_tabs              [[buffer(16)]],\n"
+"    device const float *cpl_tabs             [[buffer(17)]],\n"
+"    device const float *cpl_cumsum           [[buffer(18)]],\n"
+"    device const float *cplbar_tabs          [[buffer(19)]],\n"
+"    device const PartLpcInfo *lpc_arr        [[buffer(20)]],\n"
+"    device const PartSpecGlobal *sglob       [[buffer(21)]],\n"
+"    device const PartEvapSpecInfo *evap_arr  [[buffer(22)]],\n"
+"    constant PartEvapParams &p               [[buffer(23)]],\n"
+"    uint oc                                  [[thread_position_in_grid]])\n"
+"{\n"
+"    if (oc >= p.n_occ) return;\n"
+"    uint cb = oc * 12u;\n"
+"    uint ns = p.n_tracked_species;\n"
+"    uint z_idx = p.z_idx;\n"
+"    PartEvapSpecInfo ev = evap_arr[z_idx];\n"
+"    uint y_idx = ev.y_idx;\n"
+"    uint tab_base = z_idx * p.tab_stride;\n"
+"    float mw_drop = ev.mw_drop;\n"
+"    float tmp_melt = ev.tmp_melt;\n"
+"    int i_melt = (int)tmp_melt;\n"
+"\n"
+"    float rho_g = c_in[cb + 0u];\n"
+"    float tmp_g = c_in[cb + 1u];\n"
+"    float u2    = c_in[cb + 2u];\n"
+"    float v2    = c_in[cb + 3u];\n"
+"    float w2    = c_in[cb + 4u];\n"
+"    float pb    = c_in[cb + 5u];\n"
+"    float qr_oa = c_in[cb + 6u];\n"
+"    float mvap_tot = c_in[cb + 7u];\n"
+"\n"
+"    float zz_loc[PART_MAX_SPEC];\n"
+"    for (uint n = 0u; n < ns; ++n) zz_loc[n] = c_zz[oc * ns + n];\n"
+"\n"
+"    float d_src_add = 0.0f, m_ppp_add = 0.0f;\n"
+"    float q3_add = 0.0f, q4_add = 0.0f, q8_add = 0.0f, mdot_z_add = 0.0f, uvwmax_c = 0.0f;\n"
+"    float inv_dt = 1.0f / p.dt;\n"
+"    uint k_start = c_ptr[oc], k_end = c_ptr[oc + 1u];\n"
+"\n"
+"    for (uint k = k_start; k < k_end; ++k) {\n"
+"        uint db = k * 8u, dob = k * 6u;\n"
+"        float pu       = d_in[db + 0u], pv = d_in[db + 1u], pw = d_in[db + 2u];\n"
+"        float r_drop   = d_in[db + 3u], wgt = d_in[db + 4u], rvc = d_in[db + 5u];\n"
+"        float tmp_drop = d_in[db + 6u], b_num = d_in[db + 7u];\n"
+"        PartLpcInfo lpc = lpc_arr[d_int[k]];\n"
+"        float ftpr = 4.1887902047863905f * lpc.density;\n"
+"        float m_drop = ftpr * r_drop * r_drop * r_drop;\n"
+"        float m_dot_g_pp = 0.0f;\n"
+"        float vel = sqrt((u2 - pu) * (u2 - pu) + (v2 - pv) * (v2 - pv) + (w2 - pw) * (w2 - pw));\n"
+"\n"
+"        float dt_sub = p.dt, dt_sum = 0.0f;\n"
+"        uint sub_guard = 0u;\n"
+"        while (dt_sum < p.dt && sub_guard < 512u) {\n"
+"            ++sub_guard;\n"
+"            if (r_drop <= lpc.kill_radius) break;\n"
+"            float tmp_g_c = max(p.tmp_min, tmp_g);\n"
+"\n"
+"            // Primitive species mass fractions & MW_RATIO\n"
+"            float y_gas = 0.0f;\n"
+"            float mw_inv_sum = 0.0f;\n"
+"            for (uint ys = 0u; ys < p.n_species; ++ys) {\n"
+"                float yv = 0.0f;\n"
+"                for (uint n = 0u; n < ns; ++n) yv = fma(sglob->z2y[ys * PART_MAX_SPEC + n], zz_loc[n], yv);\n"
+"                if (ys == y_idx) y_gas = yv;\n"
+"                else mw_inv_sum += yv / sglob->mw_prim[ys];\n"
+"            }\n"
+"            float y_gas_raw = y_gas;\n"
+"            if (ev.cond_idx >= 0) y_gas -= zz_loc[(uint)ev.cond_idx];\n"
+"\n"
+"            float mw_ratio;\n"
+"            if (fabs(y_gas_raw - 1.0f) > 1.0e-12f && mw_inv_sum > 1.0e-12f) {\n"
+"                mw_ratio = ((1.0f - y_gas_raw) / mw_inv_sum) / mw_drop;\n"
+"            } else {\n"
+"                mw_ratio = sglob->mw_z[0] / mw_drop;\n"
+"            }\n"
+"            float inv_mw_gas = 0.0f;\n"
+"            for (uint n = 0u; n < ns; ++n) inv_mw_gas = fma(mwr_z[n], zz_loc[n], inv_mw_gas);\n"
+"            float mw_gas = 1.0f / inv_mw_gas;\n"
+"\n"
+"            m_drop = ftpr * r_drop * r_drop * r_drop;\n"
+"            float t_boil_eff = ev.tmp_v;\n"
+"            float h_v, h_v_a, x_drop;\n"
+"            part_get_equil(mw_drop, tmp_drop, pb, p.p_stp, p.r0, p.i_max_temp, tab_base, hv_tabs,\n"
+"                           h_v, h_v_a, t_boil_eff, x_drop);\n"
+"            if (h_v < 0.0f) { c_stat[oc] = 1; return; }\n"
+"            int i_boil = (int)t_boil_eff;\n"
+"            int it_d = clamp((int)tmp_drop, 0, (int)p.i_max_temp - 1);\n"
+"            int it_b = clamp(i_boil, 1, (int)p.i_max_temp);\n"
+"            float dh_v_a_dt = (it_d < i_boil) ? (0.5f * (hv_tabs[tab_base + (uint)(it_d + 1)] - hv_tabs[tab_base + (uint)it_d]))\n"
+"                                              : (0.5f * (hv_tabs[tab_base + (uint)it_b] - hv_tabs[tab_base + (uint)(it_b - 1)]));\n"
+"\n"
+"            float m_gas = rho_g / rvc;\n"
+"            int it_g_ni = clamp((int)rint(tmp_g_c), 0, (int)p.i_max_temp);\n"
+"            float cp_g = 0.0f;\n"
+"            for (uint n = 0u; n < ns; ++n) cp_g = fma(cpz_tab[n * p.tab_stride + (uint)it_g_ni], zz_loc[n], cp_g);\n"
+"            float h_g0_spec = part_get_enthalpy_gas(zz_loc, tmp_g_c, ns, p.i_max_temp, p.tab_stride, cpbar_tab, cpz_tab);\n"
+"            float h_s_g_old = cp_g * tmp_g_c * m_gas;\n"
+"\n"
+"            float a_drop = 12.566370614359172f * r_drop * r_drop;\n"
+"            float q_dot_rad = qr_oa * (0.25f * a_drop);\n"
+"\n"
+"            if (q_dot_rad * dt_sub > m_drop * h_v) {\n"
+"                float m_vap_raw = m_drop;\n"
+"                float q_rad = m_vap_raw * h_v;\n"
+"                float m_vap = lpc.adjust_evap * m_vap_raw;\n"
+"                float h_s_b = part_interp_tab(hsens_tab, z_idx * p.tab_stride, tmp_drop, p.i_max_temp);\n"
+"                float h_s   = part_interp_tab(hsens_tab, z_idx * p.tab_stride, tmp_g_c,  p.i_max_temp);\n"
+"                d_src_add += (mw_gas / mw_drop * m_vap / m_gas + (m_vap * (h_s_b - h_s)) / h_s_g_old) * wgt * inv_dt;\n"
+"                m_ppp_add += m_vap * rvc * wgt * inv_dt;\n"
+"                m_dot_g_pp += m_vap / (a_drop * p.dt);\n"
+"                q8_add -= q_rad * wgt * inv_dt;\n"
+"                q4_add += m_vap * h_s_b * wgt * inv_dt;\n"
+"                q3_add += q_rad * wgt * inv_dt;\n"
+"                mdot_z_add += wgt * m_vap * inv_dt / lpc.adjust_evap;\n"
+"                mvap_tot += wgt * m_vap;\n"
+"                r_drop = 0.0f;\n"
+"                m_drop = 0.0f;\n"
+"                break;\n"
+"            }\n"
+"\n"
+"            float c_drop = part_interp_tab(cpl_tabs,    tab_base, tmp_drop, p.i_max_temp);\n"
+"            float h_l0   = part_interp_tab(cplbar_tabs, tab_base, tmp_drop, p.i_max_temp) * tmp_drop;\n"
+"            float y_drop = x_drop / (mw_ratio + (1.0f - mw_ratio) * x_drop);\n"
+"            if (y_drop > y_gas) b_num = (y_drop - y_gas) / max(p.dy_min_blow, 1.0f - y_drop);\n"
+"\n"
+"            float dhor = h_v_a * mw_drop / p.r0;\n"
+"            float denom_mw = x_drop * (1.0f - mw_ratio) + mw_ratio;\n"
+"            float dydt = (mw_ratio / (denom_mw * denom_mw)) *\n"
+"                         (dhor * x_drop / (tmp_drop * tmp_drop) + (1.0f / t_boil_eff - 1.0f / tmp_drop) * dh_v_a_dt * mw_drop / p.r0);\n"
+"\n"
+"            // Exact GET_FILM_PROPERTIES (N_VAP = 1)\n"
+"            float y_film = y_drop + p.sphere_film_fac * (y_gas - y_drop);\n"
+"            float om_sf = 1.0f - y_film;\n"
+"            float zz_film[PART_MAX_SPEC];\n"
+"            if (om_sf < 1.0e-12f) {\n"
+"                for (uint n = 0u; n < ns; ++n) zz_film[n] = 0.0f;\n"
+"                zz_film[z_idx] = y_film;\n"
+"            } else if (fabs(y_gas - 1.0f) < 1.0e-12f) {\n"
+"                for (uint n = 0u; n < ns; ++n) zz_film[n] = 0.0f;\n"
+"                zz_film[z_idx] = y_film;\n"
+"                zz_film[0] = 1.0f - y_film;\n"
+"            } else {\n"
+"                float zf_sum = 0.0f;\n"
+"                for (uint n = 0u; n < ns; ++n) { zz_film[n] = zz_loc[n]; zf_sum += zz_loc[n]; }\n"
+"                if (y_film >= 1.0e-12f) {\n"
+"                    float add_z = (y_film - y_gas) / om_sf;\n"
+"                    zz_film[z_idx] += add_z;\n"
+"                    zf_sum += add_z;\n"
+"                }\n"
+"                float inv_zfs = 1.0f / zf_sum;\n"
+"                for (uint n = 0u; n < ns; ++n) zz_film[n] *= inv_zfs;\n"
+"            }\n"
+"            float tmp_film = tmp_drop + p.sphere_film_fac * (tmp_g_c - tmp_drop);\n"
+"            int it_f = clamp((int)rint(tmp_film), 0, (int)p.i_max_temp);\n"
+"            float mu_num = 0.0f, k_num = 0.0f, rsq_den = 0.0f, cp_film = 0.0f, r_film = 0.0f;\n"
+"            for (uint n = 0u; n < ns; ++n) {\n"
+"                float zf = zz_film[n];\n"
+"                uint off = n * p.tab_stride + (uint)it_f;\n"
+"                mu_num  = fma(mursqmw_tab[off], zf, mu_num);\n"
+"                k_num   = fma(krsqmw_tab[off],  zf, k_num);\n"
+"                rsq_den = fma(rsq_mw[n],        zf, rsq_den);\n"
+"                cp_film = fma(cpz_tab[off],     zf, cp_film);\n"
+"                r_film  = fma(sglob->rcon_z[n], zf, r_film);\n"
+"            }\n"
+"            float mu_film  = mu_num / rsq_den;\n"
+"            float k_film   = k_num  / rsq_den;\n"
+"            float d_film   = (y_film >= 1.0e-12f && zz_film[z_idx] > 1.0e-12f)\n"
+"                             ? dz_tab[z_idx * p.tab_stride + (uint)it_f]\n"
+"                             : dz_tab[(uint)clamp((int)rint(p.tmpa), 0, (int)p.i_max_temp)];\n"
+"            float pr_film  = mu_film * cp_film / k_film;\n"
+"            float rho_film = pb / (r_film * tmp_film);\n"
+"            float sc_film  = mu_film / (rho_film * d_film);\n"
+"\n"
+"            // DROPLET_H_MASS_H_HEAT_GAS\n"
+"            float sh_fac = 0.6f * pow(sc_film, 1.0f / 3.0f);\n"
+"            float nu_fac = 0.6f * pow(pr_film, 1.0f / 3.0f);\n"
+"            float length = 2.0f * r_drop;\n"
+"            float re_l   = rho_film * vel * length / mu_film;\n"
+"            float sr_re  = sqrt(re_l);\n"
+"            float h_mass = 0.0f, h_heat = 0.0f;\n"
+"            if (lpc.evap_model == 0u) {\n"
+"                h_heat = (2.0f + nu_fac * sr_re) * k_film / length;\n"
+"                if (y_drop > y_gas) h_mass = (2.0f + sh_fac * sr_re) * d_film / length;\n"
+"            } else if (y_drop <= y_gas) {\n"
+"                h_heat = (2.0f + nu_fac * sr_re) * k_film / length;\n"
+"            } else if (lpc.evap_model == 1u) {\n"
+"                float l1b = log(1.0f + b_num);\n"
+"                h_heat = (2.0f + nu_fac * sr_re) * (l1b / b_num) * k_film / length;\n"
+"                h_mass = (2.0f + sh_fac * sr_re) * (l1b / (y_drop - y_gas)) * d_film / length;\n"
+"            } else {\n"
+"                float l1b = log(1.0f + b_num);\n"
+"                float fb_m = (lpc.evap_model == 3u) ? part_f_b(b_num) : 1.0f;\n"
+"                h_mass = (2.0f + sh_fac * sr_re) * (l1b / ((y_drop - y_gas) * fb_m)) * d_film / length;\n"
+"                float lewis = k_film / (rho_film * d_film * cp_film);\n"
+"                float c_gd = cpz_tab[z_idx * p.tab_stride + (uint)it_f];\n"
+"                float c_gf = 0.0f;\n"
+"                for (uint n = 0u; n < ns; ++n) c_gf = fma(cpz_tab[n * p.tab_stride + (uint)it_f], zz_loc[n], c_gf);\n"
+"                float theta = c_gd / (c_gf * lewis);\n"
+"                b_num = pow(1.0f + b_num, theta) - 1.0f;\n"
+"                float l1b2 = log(1.0f + b_num);\n"
+"                float fb_t = (lpc.evap_model == 3u) ? part_f_b(b_num) : 1.0f;\n"
+"                h_heat = (2.0f + nu_fac * sr_re) * (l1b2 / (b_num * fb_t)) * k_film / length;\n"
+"            }\n"
+"            if (lpc.htc_gas >= 0.0f) h_heat = lpc.htc_gas;\n"
+"            if (lpc.mtc_gas >= 0.0f) h_mass = lpc.mtc_gas;\n"
+"\n"
+"            // 2x2 Implicit (TMP_G, TMP_DROP) solve (ARRAY_CASE = 1)\n"
+"            float h1 = part_interp_tab(hsens_tab, z_idx * p.tab_stride, tmp_drop, p.i_max_temp);\n"
+"            float h2 = part_interp_tab(hsens_tab, z_idx * p.tab_stride, tmp_g_c,  p.i_max_temp);\n"
+"            float aghrho = a_drop * h_mass * rho_film /\n"
+"                           (1.0f + 0.5f * rvc * dt_sub * a_drop * wgt * h_mass * rho_film * (1.0f - y_gas) / rho_g);\n"
+"            float dtog = dt_sub * wgt / (m_gas * cp_g);\n"
+"            float dtgog = 0.5f * dtog * a_drop * h_heat;\n"
+"            float dahvhldy = dtog * aghrho * (h1 - h2) * (y_drop - y_gas);\n"
+"            float dadydthvhl = 0.5f * dtog * aghrho * (h1 - h2) * dydt;\n"
+"            float dtop = dt_sub / (m_drop * c_drop);\n"
+"            float dtgop = 0.5f * dtop * a_drop * h_heat;\n"
+"            float dadyhv = dtop * aghrho * h_v * (y_drop - y_gas);\n"
+"            float dadydthv = 0.5f * dtop * aghrho * dydt * h_v;\n"
+"\n"
+"            float a1 = 1.0f + dtgog, b1 = -(dtgog + dadydthvhl);\n"
+"            float a2 = -dtgop,       b2 = 1.0f + dtgop + dadydthv;\n"
+"            float d1 = (1.0f - dtgog) * tmp_g_c + (dtgog - dadydthvhl) * tmp_drop + dahvhldy;\n"
+"            float d2 = dtgop * tmp_g_c + (1.0f - dtgop + dadydthv) * tmp_drop - dadyhv + dtop * q_dot_rad;\n"
+"            float tmp_drop_new = -(a2 * d1 - a1 * d2) / (a1 * b2 - b1 * a2);\n"
+"            float tmp_g_new    = (d1 - b1 * tmp_drop_new) / a1;\n"
+"\n"
+"            float m_vap_raw = clamp(dt_sub * aghrho * (y_drop - y_gas + 0.5f * dydt * (tmp_drop_new - tmp_drop)), 0.0f, m_drop);\n"
+"            float q_rad     = dt_sub * q_dot_rad;\n"
+"            float q_con_gas = dt_sub * a_drop * h_heat * 0.5f * (tmp_g_c + tmp_g_new - tmp_drop - tmp_drop_new);\n"
+"            float q_tot     = q_rad + q_con_gas;\n"
+"            if (q_tot >= m_drop * h_v) m_vap_raw = m_drop;\n"
+"\n"
+"            if (m_vap_raw < m_drop) {\n"
+"                tmp_drop_new = tmp_drop + (q_tot - m_vap_raw * h_v) / (c_drop * (m_drop - m_vap_raw));\n"
+"                int it1 = clamp((int)rint(tmp_drop), 0, (int)p.i_max_temp);\n"
+"                int it2 = clamp((int)rint(tmp_drop_new), i_melt, i_boil);\n"
+"                if (it1 != it2) {\n"
+"                    int lo = min(it1, it2), hi = max(it1, it2);\n"
+"                    float s_hi = cpl_cumsum[tab_base + (uint)hi];\n"
+"                    float s_lo = (lo > 0) ? cpl_cumsum[tab_base + (uint)(lo - 1)] : 0.0f;\n"
+"                    float c_drop2 = (s_hi - s_lo) / (float)(hi - lo + 1);\n"
+"                    tmp_drop_new = tmp_drop + (q_tot - m_vap_raw * h_v) / (c_drop2 * (m_drop - m_vap_raw));\n"
+"                }\n"
+"                if (tmp_drop_new < tmp_melt) {\n"
+"                    tmp_drop_new = tmp_melt;\n"
+"                } else if (tmp_drop_new > t_boil_eff) {\n"
+"                    int lo = min(it1, i_boil), hi = max(it1, i_boil);\n"
+"                    lo = clamp(lo, 0, (int)p.i_max_temp); hi = clamp(hi, 0, (int)p.i_max_temp);\n"
+"                    float s_hi = cpl_cumsum[tab_base + (uint)hi];\n"
+"                    float s_lo = (lo > 0) ? cpl_cumsum[tab_base + (uint)(lo - 1)] : 0.0f;\n"
+"                    float c_drop2 = (s_hi - s_lo) / (float)(hi - lo + 1);\n"
+"                    m_vap_raw = clamp((q_tot - m_drop * c_drop2 * (t_boil_eff - tmp_drop)) /\n"
+"                                      max(1.0e-12f, h_v - c_drop2 * (t_boil_eff - tmp_drop)), 0.0f, m_drop);\n"
+"                    if (m_vap_raw == m_drop && q_tot > m_vap_raw * h_v && q_tot > 1.0e-12f) {\n"
+"                        float qf = m_vap_raw * h_v / q_tot;\n"
+"                        q_rad *= qf; q_con_gas *= qf;\n"
+"                    }\n"
+"                    tmp_drop_new = t_boil_eff;\n"
+"                }\n"
+"            } else {\n"
+"                if (q_tot > m_vap_raw * h_v && q_tot > 1.0e-12f) {\n"
+"                    float qf = m_vap_raw * h_v / q_tot;\n"
+"                    q_rad *= qf; q_con_gas *= qf;\n"
+"                }\n"
+"                tmp_drop_new = t_boil_eff;\n"
+"            }\n"
+"\n"
+"            float m_drop_new = m_drop - m_vap_raw;\n"
+"            float m_vap = lpc.adjust_evap * m_vap_raw;\n"
+"            float m_gas_new = m_gas + wgt * m_vap;\n"
+"            float inv_mgn = 1.0f / m_gas_new;\n"
+"            float y_gas_new = (y_gas * m_gas + wgt * m_vap) * inv_mgn;\n"
+"            float zz_get2[PART_MAX_SPEC];\n"
+"            float f_old = m_gas * inv_mgn;\n"
+"            for (uint n = 0u; n < ns; ++n) zz_get2[n] = f_old * zz_loc[n];\n"
+"            zz_get2[z_idx] += wgt * m_vap * inv_mgn;\n"
+"\n"
+"            float y_equil = y_drop;\n"
+"            bool halve = false;\n"
+"            if (tmp_drop_new < 0.9999f * tmp_drop && 1.05f * y_equil < y_gas_new && m_vap > 0.0f && (y_gas_new - y_gas) > 1.0e-7f) halve = true;\n"
+"            if (!halve && y_gas < y_equil && m_vap > 0.0f && (y_gas_new / y_equil) > 1.01f) halve = true;\n"
+"            if (halve) {\n"
+"                dt_sub *= 0.5f;\n"
+"                if (dt_sub <= 1.0e-5f * p.dt) { c_stat[oc] = 1; return; }\n"
+"                continue;\n"
+"            }\n"
+"\n"
+"            // Cancellation-free FP32 GET_TEMPERATURE Newton solve\n"
+"            float h_l_new = part_interp_tab(cplbar_tabs, tab_base, tmp_drop_new, p.i_max_temp) * tmp_drop_new;\n"
+"            float dh_drop = m_vap_raw * h_l0 + m_drop_new * (h_l0 - h_l_new) + q_rad;\n"
+"            float tguess = tmp_g_c;\n"
+"            tmp_g_new = tmp_g_c;\n"
+"            for (uint itc = 1u; itc <= 11u; ++itc) {\n"
+"                float h_g_oldz = part_get_enthalpy_gas(zz_loc, tguess, ns, p.i_max_temp, p.tab_stride, cpbar_tab, cpz_tab);\n"
+"                float h_z_tg   = part_get_enthalpy_z(z_idx, tguess, p.i_max_temp, p.tab_stride, cpbar_tab, cpz_tab);\n"
+"                float dh_res   = f_old * (h_g0_spec - h_g_oldz) + (wgt * inv_mgn) * (dh_drop - m_vap * h_z_tg);\n"
+"                float hgas_cur = f_old * h_g_oldz + (wgt * m_vap * inv_mgn) * h_z_tg;\n"
+"                float cp_a = part_get_cpbar_ni(zz_get2, tguess, ns, p.i_max_temp, p.tab_stride, cpbar_tab);\n"
+"                float dcpdt;\n"
+"                if (tguess > 1.0f) {\n"
+"                    dcpdt = cp_a - part_get_cpbar_ni(zz_get2, tguess - 1.0f, ns, p.i_max_temp, p.tab_stride, cpbar_tab);\n"
+"                } else {\n"
+"                    dcpdt = part_get_cpbar_ni(zz_get2, tguess + 1.0f, ns, p.i_max_temp, p.tab_stride, cpbar_tab) - cp_a;\n"
+"                }\n"
+"                float cp_eff = (tguess > 1.0e-12f) ? (hgas_cur / tguess) : cp_a;\n"
+"                tmp_g_new = tguess + dh_res / (cp_eff + tguess * dcpdt);\n"
+"                if (fabs(tmp_g_new - tguess) < 1.0e-6f) break;\n"
+"                if (fabs(tmp_g_new - tguess) / (fabs(tmp_g_new) + 1.0e-12f) < 0.0005f) break;\n"
+"                if (itc > 10u) { tmp_g_new = 0.5f * (tmp_g_new + tguess); break; }\n"
+"                tguess = max(0.0f, tmp_g_new);\n"
+"            }\n"
+"\n"
+"            if (tmp_g_new < 0.0f || fabs(tmp_g_new / tmp_g_c - 1.0f) > 0.05f ||\n"
+"                (tmp_g_new < 0.9999f * tmp_g_c && tmp_g_new < tmp_drop_new)) {\n"
+"                dt_sub *= 0.5f;\n"
+"                if (dt_sub <= 1.0e-5f * p.dt) { c_stat[oc] = 1; return; }\n"
+"                continue;\n"
+"            }\n"
+"\n"
+"            // Commit substep to cell & droplet registers\n"
+"            float rho_g_prev = rho_g;\n"
+"            rho_g = m_gas_new * rvc;\n"
+"            for (uint n = 0u; n < ns; ++n) zz_loc[n] = zz_get2[n];\n"
+"            tmp_g = tmp_g_new;\n"
+"\n"
+"            d_src_add += (mw_gas / mw_drop * m_vap / m_gas + (m_vap * (h1 - h2) - q_con_gas) / h_s_g_old) * wgt * inv_dt;\n"
+"            m_ppp_add += m_vap * rvc * wgt * inv_dt;\n"
+"            m_dot_g_pp += m_vap / (a_drop * p.dt);\n"
+"            if (p.particle_cfl != 0u) uvwmax_c = max(uvwmax_c, max(h_mass, h_heat / (rho_g_prev * cp_g)));\n"
+"            q8_add -= (q_con_gas + q_rad) * wgt * inv_dt;\n"
+"            q4_add += m_vap * h1 * wgt * inv_dt;\n"
+"            q3_add += q_rad * wgt * inv_dt;\n"
+"            mdot_z_add += wgt * m_vap * inv_dt / lpc.adjust_evap;\n"
+"            mvap_tot += wgt * m_vap;\n"
+"\n"
+"            m_drop = m_drop_new;\n"
+"            r_drop = (m_drop > 0.0f) ? pow(m_drop / ftpr, 1.0f / 3.0f) : 0.0f;\n"
+"            tmp_drop = tmp_drop_new;\n"
+"            if (r_drop <= lpc.kill_radius) break;\n"
+"            dt_sum += dt_sub;\n"
+"            dt_sub = min(p.dt - dt_sum, dt_sub * 1.5f);\n"
+"        }\n"
+"        if (sub_guard >= 512u) { c_stat[oc] = 1; return; }\n"
+"\n"
+"        d_out[dob + 0u] = r_drop;\n"
+"        d_out[dob + 1u] = m_drop;\n"
+"        d_out[dob + 2u] = tmp_drop;\n"
+"        d_out[dob + 3u] = b_num;\n"
+"        d_out[dob + 4u] = m_dot_g_pp;\n"
+"        d_out[dob + 5u] = 0.0f;\n"
+"    }\n"
+"\n"
+"    for (uint n = 0u; n < ns; ++n) c_zz[oc * ns + n] = zz_loc[n];\n"
+"    uint cob = oc * 10u;\n"
+"    c_out[cob + 0u] = rho_g;\n"
+"    c_out[cob + 1u] = tmp_g;\n"
+"    c_out[cob + 2u] = mvap_tot;\n"
+"    c_out[cob + 3u] = d_src_add;\n"
+"    c_out[cob + 4u] = m_ppp_add;\n"
+"    c_out[cob + 5u] = q3_add;\n"
+"    c_out[cob + 6u] = q4_add;\n"
+"    c_out[cob + 7u] = q8_add;\n"
+"    c_out[cob + 8u] = mdot_z_add;\n"
+"    c_out[cob + 9u] = uvwmax_c;\n"
+"    c_stat[oc] = 0;\n"
+"}\n";
+
 static void *aligned_shared_alloc(size_t nbytes, size_t *out_aligned_bytes) {
     size_t sz = (nbytes < APPLE_PAGE_ALIGN) ? APPLE_PAGE_ALIGN
               : ((nbytes + APPLE_PAGE_ALIGN - 1UL) & ~(APPLE_PAGE_ALIGN - 1UL));
@@ -1673,6 +3769,22 @@ static int ensure_metal_initialized(void) {
             pthread_mutex_unlock(&g_init_lock);
             return 0;
         }
+        id<MTLLibrary> lib3 = [g_device newLibraryWithSource:kFdsPhase3ShaderSource options:opts error:&err];
+        if (!lib3) {
+            fprintf(stderr, " [Apple Metal] Phase 3 shader compilation failed: %s\n",
+                    err ? [[err localizedDescription] UTF8String] : "unknown");
+            fesetenv(&saved_fenv);
+            pthread_mutex_unlock(&g_init_lock);
+            return 0;
+        }
+        id<MTLLibrary> lib4 = [g_device newLibraryWithSource:kFdsPartShaderSource options:opts error:&err];
+        if (!lib4) {
+            fprintf(stderr, " [Apple Metal] Phase 3C PART shader compilation failed: %s\n",
+                    err ? [[err localizedDescription] UTF8String] : "unknown");
+            fesetenv(&saved_fenv);
+            pthread_mutex_unlock(&g_init_lock);
+            return 0;
+        }
         #define MAKE_PSO(library, var, fn_name) do { \
             id<MTLFunction> fn = [library newFunctionWithName:@fn_name]; \
             if (!fn) { fprintf(stderr, " [Apple Metal] Missing kernel %s\n", fn_name); fesetenv(&saved_fenv); pthread_mutex_unlock(&g_init_lock); return 0; } \
@@ -1710,6 +3822,14 @@ static int ensure_metal_initialized(void) {
         MAKE_PSO(lib2, g_pso_velo_tf_z_deardorff,  "velo_tf_z_deardorff");
         MAKE_PSO(lib2, g_pso_velo_vort_stress,     "velo_vort_stress");
         MAKE_PSO(lib2, g_pso_velo_flux_xyz,        "velo_flux_xyz");
+
+        MAKE_PSO(lib3, g_pso_fire_compact,         "fire_compact_active_3d");
+        MAKE_PSO(lib3, g_pso_fire_prep_indirect,   "fire_prep_indirect");
+        MAKE_PSO(lib3, g_pso_fire_edc,             "fire_edc_fast_compacted");
+        MAKE_PSO(lib3, g_pso_ht1d_pyro_16,         "ht1d_pyro_crank_nicolson_16");
+        MAKE_PSO(lib3, g_pso_ht1d_pyro_64,         "ht1d_pyro_crank_nicolson_64");
+        MAKE_PSO(lib4, g_pso_part_move_gas,        "part_move_gas_3d");
+        MAKE_PSO(lib4, g_pso_part_evap_cell,       "part_evap_cell_3d");
         #undef MAKE_PSO
 
         g_metal_ok = 1;
@@ -3107,6 +5227,7 @@ typedef struct {
     float *dz_tab;      id<MTLBuffer> buf_dz_tab;
     float *hsens_tab;   id<MTLBuffer> buf_hsens_tab;
     float *cpz_tab;     id<MTLBuffer> buf_cpz_tab;
+    float *cpbar_tab;   id<MTLBuffer> buf_cpbar_tab;
     float *krsqmw_tab;  id<MTLBuffer> buf_krsqmw_tab;
     float *mursqmw_tab; id<MTLBuffer> buf_mursqmw_tab;
     float *rsq_mw;      id<MTLBuffer> buf_rsq_mw;
@@ -3443,6 +5564,7 @@ static TransParamsC make_trans_params(const TransportMeshCache *c) {
 int fds_apple_set_thermo_tables(
     int i_max_temp, int n_total_scalars, int n_tracked_species,
     const double *dz_tab64, const double *hsens_tab64, const double *cpz_tab64,
+    const double *cpbar_tab64,
     const double *krsqmw_tab64, const double *mursqmw_tab64,
     const double *rsq_mw64, const double *mwr_z64, const double *sct_fac64)
 {
@@ -3457,6 +5579,7 @@ int fds_apple_set_thermo_tables(
     @autoreleasepool {
         size_t stride = (size_t)(i_max_temp + 1);
         size_t n_tab  = stride * (size_t)n_total_scalars;
+        size_t n_trk  = stride * (size_t)n_tracked_species;
         size_t sz = 0;
         #define UPLOAD_TAB(p, b, cnt, src64) do { \
             g_thermo.b = nil; free(g_thermo.p); \
@@ -3469,6 +5592,7 @@ int fds_apple_set_thermo_tables(
         UPLOAD_TAB(dz_tab,      buf_dz_tab,      n_tab,                      dz_tab64);
         UPLOAD_TAB(hsens_tab,   buf_hsens_tab,   n_tab,                      hsens_tab64);
         UPLOAD_TAB(cpz_tab,     buf_cpz_tab,     n_tab,                      cpz_tab64);
+        UPLOAD_TAB(cpbar_tab,   buf_cpbar_tab,   n_trk,                      cpbar_tab64);
         UPLOAD_TAB(krsqmw_tab,  buf_krsqmw_tab,  n_tab,                      krsqmw_tab64);
         UPLOAD_TAB(mursqmw_tab, buf_mursqmw_tab, n_tab,                      mursqmw_tab64);
         UPLOAD_TAB(rsq_mw,      buf_rsq_mw,      (size_t)n_tracked_species,  rsq_mw64);
@@ -4150,6 +6274,1404 @@ int fds_apple_velo_flux_3d(
     fast_f32_to_f64(c->fvx, fvx64, n_reg);
     fast_f32_to_f64(c->fvy, fvy64, n_reg);
     fast_f32_to_f64(c->fvz, fvz64, n_reg);
+    return 1;
+}
+
+// ============================================================================
+// Phase 3A: Active-Cell Compacted Metal 4 Combustion (FIRE)
+// ============================================================================
+
+#define FIRE_MAX_REAC_C 8
+#define FIRE_MAX_SPEC_C 16
+
+typedef struct {
+    uint32_t ibar, jbar, kbar;
+    uint32_t nx_g, ny_g, nz_g;
+    uint32_t nx_p, ny_p, nz_p;
+    uint32_t n_tracked_species;
+    uint32_t n_reactions;
+    uint32_t max_priority;
+    uint32_t n_sub;
+    uint32_t i_max_temp;
+    uint32_t tab_stride;
+    uint32_t sim_mode;
+    uint32_t suppression;
+    uint32_t extinct_mod;
+    uint32_t variable_cft;
+    uint32_t fuel_mask;
+    uint32_t air_mask;
+    uint32_t out_stride;
+    float dt;
+    float dt_sub;
+    float zeta_0;
+    float fixed_mix_time;
+    float tau_chem;
+    float tau_flame;
+    float turb_flame_speed;
+    float c_deardorff;
+    float grav;
+    float zz_min_global;
+    float dzz_clip;
+    float chi_r_min;
+    float chi_r_max;
+    float free_burn_temp;
+    float tmpa;
+    float r1_cft;
+    float r1_y_o2_min;
+    float r1_chi_r_t;
+} FireParamsC;
+
+typedef struct {
+    int32_t  fuel_idx;
+    int32_t  air_idx;
+    uint32_t priority;
+    uint32_t n_smix_r;
+    int32_t  reactant_idx[FIRE_MAX_SPEC_C];
+    float    a_prime;
+    float    rho_exp;
+    float    hoc;
+    float    ait;
+    float    cft;
+    float    chi_r_t;
+    float    nu_mw[FIRE_MAX_SPEC_C];
+} FireReacInfoC;
+
+typedef struct {
+    float h_f[FIRE_MAX_SPEC_C];
+    float rcon[FIRE_MAX_SPEC_C];
+    float z2y_o2[FIRE_MAX_SPEC_C];
+} FireSpecInfoC;
+
+typedef struct {
+    int ready;
+    int n_reactions;
+    int n_tracked_species;
+    uint32_t fuel_mask;
+    uint32_t air_mask;
+    float r1_cft;
+    float r1_y_o2_min;
+    FireReacInfoC *reacs; id<MTLBuffer> buf_reacs;
+    FireSpecInfoC *sinfo; id<MTLBuffer> buf_sinfo;
+} FireGlobalCache;
+
+typedef struct {
+    int ready;
+    size_t max_cells;
+    uint32_t out_stride;
+    uint32_t *active_cnt;    id<MTLBuffer> buf_active_cnt;
+    uint32_t *indirect_args; id<MTLBuffer> buf_indirect_args;
+    uint32_t *active_ijk;    id<MTLBuffer> buf_active_ijk;
+    uint32_t *out_gi;        id<MTLBuffer> buf_out_gi;
+    float    *out_vals;      id<MTLBuffer> buf_out_vals;
+} FireMeshCache;
+
+static FireGlobalCache g_fire_global = {0};
+static FireMeshCache **g_fire_cache = NULL;
+static int g_fire_cap = 0;
+static pthread_mutex_t g_fire_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int fds_apple_fire_set_reactions(
+    int n_reactions, int n_tracked_species,
+    const int32_t *fuel_idx, const int32_t *air_idx,
+    const int32_t *priority, const int32_t *n_smix_r,
+    const int32_t *reactant_idx, // (FIRE_MAX_SPEC_C, n_reactions)
+    const double *a_prime, const double *rho_exp, const double *hoc,
+    const double *ait, const double *cft, const double *y_o2_min,
+    const double *nu_mw, // (FIRE_MAX_SPEC_C, n_reactions)
+    const double *spec_h_f, const double *spec_rcon, const double *spec_z2y_o2)
+{
+    if (!ensure_metal_initialized()) return 0;
+    if (n_reactions <= 0 || n_reactions > FIRE_MAX_REAC_C ||
+        n_tracked_species <= 0 || n_tracked_species > FIRE_MAX_SPEC_C) return 0;
+
+    pthread_mutex_lock(&g_fire_lock);
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        g_fire_global.buf_reacs = nil; free(g_fire_global.reacs);
+        g_fire_global.buf_sinfo = nil; free(g_fire_global.sinfo);
+        size_t sz = 0;
+        g_fire_global.reacs = (FireReacInfoC *)aligned_shared_alloc((size_t)n_reactions * sizeof(FireReacInfoC), &sz);
+        g_fire_global.buf_reacs = wrap_shared_buf(g_fire_global.reacs, sz);
+        g_fire_global.sinfo = (FireSpecInfoC *)aligned_shared_alloc(sizeof(FireSpecInfoC), &sz);
+        g_fire_global.buf_sinfo = wrap_shared_buf(g_fire_global.sinfo, sz);
+
+        uint32_t fmask = 0u, amask = 0u;
+        for (int nr = 0; nr < n_reactions; ++nr) {
+            FireReacInfoC *r = &g_fire_global.reacs[nr];
+            r->fuel_idx = fuel_idx[nr] - 1;
+            r->air_idx  = (air_idx[nr] > 0) ? (air_idx[nr] - 1) : -1;
+            r->priority = (uint32_t)priority[nr];
+            r->n_smix_r = (uint32_t)n_smix_r[nr];
+            if (r->fuel_idx >= 0 && r->fuel_idx < FIRE_MAX_SPEC_C) fmask |= (1u << (uint32_t)r->fuel_idx);
+            if (r->air_idx  >= 0 && r->air_idx  < FIRE_MAX_SPEC_C) amask |= (1u << (uint32_t)r->air_idx);
+            for (int m = 0; m < FIRE_MAX_SPEC_C; ++m) {
+                int ri = reactant_idx[nr * FIRE_MAX_SPEC_C + m];
+                r->reactant_idx[m] = (ri > 0) ? (ri - 1) : -1;
+                r->nu_mw[m]        = (float)nu_mw[nr * FIRE_MAX_SPEC_C + m];
+            }
+            r->a_prime = (float)a_prime[nr];
+            r->rho_exp = (float)rho_exp[nr];
+            r->hoc     = (float)hoc[nr];
+            r->ait     = (float)ait[nr];
+            r->cft     = (float)cft[nr];
+            r->chi_r_t = 0.0f;
+        }
+        for (int n = 0; n < FIRE_MAX_SPEC_C; ++n) {
+            g_fire_global.sinfo->h_f[n]    = (n < n_tracked_species) ? (float)spec_h_f[n]    : 0.0f;
+            g_fire_global.sinfo->rcon[n]   = (n < n_tracked_species) ? (float)spec_rcon[n]   : 0.0f;
+            g_fire_global.sinfo->z2y_o2[n] = (n < n_tracked_species) ? (float)spec_z2y_o2[n] : 0.0f;
+        }
+        g_fire_global.n_reactions = n_reactions;
+        g_fire_global.n_tracked_species = n_tracked_species;
+        g_fire_global.fuel_mask = fmask;
+        g_fire_global.air_mask = amask;
+        g_fire_global.r1_cft = (float)cft[0];
+        g_fire_global.r1_y_o2_min = (float)y_o2_min[0];
+        g_fire_global.ready = 1;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_fire_lock);
+    return 1;
+}
+
+static FireMeshCache *get_or_init_fire_cache(int nm, size_t max_cells, uint32_t out_stride) {
+    pthread_mutex_lock(&g_fire_lock);
+    if (nm >= g_fire_cap) {
+        int new_cap = (nm + 8 > g_fire_cap * 2) ? (nm + 8) : (g_fire_cap * 2);
+        FireMeshCache **nc = (FireMeshCache **)calloc((size_t)new_cap, sizeof(FireMeshCache *));
+        if (g_fire_cache) {
+            memcpy(nc, g_fire_cache, (size_t)g_fire_cap * sizeof(FireMeshCache *));
+            free(g_fire_cache);
+        }
+        g_fire_cache = nc;
+        g_fire_cap = new_cap;
+    }
+    if (!g_fire_cache[nm]) {
+        g_fire_cache[nm] = (FireMeshCache *)calloc(1, sizeof(FireMeshCache));
+    }
+    FireMeshCache *fc = g_fire_cache[nm];
+    if (fc->ready && fc->max_cells >= max_cells && fc->out_stride == out_stride) {
+        pthread_mutex_unlock(&g_fire_lock);
+        return fc;
+    }
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        fc->buf_active_cnt = nil;    free(fc->active_cnt);
+        fc->buf_indirect_args = nil; free(fc->indirect_args);
+        fc->buf_active_ijk = nil;    free(fc->active_ijk);
+        fc->buf_out_gi = nil;        free(fc->out_gi);
+        fc->buf_out_vals = nil;      free(fc->out_vals);
+        size_t sz = 0;
+        size_t mc = (max_cells > 0) ? max_cells : 1UL;
+        fc->active_cnt    = (uint32_t *)aligned_shared_alloc(sizeof(uint32_t) * 4UL, &sz);
+        fc->buf_active_cnt    = wrap_shared_buf(fc->active_cnt, sz);
+        fc->indirect_args = (uint32_t *)aligned_shared_alloc(sizeof(uint32_t) * 4UL, &sz);
+        fc->buf_indirect_args = wrap_shared_buf(fc->indirect_args, sz);
+        fc->active_ijk    = (uint32_t *)aligned_shared_alloc(mc * sizeof(uint32_t), &sz);
+        fc->buf_active_ijk    = wrap_shared_buf(fc->active_ijk, sz);
+        fc->out_gi        = (uint32_t *)aligned_shared_alloc(mc * sizeof(uint32_t), &sz);
+        fc->buf_out_gi        = wrap_shared_buf(fc->out_gi, sz);
+        fc->out_vals      = (float *)aligned_shared_alloc(mc * (size_t)out_stride * sizeof(float), &sz);
+        fc->buf_out_vals      = wrap_shared_buf(fc->out_vals, sz);
+        fc->max_cells = mc;
+        fc->out_stride = out_stride;
+        fc->ready = 1;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_fire_lock);
+    return fc;
+}
+
+int fds_apple_fire_solve_mesh(
+    int nm, int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
+    int max_priority, int n_sub, int sim_mode, int suppression, int extinct_mod, int variable_cft,
+    double dt, double zeta_0, double fixed_mix_time, double tau_chem, double tau_flame,
+    double turb_flame_speed, double c_deardorff, double grav, double zz_min_global, double dzz_clip,
+    double chi_r_min, double chi_r_max, double free_burn_temp, double tmpa,
+    const double *reac_chi_r_t,
+    const double *rho64, const double *tmp64, const double *zz64, const double *mu64,
+    int *out_n_active, void **out_gi_ptr, void **out_vals_ptr)
+{
+    if (!g_thermo.ready || !g_fire_global.ready) return 0;
+    if (ibar > 1020 || jbar > 1020 || kbar > 1020) return 0; // 10-bit packed I,J,K safety guard
+    TransportMeshCache *c = get_or_init_transport_cache(nm, ibar, jbar, kbar, n_total_scalars, n_tracked_species);
+    if (!c || c->topo_ver < 0) return 0;
+
+    uint32_t out_stride = 5u + (uint32_t)n_tracked_species;
+    size_t max_cells = (size_t)ibar * (size_t)jbar * (size_t)kbar;
+    FireMeshCache *fc = get_or_init_fire_cache(nm, max_cells, out_stride);
+    if (!fc) return 0;
+
+    // Update per-step chi_r_t ramp values in reaction buffer (tiny <= 8 entries)
+    for (int nr = 0; nr < g_fire_global.n_reactions; ++nr) {
+        g_fire_global.reacs[nr].chi_r_t = (float)reac_chi_r_t[nr];
+    }
+
+    size_t n_pad = (size_t)c->nx_p * (size_t)c->ny_p * (size_t)c->nz_p;
+    size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
+    fast_f64_to_f32(rho64, c->rho_f32, n_pad);
+    fast_f64_to_f32(tmp64, c->tmp_f32, n_pad);
+    fast_f64_to_f32(zz64,  c->zz_f32,  n_pad * (size_t)n_tracked_species);
+    fast_f64_to_f32(mu64,  c->mu_f32,  n_reg);
+
+    fc->active_cnt[0] = 0u;
+    fc->indirect_args[0] = 0u;
+    fc->indirect_args[1] = 1u;
+    fc->indirect_args[2] = 1u;
+
+    FireParamsC fp;
+    memset(&fp, 0, sizeof(fp));
+    fp.ibar = (uint32_t)ibar; fp.jbar = (uint32_t)jbar; fp.kbar = (uint32_t)kbar;
+    fp.nx_g = (uint32_t)c->nx_g; fp.ny_g = (uint32_t)c->ny_g; fp.nz_g = (uint32_t)c->nz_g;
+    fp.nx_p = (uint32_t)c->nx_p; fp.ny_p = (uint32_t)c->ny_p; fp.nz_p = (uint32_t)c->nz_p;
+    fp.n_tracked_species = (uint32_t)n_tracked_species;
+    fp.n_reactions       = (uint32_t)g_fire_global.n_reactions;
+    fp.max_priority      = (uint32_t)max_priority;
+    fp.n_sub             = (uint32_t)(n_sub > 0 ? n_sub : 1);
+    fp.i_max_temp        = (uint32_t)g_thermo.i_max_temp;
+    fp.tab_stride        = (uint32_t)(g_thermo.i_max_temp + 1);
+    fp.sim_mode          = (uint32_t)sim_mode;
+    fp.suppression       = (uint32_t)(suppression != 0 ? 1 : 0);
+    fp.extinct_mod       = (uint32_t)extinct_mod;
+    fp.variable_cft      = (uint32_t)(variable_cft != 0 ? 1 : 0);
+    fp.fuel_mask         = g_fire_global.fuel_mask;
+    fp.air_mask          = g_fire_global.air_mask;
+    fp.out_stride        = out_stride;
+    fp.dt                = (float)dt;
+    fp.dt_sub            = (float)(dt / (double)fp.n_sub);
+    fp.zeta_0            = (float)zeta_0;
+    fp.fixed_mix_time    = (float)fixed_mix_time;
+    fp.tau_chem          = (float)tau_chem;
+    fp.tau_flame         = (float)tau_flame;
+    fp.turb_flame_speed  = (float)turb_flame_speed;
+    fp.c_deardorff       = (float)c_deardorff;
+    fp.grav              = (float)grav;
+    fp.zz_min_global     = (float)zz_min_global;
+    fp.dzz_clip          = (float)dzz_clip;
+    fp.chi_r_min         = (float)chi_r_min;
+    fp.chi_r_max         = (float)chi_r_max;
+    fp.free_burn_temp    = (float)free_burn_temp;
+    fp.tmpa              = (float)tmpa;
+    fp.r1_cft            = g_fire_global.r1_cft;
+    fp.r1_y_o2_min       = g_fire_global.r1_y_o2_min;
+    fp.r1_chi_r_t        = (float)reac_chi_r_t[0];
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+
+        // Pass 1: Compact active reacting cells on GPU
+        [enc setComputePipelineState:g_pso_fire_compact];
+        [enc setBuffer:c->buf_zz               offset:0 atIndex:0];
+        [enc setBuffer:c->buf_cell_wall_mask   offset:0 atIndex:1];
+        [enc setBuffer:g_fire_global.buf_reacs offset:0 atIndex:2];
+        [enc setBuffer:fc->buf_active_cnt      offset:0 atIndex:3];
+        [enc setBuffer:fc->buf_active_ijk      offset:0 atIndex:4];
+        [enc setBytes:&fp length:sizeof(fp)             atIndex:5];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        // Pass 2: Build indirect dispatch arguments (1 thread, zero CPU sync!)
+        [enc setComputePipelineState:g_pso_fire_prep_indirect];
+        [enc setBuffer:fc->buf_active_cnt    offset:0 atIndex:0];
+        [enc setBuffer:fc->buf_indirect_args offset:0 atIndex:1];
+        [enc dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+        // Pass 3: Indirect-dispatched compacted Fast-Chemistry EDC + Source Terms
+        [enc setComputePipelineState:g_pso_fire_edc];
+        [enc setBuffer:fc->buf_active_cnt      offset:0 atIndex:0];
+        [enc setBuffer:fc->buf_active_ijk      offset:0 atIndex:1];
+        [enc setBuffer:c->buf_zz               offset:0 atIndex:2];
+        [enc setBuffer:c->buf_rho              offset:0 atIndex:3];
+        [enc setBuffer:c->buf_tmp              offset:0 atIndex:4];
+        [enc setBuffer:c->buf_mu               offset:0 atIndex:5];
+        [enc setBuffer:c->buf_les_delta        offset:0 atIndex:6];
+        [enc setBuffer:c->buf_geom_1d          offset:0 atIndex:7];
+        [enc setBuffer:g_thermo.buf_dz_tab     offset:0 atIndex:8];
+        [enc setBuffer:g_thermo.buf_hsens_tab  offset:0 atIndex:9];
+        [enc setBuffer:g_thermo.buf_cpz_tab    offset:0 atIndex:10];
+        [enc setBuffer:g_thermo.buf_cpbar_tab  offset:0 atIndex:11];
+        [enc setBuffer:g_fire_global.buf_reacs offset:0 atIndex:12];
+        [enc setBuffer:g_fire_global.buf_sinfo offset:0 atIndex:13];
+        [enc setBuffer:fc->buf_out_gi          offset:0 atIndex:14];
+        [enc setBuffer:fc->buf_out_vals        offset:0 atIndex:15];
+        [enc setBytes:&fp length:sizeof(fp)             atIndex:16];
+        [enc dispatchThreadgroupsWithIndirectBuffer:fc->buf_indirect_args
+                               indirectBufferOffset:0
+                              threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    *out_n_active = (int)fc->active_cnt[0];
+    *out_gi_ptr   = (void *)fc->out_gi;
+    *out_vals_ptr = (void *)fc->out_vals;
+    return 1;
+}
+
+// ============================================================================
+// Phase 3B: Metal 4 GPU Batched Pyrolyzing & Charring HT1D Solver
+// ============================================================================
+
+#define PYRO_MAX_NWP_C    64
+#define PYRO_MAX_MATL_C   8
+#define PYRO_MAX_LAYERS_C 8
+#define PYRO_MAX_REAC_C   4
+#define PYRO_MAX_RES_C    4
+#define PYRO_MAX_SPEC_C   16
+#define PYRO_MAX_PRIM_C   8
+
+typedef struct {
+    uint32_t n_lines;
+    uint32_t n_tracked_species;
+    uint32_t n_species;
+    uint32_t i_max_temp;
+    uint32_t mat_stride;
+    uint32_t radiation;
+    uint32_t check_substep;
+    uint32_t wall_inc;
+    uint32_t flux_stride;
+    float    dt_bc;
+    float    sigma;
+    float    tmp_min;
+    float    tmp_max;
+} PyroParamsC;
+
+typedef struct {
+    uint32_t n_reac, allow_shrink, allow_swell, _pad0;
+    float    rho_s, emissivity, renode_dt, _pad1;
+    float    ln_a[PYRO_MAX_REAC_C];
+    float    e_over_r0[PYRO_MAX_REAC_C];
+    float    n_s[PYRO_MAX_REAC_C];
+    float    n_t[PYRO_MAX_REAC_C];
+    float    n_o2[PYRO_MAX_REAC_C];
+    float    gas_diff_depth[PYRO_MAX_REAC_C];
+    float    max_rate[PYRO_MAX_REAC_C];
+    uint32_t n_res[PYRO_MAX_REAC_C];
+    float    nu_res[PYRO_MAX_REAC_C * PYRO_MAX_RES_C];
+    float    nu_gas[PYRO_MAX_REAC_C * PYRO_MAX_SPEC_C];
+    float    nu_gas_adj[PYRO_MAX_REAC_C * PYRO_MAX_SPEC_C];
+    uint32_t n_prim[PYRO_MAX_REAC_C];
+    uint32_t prim_idx[PYRO_MAX_REAC_C * PYRO_MAX_PRIM_C];
+    float    prim_coef[PYRO_MAX_REAC_C * PYRO_MAX_PRIM_C];
+} PyroMatlInfoC;
+
+typedef struct {
+    uint32_t n_layers, n_matl, emiss_spec, emiss_b_spec;
+    float    layer_divide, remesh_ratio, dtmp_max, ts_factor;
+    uint32_t matl_global[PYRO_MAX_MATL_C];
+    float    rho_adj[PYRO_MAX_LAYERS_C * PYRO_MAX_MATL_C];
+    float    delam_tmp[PYRO_MAX_LAYERS_C];
+    float    delam_rho[PYRO_MAX_LAYERS_C];
+    int32_t  res_local[PYRO_MAX_MATL_C * PYRO_MAX_REAC_C * PYRO_MAX_RES_C];
+} PyroSurfInfoC;
+
+typedef struct {
+    uint32_t surf_id, nwp, tmp_off, x_off, rho_off, dxo_off, backing, _pad;
+} PyroLineMetaC;
+
+typedef struct {
+    int ready;
+    int n_matl;
+    int n_species;
+    int n_tracked_species;
+    int i_max_temp;
+    PyroMatlInfoC *matls; id<MTLBuffer> buf_matls;
+    float *mat_h_r;       id<MTLBuffer> buf_mat_h_r;
+    float *spec_h_g;      id<MTLBuffer> buf_spec_h_g;
+} PyroMatlGlobalCache;
+
+typedef struct {
+    int ready;
+    int n_lines;
+    int n_surfs;
+    int max_nwp;
+    int total_tmp;
+    int total_x;
+    int total_dxo;
+    int total_rho;
+    int flux_stride;
+    PyroLineMetaC  *line_meta;   id<MTLBuffer> buf_line_meta;
+    PyroSurfInfoC  *surf_info;   id<MTLBuffer> buf_surf_info;
+    float          *tmp_all;     id<MTLBuffer> buf_tmp_all;
+    float          *dtmp_all;    id<MTLBuffer> buf_dtmp_all;
+    float          *rho_all;     id<MTLBuffer> buf_rho_all;
+    float          *rho_dot_all; id<MTLBuffer> buf_rho_dot_all;
+    float          *x_all;       id<MTLBuffer> buf_x_all;
+    float          *dx_old_all;  id<MTLBuffer> buf_dx_old_all;
+    float          *ks_all;      id<MTLBuffer> buf_ks_all;
+    float          *rcs_all;     id<MTLBuffer> buf_rcs_all;
+    float          *line_dyn;    id<MTLBuffer> buf_line_dyn;
+    float          *layer_flt;   id<MTLBuffer> buf_layer_flt;
+    uint32_t       *layer_int;   id<MTLBuffer> buf_layer_int;
+    float          *out_flux;    id<MTLBuffer> buf_out_flux;
+} PyroMeshCache;
+
+static PyroMatlGlobalCache g_pyro_matl = {0};
+static PyroMeshCache **g_pyro_cache = NULL;
+static int g_pyro_cap = 0;
+static pthread_mutex_t g_pyro_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int fds_apple_ht1d_upload_pyro_materials(
+    int n_matl, int n_tracked_species, int n_species, int i_max_temp,
+    const int32_t *m_int,     // (4, n_matl): n_reac, allow_shrink, allow_swell, _pad
+    const double  *m_flt,     // (3, n_matl): rho_s, emissivity, renode_dt
+    const double  *r_a,       // (4, n_matl)
+    const double  *r_e_r0,    // (4, n_matl)
+    const double  *r_ns,      // (4, n_matl)
+    const double  *r_nt,      // (4, n_matl)
+    const double  *r_no2,     // (4, n_matl)
+    const double  *r_gdd,     // (4, n_matl)
+    const double  *r_maxr,    // (4, n_matl)
+    const int32_t *r_nres,    // (4, n_matl)
+    const double  *r_nures,   // (4, 4, n_matl)
+    const double  *r_nugas,   // (16, 4, n_matl)
+    const double  *r_nugadj,  // (16, 4, n_matl)
+    const int32_t *r_nprim,   // (4, n_matl)
+    const int32_t *r_pidx,    // (8, 4, n_matl)
+    const double  *r_pcoef,   // (8, 4, n_matl)
+    const double  *mat_h_r64, // (0:i_max_temp, 4, n_matl)
+    const double  *spec_hg64) // (0:i_max_temp, n_species)
+{
+    if (!ensure_metal_initialized()) return 0;
+    if (n_matl <= 0 || n_tracked_species <= 0 || n_tracked_species > PYRO_MAX_SPEC_C || n_species <= 0) return 0;
+
+    pthread_mutex_lock(&g_pyro_lock);
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        g_pyro_matl.buf_matls = nil;    free(g_pyro_matl.matls);
+        g_pyro_matl.buf_mat_h_r = nil;  free(g_pyro_matl.mat_h_r);
+        g_pyro_matl.buf_spec_h_g = nil; free(g_pyro_matl.spec_h_g);
+        size_t sz = 0;
+        size_t stride = (size_t)(i_max_temp + 1);
+        g_pyro_matl.matls = (PyroMatlInfoC *)aligned_shared_alloc((size_t)n_matl * sizeof(PyroMatlInfoC), &sz);
+        g_pyro_matl.buf_matls = wrap_shared_buf(g_pyro_matl.matls, sz);
+        size_t hr_cnt = stride * (size_t)PYRO_MAX_REAC_C * (size_t)n_matl;
+        g_pyro_matl.mat_h_r = (float *)aligned_shared_alloc(hr_cnt * sizeof(float), &sz);
+        g_pyro_matl.buf_mat_h_r = wrap_shared_buf(g_pyro_matl.mat_h_r, sz);
+        size_t hg_cnt = stride * (size_t)n_species;
+        g_pyro_matl.spec_h_g = (float *)aligned_shared_alloc(hg_cnt * sizeof(float), &sz);
+        g_pyro_matl.buf_spec_h_g = wrap_shared_buf(g_pyro_matl.spec_h_g, sz);
+
+        for (int m = 0; m < n_matl; ++m) {
+            PyroMatlInfoC *pm = &g_pyro_matl.matls[m];
+            memset(pm, 0, sizeof(*pm));
+            pm->n_reac       = (uint32_t)m_int[m * 4 + 0];
+            pm->allow_shrink = (uint32_t)m_int[m * 4 + 1];
+            pm->allow_swell  = (uint32_t)m_int[m * 4 + 2];
+            pm->rho_s        = (float)m_flt[m * 3 + 0];
+            pm->emissivity   = (float)m_flt[m * 3 + 1];
+            pm->renode_dt    = (float)m_flt[m * 3 + 2];
+            for (int j = 0; j < PYRO_MAX_REAC_C; ++j) {
+                double av = r_a[m * 4 + j];
+                pm->ln_a[j]           = (av > 0.0) ? (float)log(av) : -1.0e30f;
+                pm->e_over_r0[j]      = (float)r_e_r0[m * 4 + j];
+                pm->n_s[j]            = (float)r_ns[m * 4 + j];
+                pm->n_t[j]            = (float)r_nt[m * 4 + j];
+                pm->n_o2[j]           = (float)r_no2[m * 4 + j];
+                pm->gas_diff_depth[j] = (float)r_gdd[m * 4 + j];
+                pm->max_rate[j]       = (float)r_maxr[m * 4 + j];
+                pm->n_res[j]          = (uint32_t)r_nres[m * 4 + j];
+                pm->n_prim[j]         = (uint32_t)r_nprim[m * 4 + j];
+                for (int nn = 0; nn < PYRO_MAX_RES_C; ++nn) {
+                    pm->nu_res[j * PYRO_MAX_RES_C + nn] = (float)r_nures[(m * 4 + j) * 4 + nn];
+                }
+                for (int s = 0; s < PYRO_MAX_SPEC_C; ++s) {
+                    pm->nu_gas[j * PYRO_MAX_SPEC_C + s]     = (float)r_nugas[(m * 4 + j) * 16 + s];
+                    pm->nu_gas_adj[j * PYRO_MAX_SPEC_C + s] = (float)r_nugadj[(m * 4 + j) * 16 + s];
+                }
+                for (int pp = 0; pp < PYRO_MAX_PRIM_C; ++pp) {
+                    int sp1 = r_pidx[(m * 4 + j) * 8 + pp];
+                    pm->prim_idx[j * PYRO_MAX_PRIM_C + pp]  = (sp1 > 0) ? (uint32_t)(sp1 - 1) : 0u;
+                    pm->prim_coef[j * PYRO_MAX_PRIM_C + pp] = (float)r_pcoef[(m * 4 + j) * 8 + pp];
+                }
+            }
+        }
+        fast_f64_to_f32(mat_h_r64, g_pyro_matl.mat_h_r, hr_cnt);
+        fast_f64_to_f32(spec_hg64, g_pyro_matl.spec_h_g, hg_cnt);
+        g_pyro_matl.n_matl = n_matl;
+        g_pyro_matl.n_tracked_species = n_tracked_species;
+        g_pyro_matl.n_species = n_species;
+        g_pyro_matl.i_max_temp = i_max_temp;
+        g_pyro_matl.ready = 1;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_pyro_lock);
+    return 1;
+}
+
+int fds_apple_ht1d_pyro_prepare_mesh(
+    int nm, int n_lines, int n_surfs,
+    int total_tmp, int total_x, int total_dxo, int total_rho,
+    const uint32_t *line_meta_in, // (8, n_lines)
+    const uint32_t *surf_uint_in, // (12, n_surfs): n_layers,n_matl,em_s,em_bs, matl_global(0..7)
+    const float    *surf_flt_in,  // (4 + 64 + 8 + 8 = 84, n_surfs)
+    const int32_t  *surf_res_in,  // (128, n_surfs)
+    void **out_tmp_ptr, void **out_dtmp_ptr, void **out_rho_ptr,
+    void **out_x_ptr,   void **out_dxo_ptr,  void **out_ks_ptr, void **out_rcs_ptr,
+    void **out_dyn_ptr, void **out_lflt_ptr, void **out_lint_ptr, void **out_flux_ptr)
+{
+    if (!ensure_metal_initialized() || !g_pyro_matl.ready) return 0;
+    if (nm < 0 || n_lines <= 0 || n_surfs <= 0) return 0;
+
+    pthread_mutex_lock(&g_pyro_lock);
+    if (nm >= g_pyro_cap) {
+        int new_cap = (nm + 8 > g_pyro_cap * 2) ? (nm + 8) : (g_pyro_cap * 2);
+        PyroMeshCache **nc = (PyroMeshCache **)calloc((size_t)new_cap, sizeof(PyroMeshCache *));
+        if (g_pyro_cache) {
+            memcpy(nc, g_pyro_cache, (size_t)g_pyro_cap * sizeof(PyroMeshCache *));
+            free(g_pyro_cache);
+        }
+        g_pyro_cache = nc;
+        g_pyro_cap = new_cap;
+    }
+    if (!g_pyro_cache[nm]) {
+        g_pyro_cache[nm] = (PyroMeshCache *)calloc(1, sizeof(PyroMeshCache));
+    }
+    PyroMeshCache *pc = g_pyro_cache[nm];
+    int flux_stride = 2 * g_pyro_matl.n_tracked_species + PYRO_MAX_MATL_C;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        #define FREE_PBUF(p, b) do { pc->b = nil; free(pc->p); pc->p = NULL; } while (0)
+        FREE_PBUF(line_meta, buf_line_meta); FREE_PBUF(surf_info, buf_surf_info);
+        FREE_PBUF(tmp_all, buf_tmp_all);     FREE_PBUF(dtmp_all, buf_dtmp_all);
+        FREE_PBUF(rho_all, buf_rho_all);     FREE_PBUF(rho_dot_all, buf_rho_dot_all);
+        FREE_PBUF(x_all, buf_x_all);         FREE_PBUF(dx_old_all, buf_dx_old_all);
+        FREE_PBUF(ks_all, buf_ks_all);       FREE_PBUF(rcs_all, buf_rcs_all);
+        FREE_PBUF(line_dyn, buf_line_dyn);   FREE_PBUF(layer_flt, buf_layer_flt);
+        FREE_PBUF(layer_int, buf_layer_int); FREE_PBUF(out_flux, buf_out_flux);
+        #undef FREE_PBUF
+
+        size_t sz = 0;
+        pc->line_meta = (PyroLineMetaC *)aligned_shared_alloc((size_t)n_lines * sizeof(PyroLineMetaC), &sz);
+        pc->buf_line_meta = wrap_shared_buf(pc->line_meta, sz);
+        int max_nwp = 0;
+        for (int e = 0; e < n_lines; ++e) {
+            uint32_t nwp_e = line_meta_in[e * 8 + 1];
+            if ((int)nwp_e > max_nwp) max_nwp = (int)nwp_e;
+            pc->line_meta[e].surf_id = line_meta_in[e * 8 + 0];
+            pc->line_meta[e].nwp     = nwp_e;
+            pc->line_meta[e].tmp_off = line_meta_in[e * 8 + 2];
+            pc->line_meta[e].x_off   = line_meta_in[e * 8 + 3];
+            pc->line_meta[e].rho_off = line_meta_in[e * 8 + 4];
+            pc->line_meta[e].dxo_off = line_meta_in[e * 8 + 5];
+            pc->line_meta[e].backing = line_meta_in[e * 8 + 6];
+            pc->line_meta[e]._pad    = 0u;
+        }
+        pc->max_nwp = max_nwp;
+
+        pc->surf_info = (PyroSurfInfoC *)aligned_shared_alloc((size_t)n_surfs * sizeof(PyroSurfInfoC), &sz);
+        pc->buf_surf_info = wrap_shared_buf(pc->surf_info, sz);
+        for (int s = 0; s < n_surfs; ++s) {
+            PyroSurfInfoC *si = &pc->surf_info[s];
+            memset(si, 0, sizeof(*si));
+            si->n_layers     = surf_uint_in[s * 12 + 0];
+            si->n_matl       = surf_uint_in[s * 12 + 1];
+            si->emiss_spec   = surf_uint_in[s * 12 + 2];
+            si->emiss_b_spec = surf_uint_in[s * 12 + 3];
+            for (int n = 0; n < PYRO_MAX_MATL_C; ++n) si->matl_global[n] = surf_uint_in[s * 12 + 4 + n];
+            const float *sf_f = surf_flt_in + s * 84;
+            si->layer_divide = sf_f[0];
+            si->remesh_ratio = sf_f[1];
+            si->dtmp_max     = sf_f[2];
+            si->ts_factor    = sf_f[3];
+            memcpy(si->rho_adj,   sf_f + 4,  64 * sizeof(float));
+            memcpy(si->delam_tmp, sf_f + 68,  8 * sizeof(float));
+            memcpy(si->delam_rho, sf_f + 76,  8 * sizeof(float));
+            memcpy(si->res_local, surf_res_in + s * 128, 128 * sizeof(int32_t));
+        }
+
+        #define ALLOC_PFLT(p, b, cnt) do { \
+            size_t c_ = ((size_t)(cnt) > 0) ? (size_t)(cnt) : 1UL; \
+            pc->p = (float *)aligned_shared_alloc(c_ * sizeof(float), &sz); \
+            pc->b = wrap_shared_buf(pc->p, sz); \
+        } while (0)
+        ALLOC_PFLT(tmp_all,     buf_tmp_all,     total_tmp);
+        ALLOC_PFLT(dtmp_all,    buf_dtmp_all,    total_tmp);
+        ALLOC_PFLT(rho_all,     buf_rho_all,     total_rho);
+        ALLOC_PFLT(rho_dot_all, buf_rho_dot_all, total_rho);
+        ALLOC_PFLT(x_all,       buf_x_all,       total_x);
+        ALLOC_PFLT(dx_old_all,  buf_dx_old_all,  total_dxo);
+        ALLOC_PFLT(ks_all,      buf_ks_all,      total_tmp);
+        ALLOC_PFLT(rcs_all,     buf_rcs_all,     total_dxo);
+        ALLOC_PFLT(line_dyn,    buf_line_dyn,    (size_t)n_lines * 20UL);
+        ALLOC_PFLT(layer_flt,   buf_layer_flt,   (size_t)n_lines * 32UL);
+        ALLOC_PFLT(out_flux,    buf_out_flux,    (size_t)n_lines * (size_t)flux_stride);
+        #undef ALLOC_PFLT
+        pc->layer_int = (uint32_t *)aligned_shared_alloc((size_t)n_lines * 16UL * sizeof(uint32_t), &sz);
+        pc->buf_layer_int = wrap_shared_buf(pc->layer_int, sz);
+
+        pc->n_lines = n_lines;
+        pc->n_surfs = n_surfs;
+        pc->total_tmp = total_tmp;
+        pc->total_x = total_x;
+        pc->total_dxo = total_dxo;
+        pc->total_rho = total_rho;
+        pc->flux_stride = flux_stride;
+        pc->ready = 1;
+    }
+    fesetenv(&saved);
+
+    *out_tmp_ptr  = (void *)pc->tmp_all;
+    *out_dtmp_ptr = (void *)pc->dtmp_all;
+    *out_rho_ptr  = (void *)pc->rho_all;
+    *out_x_ptr    = (void *)pc->x_all;
+    *out_dxo_ptr  = (void *)pc->dx_old_all;
+    *out_ks_ptr   = (void *)pc->ks_all;
+    *out_rcs_ptr  = (void *)pc->rcs_all;
+    *out_dyn_ptr  = (void *)pc->line_dyn;
+    *out_lflt_ptr = (void *)pc->layer_flt;
+    *out_lint_ptr = (void *)pc->layer_int;
+    *out_flux_ptr = (void *)pc->out_flux;
+
+    pthread_mutex_unlock(&g_pyro_lock);
+    return 1;
+}
+
+int fds_apple_ht1d_pyro_solve_batch(
+    int nm, int n_lines, int radiation, int check_substep, int wall_inc,
+    double dt_bc, double sigma, double tmp_min, double tmp_max)
+{
+    if (!g_ht1d_matl.ready || !g_pyro_matl.ready || !g_pyro_cache || nm >= g_pyro_cap ||
+        !g_pyro_cache[nm] || !g_pyro_cache[nm]->ready) return 0;
+    PyroMeshCache *pc = g_pyro_cache[nm];
+    if (pc->n_lines != n_lines) return 0;
+
+    PyroParamsC pp;
+    pp.n_lines           = (uint32_t)n_lines;
+    pp.n_tracked_species = (uint32_t)g_pyro_matl.n_tracked_species;
+    pp.n_species         = (uint32_t)g_pyro_matl.n_species;
+    pp.i_max_temp        = (uint32_t)g_pyro_matl.i_max_temp;
+    pp.mat_stride        = (uint32_t)(g_pyro_matl.i_max_temp + 1);
+    pp.radiation         = (uint32_t)(radiation != 0 ? 1 : 0);
+    pp.check_substep     = (uint32_t)(check_substep != 0 ? 1 : 0);
+    pp.wall_inc          = (uint32_t)wall_inc;
+    pp.flux_stride       = (uint32_t)pc->flux_stride;
+    pp.dt_bc             = (float)dt_bc;
+    pp.sigma             = (float)sigma;
+    pp.tmp_min           = (float)tmp_min;
+    pp.tmp_max           = (float)tmp_max;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        id<MTLComputePipelineState> pso = (pc->max_nwp <= 16) ? g_pso_ht1d_pyro_16 : g_pso_ht1d_pyro_64;
+        [enc setComputePipelineState:pso];
+        [enc setBuffer:pc->buf_tmp_all            offset:0 atIndex:0];
+        [enc setBuffer:pc->buf_dtmp_all           offset:0 atIndex:1];
+        [enc setBuffer:pc->buf_rho_all            offset:0 atIndex:2];
+        [enc setBuffer:pc->buf_rho_dot_all        offset:0 atIndex:3];
+        [enc setBuffer:pc->buf_x_all              offset:0 atIndex:4];
+        [enc setBuffer:pc->buf_dx_old_all         offset:0 atIndex:5];
+        [enc setBuffer:pc->buf_line_dyn           offset:0 atIndex:6];
+        [enc setBuffer:pc->buf_layer_flt          offset:0 atIndex:7];
+        [enc setBuffer:pc->buf_layer_int          offset:0 atIndex:8];
+        [enc setBuffer:pc->buf_out_flux           offset:0 atIndex:9];
+        [enc setBuffer:pc->buf_ks_all             offset:0 atIndex:10];
+        [enc setBuffer:pc->buf_rcs_all            offset:0 atIndex:11];
+        [enc setBuffer:pc->buf_line_meta          offset:0 atIndex:12];
+        [enc setBuffer:pc->buf_surf_info          offset:0 atIndex:13];
+        [enc setBuffer:g_pyro_matl.buf_matls      offset:0 atIndex:14];
+        [enc setBuffer:g_ht1d_matl.buf_mat_k_s    offset:0 atIndex:15];
+        [enc setBuffer:g_ht1d_matl.buf_mat_c_s    offset:0 atIndex:16];
+        [enc setBuffer:g_pyro_matl.buf_mat_h_r    offset:0 atIndex:17];
+        [enc setBuffer:g_pyro_matl.buf_spec_h_g   offset:0 atIndex:18];
+        [enc setBytes:&pp length:sizeof(pp)                atIndex:19];
+        NSUInteger tgs = (n_lines < 64) ? 32UL : 64UL;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_lines, 1, 1)
+       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+    return 1;
+}
+
+// ============================================================================
+// Phase 3C: Metal 4 GPU Lagrangian Sprinkler & Suppression Droplets (PART)
+// ============================================================================
+
+#define PART_MAX_SPEC_C 16
+#define PART_MAX_PRIM_C 32
+
+typedef struct {
+    uint32_t drag_law, breakup, evap_model, array_idx;
+    int32_t  z_idx, y_idx, cond_idx, _pad0;
+    float    density, kill_radius, user_drag_coef, pri_bu_time;
+    float    pri_bu_fac, dense_vf, surf_tens, adjust_evap;
+    float    htc_gas, mtc_gas, _pad1, _pad2;
+} PartLpcInfoC;
+
+typedef struct {
+    uint32_t is_evap, y_idx;
+    int32_t  cond_idx, _pad0;
+    float    tmp_melt, tmp_v, mw_drop, _pad1;
+} PartEvapSpecInfoC;
+
+typedef struct {
+    float mw_z[PART_MAX_SPEC_C];
+    float rcon_z[PART_MAX_SPEC_C];
+    float mw_prim[PART_MAX_PRIM_C];
+    float z2y[PART_MAX_PRIM_C * PART_MAX_SPEC_C];
+} PartSpecGlobalC;
+
+typedef struct {
+    uint32_t n_elig, ibar, jbar, kbar;
+    uint32_t nx_g, ny_g, nz_g, n_tot;
+    uint32_t nx_p, ny_p, nz_p, n_pad;
+    uint32_t nx_u, ny_v, _pad2, _pad3;
+    uint32_t n_tracked_species, i_max_temp, tab_stride, n_zone;
+    uint32_t n_lp_arr, near_wall_interp, particle_drag, particle_cfl;
+    int32_t  ci_lo, ci_hi, cj_lo, cj_hi, ck_lo, ck_hi;
+    uint32_t off_x, off_y, off_z, off_xc, off_yc, off_zc;
+    uint32_t off_dx, off_dy, off_dz, off_dxn, off_dyn, off_dzn;
+    uint32_t off_rdx, off_rdy, off_rdz, off_rrn;
+    uint32_t off_ci, off_cj, off_ck, _pad0;
+    float    xs, ys, zs, rdxint, rdyint, rdzint;
+    float    dt, t_cur, t_span, gx, gy, gz, tmp_min, _pad1;
+} PartMoveParamsC;
+
+typedef struct {
+    uint32_t n_occ, n_elig, z_idx, n_tracked_species;
+    uint32_t n_species, i_max_temp, tab_stride, particle_cfl;
+    float    dt, p_stp, r0, tmpa;
+    float    tmp_min, sphere_film_fac, dy_min_blow, _pad0;
+} PartEvapParamsC;
+
+typedef struct {
+    int ready;
+    int n_lpc;
+    int n_tracked_species;
+    int n_species;
+    int i_max_temp;
+    int any_wake;
+    PartLpcInfoC      *lpc;        id<MTLBuffer> buf_lpc;
+    PartEvapSpecInfoC *evap;       id<MTLBuffer> buf_evap;
+    PartSpecGlobalC   *spec;       id<MTLBuffer> buf_spec;
+    float             *hv_tabs;    id<MTLBuffer> buf_hv_tabs;
+    float             *cpl_tabs;   id<MTLBuffer> buf_cpl_tabs;
+    float             *cpl_cumsum; id<MTLBuffer> buf_cpl_cumsum;
+    float             *cplbar_tabs;id<MTLBuffer> buf_cplbar_tabs;
+} PartGlobalCache;
+
+typedef struct {
+    int ready;
+    int topo_ver;
+    int ibar, jbar, kbar;
+    int nx_g, ny_g, nz_g, n_tot;
+    int n_zone;
+    int n_lp_arr_cap;
+    int ci_lo, ci_hi, cj_lo, cj_hi, ck_lo, ck_hi;
+    uint32_t off_x, off_y, off_z, off_xc, off_yc, off_zc;
+    uint32_t off_dx, off_dy, off_dz, off_dxn, off_dyn, off_dzn;
+    uint32_t off_rdx, off_rdy, off_rdz, off_rrn;
+    uint32_t off_ci, off_cj, off_ck;
+    float xs, ys, zs, rdxint, rdyint, rdzint;
+
+    float   *grid_flt;     id<MTLBuffer> buf_grid_flt;
+    int32_t *cell_index;   id<MTLBuffer> buf_cell_index;
+    uint8_t *wall_mask;    id<MTLBuffer> buf_wall_mask;
+    int32_t *pzone;        id<MTLBuffer> buf_pzone;
+    float   *pbar;         id<MTLBuffer> buf_pbar;
+    float   *avg_drop_den; id<MTLBuffer> buf_avg_drop_den;
+    float   *fvx_d;        id<MTLBuffer> buf_fvx_d;
+    float   *fvy_d;        id<MTLBuffer> buf_fvy_d;
+    float   *fvz_d;        id<MTLBuffer> buf_fvz_d;
+
+    // Move dynamic SoA buffers (grow geometrically)
+    int      move_cap;
+    float   *p_flt;        id<MTLBuffer> buf_p_flt;
+    int32_t *p_int;        id<MTLBuffer> buf_p_int;
+    float   *p_out;        id<MTLBuffer> buf_p_out;
+    int32_t *p_stat;       id<MTLBuffer> buf_p_stat;
+
+    // Evap cell-bucketed CSR buffers (grow geometrically)
+    int      evap_occ_cap;
+    int      evap_drop_cap;
+    float   *c_in;         id<MTLBuffer> buf_c_in;
+    float   *c_zz;         id<MTLBuffer> buf_c_zz;
+    uint32_t *c_ptr;       id<MTLBuffer> buf_c_ptr;
+    float   *c_out;        id<MTLBuffer> buf_c_out;
+    int32_t *c_stat;       id<MTLBuffer> buf_c_stat;
+    float   *d_in;         id<MTLBuffer> buf_d_in;
+    uint32_t *d_int;       id<MTLBuffer> buf_d_int;
+    float   *d_out;        id<MTLBuffer> buf_d_out;
+} PartMeshCache;
+
+static PartGlobalCache g_part_global = {0};
+static PartMeshCache **g_part_cache = NULL;
+static int g_part_cap = 0;
+static pthread_mutex_t g_part_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int fds_apple_part_upload_globals(
+    int n_lpc, int n_tracked_species, int n_species, int i_max_temp,
+    const int32_t *lpc_int,    // (8, n_lpc)
+    const double  *lpc_flt,    // (10, n_lpc)
+    const double  *mw_z64,     // (n_tracked_species)
+    const double  *rcon_z64,   // (n_tracked_species)
+    const double  *mw_prim64,  // (n_species)
+    const double  *z2y64,      // (n_species, n_tracked_species) col-major -> y + z*n_species
+    const int32_t *evap_int,   // (4, n_tracked_species): is_evap, y_idx(0-based), cond_idx(0-based or -1), 0
+    const double  *evap_flt,   // (3, n_tracked_species): tmp_melt, tmp_v, mw_drop
+    const double  *hv_tabs64,  // (0:i_max_temp, n_tracked_species)
+    const double  *cpl_tabs64, // (0:i_max_temp, n_tracked_species)
+    const double  *cplbar64)   // (0:i_max_temp, n_tracked_species)
+{
+    if (!ensure_metal_initialized()) return 0;
+    if (n_lpc <= 0 || n_tracked_species <= 0 || n_tracked_species > PART_MAX_SPEC_C ||
+        n_species <= 0 || n_species > PART_MAX_PRIM_C) return 0;
+
+    pthread_mutex_lock(&g_part_lock);
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        #define FREE_PG(p, b) do { g_part_global.b = nil; free(g_part_global.p); g_part_global.p = NULL; } while (0)
+        FREE_PG(lpc, buf_lpc); FREE_PG(evap, buf_evap); FREE_PG(spec, buf_spec);
+        FREE_PG(hv_tabs, buf_hv_tabs); FREE_PG(cpl_tabs, buf_cpl_tabs);
+        FREE_PG(cpl_cumsum, buf_cpl_cumsum); FREE_PG(cplbar_tabs, buf_cplbar_tabs);
+        #undef FREE_PG
+
+        size_t sz = 0;
+        size_t stride = (size_t)(i_max_temp + 1);
+        size_t tab_cnt = stride * (size_t)n_tracked_species;
+
+        g_part_global.lpc = (PartLpcInfoC *)aligned_shared_alloc((size_t)n_lpc * sizeof(PartLpcInfoC), &sz);
+        g_part_global.buf_lpc = wrap_shared_buf(g_part_global.lpc, sz);
+        g_part_global.any_wake = 0;
+        for (int c = 0; c < n_lpc; ++c) {
+            PartLpcInfoC *lp = &g_part_global.lpc[c];
+            memset(lp, 0, sizeof(*lp));
+            lp->drag_law       = (uint32_t)lpc_int[c * 8 + 0];
+            lp->breakup        = (uint32_t)lpc_int[c * 8 + 1];
+            lp->evap_model     = (uint32_t)lpc_int[c * 8 + 2];
+            lp->array_idx      = (uint32_t)lpc_int[c * 8 + 3];
+            lp->z_idx          = lpc_int[c * 8 + 4];
+            lp->y_idx          = lpc_int[c * 8 + 5];
+            lp->cond_idx       = lpc_int[c * 8 + 6];
+            lp->density        = (float)lpc_flt[c * 10 + 0];
+            lp->kill_radius    = (float)lpc_flt[c * 10 + 1];
+            lp->user_drag_coef = (float)lpc_flt[c * 10 + 2];
+            lp->pri_bu_time    = (float)lpc_flt[c * 10 + 3];
+            lp->pri_bu_fac     = (float)lpc_flt[c * 10 + 4];
+            lp->dense_vf       = (float)lpc_flt[c * 10 + 5];
+            lp->surf_tens      = (float)lpc_flt[c * 10 + 6];
+            lp->adjust_evap    = (float)lpc_flt[c * 10 + 7];
+            lp->htc_gas        = (float)lpc_flt[c * 10 + 8];
+            lp->mtc_gas        = (float)lpc_flt[c * 10 + 9];
+            if (lp->dense_vf < 0.999f) g_part_global.any_wake = 1;
+        }
+
+        g_part_global.evap = (PartEvapSpecInfoC *)aligned_shared_alloc((size_t)n_tracked_species * sizeof(PartEvapSpecInfoC), &sz);
+        g_part_global.buf_evap = wrap_shared_buf(g_part_global.evap, sz);
+        for (int z = 0; z < n_tracked_species; ++z) {
+            PartEvapSpecInfoC *ev = &g_part_global.evap[z];
+            memset(ev, 0, sizeof(*ev));
+            ev->is_evap  = (uint32_t)evap_int[z * 4 + 0];
+            ev->y_idx    = (uint32_t)evap_int[z * 4 + 1];
+            ev->cond_idx = evap_int[z * 4 + 2];
+            ev->tmp_melt = (float)evap_flt[z * 3 + 0];
+            ev->tmp_v    = (float)evap_flt[z * 3 + 1];
+            ev->mw_drop  = (float)evap_flt[z * 3 + 2];
+        }
+
+        g_part_global.spec = (PartSpecGlobalC *)aligned_shared_alloc(sizeof(PartSpecGlobalC), &sz);
+        g_part_global.buf_spec = wrap_shared_buf(g_part_global.spec, sz);
+        memset(g_part_global.spec, 0, sizeof(PartSpecGlobalC));
+        for (int z = 0; z < n_tracked_species; ++z) {
+            g_part_global.spec->mw_z[z]   = (float)mw_z64[z];
+            g_part_global.spec->rcon_z[z] = (float)rcon_z64[z];
+        }
+        for (int y = 0; y < n_species; ++y) {
+            g_part_global.spec->mw_prim[y] = (float)mw_prim64[y];
+            for (int z = 0; z < n_tracked_species; ++z) {
+                g_part_global.spec->z2y[y * PART_MAX_SPEC_C + z] = (float)z2y64[y + z * n_species];
+            }
+        }
+
+        g_part_global.hv_tabs     = (float *)aligned_shared_alloc(tab_cnt * sizeof(float), &sz);
+        g_part_global.buf_hv_tabs = wrap_shared_buf(g_part_global.hv_tabs, sz);
+        g_part_global.cpl_tabs    = (float *)aligned_shared_alloc(tab_cnt * sizeof(float), &sz);
+        g_part_global.buf_cpl_tabs= wrap_shared_buf(g_part_global.cpl_tabs, sz);
+        g_part_global.cpl_cumsum  = (float *)aligned_shared_alloc(tab_cnt * sizeof(float), &sz);
+        g_part_global.buf_cpl_cumsum = wrap_shared_buf(g_part_global.cpl_cumsum, sz);
+        g_part_global.cplbar_tabs = (float *)aligned_shared_alloc(tab_cnt * sizeof(float), &sz);
+        g_part_global.buf_cplbar_tabs = wrap_shared_buf(g_part_global.cplbar_tabs, sz);
+
+        fast_f64_to_f32(hv_tabs64,  g_part_global.hv_tabs,     tab_cnt);
+        fast_f64_to_f32(cpl_tabs64, g_part_global.cpl_tabs,    tab_cnt);
+        fast_f64_to_f32(cplbar64,   g_part_global.cplbar_tabs, tab_cnt);
+        for (int z = 0; z < n_tracked_species; ++z) {
+            double acc = 0.0;
+            size_t base = (size_t)z * stride;
+            for (size_t it = 0; it < stride; ++it) {
+                acc += cpl_tabs64[base + it];
+                g_part_global.cpl_cumsum[base + it] = (float)acc;
+            }
+        }
+
+        g_part_global.n_lpc = n_lpc;
+        g_part_global.n_tracked_species = n_tracked_species;
+        g_part_global.n_species = n_species;
+        g_part_global.i_max_temp = i_max_temp;
+        g_part_global.ready = 1;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_part_lock);
+    return 1;
+}
+
+int fds_apple_part_upload_mesh_geom(
+    int nm, int topo_ver, int ibar, int jbar, int kbar, int n_zone, int n_lp_arr,
+    int ci_lo, int ci_hi, int cj_lo, int cj_hi, int ck_lo, int ck_hi,
+    double xs, double ys, double zs, double rdxint, double rdyint, double rdzint,
+    const double *x64, const double *y64, const double *z64,
+    const double *xc64, const double *yc64, const double *zc64,
+    const double *dx64, const double *dy64, const double *dz64,
+    const double *dxn64, const double *dyn64, const double *dzn64,
+    const double *rdx64, const double *rdy64, const double *rdz64, const double *rrn64,
+    const double *ci64, const double *cj64, const double *ck64,
+    const int32_t *cell_index_in, const int32_t *wall_mask_in, const int32_t *pzone_in)
+{
+    if (!ensure_metal_initialized() || nm < 0 || ibar <= 0 || jbar <= 0 || kbar <= 0) return 0;
+
+    pthread_mutex_lock(&g_part_lock);
+    if (nm >= g_part_cap) {
+        int new_cap = (nm + 8 > g_part_cap * 2) ? (nm + 8) : (g_part_cap * 2);
+        PartMeshCache **nc = (PartMeshCache **)calloc((size_t)new_cap, sizeof(PartMeshCache *));
+        if (g_part_cache) {
+            memcpy(nc, g_part_cache, (size_t)g_part_cap * sizeof(PartMeshCache *));
+            free(g_part_cache);
+        }
+        g_part_cache = nc;
+        g_part_cap = new_cap;
+    }
+    if (!g_part_cache[nm]) {
+        g_part_cache[nm] = (PartMeshCache *)calloc(1, sizeof(PartMeshCache));
+    }
+    PartMeshCache *pm = g_part_cache[nm];
+
+    int nx_g = ibar + 2, ny_g = jbar + 2, nz_g = kbar + 2;
+    size_t n_tot = (size_t)nx_g * (size_t)ny_g * (size_t)nz_g;
+    int len_ci = ci_hi - ci_lo + 1;
+    int len_cj = cj_hi - cj_lo + 1;
+    int len_ck = ck_hi - ck_lo + 1;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        size_t sz = 0;
+        if (!pm->ready || pm->ibar != ibar || pm->jbar != jbar || pm->kbar != kbar) {
+            #define FREE_PM(p, b) do { pm->b = nil; free(pm->p); pm->p = NULL; } while (0)
+            FREE_PM(grid_flt, buf_grid_flt); FREE_PM(cell_index, buf_cell_index);
+            FREE_PM(wall_mask, buf_wall_mask); FREE_PM(pzone, buf_pzone);
+            FREE_PM(pbar, buf_pbar); FREE_PM(avg_drop_den, buf_avg_drop_den);
+            FREE_PM(fvx_d, buf_fvx_d); FREE_PM(fvy_d, buf_fvy_d); FREE_PM(fvz_d, buf_fvz_d);
+            #undef FREE_PM
+
+            uint32_t cur = 0u;
+            pm->off_x   = cur; cur += (uint32_t)(ibar + 1);
+            pm->off_y   = cur; cur += (uint32_t)(jbar + 1);
+            pm->off_z   = cur; cur += (uint32_t)(kbar + 1);
+            pm->off_xc  = cur; cur += (uint32_t)nx_g;
+            pm->off_yc  = cur; cur += (uint32_t)ny_g;
+            pm->off_zc  = cur; cur += (uint32_t)nz_g;
+            pm->off_dx  = cur; cur += (uint32_t)nx_g;
+            pm->off_dy  = cur; cur += (uint32_t)ny_g;
+            pm->off_dz  = cur; cur += (uint32_t)nz_g;
+            pm->off_dxn = cur; cur += (uint32_t)(ibar + 1);
+            pm->off_dyn = cur; cur += (uint32_t)(jbar + 1);
+            pm->off_dzn = cur; cur += (uint32_t)(kbar + 1);
+            pm->off_rdx = cur; cur += (uint32_t)nx_g;
+            pm->off_rdy = cur; cur += (uint32_t)ny_g;
+            pm->off_rdz = cur; cur += (uint32_t)nz_g;
+            pm->off_rrn = cur; cur += (uint32_t)nx_g;
+            pm->off_ci  = cur; cur += (uint32_t)len_ci;
+            pm->off_cj  = cur; cur += (uint32_t)len_cj;
+            pm->off_ck  = cur; cur += (uint32_t)len_ck;
+
+            pm->grid_flt = (float *)aligned_shared_alloc((size_t)cur * sizeof(float), &sz);
+            pm->buf_grid_flt = wrap_shared_buf(pm->grid_flt, sz);
+
+            fast_f64_to_f32(x64,   pm->grid_flt + pm->off_x,   (size_t)(ibar + 1));
+            fast_f64_to_f32(y64,   pm->grid_flt + pm->off_y,   (size_t)(jbar + 1));
+            fast_f64_to_f32(z64,   pm->grid_flt + pm->off_z,   (size_t)(kbar + 1));
+            fast_f64_to_f32(xc64,  pm->grid_flt + pm->off_xc,  (size_t)nx_g);
+            fast_f64_to_f32(yc64,  pm->grid_flt + pm->off_yc,  (size_t)ny_g);
+            fast_f64_to_f32(zc64,  pm->grid_flt + pm->off_zc,  (size_t)nz_g);
+            fast_f64_to_f32(dx64,  pm->grid_flt + pm->off_dx,  (size_t)nx_g);
+            fast_f64_to_f32(dy64,  pm->grid_flt + pm->off_dy,  (size_t)ny_g);
+            fast_f64_to_f32(dz64,  pm->grid_flt + pm->off_dz,  (size_t)nz_g);
+            fast_f64_to_f32(dxn64, pm->grid_flt + pm->off_dxn, (size_t)(ibar + 1));
+            fast_f64_to_f32(dyn64, pm->grid_flt + pm->off_dyn, (size_t)(jbar + 1));
+            fast_f64_to_f32(dzn64, pm->grid_flt + pm->off_dzn, (size_t)(kbar + 1));
+            fast_f64_to_f32(rdx64, pm->grid_flt + pm->off_rdx, (size_t)nx_g);
+            fast_f64_to_f32(rdy64, pm->grid_flt + pm->off_rdy, (size_t)ny_g);
+            fast_f64_to_f32(rdz64, pm->grid_flt + pm->off_rdz, (size_t)nz_g);
+            fast_f64_to_f32(rrn64, pm->grid_flt + pm->off_rrn, (size_t)nx_g);
+            fast_f64_to_f32(ci64,  pm->grid_flt + pm->off_ci,  (size_t)len_ci);
+            fast_f64_to_f32(cj64,  pm->grid_flt + pm->off_cj,  (size_t)len_cj);
+            fast_f64_to_f32(ck64,  pm->grid_flt + pm->off_ck,  (size_t)len_ck);
+
+            pm->cell_index = (int32_t *)aligned_shared_alloc(n_tot * sizeof(int32_t), &sz);
+            pm->buf_cell_index = wrap_shared_buf(pm->cell_index, sz);
+            pm->wall_mask = (uint8_t *)aligned_shared_alloc(n_tot * sizeof(uint8_t), &sz);
+            pm->buf_wall_mask = wrap_shared_buf(pm->wall_mask, sz);
+            pm->pzone = (int32_t *)aligned_shared_alloc(n_tot * sizeof(int32_t), &sz);
+            pm->buf_pzone = wrap_shared_buf(pm->pzone, sz);
+            pm->pbar = (float *)aligned_shared_alloc((size_t)nz_g * (size_t)(n_zone + 1) * sizeof(float), &sz);
+            pm->buf_pbar = wrap_shared_buf(pm->pbar, sz);
+            int nlp_a = (n_lp_arr > 0) ? n_lp_arr : 1;
+            pm->avg_drop_den = (float *)aligned_shared_alloc(n_tot * (size_t)nlp_a * sizeof(float), &sz);
+            pm->buf_avg_drop_den = wrap_shared_buf(pm->avg_drop_den, sz);
+            pm->n_lp_arr_cap = nlp_a;
+            pm->fvx_d = (float *)aligned_shared_alloc(n_tot * sizeof(float), &sz);
+            pm->buf_fvx_d = wrap_shared_buf(pm->fvx_d, sz);
+            pm->fvy_d = (float *)aligned_shared_alloc(n_tot * sizeof(float), &sz);
+            pm->buf_fvy_d = wrap_shared_buf(pm->fvy_d, sz);
+            pm->fvz_d = (float *)aligned_shared_alloc(n_tot * sizeof(float), &sz);
+            pm->buf_fvz_d = wrap_shared_buf(pm->fvz_d, sz);
+
+            pm->ibar = ibar; pm->jbar = jbar; pm->kbar = kbar;
+            pm->nx_g = nx_g; pm->ny_g = ny_g; pm->nz_g = nz_g;
+            pm->n_tot = (int)n_tot;
+            pm->n_zone = n_zone;
+            pm->ci_lo = ci_lo; pm->ci_hi = ci_hi;
+            pm->cj_lo = cj_lo; pm->cj_hi = cj_hi;
+            pm->ck_lo = ck_lo; pm->ck_hi = ck_hi;
+            pm->xs = (float)xs; pm->ys = (float)ys; pm->zs = (float)zs;
+            pm->rdxint = (float)rdxint; pm->rdyint = (float)rdyint; pm->rdzint = (float)rdzint;
+            pm->ready = 1;
+        } else if (n_zone > pm->n_zone) {
+            pm->buf_pbar = nil; free(pm->pbar);
+            pm->pbar = (float *)aligned_shared_alloc((size_t)nz_g * (size_t)(n_zone + 1) * sizeof(float), &sz);
+            pm->buf_pbar = wrap_shared_buf(pm->pbar, sz);
+            pm->n_zone = n_zone;
+        }
+        memcpy(pm->cell_index, cell_index_in, n_tot * sizeof(int32_t));
+        for (size_t i = 0; i < n_tot; ++i) pm->wall_mask[i] = (uint8_t)wall_mask_in[i];
+        memcpy(pm->pzone, pzone_in, n_tot * sizeof(int32_t));
+        pm->topo_ver = topo_ver;
+    }
+    fesetenv(&saved);
+    pthread_mutex_unlock(&g_part_lock);
+    return 1;
+}
+
+int fds_apple_part_ensure_move_bufs(
+    int nm, int n_elig,
+    void **out_pflt, void **out_pint, void **out_pout, void **out_pstat)
+{
+    if (!g_part_cache || nm >= g_part_cap || !g_part_cache[nm] || !g_part_cache[nm]->ready) return 0;
+    PartMeshCache *pm = g_part_cache[nm];
+    if (n_elig > pm->move_cap) {
+        int new_cap = (pm->move_cap > 0) ? pm->move_cap : 4096;
+        while (new_cap < n_elig) new_cap *= 2;
+        fenv_t saved; feholdexcept(&saved);
+        @autoreleasepool {
+            pm->buf_p_flt = nil;  free(pm->p_flt);
+            pm->buf_p_int = nil;  free(pm->p_int);
+            pm->buf_p_out = nil;  free(pm->p_out);
+            pm->buf_p_stat = nil; free(pm->p_stat);
+            size_t sz = 0;
+            pm->p_flt  = (float *)aligned_shared_alloc((size_t)new_cap * 12UL * sizeof(float), &sz);
+            pm->buf_p_flt  = wrap_shared_buf(pm->p_flt, sz);
+            pm->p_int  = (int32_t *)aligned_shared_alloc((size_t)new_cap * 4UL * sizeof(int32_t), &sz);
+            pm->buf_p_int  = wrap_shared_buf(pm->p_int, sz);
+            pm->p_out  = (float *)aligned_shared_alloc((size_t)new_cap * 8UL * sizeof(float), &sz);
+            pm->buf_p_out  = wrap_shared_buf(pm->p_out, sz);
+            pm->p_stat = (int32_t *)aligned_shared_alloc((size_t)new_cap * sizeof(int32_t), &sz);
+            pm->buf_p_stat = wrap_shared_buf(pm->p_stat, sz);
+            pm->move_cap = new_cap;
+        }
+        fesetenv(&saved);
+    }
+    *out_pflt  = (void *)pm->p_flt;
+    *out_pint  = (void *)pm->p_int;
+    *out_pout  = (void *)pm->p_out;
+    *out_pstat = (void *)pm->p_stat;
+    return 1;
+}
+
+int fds_apple_part_move_solve(
+    int nm, int n_elig, int n_total_scalars, int n_tracked_species, int n_lp_arr,
+    int near_wall_interp, int particle_drag, int particle_cfl,
+    double dt, double t_cur, double t_span, double gx, double gy, double gz, double tmp_min,
+    const double *u64, const double *v64, const double *w64,
+    const double *rho64, const double *tmp64, const double *zz64,
+    const double *pbar64, const double *avg_drop_den64,
+    void **out_fvxd, void **out_fvyd, void **out_fvzd)
+{
+    if (!g_thermo.ready || !g_part_global.ready || !g_part_cache || nm >= g_part_cap ||
+        !g_part_cache[nm] || !g_part_cache[nm]->ready || n_elig <= 0) return 0;
+    PartMeshCache *pm = g_part_cache[nm];
+    TransportMeshCache *tc = get_or_init_transport_cache(nm, pm->ibar, pm->jbar, pm->kbar, n_total_scalars, n_tracked_species);
+    if (!tc) return 0;
+
+    size_t n_tot = (size_t)pm->n_tot;
+    size_t n_u   = (size_t)tc->nx_u * (size_t)tc->ny_g * (size_t)tc->nz_g;
+    size_t n_v   = (size_t)tc->nx_g * (size_t)tc->ny_v * (size_t)tc->nz_g;
+    size_t n_w   = (size_t)tc->nx_g * (size_t)tc->ny_g * (size_t)tc->nz_w;
+    size_t n_pad = (size_t)tc->nx_p * (size_t)tc->ny_p * (size_t)tc->nz_p;
+    fast_f64_to_f32(u64,   tc->u_f32,   n_u);
+    fast_f64_to_f32(v64,   tc->v_f32,   n_v);
+    fast_f64_to_f32(w64,   tc->w_f32,   n_w);
+    fast_f64_to_f32(rho64, tc->rho_f32, n_pad);
+    fast_f64_to_f32(tmp64, tc->tmp_f32, n_pad);
+    fast_f64_to_f32(zz64,  tc->zz_f32,  n_pad * (size_t)n_tracked_species);
+    tc->res_uvw_valid = 0;
+    tc->res_rhozz_valid = 0;
+
+    fast_f64_to_f32(pbar64, pm->pbar, (size_t)pm->nz_g * (size_t)(pm->n_zone + 1));
+    if (n_lp_arr > 0 && g_part_global.any_wake) {
+        if (n_lp_arr > pm->n_lp_arr_cap) {
+            fenv_t s2; feholdexcept(&s2);
+            @autoreleasepool {
+                pm->buf_avg_drop_den = nil; free(pm->avg_drop_den);
+                size_t sz = 0;
+                pm->avg_drop_den = (float *)aligned_shared_alloc(n_tot * (size_t)n_lp_arr * sizeof(float), &sz);
+                pm->buf_avg_drop_den = wrap_shared_buf(pm->avg_drop_den, sz);
+                pm->n_lp_arr_cap = n_lp_arr;
+            }
+            fesetenv(&s2);
+        }
+        fast_f64_to_f32(avg_drop_den64, pm->avg_drop_den, n_tot * (size_t)n_lp_arr);
+    }
+
+    if (particle_drag != 0) {
+        memset(pm->fvx_d, 0, n_tot * sizeof(float));
+        memset(pm->fvy_d, 0, n_tot * sizeof(float));
+        memset(pm->fvz_d, 0, n_tot * sizeof(float));
+    }
+
+    PartMoveParamsC mp;
+    memset(&mp, 0, sizeof(mp));
+    mp.n_elig            = (uint32_t)n_elig;
+    mp.ibar              = (uint32_t)pm->ibar;
+    mp.jbar              = (uint32_t)pm->jbar;
+    mp.kbar              = (uint32_t)pm->kbar;
+    mp.nx_g              = (uint32_t)pm->nx_g;
+    mp.ny_g              = (uint32_t)pm->ny_g;
+    mp.nz_g              = (uint32_t)pm->nz_g;
+    mp.n_tot             = (uint32_t)pm->n_tot;
+    mp.nx_p              = (uint32_t)tc->nx_p;
+    mp.ny_p              = (uint32_t)tc->ny_p;
+    mp.nz_p              = (uint32_t)tc->nz_p;
+    mp.n_pad             = (uint32_t)n_pad;
+    mp.nx_u              = (uint32_t)tc->nx_u;
+    mp.ny_v              = (uint32_t)tc->ny_v;
+    mp.n_tracked_species = (uint32_t)n_tracked_species;
+    mp.i_max_temp        = (uint32_t)g_thermo.i_max_temp;
+    mp.tab_stride        = (uint32_t)(g_thermo.i_max_temp + 1);
+    mp.n_zone            = (uint32_t)pm->n_zone;
+    mp.n_lp_arr          = (uint32_t)(g_part_global.any_wake ? n_lp_arr : 0);
+    mp.near_wall_interp  = (uint32_t)(near_wall_interp != 0 ? 1 : 0);
+    mp.particle_drag     = (uint32_t)(particle_drag != 0 ? 1 : 0);
+    mp.particle_cfl      = (uint32_t)(particle_cfl != 0 ? 1 : 0);
+    mp.ci_lo = pm->ci_lo; mp.ci_hi = pm->ci_hi;
+    mp.cj_lo = pm->cj_lo; mp.cj_hi = pm->cj_hi;
+    mp.ck_lo = pm->ck_lo; mp.ck_hi = pm->ck_hi;
+    mp.off_x   = pm->off_x;   mp.off_y   = pm->off_y;   mp.off_z   = pm->off_z;
+    mp.off_xc  = pm->off_xc;  mp.off_yc  = pm->off_yc;  mp.off_zc  = pm->off_zc;
+    mp.off_dx  = pm->off_dx;  mp.off_dy  = pm->off_dy;  mp.off_dz  = pm->off_dz;
+    mp.off_dxn = pm->off_dxn; mp.off_dyn = pm->off_dyn; mp.off_dzn = pm->off_dzn;
+    mp.off_rdx = pm->off_rdx; mp.off_rdy = pm->off_rdy; mp.off_rdz = pm->off_rdz;
+    mp.off_rrn = pm->off_rrn;
+    mp.off_ci  = pm->off_ci;  mp.off_cj  = pm->off_cj;  mp.off_ck  = pm->off_ck;
+    mp.xs = pm->xs; mp.ys = pm->ys; mp.zs = pm->zs;
+    mp.rdxint = pm->rdxint; mp.rdyint = pm->rdyint; mp.rdzint = pm->rdzint;
+    mp.dt = (float)dt; mp.t_cur = (float)t_cur; mp.t_span = (float)t_span;
+    mp.gx = (float)gx; mp.gy = (float)gy; mp.gz = (float)gz;
+    mp.tmp_min = (float)tmp_min;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_part_move_gas];
+        [enc setBuffer:pm->buf_p_flt             offset:0 atIndex:0];
+        [enc setBuffer:pm->buf_p_int             offset:0 atIndex:1];
+        [enc setBuffer:pm->buf_p_out             offset:0 atIndex:2];
+        [enc setBuffer:pm->buf_p_stat            offset:0 atIndex:3];
+        [enc setBuffer:pm->buf_fvx_d             offset:0 atIndex:4];
+        [enc setBuffer:pm->buf_fvy_d             offset:0 atIndex:5];
+        [enc setBuffer:pm->buf_fvz_d             offset:0 atIndex:6];
+        [enc setBuffer:tc->buf_u                 offset:0 atIndex:7];
+        [enc setBuffer:tc->buf_v                 offset:0 atIndex:8];
+        [enc setBuffer:tc->buf_w                 offset:0 atIndex:9];
+        [enc setBuffer:tc->buf_rho               offset:0 atIndex:10];
+        [enc setBuffer:tc->buf_tmp               offset:0 atIndex:11];
+        [enc setBuffer:tc->buf_zz                offset:0 atIndex:12];
+        [enc setBuffer:g_thermo.buf_mursqmw_tab  offset:0 atIndex:13];
+        [enc setBuffer:g_thermo.buf_rsq_mw       offset:0 atIndex:14];
+        [enc setBuffer:pm->buf_grid_flt          offset:0 atIndex:15];
+        [enc setBuffer:pm->buf_cell_index        offset:0 atIndex:16];
+        [enc setBuffer:pm->buf_wall_mask         offset:0 atIndex:17];
+        [enc setBuffer:pm->buf_pzone             offset:0 atIndex:18];
+        [enc setBuffer:pm->buf_pbar              offset:0 atIndex:19];
+        [enc setBuffer:pm->buf_avg_drop_den      offset:0 atIndex:20];
+        [enc setBuffer:g_part_global.buf_lpc     offset:0 atIndex:21];
+        [enc setBytes:&mp length:sizeof(mp)               atIndex:22];
+        NSUInteger tgs = (n_elig < 64) ? 32UL : 64UL;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_elig, 1, 1)
+       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    *out_fvxd = (void *)pm->fvx_d;
+    *out_fvyd = (void *)pm->fvy_d;
+    *out_fvzd = (void *)pm->fvz_d;
+    return 1;
+}
+
+int fds_apple_part_ensure_evap_bufs(
+    int nm, int n_occ, int n_elig, int n_tracked_species,
+    void **out_cin, void **out_czz, void **out_cptr, void **out_cout, void **out_cstat,
+    void **out_din, void **out_dint, void **out_dout)
+{
+    if (!ensure_metal_initialized() || nm < 0 || n_occ <= 0 || n_elig <= 0) return 0;
+    pthread_mutex_lock(&g_part_lock);
+    if (nm >= g_part_cap) {
+        int new_cap = (nm + 8 > g_part_cap * 2) ? (nm + 8) : (g_part_cap * 2);
+        PartMeshCache **nc = (PartMeshCache **)calloc((size_t)new_cap, sizeof(PartMeshCache *));
+        if (g_part_cache) {
+            memcpy(nc, g_part_cache, (size_t)g_part_cap * sizeof(PartMeshCache *));
+            free(g_part_cache);
+        }
+        g_part_cache = nc;
+        g_part_cap = new_cap;
+    }
+    if (!g_part_cache[nm]) {
+        g_part_cache[nm] = (PartMeshCache *)calloc(1, sizeof(PartMeshCache));
+    }
+    PartMeshCache *pm = g_part_cache[nm];
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        if (n_occ > pm->evap_occ_cap) {
+            int new_cap = (pm->evap_occ_cap > 0) ? pm->evap_occ_cap : 4096;
+            while (new_cap < n_occ) new_cap *= 2;
+            pm->buf_c_in = nil;   free(pm->c_in);
+            pm->buf_c_zz = nil;   free(pm->c_zz);
+            pm->buf_c_ptr = nil;  free(pm->c_ptr);
+            pm->buf_c_out = nil;  free(pm->c_out);
+            pm->buf_c_stat = nil; free(pm->c_stat);
+            size_t sz = 0;
+            pm->c_in   = (float *)aligned_shared_alloc((size_t)new_cap * 12UL * sizeof(float), &sz);
+            pm->buf_c_in   = wrap_shared_buf(pm->c_in, sz);
+            pm->c_zz   = (float *)aligned_shared_alloc((size_t)new_cap * (size_t)n_tracked_species * sizeof(float), &sz);
+            pm->buf_c_zz   = wrap_shared_buf(pm->c_zz, sz);
+            pm->c_ptr  = (uint32_t *)aligned_shared_alloc((size_t)(new_cap + 1) * sizeof(uint32_t), &sz);
+            pm->buf_c_ptr  = wrap_shared_buf(pm->c_ptr, sz);
+            pm->c_out  = (float *)aligned_shared_alloc((size_t)new_cap * 10UL * sizeof(float), &sz);
+            pm->buf_c_out  = wrap_shared_buf(pm->c_out, sz);
+            pm->c_stat = (int32_t *)aligned_shared_alloc((size_t)new_cap * sizeof(int32_t), &sz);
+            pm->buf_c_stat = wrap_shared_buf(pm->c_stat, sz);
+            pm->evap_occ_cap = new_cap;
+        }
+        if (n_elig > pm->evap_drop_cap) {
+            int new_cap = (pm->evap_drop_cap > 0) ? pm->evap_drop_cap : 8192;
+            while (new_cap < n_elig) new_cap *= 2;
+            pm->buf_d_in = nil;  free(pm->d_in);
+            pm->buf_d_int = nil; free(pm->d_int);
+            pm->buf_d_out = nil; free(pm->d_out);
+            size_t sz = 0;
+            pm->d_in  = (float *)aligned_shared_alloc((size_t)new_cap * 8UL * sizeof(float), &sz);
+            pm->buf_d_in  = wrap_shared_buf(pm->d_in, sz);
+            pm->d_int = (uint32_t *)aligned_shared_alloc((size_t)new_cap * sizeof(uint32_t), &sz);
+            pm->buf_d_int = wrap_shared_buf(pm->d_int, sz);
+            pm->d_out = (float *)aligned_shared_alloc((size_t)new_cap * 6UL * sizeof(float), &sz);
+            pm->buf_d_out = wrap_shared_buf(pm->d_out, sz);
+            pm->evap_drop_cap = new_cap;
+        }
+    }
+    fesetenv(&saved);
+
+    *out_cin   = (void *)pm->c_in;
+    *out_czz   = (void *)pm->c_zz;
+    *out_cptr  = (void *)pm->c_ptr;
+    *out_cout  = (void *)pm->c_out;
+    *out_cstat = (void *)pm->c_stat;
+    *out_din   = (void *)pm->d_in;
+    *out_dint  = (void *)pm->d_int;
+    *out_dout  = (void *)pm->d_out;
+    pthread_mutex_unlock(&g_part_lock);
+    return 1;
+}
+
+int fds_apple_part_evap_solve(
+    int nm, int n_occ, int n_elig, int z_idx_0, int particle_cfl,
+    double dt, double p_stp, double r0, double tmpa, double tmp_min,
+    double sphere_film_fac, double dy_min_blow)
+{
+    if (!g_thermo.ready || !g_part_global.ready || !g_part_cache || nm >= g_part_cap ||
+        !g_part_cache[nm] || n_occ <= 0 || n_elig <= 0) return 0;
+    PartMeshCache *pm = g_part_cache[nm];
+
+    PartEvapParamsC ep;
+    memset(&ep, 0, sizeof(ep));
+    ep.n_occ             = (uint32_t)n_occ;
+    ep.n_elig            = (uint32_t)n_elig;
+    ep.z_idx             = (uint32_t)z_idx_0;
+    ep.n_tracked_species = (uint32_t)g_part_global.n_tracked_species;
+    ep.n_species         = (uint32_t)g_part_global.n_species;
+    ep.i_max_temp        = (uint32_t)g_part_global.i_max_temp;
+    ep.tab_stride        = (uint32_t)(g_part_global.i_max_temp + 1);
+    ep.particle_cfl      = (uint32_t)(particle_cfl != 0 ? 1 : 0);
+    ep.dt                = (float)dt;
+    ep.p_stp             = (float)p_stp;
+    ep.r0                = (float)r0;
+    ep.tmpa              = (float)tmpa;
+    ep.tmp_min           = (float)tmp_min;
+    ep.sphere_film_fac   = (float)sphere_film_fac;
+    ep.dy_min_blow       = (float)dy_min_blow;
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_part_evap_cell];
+        [enc setBuffer:pm->buf_c_in                   offset:0 atIndex:0];
+        [enc setBuffer:pm->buf_c_zz                   offset:0 atIndex:1];
+        [enc setBuffer:pm->buf_c_ptr                  offset:0 atIndex:2];
+        [enc setBuffer:pm->buf_c_out                  offset:0 atIndex:3];
+        [enc setBuffer:pm->buf_c_stat                 offset:0 atIndex:4];
+        [enc setBuffer:pm->buf_d_in                   offset:0 atIndex:5];
+        [enc setBuffer:pm->buf_d_int                  offset:0 atIndex:6];
+        [enc setBuffer:pm->buf_d_out                  offset:0 atIndex:7];
+        [enc setBuffer:g_thermo.buf_dz_tab            offset:0 atIndex:8];
+        [enc setBuffer:g_thermo.buf_hsens_tab         offset:0 atIndex:9];
+        [enc setBuffer:g_thermo.buf_cpz_tab           offset:0 atIndex:10];
+        [enc setBuffer:g_thermo.buf_cpbar_tab         offset:0 atIndex:11];
+        [enc setBuffer:g_thermo.buf_krsqmw_tab        offset:0 atIndex:12];
+        [enc setBuffer:g_thermo.buf_mursqmw_tab       offset:0 atIndex:13];
+        [enc setBuffer:g_thermo.buf_rsq_mw            offset:0 atIndex:14];
+        [enc setBuffer:g_thermo.buf_mwr_z             offset:0 atIndex:15];
+        [enc setBuffer:g_part_global.buf_hv_tabs      offset:0 atIndex:16];
+        [enc setBuffer:g_part_global.buf_cpl_tabs     offset:0 atIndex:17];
+        [enc setBuffer:g_part_global.buf_cpl_cumsum   offset:0 atIndex:18];
+        [enc setBuffer:g_part_global.buf_cplbar_tabs  offset:0 atIndex:19];
+        [enc setBuffer:g_part_global.buf_lpc          offset:0 atIndex:20];
+        [enc setBuffer:g_part_global.buf_spec         offset:0 atIndex:21];
+        [enc setBuffer:g_part_global.buf_evap         offset:0 atIndex:22];
+        [enc setBytes:&ep length:sizeof(ep)                    atIndex:23];
+        NSUInteger tgs = (n_occ < 64) ? 32UL : 64UL;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_occ, 1, 1)
+       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
     return 1;
 }
 
