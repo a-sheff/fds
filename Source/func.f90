@@ -1314,7 +1314,7 @@ USE GLOBAL_CONSTANTS, ONLY: CENTRAL_LIMITER,GODUNOV_LIMITER,MINMOD_LIMITER,SUPER
 REAL(EB), INTENT(IN), POINTER, DIMENSION(:,:,:) :: A,U
 REAL(EB), INTENT(INOUT), POINTER, DIMENSION(:,:,:) :: F
 INTEGER, INTENT(IN) :: LIMITER,I1,I2,J1,J2,K1,K2,IOR
-REAL(EB) :: R,B,DU_UP,DU_LOC,V(-2:2)
+REAL(EB) :: R,B,DU_UP,DU_LOC,ADU_LOC,SDU_UP,V(-2:2)
 INTEGER :: I,J,K,IM1,JM1,KM1,IP1,JP1,KP1,IP2,JP2,KP2
 
 SELECT CASE(IOR)
@@ -1323,7 +1323,76 @@ SELECT CASE(IOR)
    CASE(3) ; IM1= 0 ; JM1= 0 ; KM1=-1 ; IP1=0 ; JP1=0 ; KP1=1 ; IP2=0 ; JP2=0 ; KP2=2
 END SELECT
 
-!$OMP PARALLEL IF(I2>1)
+! Scalar fast-path for single-face calls (e.g. off-wall overrides inside OpenMP wall loops):
+! avoids OpenMP parallel-region overhead when I1==I2, J1==J2, K1==K2.
+
+IF (I1==I2 .AND. J1==J2 .AND. K1==K2) THEN
+   I = I1 ; J = J1 ; K = K1
+   SELECT CASE(LIMITER)
+      CASE(CENTRAL_LIMITER)
+         F(I,J,K) = 0.5_EB*(U(I,J,K) + U(I+IP1,J+JP1,K+KP1))
+      CASE(GODUNOV_LIMITER)
+         IF (A(I,J,K)>0._EB) THEN
+            F(I,J,K) = U(I,J,K)
+         ELSE
+            F(I,J,K) = U(I+IP1,J+JP1,K+KP1)
+         ENDIF
+      CASE(SUPERBEE_LIMITER)
+         DU_LOC  = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+         ADU_LOC = ABS(DU_LOC)
+         IF (A(I,J,K)>0._EB) THEN
+            DU_UP  = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+            SDU_UP = SIGN(1._EB,DU_LOC)*DU_UP
+            F(I,J,K) = U(I,J,K) + 0.5_EB*SIGN(MAX(0._EB,MIN(2._EB*SDU_UP,ADU_LOC),MIN(SDU_UP,2._EB*ADU_LOC)),DU_LOC)
+         ELSE
+            DU_UP  = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+            SDU_UP = SIGN(1._EB,DU_LOC)*DU_UP
+            F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*SIGN(MAX(0._EB,MIN(2._EB*SDU_UP,ADU_LOC),MIN(SDU_UP,2._EB*ADU_LOC)),DU_LOC)
+         ENDIF
+      CASE(MINMOD_LIMITER)
+         DU_LOC  = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+         ADU_LOC = ABS(DU_LOC)
+         IF (A(I,J,K)>0._EB) THEN
+            DU_UP  = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+            SDU_UP = SIGN(1._EB,DU_LOC)*DU_UP
+            F(I,J,K) = U(I,J,K) + 0.5_EB*SIGN(MAX(0._EB,MIN(SDU_UP,ADU_LOC)),DU_LOC)
+         ELSE
+            DU_UP  = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+            SDU_UP = SIGN(1._EB,DU_LOC)*DU_UP
+            F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*SIGN(MAX(0._EB,MIN(SDU_UP,ADU_LOC)),DU_LOC)
+         ENDIF
+      CASE(CHARM_LIMITER)
+         DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+         IF (A(I,J,K)>0._EB) THEN
+            DU_UP  = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+            R = 0._EB
+            B = 0._EB
+            IF (ABS(DU_UP)>TWENTY_EPSILON_EB) R = DU_LOC/DU_UP
+            IF (R>0._EB) B = R*(3._EB*R+1._EB)/((R+1._EB)**2)
+            F(I,J,K) = U(I,J,K) + 0.5_EB*B*DU_UP
+         ELSE
+            DU_UP  = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+            R = 0._EB
+            B = 0._EB
+            IF (ABS(DU_UP)>TWENTY_EPSILON_EB) R = DU_LOC/DU_UP
+            IF (R>0._EB) B = R*(3._EB*R+1._EB)/((R+1._EB)**2)
+            F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*B*DU_UP
+         ENDIF
+      CASE(MP5_LIMITER)
+         IF (A(I,J,K)>0._EB) THEN
+            V = (/2._EB*U(I+IM1,J+JM1,K+KM1)-U(I,J,K),&
+                 U(I+IM1,J+JM1,K+KM1),U(I,J,K),U(I+IP1,J+JP1,K+KP1),U(I+IP2,J+JP2,K+KP2)/)
+            F(I,J,K) = MP5()
+         ELSE
+            V = (/2._EB*U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1),&
+                 U(I+IP2,J+JP2,K+KP2),U(I+IP1,J+JP1,K+KP1),U(I,J,K),U(I+IM1,J+JM1,K+KM1)/)
+            F(I,J,K) = MP5()
+         ENDIF
+   END SELECT
+   RETURN
+ENDIF
+
+!$OMP PARALLEL IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
 SELECT CASE(LIMITER)
    CASE(CENTRAL_LIMITER) ! central differencing
       !$OMP DO SCHEDULE(STATIC)
@@ -1349,43 +1418,42 @@ SELECT CASE(LIMITER)
          ENDDO
       ENDDO
       !$OMP END DO
-   CASE(SUPERBEE_LIMITER) ! SUPERBEE, Roe (1986)
-      !$OMP DO SCHEDULE(STATIC) PRIVATE(DU_UP,DU_LOC,B,R)
+   CASE(SUPERBEE_LIMITER) ! SUPERBEE, Roe (1986) (division-free form)
+      !$OMP DO SCHEDULE(STATIC) PRIVATE(DU_UP,DU_LOC,ADU_LOC,SDU_UP)
       DO K=K1,K2
          DO J=J1,J2
             DO I=I1,I2
-               DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+               DU_LOC  = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+               ADU_LOC = ABS(DU_LOC)
                IF (A(I,J,K)>0._EB) THEN
                   DU_UP  = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
-                  R = DU_UP/(DU_LOC+SIGN(TWENTY_EPSILON_EB,DU_LOC))
-                  B = MAX(0._EB,MIN(2._EB*R,1._EB),MIN(R,2._EB))
-                  F(I,J,K) = U(I,J,K) + 0.5_EB*B*DU_LOC
+                  SDU_UP = SIGN(1._EB,DU_LOC)*DU_UP
+                  F(I,J,K) = U(I,J,K) + 0.5_EB*SIGN(MAX(0._EB,MIN(2._EB*SDU_UP,ADU_LOC),MIN(SDU_UP,2._EB*ADU_LOC)),DU_LOC)
                ELSE
                   DU_UP  = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
-                  R = DU_UP/(DU_LOC+SIGN(TWENTY_EPSILON_EB,DU_LOC))
-                  B = MAX(0._EB,MIN(2._EB*R,1._EB),MIN(R,2._EB))
-                  F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*B*DU_LOC
+                  SDU_UP = SIGN(1._EB,DU_LOC)*DU_UP
+                  F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - &
+                             0.5_EB*SIGN(MAX(0._EB,MIN(2._EB*SDU_UP,ADU_LOC),MIN(SDU_UP,2._EB*ADU_LOC)),DU_LOC)
                ENDIF
             ENDDO
          ENDDO
       ENDDO
       !$OMP END DO
-   CASE(MINMOD_LIMITER) ! MINMOD
-      !$OMP DO SCHEDULE(STATIC) PRIVATE(DU_UP,DU_LOC,B,R)
+   CASE(MINMOD_LIMITER) ! MINMOD (division-free form)
+      !$OMP DO SCHEDULE(STATIC) PRIVATE(DU_UP,DU_LOC,ADU_LOC,SDU_UP)
       DO K=K1,K2
          DO J=J1,J2
             DO I=I1,I2
-               DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+               DU_LOC  = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+               ADU_LOC = ABS(DU_LOC)
                IF (A(I,J,K)>0._EB) THEN
                   DU_UP  = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
-                  R = DU_UP/(DU_LOC+SIGN(TWENTY_EPSILON_EB,DU_LOC))
-                  B = MAX(0._EB,MIN(R,1._EB))
-                  F(I,J,K) = U(I,J,K) + 0.5_EB*B*DU_LOC
+                  SDU_UP = SIGN(1._EB,DU_LOC)*DU_UP
+                  F(I,J,K) = U(I,J,K) + 0.5_EB*SIGN(MAX(0._EB,MIN(SDU_UP,ADU_LOC)),DU_LOC)
                ELSE
                   DU_UP  = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
-                  R = DU_UP/(DU_LOC+SIGN(TWENTY_EPSILON_EB,DU_LOC))
-                  B = MAX(0._EB,MIN(R,1._EB))
-                  F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*B*DU_LOC
+                  SDU_UP = SIGN(1._EB,DU_LOC)*DU_UP
+                  F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*SIGN(MAX(0._EB,MIN(SDU_UP,ADU_LOC)),DU_LOC)
                ENDIF
             ENDDO
          ENDDO
