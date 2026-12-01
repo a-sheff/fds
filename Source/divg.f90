@@ -30,7 +30,9 @@ USE MANUFACTURED_SOLUTIONS, ONLY: DIFF_MMS,UF_MMS,WF_MMS,VD2D_MMS_Z_SRC
 USE COMPLEX_GEOMETRY, ONLY : CC_CGSC, CC_UNKZ, CC_SOLID, CC_CUTCFE
 USE CC_SCALARS, ONLY : ADD_CUTCELL_PSUM,ADD_LINKEDCELL_PSUM,SET_EXIMDIFFLX_3D,&
                        CC_DIVERGENCE_PART_1,CC_VELOCITY_FLUX,CFACE_PREDICT_NORMAL_VELOCITY
-USE APPLE_GPU, ONLY : APPLE_DIVG_DIFF_THERMAL_3D,APPLE_DIVG_FETCH_SPECIES_ADV_DP
+USE APPLE_GPU, ONLY : APPLE_DIVG_DIFF_THERMAL_3D,APPLE_DIVG_FETCH_SPECIES_ADV_DP, &
+                      APPLE_DIVG_GET_F32_PTRS
+USE ISO_C_BINDING, ONLY: C_FLOAT
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
@@ -39,12 +41,14 @@ REAL(EB), POINTER, DIMENSION(:,:,:) :: KDTDX,KDTDY,KDTDZ,DP,KP,CP, &
           U_DOT_DEL_RHO_H_S,U_DOT_DEL_RHO_Z,RHO_D_TURB,R_H_G
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: RHO_D_DZDX,RHO_D_DZDY,RHO_D_DZDZ
 REAL(EB), POINTER, DIMENSION(:,:) :: PBAR_P
-REAL(EB) :: DELKDELT,VC,VC1,DTDX,DTDY,DTDZ,TNOW,DZDX,DZDY,DZDZ,TMP_G,DIV_DIFF_HEAT_FLUX,H_S,XHAT,ZHAT,TT,Q_Z,&
+REAL(C_FLOAT), POINTER, DIMENSION(:,:,:) :: DP_HEAT_F32,DP_SPEC_F32,RHG_F32,KP_F32
+REAL(C_FLOAT), POINTER, DIMENSION(:,:,:,:) :: DEL_RDZ_F32,RD_DX_F32,RD_DY_F32,RD_DZ_F32
+REAL(EB) :: DELKDELT,VC,VC1,DTDX,DTDY,DTDZ,TNOW,DZDX,DZDY,DZDZ,TMP_G,DIV_DIFF_HEAT_FLUX,H_S,H_S_G,XHAT,ZHAT,TT,Q_Z,&
             D_Z_TEMP,RHO_D_DZDN_GET(1:N_TRACKED_SPECIES),UN_P,TMP_F_GAS,R_PFCT,RHO_D_DZDN,SC_FAC,&
-            DP_LOC,UN,DU,FRAC_T,RHO_G,RSUM_G,RHG_G
-INTEGER :: IW,N,I,J,K,IPZ,N_ZZ_MAX,ICF,ITMP,IIG,JJG,KKG
-LOGICAL :: GPU_DIVG_DONE,GPU_ZEROSUM_DONE,GPU_SPEC_ADV_DONE
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
+            DP_LOC,UN,DU,FRAC_T,FRAC_W,RHO_G,RSUM_G,RHG_G,RDN_G,RDN_O
+INTEGER :: IW,N,I,J,K,II,JJ,KK,IPZ,N_ZZ_MAX,ICF,ITMP,ITG,ITW,IIG,JJG,KKG
+LOGICAL :: GPU_DIVG_DONE,GPU_ZEROSUM_DONE,GPU_SPEC_ADV_DONE,GPU_DIVG_FUSED,COMPUTE_ENTH,HAS_DSRC
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET,RHO_D_DZDN_ARR
 TYPE(SPECIES_MIXTURE_TYPE), POINTER :: SM
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
@@ -113,8 +117,226 @@ RHO_D_DZDZ => SWORK3
 
 IF (CHECK_VN) D_Z_MAX = 0._EB
 
-! Single-command-buffer Apple Silicon Metal 4 GPU pipeline: diffusion, thermal, enthalpy div & species adv DP
-GPU_DIVG_DONE = APPLE_DIVG_DIFF_THERMAL_3D(NM, PREDICTOR, GPU_ZEROSUM_DONE)
+! Single-command-buffer Apple Silicon Metal 4 GPU pipeline: diffusion, thermal, enthalpy div, species adv DP & fused interior div
+GPU_DIVG_FUSED = .FALSE.
+GPU_DIVG_DONE = APPLE_DIVG_DIFF_THERMAL_3D(NM, PREDICTOR, GPU_ZEROSUM_DONE, FUSED_DONE=GPU_DIVG_FUSED)
+IF (GPU_DIVG_FUSED) THEN
+   GPU_DIVG_FUSED = APPLE_DIVG_GET_F32_PTRS(NM, DP_HEAT_F32, DEL_RDZ_F32, DP_SPEC_F32, &
+                                            RHG_F32, KP_F32, RD_DX_F32, RD_DY_F32, RD_DZ_F32)
+ENDIF
+
+FAST_FUSED_DIVG_IF: IF (GPU_DIVG_FUSED) THEN
+
+   COMPUTE_ENTH = (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO .OR. STRATIFICATION)
+   HAS_DSRC     = (N_REACTIONS > 0 .OR. N_LP_ARRAY_INDICES > 0 .OR. ANY(SPECIES_MIXTURE%DEPOSITING) .OR. &
+                   ANY(SPECIES_MIXTURE%CONDENSATION_SMIX_INDEX > 0))
+   IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) R_H_G => WORK9
+   IF (N_TOTAL_SCALARS > 1) ALLOCATE(RHO_D_DZDN_ARR(1:N_TOTAL_SCALARS))
+
+   ! Pass 1: Scatter GPU fused interior DP_HEAT + Q + QR and DEL_RHO_D_DEL_Z in ONE OpenMP pass!
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            DP(I,J,K) = REAL(DP_HEAT_F32(I,J,K), EB) + Q(I,J,K) + QR(I,J,K)
+            IF (N_TOTAL_SCALARS > 1) THEN
+               DEL_RHO_D_DEL_Z(I,J,K,1:N_TOTAL_SCALARS) = REAL(DEL_RDZ_F32(I,J,K,1:N_TOTAL_SCALARS), EB)
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   ! Pass 2: Combined wall-face boundary corrections (KP, Q_CON_F, Q_LEAK, RHO_D_DZDN, H*RHO_D_DZDN, U*d(rho*h_s)/dn)
+   WALL_LOOP_FUSED: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+      WC => WALL(IW)
+      IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) CYCLE WALL_LOOP_FUSED
+      BC => BOUNDARY_COORD(WC%BC_INDEX)
+      B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+      II  = BC%II;  JJ  = BC%JJ;  KK  = BC%KK
+      IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+
+      IF (WC%BOUNDARY_TYPE == OPEN_BOUNDARY) THEN
+         B1%K_G = 0.5_EB*(REAL(KP_F32(IIG,JJG,KKG),EB) + REAL(KP_F32(II,JJ,KK),EB))
+      ELSEIF (WC%BOUNDARY_TYPE /= INTERPOLATED_BOUNDARY) THEN
+         B1%K_G = REAL(KP_F32(IIG,JJG,KKG), EB)
+         DP(IIG,JJG,KKG) = DP(IIG,JJG,KKG) - ( B1%AREA_ADJUST*B1%Q_CON_F*B1%RDN - B1%Q_LEAK )
+      ENDIF
+
+      IF (N_TOTAL_SCALARS > 1) THEN
+         IF (WC%BOUNDARY_TYPE == OPEN_BOUNDARY .OR. WC%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) THEN
+            SELECT CASE(BC%IOR)
+               CASE( 1); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) =  REAL(RD_DX_F32(IIG-1,JJG  ,KKG  ,1:N_TOTAL_SCALARS), EB)
+               CASE(-1); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) = -REAL(RD_DX_F32(IIG  ,JJG  ,KKG  ,1:N_TOTAL_SCALARS), EB)
+               CASE( 2); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) =  REAL(RD_DY_F32(IIG  ,JJG-1,KKG  ,1:N_TOTAL_SCALARS), EB)
+               CASE(-2); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) = -REAL(RD_DY_F32(IIG  ,JJG  ,KKG  ,1:N_TOTAL_SCALARS), EB)
+               CASE( 3); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) =  REAL(RD_DZ_F32(IIG  ,JJG  ,KKG-1,1:N_TOTAL_SCALARS), EB)
+               CASE(-3); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) = -REAL(RD_DZ_F32(IIG  ,JJG  ,KKG  ,1:N_TOTAL_SCALARS), EB)
+            END SELECT
+         ELSE
+            N_ZZ_MAX = MAXLOC(B1%ZZ_F(1:N_TRACKED_SPECIES), 1)
+            DO N=1,N_TOTAL_SCALARS
+               RHO_D_DZDN_ARR(N) = 2._EB*B1%RHO_D_F(N)*(ZZP(IIG,JJG,KKG,N)-B1%ZZ_F(N))*B1%RDN
+            ENDDO
+            RHO_D_DZDN_ARR(N_ZZ_MAX) = -(SUM(RHO_D_DZDN_ARR(1:N_TRACKED_SPECIES)) - RHO_D_DZDN_ARR(N_ZZ_MAX))
+            B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) = RHO_D_DZDN_ARR(1:N_TOTAL_SCALARS)
+
+            IF (.NOT.(WC%THIN .AND. BC%IOR < 0)) THEN
+               IF (PREDICTOR) THEN
+                  UN_P = B1%U_NORMAL_S
+               ELSE
+                  UN_P = B1%U_NORMAL
+               ENDIF
+               IF (WC%BOUNDARY_TYPE == SOLID_BOUNDARY .AND. UN_P > 0._EB) THEN
+                  TMP_F_GAS = TMP(IIG,JJG,KKG)
+               ELSE
+                  TMP_F_GAS = B1%TMP_F
+               ENDIF
+               ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP_F_GAS)))
+               FRAC_T = TMP_F_GAS - REAL(ITMP, EB)
+               SELECT CASE(ABS(BC%IOR))
+                  CASE(1); RDN_G = RDX(IIG); RDN_O = RDX(II)
+                  CASE(2); RDN_G = RDY(JJG); RDN_O = RDY(JJ)
+                  CASE(3); RDN_G = RDZ(KKG); RDN_O = RDZ(KK)
+               END SELECT
+               DO N=1,N_TOTAL_SCALARS
+                  RHO_D_DZDN = RHO_D_DZDN_ARR(N)
+                  H_S = H_SENS_Z(ITMP,N) + FRAC_T*(H_SENS_Z(ITMP+1,N) - H_SENS_Z(ITMP,N))
+                  DEL_RHO_D_DEL_Z(IIG,JJG,KKG,N) = DEL_RHO_D_DEL_Z(IIG,JJG,KKG,N) - RHO_D_DZDN*RDN_G
+                  DP(IIG,JJG,KKG)                = DP(IIG,JJG,KKG)                - RHO_D_DZDN*H_S*RDN_G
+                  IF (II>=1 .AND. II<=IBAR .AND. JJ>=1 .AND. JJ<=JBAR .AND. KK>=1 .AND. KK<=KBAR) THEN
+                     DEL_RHO_D_DEL_Z(II,JJ,KK,N) = DEL_RHO_D_DEL_Z(II,JJ,KK,N) + RHO_D_DZDN*RDN_O
+                     DP(II,JJ,KK)                = DP(II,JJ,KK)                + RHO_D_DZDN*H_S*RDN_O
+                  ENDIF
+               ENDDO
+            ENDIF
+         ENDIF
+      ENDIF
+
+      IF (COMPUTE_ENTH) THEN
+         SELECT CASE(WC%BOUNDARY_TYPE)
+            CASE DEFAULT
+               SELECT CASE(BC%IOR)
+                  CASE( 1); UN = UU(II  ,JJ  ,KK  )
+                  CASE(-1); UN = UU(II-1,JJ  ,KK  )
+                  CASE( 2); UN = VV(II  ,JJ  ,KK  )
+                  CASE(-2); UN = VV(II  ,JJ-1,KK  )
+                  CASE( 3); UN = WW(II  ,JJ  ,KK  )
+                  CASE(-3); UN = WW(II  ,JJ  ,KK-1)
+               END SELECT
+            CASE(SOLID_BOUNDARY)
+               IF (PREDICTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL_S
+               IF (CORRECTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL
+            CASE(INTERPOLATED_BOUNDARY)
+               UN = UVW_SAVE(IW)
+         END SELECT
+         IF (UN /= 0._EB) THEN
+            IF (PREDICTOR) THEN
+               UN_P = B1%U_NORMAL_S
+            ELSE
+               UN_P = B1%U_NORMAL
+            ENDIF
+            TMP_G = TMP(IIG,JJG,KKG)
+            IF (WC%BOUNDARY_TYPE == SOLID_BOUNDARY .AND. UN_P > 0._EB) THEN
+               TMP_F_GAS = TMP_G
+            ELSE
+               TMP_F_GAS = B1%TMP_F
+            ENDIF
+            ITW    = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP_F_GAS)))
+            ITG    = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP_G)))
+            FRAC_W = TMP_F_GAS - REAL(ITW, EB)
+            FRAC_T = TMP_G     - REAL(ITG, EB)
+            H_S    = 0._EB
+            H_S_G  = 0._EB
+            DO N=1,N_TRACKED_SPECIES
+               H_S   = H_S   + B1%ZZ_F(N)         *(H_SENS_Z(ITW,N) + FRAC_W*(H_SENS_Z(ITW+1,N)-H_SENS_Z(ITW,N)))
+               H_S_G = H_S_G + ZZP(IIG,JJG,KKG,N) *(H_SENS_Z(ITG,N) + FRAC_T*(H_SENS_Z(ITG+1,N)-H_SENS_Z(ITG,N)))
+            ENDDO
+            DU = (B1%RHO_F*H_S - RHOP(IIG,JJG,KKG)*H_S_G)*UN
+            DP(IIG,JJG,KKG) = DP(IIG,JJG,KKG) + SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+         ENDIF
+      ENDIF
+   ENDDO WALL_LOOP_FUSED
+
+   ! Pass 3: Single Fused OpenMP 3D Pass for RTRM, Species Adv+Diff DP, D_SOURCE & Stratification!
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+   !$OMP& PRIVATE(I,J,K,IPZ,N,SM,ITMP,FRAC_T,H_S,RHO_G,RSUM_G,RHG_G,DP_LOC)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+               IPZ = PRESSURE_ZONE(I,J,K)
+               RTRM(I,J,K) = GM1OG*R_PBAR(K,IPZ)
+               DP_LOC      = RTRM(I,J,K)*DP(I,J,K)
+            ELSE
+               RHO_G        = RHOP(I,J,K)
+               RHG_G        = REAL(RHG_F32(I,J,K), EB)
+               R_H_G(I,J,K) = RHG_G
+               RTRM(I,J,K)  = RHG_G / RHO_G
+               DP_LOC       = RTRM(I,J,K)*DP(I,J,K)
+               IF (.NOT.CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+                  ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP(I,J,K))))
+                  FRAC_T = TMP(I,J,K) - REAL(ITMP, EB)
+                  RSUM_G = RSUM(I,J,K)
+                  DP_LOC = DP_LOC + REAL(DP_SPEC_F32(I,J,K), EB)
+                  DO N=1,N_TRACKED_SPECIES
+                     SM => SPECIES_MIXTURE(N)
+                     H_S = H_SENS_Z(ITMP,N) + FRAC_T*(H_SENS_Z(ITMP+1,N) - H_SENS_Z(ITMP,N))
+                     DP_LOC = DP_LOC + (SM%RCON/RSUM_G - H_S*RHG_G)*DEL_RHO_D_DEL_Z(I,J,K,N)/RHO_G
+                  ENDDO
+               ENDIF
+            ENDIF
+            IF (HAS_DSRC) DP_LOC = DP_LOC + D_SOURCE(I,J,K)
+            IF (STRATIFICATION) DP_LOC = DP_LOC + RTRM(I,J,K)*0.5_EB*(WW(I,J,K)+WW(I,J,K-1))*RHO_0(K)*GVEC(3)
+            DP(I,J,K) = DP_LOC
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   ! Boundary wall-face species advection contribution to DP
+   IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+      WALL_LOOP_SA_F: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) CYCLE WALL_LOOP_SA_F
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+         IF (CELL(CELL_INDEX(IIG,JJG,KKG))%SOLID) CYCLE WALL_LOOP_SA_F
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         SELECT CASE(WC%BOUNDARY_TYPE)
+            CASE DEFAULT
+               SELECT CASE(BC%IOR)
+                  CASE( 1); UN = UU(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-1); UN = UU(BC%II-1,BC%JJ  ,BC%KK  )
+                  CASE( 2); UN = VV(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-2); UN = VV(BC%II  ,BC%JJ-1,BC%KK  )
+                  CASE( 3); UN = WW(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-3); UN = WW(BC%II  ,BC%JJ  ,BC%KK-1)
+               END SELECT
+            CASE(SOLID_BOUNDARY)
+               IF (PREDICTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL_S
+               IF (CORRECTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL
+            CASE(INTERPOLATED_BOUNDARY)
+               UN = UVW_SAVE(IW)
+         END SELECT
+         IF (UN == 0._EB) CYCLE WALL_LOOP_SA_F
+         ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP(IIG,JJG,KKG))))
+         FRAC_T = TMP(IIG,JJG,KKG) - REAL(ITMP, EB)
+         RHO_G  = RHOP(IIG,JJG,KKG)
+         RSUM_G = RSUM(IIG,JJG,KKG)
+         RHG_G  = R_H_G(IIG,JJG,KKG)
+         DP_LOC = 0._EB
+         DO N=1,N_TRACKED_SPECIES
+            SM => SPECIES_MIXTURE(N)
+            H_S = H_SENS_Z(ITMP,N) + FRAC_T*(H_SENS_Z(ITMP+1,N) - H_SENS_Z(ITMP,N))
+            DU  = (B1%RHO_F*B1%ZZ_F(N) - RHO_G*ZZP(IIG,JJG,KKG,N))*UN
+            DP_LOC = DP_LOC + (SM%RCON/RSUM_G - H_S*RHG_G)*DU
+         ENDDO
+         DP(IIG,JJG,KKG) = DP(IIG,JJG,KKG) + SIGN(1._EB,REAL(BC%IOR,EB))*B1%RDN*DP_LOC/RHO_G
+      ENDDO WALL_LOOP_SA_F
+   ENDIF
+
+ELSE FAST_FUSED_DIVG_IF
 
 ! Add species diffusion terms to divergence expression and compute diffusion term for species equations
 
@@ -855,22 +1077,41 @@ IF (CC_IBM) THEN
    TNOW=CURRENT_TIME()
 ENDIF
 
+ENDIF FAST_FUSED_DIVG_IF
+
 ! Calculate pressure rise in each of the pressure zones by summing divergence expression over each zone
 
 IF_PRESSURE_ZONES: IF (N_ZONE>0) THEN
 
    R_PFCT = 1._EB
-   DO K=1,KBAR
-      DO J=1,JBAR
-         VC1 = DY(J)*DZ(K)
-         DO I=1,IBAR
-            IF (INTERPOLATED_MESH(I,J,K)>0) CYCLE
-            IPZ = PRESSURE_ZONE(I,J,K)
-            IF (IPZ<1) CYCLE
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            VC = DX(I)*RC(I)*VC1
-            DSUM(IPZ) = DSUM(IPZ) + VC*DP(I,J,K)
-            IF (CC_IBM) THEN
+   IF (.NOT.CC_IBM) THEN
+      !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K,VC1,VC,IPZ) REDUCTION(+:DSUM,PSUM)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            VC1 = DY(J)*DZ(K)
+            DO I=1,IBAR
+               IF (INTERPOLATED_MESH(I,J,K)>0) CYCLE
+               IPZ = PRESSURE_ZONE(I,J,K)
+               IF (IPZ<1) CYCLE
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               VC = DX(I)*RC(I)*VC1
+               DSUM(IPZ) = DSUM(IPZ) + VC*DP(I,J,K)
+               PSUM(IPZ) = PSUM(IPZ) + VC*(R_PBAR(K,IPZ) - RTRM(I,J,K))
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+   ELSE
+      DO K=1,KBAR
+         DO J=1,JBAR
+            VC1 = DY(J)*DZ(K)
+            DO I=1,IBAR
+               IF (INTERPOLATED_MESH(I,J,K)>0) CYCLE
+               IPZ = PRESSURE_ZONE(I,J,K)
+               IF (IPZ<1) CYCLE
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               VC = DX(I)*RC(I)*VC1
+               DSUM(IPZ) = DSUM(IPZ) + VC*DP(I,J,K)
                R_PFCT = 1._EB
                IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) THEN
                   CYCLE
@@ -879,11 +1120,11 @@ IF_PRESSURE_ZONES: IF (N_ZONE>0) THEN
                ELSEIF(CCVAR(I,J,K,CC_UNKZ) > 0) THEN
                   CALL ADD_LINKEDCELL_PSUM(I,J,K,VC,PBAR_P(K,IPZ),RTRM(I,J,K),PSUM(IPZ)); CYCLE
                ENDIF
-            ENDIF
-            PSUM(IPZ) = PSUM(IPZ) + VC*(R_PBAR(K,IPZ)*R_PFCT-RTRM(I,J,K))
+               PSUM(IPZ) = PSUM(IPZ) + VC*(R_PBAR(K,IPZ)*R_PFCT-RTRM(I,J,K))
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
+   ENDIF
 
    ! Calculate the volume flux to the boundary of the pressure zone (int u dot dA)
 
@@ -1726,13 +1967,26 @@ IF_PRESSURE_ZONES: IF (N_ZONE>0) THEN
 
    ! Add pressure derivative to divergence
 
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IPZ = PRESSURE_ZONE(I,J,K)
-            IF (IPZ<1) CYCLE
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            IF (CC_IBM) THEN
+   IF (.NOT.CC_IBM) THEN
+      !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K,IPZ)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IPZ = PRESSURE_ZONE(I,J,K)
+               IF (IPZ<1) CYCLE
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               DP(I,J,K) = DP(I,J,K) - (R_PBAR(K,IPZ)-RTRM(I,J,K))*D_PBAR_DT_P(IPZ)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+   ELSE
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IPZ = PRESSURE_ZONE(I,J,K)
+               IF (IPZ<1) CYCLE
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
                IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) THEN
                   CYCLE
                ELSEIF(CCVAR(I,J,K,CC_CGSC) == CC_CUTCFE) THEN
@@ -1740,11 +1994,11 @@ IF_PRESSURE_ZONES: IF (N_ZONE>0) THEN
                ELSEIF(CCVAR(I,J,K,CC_UNKZ) > 0) THEN
                   CALL ADD_LINKEDCELL_D_PBAR_DT(I,J,K,PBAR_P(K,IPZ),D_PBAR_DT_P(IPZ),RTRM(I,J,K),DP(I,J,K)); CYCLE
                ENDIF
-            ENDIF
-            DP(I,J,K) = DP(I,J,K) - (R_PBAR(K,IPZ)-RTRM(I,J,K))*D_PBAR_DT_P(IPZ)
+               DP(I,J,K) = DP(I,J,K) - (R_PBAR(K,IPZ)-RTRM(I,J,K))*D_PBAR_DT_P(IPZ)
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
+   ENDIF
 
 ENDIF IF_PRESSURE_ZONES
 
@@ -1812,16 +2066,19 @@ ENDDO BC_LOOP
 DIV=>WORK1
 
 IF (PREDICTOR) THEN
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
    DO K = 1,KBAR
       DO J = 1,JBAR
          DO I = 1,IBAR
             DIV(I,J,K) = (R(I)*U(I,J,K)-R(I-1)*U(I-1,J,K))*RDX(I)*RRN(I) + (V(I,J,K)-V(I,J-1,K))*RDY(J) + &
                          (W(I,J,K)-W(I,J,K-1))*RDZ(K)
+            DDDT(I,J,K) = (DP(I,J,K)-DIV(I,J,K))*RDT
          ENDDO
       ENDDO
    ENDDO
-   DDDT = (DP-DIV)*RDT
+   !$OMP END PARALLEL DO
 ELSEIF (CORRECTOR) THEN
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
    DO K = 1,KBAR
       DO J = 1,JBAR
          DO I = 1,IBAR
@@ -1829,10 +2086,11 @@ ELSEIF (CORRECTOR) THEN
                          (W(I,J,K) -W(I,J,K-1)) *RDZ(K) &
                        + (R(I)*US(I,J,K)-R(I-1)*US(I-1,J,K))*RDX(I)*RRN(I) + (VS(I,J,K)-VS(I,J-1,K))*RDY(J) + &
                          (WS(I,J,K)-WS(I,J,K-1))*RDZ(K)
+            DDDT(I,J,K) = (2._EB*DP(I,J,K)-DIV(I,J,K))*RDT
          ENDDO
       ENDDO
    ENDDO
-   DDDT = (2._EB*DP-DIV)*RDT
+   !$OMP END PARALLEL DO
 ENDIF
 
 T_USED(2)=T_USED(2)+CURRENT_TIME()-TNOW

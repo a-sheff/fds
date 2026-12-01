@@ -21,16 +21,18 @@ SUBROUTINE MASS_FINITE_DIFFERENCES(NM)
 
 USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
 USE PHYSICAL_FUNCTIONS, ONLY: GET_MOLECULAR_WEIGHT
-USE APPLE_GPU, ONLY: APPLE_MASS_FLUX_3D
+USE APPLE_GPU, ONLY: APPLE_MASS_FLUX_3D, APPLE_MASS_GET_F32_FLUX
+USE ISO_C_BINDING, ONLY: C_FLOAT
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB) :: TNOW,MW_F,MW_G,ZZ_GET(1:N_TRACKED_SPECIES),SUM_MW
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP,FX_P,FY_P,FZ_P
+REAL(C_FLOAT), POINTER, DIMENSION(:,:,:,:) :: FX_F32,FY_F32,FZ_F32
 REAL(EB), PARAMETER :: DUMMY=0._EB
 INTEGER  :: I,J,K,N,M,IOR,IW,IIG,JJG,KKG,II,JJ,KK,IC
-LOGICAL  :: GPU_FLUX_DONE
+LOGICAL  :: GPU_FLUX_DONE,USE_ZERO_COPY,F32_ACTIVE
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW,RHOP
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHO_Z_P,RHO_RMW
@@ -64,50 +66,105 @@ IF (PREDICTOR) DT_RESTRICT_COUNT = 0
 
 ! Species face values
 
-GPU_FLUX_DONE = APPLE_MASS_FLUX_3D(NM, PREDICTOR)
+USE_ZERO_COPY = (.NOT. STORE_SPECIES_FLUX .AND. .NOT. CC_IBM)
+GPU_FLUX_DONE = APPLE_MASS_FLUX_3D(NM, PREDICTOR, USE_ZERO_COPY)
 
 IF (GPU_FLUX_DONE) THEN
 
+   F32_ACTIVE = .FALSE.
+   IF (USE_ZERO_COPY) F32_ACTIVE = APPLE_MASS_GET_F32_FLUX(NM, FX_F32, FY_F32, FZ_F32)
+
    ! GPU already computed 3-axis flux-limited faces with off-wall clamp & MW correction.
    ! Apply boundary face values directly in one parallel wall pass.
-   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IW,WC,BC,B1,II,JJ,KK,IIG,JJG,KKG,IOR,IC,N)
-   WALL_LOOP_GPU: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-      WC=>WALL(IW)
-      IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP_GPU
-      BC=>BOUNDARY_COORD(WC%BC_INDEX)
-      B1=>BOUNDARY_PROP1(WC%B1_INDEX)
-      II  = BC%II;  JJ  = BC%JJ;  KK  = BC%KK
-      IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
-      IOR = BC%IOR
-      IC  = CELL_INDEX(II,JJ,KK)
+   IF (F32_ACTIVE) THEN
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IW,WC,BC,B1,II,JJ,KK,IIG,JJG,KKG,IOR,IC,N)
+      WALL_LOOP_GPU_F32: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC=>WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP_GPU_F32
+         BC=>BOUNDARY_COORD(WC%BC_INDEX)
+         B1=>BOUNDARY_PROP1(WC%B1_INDEX)
+         II  = BC%II;  JJ  = BC%JJ;  KK  = BC%KK
+         IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+         IOR = BC%IOR
+         IC  = CELL_INDEX(II,JJ,KK)
 
-      IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. .NOT.CELL(IC)%SOLID .AND. .NOT.CELL(IC)%EXTERIOR) THEN
-         SELECT CASE(IOR)
-            CASE( 1); FX(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS) = 0._EB
-            CASE(-1); FX(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
-            CASE( 2); FY(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS) = 0._EB
-            CASE(-2); FY(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
-            CASE( 3); FZ(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS) = 0._EB
-            CASE(-3); FZ(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
-         END SELECT
-      ELSEIF (WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
-         SELECT CASE(IOR)
-            CASE( 1)
-               DO N=1,N_TOTAL_SCALARS; FX(IIG-1,JJG,KKG,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
-            CASE(-1)
-               DO N=1,N_TOTAL_SCALARS; FX(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
-            CASE( 2)
-               DO N=1,N_TOTAL_SCALARS; FY(IIG,JJG-1,KKG,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
-            CASE(-2)
-               DO N=1,N_TOTAL_SCALARS; FY(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
-            CASE( 3)
-               DO N=1,N_TOTAL_SCALARS; FZ(IIG,JJG,KKG-1,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
-            CASE(-3)
-               DO N=1,N_TOTAL_SCALARS; FZ(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
-         END SELECT
-      ENDIF
-   ENDDO WALL_LOOP_GPU
-   !$OMP END PARALLEL DO
+         IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. .NOT.CELL(IC)%SOLID .AND. .NOT.CELL(IC)%EXTERIOR) THEN
+            SELECT CASE(IOR)
+               CASE( 1); FX_F32(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS) = 0._C_FLOAT
+               CASE(-1); FX_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._C_FLOAT
+               CASE( 2); FY_F32(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS) = 0._C_FLOAT
+               CASE(-2); FY_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._C_FLOAT
+               CASE( 3); FZ_F32(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS) = 0._C_FLOAT
+               CASE(-3); FZ_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._C_FLOAT
+            END SELECT
+         ELSEIF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
+            ! WALL_BC reads FX/FY/FZ at interpolated boundaries (wall.f90:909-914)
+            SELECT CASE(IOR)
+               CASE( 1); FX(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS) = REAL(FX_F32(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS), EB)
+               CASE(-1); FX(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = REAL(FX_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS),   EB)
+               CASE( 2); FY(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS) = REAL(FY_F32(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS), EB)
+               CASE(-2); FY(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = REAL(FY_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS),   EB)
+               CASE( 3); FZ(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS) = REAL(FZ_F32(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS), EB)
+               CASE(-3); FZ(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = REAL(FZ_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS),   EB)
+            END SELECT
+         ELSE
+            SELECT CASE(IOR)
+               CASE( 1)
+                  DO N=1,N_TOTAL_SCALARS; FX_F32(IIG-1,JJG,KKG,N) = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE(-1)
+                  DO N=1,N_TOTAL_SCALARS; FX_F32(IIG,JJG,KKG,N)   = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE( 2)
+                  DO N=1,N_TOTAL_SCALARS; FY_F32(IIG,JJG-1,KKG,N) = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE(-2)
+                  DO N=1,N_TOTAL_SCALARS; FY_F32(IIG,JJG,KKG,N)   = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE( 3)
+                  DO N=1,N_TOTAL_SCALARS; FZ_F32(IIG,JJG,KKG-1,N) = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE(-3)
+                  DO N=1,N_TOTAL_SCALARS; FZ_F32(IIG,JJG,KKG,N)   = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+            END SELECT
+         ENDIF
+      ENDDO WALL_LOOP_GPU_F32
+      !$OMP END PARALLEL DO
+   ELSE
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IW,WC,BC,B1,II,JJ,KK,IIG,JJG,KKG,IOR,IC,N)
+      WALL_LOOP_GPU: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC=>WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP_GPU
+         BC=>BOUNDARY_COORD(WC%BC_INDEX)
+         B1=>BOUNDARY_PROP1(WC%B1_INDEX)
+         II  = BC%II;  JJ  = BC%JJ;  KK  = BC%KK
+         IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+         IOR = BC%IOR
+         IC  = CELL_INDEX(II,JJ,KK)
+
+         IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. .NOT.CELL(IC)%SOLID .AND. .NOT.CELL(IC)%EXTERIOR) THEN
+            SELECT CASE(IOR)
+               CASE( 1); FX(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS) = 0._EB
+               CASE(-1); FX(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
+               CASE( 2); FY(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS) = 0._EB
+               CASE(-2); FY(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
+               CASE( 3); FZ(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS) = 0._EB
+               CASE(-3); FZ(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
+            END SELECT
+         ELSEIF (WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
+            SELECT CASE(IOR)
+               CASE( 1)
+                  DO N=1,N_TOTAL_SCALARS; FX(IIG-1,JJG,KKG,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE(-1)
+                  DO N=1,N_TOTAL_SCALARS; FX(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE( 2)
+                  DO N=1,N_TOTAL_SCALARS; FY(IIG,JJG-1,KKG,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE(-2)
+                  DO N=1,N_TOTAL_SCALARS; FY(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE( 3)
+                  DO N=1,N_TOTAL_SCALARS; FZ(IIG,JJG,KKG-1,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE(-3)
+                  DO N=1,N_TOTAL_SCALARS; FZ(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
+            END SELECT
+         ENDIF
+      ENDDO WALL_LOOP_GPU
+      !$OMP END PARALLEL DO
+   ENDIF
 
    T_USED(3)=T_USED(3)+CURRENT_TIME()-TNOW
    RETURN
@@ -436,13 +493,17 @@ SUBROUTINE DENSITY(T,DT,NM)
 USE MANUFACTURED_SOLUTIONS, ONLY: VD2D_MMS_Z_OF_RHO,VD2D_MMS_Z_SRC,UF_MMS,WF_MMS,VD2D_MMS_RHO_OF_Z,VD2D_MMS_Z_SRC
 USE SOOT_ROUTINES, ONLY: SETTLING_VELOCITY
 USE CC_SCALARS, ONLY : ROTATED_CUBE_RHS_ZZ
+USE APPLE_GPU, ONLY: APPLE_MASS_GET_F32_FLUX
+USE ISO_C_BINDING, ONLY: C_FLOAT
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
 REAL(EB) :: TNOW,RHS,Q_Z,XHAT,ZHAT,RSUM_LOC
 INTEGER :: I,J,K,N,M,IW
+LOGICAL :: USE_F32_FLUX
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: DEL_RHO_D_DEL_Z__0
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW
+REAL(C_FLOAT), POINTER, DIMENSION(:,:,:,:) :: FX_F32,FY_F32,FZ_F32
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -467,6 +528,8 @@ UU=>WORK_U
 VV=>WORK_V
 WW=>WORK_W
 DEL_RHO_D_DEL_Z__0=>SWORK4
+USE_F32_FLUX = (.NOT. STORE_SPECIES_FLUX .AND. .NOT. CC_IBM)
+IF (USE_F32_FLUX) USE_F32_FLUX = APPLE_MASS_GET_F32_FLUX(NM, FX_F32, FY_F32, FZ_F32)
 
 PREDICTOR_STEP: SELECT CASE (PREDICTOR)
 
@@ -476,16 +539,31 @@ CASE(.TRUE.) PREDICTOR_STEP
       ! This IF is required because DEL_RHO_D_DEL_Z is updated to the next time level in divg within
       ! the CHANGE_TIME_STEP loop in main while we are determining the appropriate stable DT.
       IF (ANY(SPECIES_MIXTURE%DEPOSITING) .AND. (GRAVITATIONAL_SETTLING .OR. THERMOPHORETIC_SETTLING)) CALL SETTLING_VELOCITY(NM)
-      DEL_RHO_D_DEL_Z__0 = DEL_RHO_D_DEL_Z
+      !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,K)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=0,KBP1
+            DEL_RHO_D_DEL_Z__0(0:IBP1,0:JBP1,K,N) = DEL_RHO_D_DEL_Z(0:IBP1,0:JBP1,K,N)
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
    ENDIF
 
    ! Correct boundary velocity at wall cells
 
-   UU=U
-   VV=V
-   WW=W
-
    !$OMP PARALLEL
+
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(K)
+   DO K=0,KBP1
+      UU(-1:IBP1,0:JBP1,K) = U(-1:IBP1,0:JBP1,K)
+      VV(0:IBP1,-1:JBP1,K) = V(0:IBP1,-1:JBP1,K)
+   ENDDO
+   !$OMP END DO NOWAIT
+
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(K)
+   DO K=-1,KBP1
+      WW(0:IBP1,0:JBP1,K) = W(0:IBP1,0:JBP1,K)
+   ENDDO
+   !$OMP END DO
 
    !$OMP DO PRIVATE(IW,WC,BC)
    WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
@@ -505,22 +583,41 @@ CASE(.TRUE.) PREDICTOR_STEP
 
    ! Predictor step for mass density
 
-   !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
-   DO N=1,N_TOTAL_SCALARS
-      DO K=1,KBAR
-         DO J=1,JBAR
-            DO I=1,IBAR
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-               RHS = - DEL_RHO_D_DEL_Z__0(I,J,K,N) &
-                   + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
-                   + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
-                   + (FZ(I,J,K,N)*WW(I,J,K)      - FZ(I,J,K-1,N)*WW(I,J,K-1)       )*RDZ(K)
-               ZZS(I,J,K,N) = RHO(I,J,K)*ZZ(I,J,K,N) - DT*RHS
+   IF (USE_F32_FLUX) THEN
+      !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  RHS = - DEL_RHO_D_DEL_Z__0(I,J,K,N) &
+                      + (REAL(FX_F32(I,J,K,N),EB)*UU(I,J,K)*R(I) - REAL(FX_F32(I-1,J,K,N),EB)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                      + (REAL(FY_F32(I,J,K,N),EB)*VV(I,J,K)      - REAL(FY_F32(I,J-1,K,N),EB)*VV(I,J-1,K)       )*RDY(J)        &
+                      + (REAL(FZ_F32(I,J,K,N),EB)*WW(I,J,K)      - REAL(FZ_F32(I,J,K-1,N),EB)*WW(I,J,K-1)       )*RDZ(K)
+                  ZZS(I,J,K,N) = RHO(I,J,K)*ZZ(I,J,K,N) - DT*RHS
+               ENDDO
             ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
+   ELSE
+      !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  RHS = - DEL_RHO_D_DEL_Z__0(I,J,K,N) &
+                      + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                      + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
+                      + (FZ(I,J,K,N)*WW(I,J,K)      - FZ(I,J,K-1,N)*WW(I,J,K-1)       )*RDZ(K)
+                  ZZS(I,J,K,N) = RHO(I,J,K)*ZZ(I,J,K,N) - DT*RHS
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
+   ENDIF
 
    !$OMP END PARALLEL
 
@@ -540,9 +637,15 @@ CASE(.TRUE.) PREDICTOR_STEP
 
    ! Add gas production source term
 
-   IF (ALLOCATED(MESHES(NM)%M_DOT_PPP)) ZZS(0:IBP1,0:JBP1,0:KBP1,1:N_TRACKED_SPECIES) = &
-                                        ZZS(0:IBP1,0:JBP1,0:KBP1,1:N_TRACKED_SPECIES) + &
-                                        DT*M_DOT_PPP(0:IBP1,0:JBP1,0:KBP1,1:N_TRACKED_SPECIES)
+   IF (ALLOCATED(MESHES(NM)%M_DOT_PPP)) THEN
+      !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,K)
+      DO N=1,N_TRACKED_SPECIES
+         DO K=0,KBP1
+            ZZS(0:IBP1,0:JBP1,K,N) = ZZS(0:IBP1,0:JBP1,K,N) + DT*M_DOT_PPP(0:IBP1,0:JBP1,K,N)
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+   ENDIF
 
    ! Manufactured solution
 
@@ -639,11 +742,20 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
 
    ! Correct boundary velocity at wall cells
 
-   UU=US
-   VV=VS
-   WW=WS
-
    !$OMP PARALLEL
+
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(K)
+   DO K=0,KBP1
+      UU(-1:IBP1,0:JBP1,K) = US(-1:IBP1,0:JBP1,K)
+      VV(0:IBP1,-1:JBP1,K) = VS(0:IBP1,-1:JBP1,K)
+   ENDDO
+   !$OMP END DO NOWAIT
+
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(K)
+   DO K=-1,KBP1
+      WW(0:IBP1,0:JBP1,K) = WS(0:IBP1,0:JBP1,K)
+   ENDDO
+   !$OMP END DO
 
    !$OMP DO PRIVATE(IW,WC,EWC,BC)
    WALL_LOOP_2: DO IW=1,N_EXTERNAL_WALL_CELLS
@@ -669,33 +781,67 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
 
    ! Compute species mass density at the next time step
 
-   !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
-   DO N=1,N_TOTAL_SCALARS
-      DO K=1,KBAR
-         DO J=1,JBAR
-            DO I=1,IBAR
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-               RHS = - DEL_RHO_D_DEL_Z(I,J,K,N) &
-                   + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
-                   + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
-                   + (FZ(I,J,K,N)*WW(I,J,K)      - FZ(I,J,K-1,N)*WW(I,J,K-1)       )*RDZ(K)
-               ZZ(I,J,K,N) = .5_EB*( RHO(I,J,K)*ZZ(I,J,K,N) + RHOS(I,J,K)*ZZS(I,J,K,N) - DT*RHS )
+   IF (USE_F32_FLUX) THEN
+      !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  RHS = - DEL_RHO_D_DEL_Z(I,J,K,N) &
+                      + (REAL(FX_F32(I,J,K,N),EB)*UU(I,J,K)*R(I) - REAL(FX_F32(I-1,J,K,N),EB)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                      + (REAL(FY_F32(I,J,K,N),EB)*VV(I,J,K)      - REAL(FY_F32(I,J-1,K,N),EB)*VV(I,J-1,K)       )*RDY(J)        &
+                      + (REAL(FZ_F32(I,J,K,N),EB)*WW(I,J,K)      - REAL(FZ_F32(I,J,K-1,N),EB)*WW(I,J,K-1)       )*RDZ(K)
+                  ZZ(I,J,K,N) = .5_EB*( RHO(I,J,K)*ZZ(I,J,K,N) + RHOS(I,J,K)*ZZS(I,J,K,N) - DT*RHS )
+               ENDDO
             ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
+   ELSE
+      !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  RHS = - DEL_RHO_D_DEL_Z(I,J,K,N) &
+                      + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                      + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
+                      + (FZ(I,J,K,N)*WW(I,J,K)      - FZ(I,J,K-1,N)*WW(I,J,K-1)       )*RDZ(K)
+                  ZZ(I,J,K,N) = .5_EB*( RHO(I,J,K)*ZZ(I,J,K,N) + RHOS(I,J,K)*ZZS(I,J,K,N) - DT*RHS )
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
+   ENDIF
 
    !$OMP END PARALLEL
 
    ! Add gas production source term
 
    IF (ALLOCATED(MESHES(NM)%M_DOT_PPP)) THEN
-      ZZ(0:IBP1,0:JBP1,0:KBP1,1:N_TRACKED_SPECIES) = ZZ(0:IBP1,0:JBP1,0:KBP1,1:N_TRACKED_SPECIES) + &
-                                                     0.5_EB*DT*M_DOT_PPP(0:IBP1,0:JBP1,0:KBP1,1:N_TRACKED_SPECIES)
+      !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,K)
+      DO N=1,N_TRACKED_SPECIES
+         DO K=0,KBP1
+            ZZ(0:IBP1,0:JBP1,K,N) = ZZ(0:IBP1,0:JBP1,K,N) + 0.5_EB*DT*M_DOT_PPP(0:IBP1,0:JBP1,K,N)
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
       IF (.NOT. CC_IBM) THEN ! We will use these for Regular cells in cut-cell region in CC_DENSITY.
-         M_DOT_PPP = 0._EB
-         D_SOURCE  = 0._EB
+         !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,K)
+         DO N=1,N_TRACKED_SPECIES
+            DO K=0,KBP1
+               M_DOT_PPP(0:IBP1,0:JBP1,K,N) = 0._EB
+            ENDDO
+         ENDDO
+         !$OMP END PARALLEL DO
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(K)
+         DO K=0,KBP1
+            D_SOURCE(0:IBP1,0:JBP1,K) = 0._EB
+         ENDDO
+         !$OMP END PARALLEL DO
       ENDIF
    ENDIF
 

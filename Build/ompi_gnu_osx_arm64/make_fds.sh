@@ -1,5 +1,11 @@
 #!/bin/bash
 
+# Clear legacy Intel FDS6 OpenMPI environment variables that redirect Homebrew mpifort
+unset OPAL_PREFIX MPIBINDIR MPILIBDIR MPIDIST LD_LIBRARY_PATH
+if [ -d /opt/homebrew/bin ]; then
+   export PATH="/opt/homebrew/bin:$PATH"
+fi
+
 dir=`pwd`
 target=${dir##*/}
 

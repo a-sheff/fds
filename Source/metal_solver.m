@@ -60,6 +60,7 @@ static id<MTLComputePipelineState> g_pso_divg_kp_bc = nil;
 static id<MTLComputePipelineState> g_pso_divg_fluxes = nil;
 static id<MTLComputePipelineState> g_pso_divg_enthalpy_div = nil;
 static id<MTLComputePipelineState> g_pso_divg_species_adv_dp = nil;
+static id<MTLComputePipelineState> g_pso_divg_fused_int = nil;
 static id<MTLComputePipelineState> g_pso_velo_mudns_uc = nil;
 static id<MTLComputePipelineState> g_pso_velo_uc_bc = nil;
 static id<MTLComputePipelineState> g_pso_velo_uc_edges = nil;
@@ -1238,6 +1239,90 @@ static NSString *const kFdsPhase2ShaderSource = @
 "        dp_acc = fma(coeff, -u_dot_del, dp_acc);\n"
 "    }\n"
 "    dp_spec_adv[gi] = dp_acc / r;\n"
+"}\n"
+"\n"
+"// Phase 4B: Fused interior DEL_RHO_D_DEL_Z + DIV_DIFF_HEAT_FLUX + DELKDELT - U_DOT_DEL_RHO_H_S\n"
+"kernel void divg_fused_interior_div(\n"
+"    device const float *tmp             [[buffer(0)]],\n"
+"    device const float *rd_dzdx         [[buffer(1)]],\n"
+"    device const float *rd_dzdy         [[buffer(2)]],\n"
+"    device const float *rd_dzdz         [[buffer(3)]],\n"
+"    device const float *kdtdx           [[buffer(4)]],\n"
+"    device const float *kdtdy           [[buffer(5)]],\n"
+"    device const float *kdtdz           [[buffer(6)]],\n"
+"    device const float *u_dot_del_hs    [[buffer(7)]],\n"
+"    device const uchar *divg_zero_mask  [[buffer(8)]],\n"
+"    device const float *geom_1d         [[buffer(9)]],\n"
+"    device const float *hsens_tab       [[buffer(10)]],\n"
+"    device float *del_rho_d_del_z       [[buffer(11)]],\n"
+"    device float *dp_heat_comb          [[buffer(12)]],\n"
+"    constant TransParams &p             [[buffer(13)]],\n"
+"    uint3 gid                           [[thread_position_in_grid]])\n"
+"{\n"
+"    uint I = gid.x + 1u, J = gid.y + 1u, K = gid.z + 1u;\n"
+"    if (I > p.ibar || J > p.jbar || K > p.kbar) return;\n"
+"    uint sJ_g = p.nx_g, sK_g = p.nx_g * p.ny_g;\n"
+"    uint n_reg = sK_g * p.nz_g;\n"
+"    uint gi = I + J * sJ_g + K * sK_g;\n"
+"    uchar zm = divg_zero_mask[gi];\n"
+"\n"
+"    float rx = geom_1d[I];\n"
+"    float ry = geom_1d[p.nx_g + J];\n"
+"    float rz = geom_1d[p.nx_g + p.ny_g + K];\n"
+"\n"
+"    float kxp = ((zm &  1u) == 0u) ? kdtdx[gi]        : 0.0f;\n"
+"    float kxm = ((zm &  2u) == 0u) ? kdtdx[gi - 1u]   : 0.0f;\n"
+"    float kyp = ((zm &  4u) == 0u) ? kdtdy[gi]        : 0.0f;\n"
+"    float kym = ((zm &  8u) == 0u) ? kdtdy[gi - sJ_g] : 0.0f;\n"
+"    float kzp = ((zm & 16u) == 0u) ? kdtdz[gi]        : 0.0f;\n"
+"    float kzm = ((zm & 32u) == 0u) ? kdtdz[gi - sK_g] : 0.0f;\n"
+"    float dp_comb = fma(kxp - kxm, rx, fma(kyp - kym, ry, (kzp - kzm) * rz));\n"
+"\n"
+"    if (p.n_total_scalars > 1u) {\n"
+"        uint sJ_p = p.nx_p, sK_p = p.nx_p * p.ny_p;\n"
+"        uint pi = (I + 1u) + (J + 1u) * sJ_p + (K + 1u) * sK_p;\n"
+"        float t0  = tmp[pi];\n"
+"        float txp = 0.5f * (tmp[pi + 1u]   + t0);\n"
+"        float txm = 0.5f * (tmp[pi - 1u]   + t0);\n"
+"        float typ = 0.5f * (tmp[pi + sJ_p] + t0);\n"
+"        float tym = 0.5f * (tmp[pi - sJ_p] + t0);\n"
+"        float tzp = 0.5f * (tmp[pi + sK_p] + t0);\n"
+"        float tzm = 0.5f * (tmp[pi - sK_p] + t0);\n"
+"\n"
+"        int imax_m1 = (int)p.i_max_temp - 1;\n"
+"        int itxp = clamp((int)txp, 0, imax_m1); float frxp = txp - (float)itxp;\n"
+"        int itxm = clamp((int)txm, 0, imax_m1); float frxm = txm - (float)itxm;\n"
+"        int ityp = clamp((int)typ, 0, imax_m1); float fryp = typ - (float)ityp;\n"
+"        int itym = clamp((int)tym, 0, imax_m1); float frym = tym - (float)itym;\n"
+"        int itzp = clamp((int)tzp, 0, imax_m1); float frzp = tzp - (float)itzp;\n"
+"        int itzm = clamp((int)tzm, 0, imax_m1); float frzm = tzm - (float)itzm;\n"
+"\n"
+"        for (uint n = 0u; n < p.n_total_scalars; ++n) {\n"
+"            uint gb = n * n_reg + gi;\n"
+"            uint tbase = n * p.tab_stride;\n"
+"            float fxp = ((zm &  1u) == 0u) ? rd_dzdx[gb]        : 0.0f;\n"
+"            float fxm = ((zm &  2u) == 0u) ? rd_dzdx[gb - 1u]   : 0.0f;\n"
+"            float fyp = ((zm &  4u) == 0u) ? rd_dzdy[gb]        : 0.0f;\n"
+"            float fym = ((zm &  8u) == 0u) ? rd_dzdy[gb - sJ_g] : 0.0f;\n"
+"            float fzp = ((zm & 16u) == 0u) ? rd_dzdz[gb]        : 0.0f;\n"
+"            float fzm = ((zm & 32u) == 0u) ? rd_dzdz[gb - sK_g] : 0.0f;\n"
+"            del_rho_d_del_z[gb] = fma(fxp - fxm, rx, fma(fyp - fym, ry, (fzp - fzm) * rz));\n"
+"\n"
+"            float h0;\n"
+"            float hxp = 0.0f, hxm = 0.0f, hyp = 0.0f, hym = 0.0f, hzp = 0.0f, hzm = 0.0f;\n"
+"            if ((zm &  1u) == 0u) { h0 = hsens_tab[tbase + (uint)itxp]; hxp = fxp * fma(frxp, hsens_tab[tbase + (uint)itxp + 1u] - h0, h0); }\n"
+"            if ((zm &  2u) == 0u) { h0 = hsens_tab[tbase + (uint)itxm]; hxm = fxm * fma(frxm, hsens_tab[tbase + (uint)itxm + 1u] - h0, h0); }\n"
+"            if ((zm &  4u) == 0u) { h0 = hsens_tab[tbase + (uint)ityp]; hyp = fyp * fma(fryp, hsens_tab[tbase + (uint)ityp + 1u] - h0, h0); }\n"
+"            if ((zm &  8u) == 0u) { h0 = hsens_tab[tbase + (uint)itym]; hym = fym * fma(frym, hsens_tab[tbase + (uint)itym + 1u] - h0, h0); }\n"
+"            if ((zm & 16u) == 0u) { h0 = hsens_tab[tbase + (uint)itzp]; hzp = fzp * fma(frzp, hsens_tab[tbase + (uint)itzp + 1u] - h0, h0); }\n"
+"            if ((zm & 32u) == 0u) { h0 = hsens_tab[tbase + (uint)itzm]; hzm = fzm * fma(frzm, hsens_tab[tbase + (uint)itzm + 1u] - h0, h0); }\n"
+"            dp_comb += fma(hxp - hxm, rx, fma(hyp - hym, ry, (hzp - hzm) * rz));\n"
+"        }\n"
+"    }\n"
+"    if (p.compute_enthalpy != 0u) {\n"
+"        dp_comb -= u_dot_del_hs[gi];\n"
+"    }\n"
+"    dp_heat_comb[gi] = dp_comb;\n"
 "}\n"
 "\n"
 "// =========================================================================\n"
@@ -3814,6 +3899,7 @@ static int ensure_metal_initialized(void) {
         MAKE_PSO(lib2, g_pso_divg_fluxes,          "divg_diff_and_kdtd_flux");
         MAKE_PSO(lib2, g_pso_divg_enthalpy_div,    "divg_enthalpy_div");
         MAKE_PSO(lib2, g_pso_divg_species_adv_dp,  "divg_species_adv_dp");
+        MAKE_PSO(lib2, g_pso_divg_fused_int,       "divg_fused_interior_div");
         MAKE_PSO(lib2, g_pso_velo_mudns_uc,        "velo_mudns_and_uc");
         MAKE_PSO(lib2, g_pso_velo_uc_bc,           "velo_uc_ext_bc");
         MAKE_PSO(lib2, g_pso_velo_uc_edges,        "velo_uc_fill_edges");
@@ -4338,28 +4424,50 @@ static void run_metal_pois_pass(PoisMeshCache *c) {
     fesetenv(&saved_fenv);
 }
 
+static int g_apple_num_threads = 1;
+
+void fds_apple_set_num_threads(int n_threads) {
+    g_apple_num_threads = (n_threads > 0) ? n_threads : 1;
+}
+
 static void run_accel_pois_fp64(PoisMeshCache *c, double *f_inout) {
     const int L = c->L, M = c->M, N = c->N;
     const int LM = L * M;
     const size_t MN = (size_t)M * (size_t)N;
+    const int use_gcd = (g_apple_num_threads > 1 && N >= 4) ? 1 : 0;
 
     // 1. Forward Z via single AMX DGEMM: w1(LM x N) = f(LM x N) * uz(N x N)
     cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans,
                 LM, N, N, 1.0, f_inout, LM, c->uz, N, 0.0, c->w1_64, LM);
 
     // 2. Forward Y via batched DGEMM + transpose into ft_64(MN x L)
-    dispatch_apply((size_t)N, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t pz) {
-        double *w1_slice = c->w1_64 + pz * (size_t)LM;
-        double *tmp_slice = f_inout + pz * (size_t)LM;
-        cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans,
-                    L, M, M, 1.0, w1_slice, L, c->uy, M, 0.0, tmp_slice, L);
-        for (int i = 0; i < L; ++i) {
-            double *dst = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
-            for (int py = 0; py < M; ++py) {
-                dst[py] = tmp_slice[i + py * L];
+    if (use_gcd) {
+        dispatch_apply((size_t)N, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t pz) {
+            double *w1_slice = c->w1_64 + pz * (size_t)LM;
+            double *tmp_slice = f_inout + pz * (size_t)LM;
+            cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans,
+                        L, M, M, 1.0, w1_slice, L, c->uy, M, 0.0, tmp_slice, L);
+            for (int i = 0; i < L; ++i) {
+                double *dst = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
+                for (int py = 0; py < M; ++py) {
+                    dst[py] = tmp_slice[i + py * L];
+                }
+            }
+        });
+    } else {
+        for (size_t pz = 0; pz < (size_t)N; ++pz) {
+            double *w1_slice = c->w1_64 + pz * (size_t)LM;
+            double *tmp_slice = f_inout + pz * (size_t)LM;
+            cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans,
+                        L, M, M, 1.0, w1_slice, L, c->uy, M, 0.0, tmp_slice, L);
+            for (int i = 0; i < L; ++i) {
+                double *dst = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
+                for (int py = 0; py < M; ++py) {
+                    dst[py] = tmp_slice[i + py * L];
+                }
             }
         }
-    });
+    }
 
     // 3. Vectorized unit-stride Batched Thomas across all M*N lines
     const double *ax = c->ax_trid;
@@ -4368,33 +4476,52 @@ static void run_accel_pois_fp64(PoisMeshCache *c, double *f_inout) {
     double *ft = c->ft_64;
 
     if (c->lbc != 0) {
-        size_t chunk = (MN + 7UL) / 8UL;
-        if (chunk < 64UL) chunk = MN;
-        size_t nchunks = (MN + chunk - 1UL) / chunk;
-        dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t cid) {
-            size_t l0 = cid * chunk;
-            size_t l1 = l0 + chunk;
-            if (l1 > MN) l1 = MN;
-            for (size_t l = l0; l < l1; ++l) ft[l] *= fctrdT[l];
+        if (g_apple_num_threads > 1 && MN >= 128UL) {
+            size_t nt = (size_t)g_apple_num_threads;
+            size_t chunk = (MN + nt - 1UL) / nt;
+            if (chunk < 64UL) chunk = MN;
+            size_t nchunks = (MN + chunk - 1UL) / chunk;
+            dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t cid) {
+                size_t l0 = cid * chunk;
+                size_t l1 = l0 + chunk;
+                if (l1 > MN) l1 = MN;
+                for (size_t l = l0; l < l1; ++l) ft[l] *= fctrdT[l];
+                for (int i = 1; i < L; ++i) {
+                    const double axi = ax[i];
+                    double *cur = ft + (size_t)i * MN;
+                    const double *prv = ft + (size_t)(i - 1) * MN;
+                    const double *fc  = fctrdT + (size_t)i * MN;
+                    for (size_t l = l0; l < l1; ++l) {
+                        cur[l] = (cur[l] - axi * prv[l]) * fc[l];
+                    }
+                }
+                for (int i = L - 2; i >= 0; --i) {
+                    const double cxi = cx[i];
+                    double *cur = ft + (size_t)i * MN;
+                    const double *nxt = ft + (size_t)(i + 1) * MN;
+                    const double *fc  = fctrdT + (size_t)i * MN;
+                    for (size_t l = l0; l < l1; ++l) {
+                        cur[l] -= cxi * fc[l] * nxt[l];
+                    }
+                }
+            });
+        } else {
+            for (size_t l = 0; l < MN; ++l) ft[l] *= fctrdT[l];
             for (int i = 1; i < L; ++i) {
                 const double axi = ax[i];
                 double *cur = ft + (size_t)i * MN;
                 const double *prv = ft + (size_t)(i - 1) * MN;
                 const double *fc  = fctrdT + (size_t)i * MN;
-                for (size_t l = l0; l < l1; ++l) {
-                    cur[l] = (cur[l] - axi * prv[l]) * fc[l];
-                }
+                for (size_t l = 0; l < MN; ++l) cur[l] = (cur[l] - axi * prv[l]) * fc[l];
             }
             for (int i = L - 2; i >= 0; --i) {
                 const double cxi = cx[i];
                 double *cur = ft + (size_t)i * MN;
                 const double *nxt = ft + (size_t)(i + 1) * MN;
                 const double *fc  = fctrdT + (size_t)i * MN;
-                for (size_t l = l0; l < l1; ++l) {
-                    cur[l] -= cxi * fc[l] * nxt[l];
-                }
+                for (size_t l = 0; l < MN; ++l) cur[l] -= cxi * fc[l] * nxt[l];
             }
-        });
+        }
     } else {
         int lh = (L + 1) / 2;
         int lq = (lh - 1) / 2;
@@ -4465,18 +4592,33 @@ static void run_accel_pois_fp64(PoisMeshCache *c, double *f_inout) {
     }
 
     // 4. Untranspose + Inverse Y via batched DGEMM: w1_slice(L x M) = tmp(L x M) * uy^T(M x M)
-    dispatch_apply((size_t)N, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t pz) {
-        double *tmp_slice = f_inout + pz * (size_t)LM;
-        double *w1_slice  = c->w1_64 + pz * (size_t)LM;
-        for (int i = 0; i < L; ++i) {
-            const double *src = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
-            for (int py = 0; py < M; ++py) {
-                tmp_slice[i + py * L] = src[py];
+    if (use_gcd) {
+        dispatch_apply((size_t)N, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t pz) {
+            double *tmp_slice = f_inout + pz * (size_t)LM;
+            double *w1_slice  = c->w1_64 + pz * (size_t)LM;
+            for (int i = 0; i < L; ++i) {
+                const double *src = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
+                for (int py = 0; py < M; ++py) {
+                    tmp_slice[i + py * L] = src[py];
+                }
             }
+            cblas_dgemm(CblasColMajor, CblasNoTrans, CblasTrans,
+                        L, M, M, 1.0, tmp_slice, L, c->uy, M, 0.0, w1_slice, L);
+        });
+    } else {
+        for (size_t pz = 0; pz < (size_t)N; ++pz) {
+            double *tmp_slice = f_inout + pz * (size_t)LM;
+            double *w1_slice  = c->w1_64 + pz * (size_t)LM;
+            for (int i = 0; i < L; ++i) {
+                const double *src = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
+                for (int py = 0; py < M; ++py) {
+                    tmp_slice[i + py * L] = src[py];
+                }
+            }
+            cblas_dgemm(CblasColMajor, CblasNoTrans, CblasTrans,
+                        L, M, M, 1.0, tmp_slice, L, c->uy, M, 0.0, w1_slice, L);
         }
-        cblas_dgemm(CblasColMajor, CblasNoTrans, CblasTrans,
-                    L, M, M, 1.0, tmp_slice, L, c->uy, M, 0.0, w1_slice, L);
-    });
+    }
 
     // 5. Inverse Z via single AMX DGEMM: f_inout(LM x N) = w1(LM x N) * uz^T(N x N)
     cblas_dgemm(CblasColMajor, CblasNoTrans, CblasTrans,
@@ -4657,6 +4799,7 @@ int fds_apple_pois3d_solve(
 
 typedef struct {
     int ready;
+    int topo_ver;
     int ibar, jbar, kbar;
     int nx_g, ny_g, nz_g;
     int n_walls;
@@ -4725,15 +4868,26 @@ static RadiMeshCache *get_radi_cache(
     c->n_walls = wc_alloc;
     c->n_cells_ic = ic_alloc;
     c->n_slices = ibar + jbar + kbar - 2;
+    c->topo_ver = -1;
 
     size_t n_int = (size_t)ibar * (size_t)jbar * (size_t)kbar;
     size_t n_tot = (size_t)nx_g * (size_t)ny_g * (size_t)nz_g;
 
-    c->slice_ptr = (int *)calloc((size_t)(c->n_slices + 1), sizeof(int));
+    free(c->slice_ptr); c->slice_ptr = (int *)calloc((size_t)(c->n_slices + 1), sizeof(int));
 
     fenv_t saved_fenv;
     feholdexcept(&saved_fenv);
     @autoreleasepool {
+        #define FREE_RBUF(p, b) do { c->b = nil; free(c->p); c->p = NULL; } while (0)
+        FREE_RBUF(slice_ijk, buf_slice_ijk);
+        FREE_RBUF(cell_index, buf_cell_index);
+        FREE_RBUF(cell_solid, buf_cell_solid);
+        FREE_RBUF(dx, buf_dx); FREE_RBUF(dy, buf_dy); FREE_RBUF(dz, buf_dz);
+        FREE_RBUF(extcoe, buf_extcoe); FREE_RBUF(rte_src, buf_rte_src); FREE_RBUF(uiid, buf_uiid);
+        FREE_RBUF(il_oct, buf_il_oct); FREE_RBUF(cell_ilw_oct, buf_cell_ilw_oct);
+        FREE_RBUF(wall_info, buf_wall_info); FREE_RBUF(wall_rad_out, buf_wall_rad_out);
+        FREE_RBUF(wall_il_gas, buf_wall_il_gas); FREE_RBUF(ang_params, buf_ang_params);
+        #undef FREE_RBUF
         size_t sz = 0;
         #define ALLOC_RBUF(ptr_field, type_t, buf_field, count) do { \
             ptr_field = (type_t *)aligned_shared_alloc((size_t)(count) * sizeof(type_t), &sz); \
@@ -4792,30 +4946,34 @@ static RadiMeshCache *get_radi_cache(
 }
 
 int fds_apple_radi3d_prepare_mesh(
-    int nm, int ibar, int jbar, int kbar,
+    int nm, int topo_ver, int ibar, int jbar, int kbar,
     int n_walls, int n_cells_ic,
     const double *dx64, const double *dy64, const double *dz64,
     const int *cell_index_f, const int *cell_solid_f,
     const int *wall_info_f,
-    const double *extcoe64, const double *rte_src64)
+    const double *extcoe64, const double *rte_src64,
+    float **out_wall_rad_out, float **out_wall_il_gas)
 {
     if (g_backend_mode != FDS_BACKEND_METAL) return 0;
     RadiMeshCache *c = get_radi_cache(nm, ibar, jbar, kbar, n_walls, n_cells_ic, dx64, dy64, dz64);
     if (!c) return 0;
 
     size_t n_tot = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
-    memcpy(c->cell_index, cell_index_f, n_tot * sizeof(int));
-    c->cell_solid[0] = 0;
-    for (int ic = 1; ic <= n_cells_ic; ++ic) {
-        c->cell_solid[ic] = (uint8_t)(cell_solid_f[ic] != 0 ? 1 : 0);
+    if (c->topo_ver != topo_ver) {
+        memcpy(c->cell_index, cell_index_f, n_tot * sizeof(int));
+        c->cell_solid[0] = 0;
+        for (int ic = 1; ic <= n_cells_ic; ++ic) {
+            c->cell_solid[ic] = (uint8_t)(cell_solid_f[ic] != 0 ? 1 : 0);
+        }
+        if (n_walls > 0) {
+            memcpy(c->wall_info, wall_info_f, (size_t)n_walls * 9UL * sizeof(int));
+        }
+        c->topo_ver = topo_ver;
     }
-    if (n_walls > 0) {
-        memcpy(c->wall_info, wall_info_f, (size_t)n_walls * 9UL * sizeof(int));
-    }
-    for (size_t idx = 0; idx < n_tot; ++idx) {
-        c->extcoe[idx]  = (float)extcoe64[idx];
-        c->rte_src[idx] = (float)rte_src64[idx];
-    }
+    fast_f64_to_f32(extcoe64,  c->extcoe,  n_tot);
+    fast_f64_to_f32(rte_src64, c->rte_src, n_tot);
+    if (out_wall_rad_out) *out_wall_rad_out = c->wall_rad_out;
+    if (out_wall_il_gas)  *out_wall_il_gas  = c->wall_il_gas;
     return 1;
 }
 
@@ -4830,9 +4988,7 @@ void fds_apple_radi3d_get_uiid(int nm, double *uiid_out64) {
     if (!g_radi_cache || nm >= g_radi_cap || !g_radi_cache[nm] || !g_radi_cache[nm]->ready) return;
     RadiMeshCache *c = g_radi_cache[nm];
     size_t n_tot = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
-    for (size_t idx = 0; idx < n_tot; ++idx) {
-        uiid_out64[idx] = (double)c->uiid[idx];
-    }
+    fast_f32_to_f64(c->uiid, uiid_out64, n_tot);
 }
 
 int fds_apple_radi3d_sweep_octant(
@@ -4854,7 +5010,7 @@ int fds_apple_radi3d_sweep_octant(
         c->ang_params[a * 4 + 2] = (float)fabs(ang_dlz[a]);
         c->ang_params[a * 4 + 3] = (float)ang_rsa[a];
     }
-    if (n_walls > 0) {
+    if (n_walls > 0 && wall_rad_out_in && wall_rad_out_in != c->wall_rad_out) {
         memcpy(c->wall_rad_out, wall_rad_out_in, (size_t)n_walls * (size_t)k_o * sizeof(float));
     }
 
@@ -4962,7 +5118,7 @@ int fds_apple_radi3d_sweep_octant(
     }
     fesetenv(&saved_fenv);
 
-    if (n_walls > 0) {
+    if (n_walls > 0 && wall_il_gas_out && wall_il_gas_out != c->wall_il_gas) {
         memcpy(wall_il_gas_out, c->wall_il_gas, (size_t)n_walls * (size_t)k_o * sizeof(float));
     }
     if (n_donor_pts > 0) {
@@ -5276,8 +5432,10 @@ typedef struct {
     float *kdtdx;          id<MTLBuffer> buf_kdtdx;
     float *kdtdy;          id<MTLBuffer> buf_kdtdy;
     float *kdtdz;          id<MTLBuffer> buf_kdtdz;
-    float *u_dot_del_hs;   id<MTLBuffer> buf_u_dot_del_hs; // Fused enthalpy advection divergence
-    float *dp_spec_adv;    id<MTLBuffer> buf_dp_spec_adv;  // Fused species advection DP contribution
+    float *u_dot_del_hs;    id<MTLBuffer> buf_u_dot_del_hs; // Fused enthalpy advection divergence
+    float *dp_spec_adv;     id<MTLBuffer> buf_dp_spec_adv;  // Fused species advection DP contribution
+    float *del_rho_d_del_z; id<MTLBuffer> buf_del_rho_d_del_z; // n_total_scalars * n_reg
+    float *dp_heat_comb;    id<MTLBuffer> buf_dp_heat_comb;    // Fused div(h*rd*gz)+delkdelt-u*grad(hs)
 
     // VELO Deardorff & Momentum Flux buffers (omx/omy/omz/txy/txz/tyz & uc0/1/2 stay GPU-resident!)
     float *les_delta;      id<MTLBuffer> buf_les_delta;
@@ -5314,20 +5472,26 @@ typedef struct {
     int32_t *cell_edge;    id<MTLBuffer> buf_cell_edge;
     uint8_t *cell_wall_mask;    id<MTLBuffer> buf_cell_wall_mask;
     uint8_t *cell_offwall_mask; id<MTLBuffer> buf_cell_offwall_mask;
+    uint8_t *divg_zero_mask;    id<MTLBuffer> buf_divg_zero_mask;
     uint32_t *ext_pairs;   id<MTLBuffer> buf_ext_pairs;
     uint32_t *ext_bc;      id<MTLBuffer> buf_ext_bc;
     float   *ext_uvw;      id<MTLBuffer> buf_ext_uvw;
     float   *edge_omega;   id<MTLBuffer> buf_edge_omega;
     float   *edge_tau;     id<MTLBuffer> buf_edge_tau;
 
-    // Cross-routine Unified Memory residency tags (COMPUTE_VISCOSITY -> MASS -> VELOCITY_FLUX)
+    // Cross-routine Unified Memory residency tags (COMPUTE_VISCOSITY -> MASS -> VELOCITY_FLUX -> DIVG)
     const double *res_u;
     const double *res_v;
     const double *res_w;
     const double *res_rho;
     const double *res_zz;
+    const double *res_mu;
+    const double *res_mu_dns;
     int res_uvw_valid;
-    int res_rhozz_valid;
+    int res_rho_valid;
+    int res_zz_valid;
+    int res_mu_valid;
+    int res_mudns_valid;
     int divg_enth_ready;
     int divg_spec_ready;
 } TransportMeshCache;
@@ -5405,6 +5569,7 @@ static TransportMeshCache *get_or_init_transport_cache(
         FREE_TBUF(cp, buf_cp); FREE_TBUF(rhg, buf_rhg); FREE_TBUF(kp, buf_kp); FREE_TBUF(dzmax, buf_dzmax);
         FREE_TBUF(kdtdx, buf_kdtdx); FREE_TBUF(kdtdy, buf_kdtdy); FREE_TBUF(kdtdz, buf_kdtdz);
         FREE_TBUF(u_dot_del_hs, buf_u_dot_del_hs); FREE_TBUF(dp_spec_adv, buf_dp_spec_adv);
+        FREE_TBUF(del_rho_d_del_z, buf_del_rho_d_del_z); FREE_TBUF(dp_heat_comb, buf_dp_heat_comb);
         FREE_TBUF(les_delta, buf_les_delta);
         FREE_TBUF(uc0, buf_uc0); FREE_TBUF(uc1, buf_uc1); FREE_TBUF(uc2, buf_uc2);
         FREE_TBUF(omx, buf_omx); FREE_TBUF(omy, buf_omy); FREE_TBUF(omz, buf_omz);
@@ -5415,6 +5580,7 @@ static TransportMeshCache *get_or_init_transport_cache(
         FREE_TBUF(cell_index, buf_cell_index); FREE_TBUF(cell_solid, buf_cell_solid);
         FREE_TBUF(cell_edge, buf_cell_edge);
         FREE_TBUF(cell_wall_mask, buf_cell_wall_mask); FREE_TBUF(cell_offwall_mask, buf_cell_offwall_mask);
+        FREE_TBUF(divg_zero_mask, buf_divg_zero_mask);
         FREE_TBUF(ext_pairs, buf_ext_pairs);
         FREE_TBUF(ext_bc, buf_ext_bc); FREE_TBUF(ext_uvw, buf_ext_uvw);
         FREE_TBUF(edge_omega, buf_edge_omega); FREE_TBUF(edge_tau, buf_edge_tau);
@@ -5468,6 +5634,8 @@ static TransportMeshCache *get_or_init_transport_cache(
         ALLOC_TBUF(kdtdz, buf_kdtdz, float, n_reg);
         ALLOC_TBUF(u_dot_del_hs, buf_u_dot_del_hs, float, n_reg);
         ALLOC_TBUF(dp_spec_adv, buf_dp_spec_adv, float, n_reg);
+        ALLOC_TBUF(del_rho_d_del_z, buf_del_rho_d_del_z, float, n_reg * n_sc);
+        ALLOC_TBUF(dp_heat_comb, buf_dp_heat_comb, float, n_reg);
 
         ALLOC_TBUF(les_delta, buf_les_delta, float, n_reg);
         ALLOC_TBUF(uc0, buf_uc0, float, n_reg * 4UL);
@@ -5491,6 +5659,7 @@ static TransportMeshCache *get_or_init_transport_cache(
         ALLOC_TBUF(cell_index, buf_cell_index, int32_t, n_reg);
         ALLOC_TBUF(cell_wall_mask, buf_cell_wall_mask, uint8_t, n_reg);
         ALLOC_TBUF(cell_offwall_mask, buf_cell_offwall_mask, uint8_t, n_reg);
+        ALLOC_TBUF(divg_zero_mask, buf_divg_zero_mask, uint8_t, n_reg);
         #undef ALLOC_TBUF
 
         c->topo_ver = -1;
@@ -5499,7 +5668,10 @@ static TransportMeshCache *get_or_init_transport_cache(
         c->n_ext_walls_cap = 0;
         c->n_edges_cap = 0;
         c->res_uvw_valid = 0;
-        c->res_rhozz_valid = 0;
+        c->res_rho_valid = 0;
+        c->res_zz_valid = 0;
+        c->res_mu_valid = 0;
+        c->res_mudns_valid = 0;
         c->divg_enth_ready = 0;
         c->divg_spec_ready = 0;
         c->divg_state_resident = 0;
@@ -5610,13 +5782,38 @@ int fds_apple_set_thermo_tables(
     return 1;
 }
 
+void fds_apple_trans_invalidate_all(void) {
+    if (!g_trans_cache) return;
+    for (int i = 0; i < g_trans_cap; ++i) {
+        TransportMeshCache *c = g_trans_cache[i];
+        if (!c) continue;
+        c->res_uvw_valid = 0;
+        c->res_rho_valid = 0;
+        c->res_zz_valid = 0;
+        c->res_mu_valid = 0;
+        c->res_mudns_valid = 0;
+        c->divg_enth_ready = 0;
+        c->divg_spec_ready = 0;
+        c->divg_state_resident = 0;
+    }
+}
+
+int fds_apple_velo_get_edge_bufs(int nm, float **out_omega, float **out_tau) {
+    if (!g_trans_cache || nm >= g_trans_cap || !g_trans_cache[nm] || g_trans_cache[nm]->topo_ver < 0)
+        return 0;
+    TransportMeshCache *c = g_trans_cache[nm];
+    if (out_omega) *out_omega = c->edge_omega;
+    if (out_tau)   *out_tau   = c->edge_tau;
+    return 1;
+}
+
 // 0. Static Topology & 1D Geometry Upload (called ONCE per mesh, or only when OBST_CREATED_OR_REMOVED!)
 int fds_apple_upload_trans_topo(
     int nm, int topo_ver,
     int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
     int n_cells_ic, int n_ext_walls, int n_edges,
     const int32_t *cell_index_in, const int32_t *cell_solid_in, const int32_t *cell_edge_in,
-    const int32_t *wall_mask_in, const int32_t *offwall_mask_in,
+    const int32_t *wall_mask_in, const int32_t *offwall_mask_in, const int32_t *divg_zero_mask_in,
     const uint32_t *ext_pairs_in, const uint32_t *ext_bc_in,
     const double *rdx64, const double *rdy64, const double *rdz64,
     const double *rdxn64, const double *rdyn64, const double *rdzn64,
@@ -5638,6 +5835,7 @@ int fds_apple_upload_trans_topo(
     for (size_t gi = 0; gi < n_reg; ++gi) {
         c->cell_wall_mask[gi]    = (uint8_t)(wall_mask_in[gi] & 0xFF);
         c->cell_offwall_mask[gi] = (uint8_t)(offwall_mask_in[gi] & 0xFF);
+        c->divg_zero_mask[gi]    = (uint8_t)(divg_zero_mask_in[gi] & 0xFF);
     }
     if (n_ext_walls > 0) {
         memcpy(c->ext_pairs, ext_pairs_in, (size_t)n_ext_walls * 2UL * sizeof(uint32_t));
@@ -5666,10 +5864,11 @@ int fds_apple_upload_trans_topo(
 // 1. MASS_FINITE_DIFFERENCES: Zero-Upload Resident RHO*ZZ + 3-Axis Flux Limiter (with off-wall clamp!) + GPU MW Correction
 int fds_apple_mass_flux_3d(
     int nm, int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
-    int mw_corr, int limiter, int allow_reuse,
+    int mw_corr, int limiter, int allow_reuse, int zero_copy_out,
     const double *u64, const double *v64, const double *w64,
     const double *rho64, const double *zz64,
-    double *fx_spec64, double *fy_spec64, double *fz_spec64)
+    double *fx_spec64, double *fy_spec64, double *fz_spec64,
+    float **out_fx_ptr, float **out_fy_ptr, float **out_fz_ptr)
 {
     if (!g_thermo.ready) return 0;
     TransportMeshCache *c = get_or_init_transport_cache(nm, ibar, jbar, kbar, n_total_scalars, n_tracked_species);
@@ -5684,8 +5883,9 @@ int fds_apple_mass_flux_3d(
     uint32_t n_fields = (uint32_t)(n_total_scalars + (mw_corr ? 1 : 0));
 
     // Reuse U/V/W and RHO/ZZ directly from COMPUTE_VISCOSITY when pointers match!
-    int reuse_uvw   = allow_reuse && c->res_uvw_valid && c->res_u == u64 && c->res_v == v64 && c->res_w == w64;
-    int reuse_rhozz = allow_reuse && c->res_rhozz_valid && c->res_rho == rho64 && c->res_zz == zz64;
+    int reuse_uvw = allow_reuse && c->res_uvw_valid && c->res_u == u64 && c->res_v == v64 && c->res_w == w64;
+    int reuse_rho = allow_reuse && c->res_rho_valid && c->res_rho == rho64;
+    int reuse_zz  = allow_reuse && c->res_zz_valid  && c->res_zz  == zz64;
     if (!reuse_uvw) {
         fast_f64_to_f32(u64, c->u_f32, n_u);
         fast_f64_to_f32(v64, c->v_f32, n_v);
@@ -5693,12 +5893,16 @@ int fds_apple_mass_flux_3d(
         c->res_u = u64; c->res_v = v64; c->res_w = w64;
         c->res_uvw_valid = allow_reuse ? 1 : 0;
     }
-    if (!reuse_rhozz) {
+    if (!reuse_rho) {
         fast_f64_to_f32(rho64, c->rho_f32, n_pad);
-        fast_f64_to_f32(zz64,  c->zz_f32,  n_pad * n_sc);
+        c->res_rho = rho64;
+        c->res_rho_valid = allow_reuse ? 1 : 0;
     }
-    // DENSITY updates RHO/ZZ immediately after MASS_FINITE_DIFFERENCES
-    c->res_rhozz_valid = 0;
+    if (!reuse_zz) {
+        fast_f64_to_f32(zz64, c->zz_f32, n_pad * n_sc);
+        c->res_zz = zz64;
+        c->res_zz_valid = allow_reuse ? 1 : 0;
+    }
 
     TransParamsC tp = make_trans_params(c);
     tp.n_fields = n_fields;
@@ -5750,18 +5954,24 @@ int fds_apple_mass_flux_3d(
     }
     fesetenv(&saved);
 
-    // Note: slot 0 (RHO/MW) stays GPU-only -- eliminates 3 full 3D FP32->FP64 readbacks!
-    fast_f32_to_f64(c->fx, fx_spec64, n_reg * n_sc);
-    fast_f32_to_f64(c->fy, fy_spec64, n_reg * n_sc);
-    fast_f32_to_f64(c->fz, fz_spec64, n_reg * n_sc);
+    if (zero_copy_out) {
+        if (out_fx_ptr) *out_fx_ptr = c->fx;
+        if (out_fy_ptr) *out_fy_ptr = c->fy;
+        if (out_fz_ptr) *out_fz_ptr = c->fz;
+    } else {
+        // Note: slot 0 (RHO/MW) stays GPU-only -- eliminates 3 full 3D FP32->FP64 readbacks!
+        fast_f32_to_f64(c->fx, fx_spec64, n_reg * n_sc);
+        fast_f32_to_f64(c->fy, fy_spec64, n_reg * n_sc);
+        fast_f32_to_f64(c->fz, fz_spec64, n_reg * n_sc);
+    }
     return 1;
 }
 
-// 2. DIVERGENCE_PART_1: Single-Command-Buffer Fused Diffusion + Zero-Sum + Thermal + Enthalpy Div + Species Adv DP!
+// 2. DIVERGENCE_PART_1: Single-Command-Buffer Fused Diffusion + Thermal + Enthalpy Div + Species Adv + Interior Div!
 int fds_apple_divg_diff_thermal_3d(
     int nm, int ibar, int jbar, int kbar, int n_total_scalars, int n_tracked_species,
     int sim_mode, int const_gamma, int check_vn, int compute_enthalpy,
-    int do_diff_zerosum, int mw_corr, int limiter,
+    int do_diff_zerosum, int mw_corr, int limiter, int allow_reuse, int fused_int,
     double rsc_t, double rpr_t, double cpopr,
     const double *u64, const double *v64, const double *w64,
     const double *rho64, const double *tmp64, const double *zz64,
@@ -5769,7 +5979,10 @@ int fds_apple_divg_diff_thermal_3d(
     double *rd_dzdx64, double *rd_dzdy64, double *rd_dzdz64,
     double *rhg64, double *kp64,
     double *kdtdx64, double *kdtdy64, double *kdtdz64,
-    double *dzmax64)
+    double *dzmax64,
+    float **out_dp_heat_ptr, float **out_del_rdz_ptr, float **out_dp_spec_ptr,
+    float **out_rhg_ptr, float **out_kp_ptr,
+    float **out_rd_dzdx_ptr, float **out_rd_dzdy_ptr, float **out_rd_dzdz_ptr)
 {
     if (!g_thermo.ready) return 0;
     TransportMeshCache *c = get_or_init_transport_cache(nm, ibar, jbar, kbar, n_total_scalars, n_tracked_species);
@@ -5782,21 +5995,34 @@ int fds_apple_divg_diff_thermal_3d(
     size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
     size_t n_sc  = (size_t)n_total_scalars;
 
-    // Invalidate VELO->MASS residency tags (DIVG runs at end of half-step)
-    c->res_uvw_valid   = 0;
-    c->res_rhozz_valid = 0;
+    // Reuse GPU-resident (U, V, W), MU, MU_DNS from COMPUTE_VISCOSITY / VELOCITY_FLUX when pointers match!
+    int reuse_uvw   = allow_reuse && c->res_uvw_valid   && c->res_u == u64 && c->res_v == v64 && c->res_w == w64;
+    int reuse_mu    = allow_reuse && c->res_mu_valid    && c->res_mu == mu64;
+    int reuse_mudns = allow_reuse && c->res_mudns_valid && c->res_mu_dns == mu_dns64;
+    if (!reuse_uvw) {
+        fast_f64_to_f32(u64, c->u_f32, n_u);
+        fast_f64_to_f32(v64, c->v_f32, n_v);
+        fast_f64_to_f32(w64, c->w_f32, n_w);
+        c->res_u = u64; c->res_v = v64; c->res_w = w64;
+        c->res_uvw_valid = allow_reuse ? 1 : 0;
+    }
+    if (!reuse_mu) {
+        fast_f64_to_f32(mu64, c->mu_f32, n_reg);
+        c->res_mu = mu64;
+        c->res_mu_valid = allow_reuse ? 1 : 0;
+    }
+    if (!reuse_mudns) {
+        fast_f64_to_f32(mu_dns64, c->mu_dns_f32, n_reg);
+        c->res_mu_dns = mu_dns64;
+        c->res_mudns_valid = allow_reuse ? 1 : 0;
+    }
+
+    // Upload newly updated (RHOP, TMP, ZZP) from DENSITY + WALL_BC
+    fast_f64_to_f32(rho64, c->rho_f32, n_pad);
+    fast_f64_to_f32(tmp64, c->tmp_f32, n_pad);
+    fast_f64_to_f32(zz64,  c->zz_f32,  n_pad * n_sc);
     c->divg_enth_ready = 0;
     c->divg_spec_ready = 0;
-
-    // Upload dynamic 3D fields ONCE for the ENTIRE DIVERGENCE_PART_1 call! (Zero static topo copy!)
-    fast_f64_to_f32(u64,      c->u_f32,      n_u);
-    fast_f64_to_f32(v64,      c->v_f32,      n_v);
-    fast_f64_to_f32(w64,      c->w_f32,      n_w);
-    fast_f64_to_f32(rho64,    c->rho_f32,    n_pad);
-    fast_f64_to_f32(tmp64,    c->tmp_f32,    n_pad);
-    fast_f64_to_f32(zz64,     c->zz_f32,     n_pad * n_sc);
-    fast_f64_to_f32(mu64,     c->mu_f32,     n_reg);
-    fast_f64_to_f32(mu_dns64, c->mu_dns_f32, n_reg);
 
     int n_ext_walls = c->n_ext_walls_cur;
     TransParamsC tp = make_trans_params(c);
@@ -5812,6 +6038,7 @@ int fds_apple_divg_diff_thermal_3d(
 
     int do_gpu_enth = (compute_enthalpy && limiter >= 0) ? 1 : 0;
     int do_gpu_spec = (!const_gamma && limiter >= 0) ? 1 : 0;
+    int do_fused    = (fused_int && (!compute_enthalpy || do_gpu_enth)) ? 1 : 0;
 
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
@@ -5976,30 +6203,71 @@ int fds_apple_divg_diff_thermal_3d(
            threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
         }
 
+        // Pass 6: Fused interior DEL_RHO_D_DEL_Z + DIV_DIFF_HEAT_FLUX + DELKDELT - U_DOT_DEL_RHO_H_S
+        if (do_fused) {
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            TransParamsC tp_f = tp;
+            tp_f.compute_enthalpy = (uint32_t)do_gpu_enth;
+            [enc setComputePipelineState:g_pso_divg_fused_int];
+            [enc setBuffer:c->buf_tmp             offset:0 atIndex:0];
+            [enc setBuffer:c->buf_rd_dzdx         offset:0 atIndex:1];
+            [enc setBuffer:c->buf_rd_dzdy         offset:0 atIndex:2];
+            [enc setBuffer:c->buf_rd_dzdz         offset:0 atIndex:3];
+            [enc setBuffer:c->buf_kdtdx           offset:0 atIndex:4];
+            [enc setBuffer:c->buf_kdtdy           offset:0 atIndex:5];
+            [enc setBuffer:c->buf_kdtdz           offset:0 atIndex:6];
+            [enc setBuffer:c->buf_u_dot_del_hs    offset:0 atIndex:7];
+            [enc setBuffer:c->buf_divg_zero_mask  offset:0 atIndex:8];
+            [enc setBuffer:c->buf_geom_1d         offset:0 atIndex:9];
+            [enc setBuffer:g_thermo.buf_hsens_tab offset:0 atIndex:10];
+            [enc setBuffer:c->buf_del_rho_d_del_z offset:0 atIndex:11];
+            [enc setBuffer:c->buf_dp_heat_comb    offset:0 atIndex:12];
+            [enc setBytes:&tp_f length:sizeof(tp_f)        atIndex:13];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+        }
+
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
     }
     fesetenv(&saved);
 
-    if (n_total_scalars > 1) {
-        fast_f32_to_f64(c->rd_dzdx, rd_dzdx64, n_reg * n_sc);
-        fast_f32_to_f64(c->rd_dzdy, rd_dzdy64, n_reg * n_sc);
-        fast_f32_to_f64(c->rd_dzdz, rd_dzdz64, n_reg * n_sc);
+    if (do_fused) {
+        if (out_dp_heat_ptr) *out_dp_heat_ptr = c->dp_heat_comb;
+        if (out_del_rdz_ptr) *out_del_rdz_ptr = c->del_rho_d_del_z;
+        if (out_dp_spec_ptr) *out_dp_spec_ptr = c->dp_spec_adv;
+        if (out_rhg_ptr)     *out_rhg_ptr     = c->rhg;
+        if (out_kp_ptr)      *out_kp_ptr      = c->kp;
+        if (out_rd_dzdx_ptr) *out_rd_dzdx_ptr = c->rd_dzdx;
+        if (out_rd_dzdy_ptr) *out_rd_dzdy_ptr = c->rd_dzdy;
+        if (out_rd_dzdz_ptr) *out_rd_dzdz_ptr = c->rd_dzdz;
+        if (check_vn) {
+            fast_f32_to_f64(c->dzmax, dzmax64, n_reg);
+        }
+        c->divg_enth_ready = 0;
+        c->divg_spec_ready = 0;
+        c->divg_state_resident = 0;
+    } else {
+        if (n_total_scalars > 1) {
+            fast_f32_to_f64(c->rd_dzdx, rd_dzdx64, n_reg * n_sc);
+            fast_f32_to_f64(c->rd_dzdy, rd_dzdy64, n_reg * n_sc);
+            fast_f32_to_f64(c->rd_dzdz, rd_dzdz64, n_reg * n_sc);
+        }
+        if (!const_gamma) {
+            fast_f32_to_f64(c->rhg, rhg64, n_reg);
+        }
+        fast_f32_to_f64(c->kp,    kp64,    n_reg);
+        fast_f32_to_f64(c->kdtdx, kdtdx64, n_reg);
+        fast_f32_to_f64(c->kdtdy, kdtdy64, n_reg);
+        fast_f32_to_f64(c->kdtdz, kdtdz64, n_reg);
+        if (check_vn) {
+            fast_f32_to_f64(c->dzmax, dzmax64, n_reg);
+        }
+        c->divg_enth_ready = do_gpu_enth;
+        c->divg_spec_ready = do_gpu_spec;
+        c->divg_state_resident = 1;
     }
-    if (!const_gamma) {
-        fast_f32_to_f64(c->rhg, rhg64, n_reg);
-    }
-    fast_f32_to_f64(c->kp,    kp64,    n_reg);
-    fast_f32_to_f64(c->kdtdx, kdtdx64, n_reg);
-    fast_f32_to_f64(c->kdtdy, kdtdy64, n_reg);
-    fast_f32_to_f64(c->kdtdz, kdtdz64, n_reg);
-    if (check_vn) {
-        fast_f32_to_f64(c->dzmax, dzmax64, n_reg);
-    }
-    c->divg_enth_ready = do_gpu_enth;
-    c->divg_spec_ready = do_gpu_spec;
-    c->divg_state_resident = 1;
     return 1;
 }
 
@@ -6057,11 +6325,15 @@ int fds_apple_velo_deardorff_3d(
     fast_f64_to_f32(mu_dns64,  c->mu_dns_f32, n_reg);
     fast_f64_to_f32(mu64,      c->mu_f32,     n_reg);
 
-    // Publish Unified Memory residency tags for zero-upload MASS & VELOCITY_FLUX!
+    // Publish Unified Memory residency tags for zero-upload MASS, VELOCITY_FLUX & DIVERGENCE_PART_1!
     c->res_u = u64; c->res_v = v64; c->res_w = w64;
     c->res_rho = rho64; c->res_zz = zz64;
+    c->res_mu = mu64; c->res_mu_dns = mu_dns64;
     c->res_uvw_valid   = allow_reuse ? 1 : 0;
-    c->res_rhozz_valid = allow_reuse ? 1 : 0;
+    c->res_rho_valid   = allow_reuse ? 1 : 0;
+    c->res_zz_valid    = allow_reuse ? 1 : 0;
+    c->res_mudns_valid = allow_reuse ? 1 : 0;
+    c->res_mu_valid    = (allow_reuse && !has_interp_ext) ? 1 : 0;
 
     int n_ext_walls = c->n_ext_walls_cur;
     if (has_interp_ext && n_ext_walls > 0) {
@@ -6181,17 +6453,27 @@ int fds_apple_velo_flux_3d(
     size_t n_pad = (size_t)c->nx_p * (size_t)c->ny_p * (size_t)c->nz_p;
     size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
 
-    // Reuse U/V/W resident from COMPUTE_VISCOSITY / MASS_FINITE_DIFFERENCES!
+    // Reuse U/V/W, RHO, MU resident from COMPUTE_VISCOSITY / MASS_FINITE_DIFFERENCES, and keep alive for DIVG!
     int reuse_uvw = allow_reuse && c->res_uvw_valid && c->res_u == u64 && c->res_v == v64 && c->res_w == w64;
+    int reuse_rho = allow_reuse && c->res_rho_valid && c->res_rho == rho64;
+    int reuse_mu  = allow_reuse && c->res_mu_valid  && c->res_mu == mu64;
     if (!reuse_uvw) {
         fast_f64_to_f32(u64, c->u_f32, n_u);
         fast_f64_to_f32(v64, c->v_f32, n_v);
         fast_f64_to_f32(w64, c->w_f32, n_w);
+        c->res_u = u64; c->res_v = v64; c->res_w = w64;
+        c->res_uvw_valid = allow_reuse ? 1 : 0;
     }
-    c->res_uvw_valid = 0;
-
-    fast_f64_to_f32(rho64, c->rho_f32, n_pad);
-    fast_f64_to_f32(mu64,  c->mu_f32,  n_reg);
+    if (!reuse_rho) {
+        fast_f64_to_f32(rho64, c->rho_f32, n_pad);
+        c->res_rho = rho64;
+        c->res_rho_valid = allow_reuse ? 1 : 0;
+    }
+    if (!reuse_mu) {
+        fast_f64_to_f32(mu64, c->mu_f32, n_reg);
+        c->res_mu = mu64;
+        c->res_mu_valid = allow_reuse ? 1 : 0;
+    }
     fast_f64_to_f32(dp64,  c->dp_f32,  n_reg);
 
     // Update ONLY time-varying gravity tail (gx, gy, gz) in geom_1d (~1 KB)
@@ -6202,8 +6484,12 @@ int fds_apple_velo_flux_3d(
     fast_f64_to_f32(gz64, g, (size_t)(ibar + 1));
 
     int n_edges = c->n_edges_cur;
-    memcpy(c->edge_omega, edge_omega_in, (size_t)(n_edges + 1) * 4UL * sizeof(float));
-    memcpy(c->edge_tau,   edge_tau_in,   (size_t)(n_edges + 1) * 4UL * sizeof(float));
+    if (edge_omega_in && edge_omega_in != c->edge_omega) {
+        memcpy(c->edge_omega, edge_omega_in, (size_t)(n_edges + 1) * 4UL * sizeof(float));
+    }
+    if (edge_tau_in && edge_tau_in != c->edge_tau) {
+        memcpy(c->edge_tau, edge_tau_in, (size_t)(n_edges + 1) * 4UL * sizeof(float));
+    }
 
     memset(c->fvx, 0, n_reg * sizeof(float));
     memset(c->fvy, 0, n_reg * sizeof(float));
@@ -7426,7 +7712,8 @@ int fds_apple_part_move_solve(
     fast_f64_to_f32(tmp64, tc->tmp_f32, n_pad);
     fast_f64_to_f32(zz64,  tc->zz_f32,  n_pad * (size_t)n_tracked_species);
     tc->res_uvw_valid = 0;
-    tc->res_rhozz_valid = 0;
+    tc->res_rho_valid = 0;
+    tc->res_zz_valid = 0;
 
     fast_f64_to_f32(pbar64, pm->pbar, (size_t)pm->nz_g * (size_t)(pm->n_zone + 1));
     if (n_lp_arr > 0 && g_part_global.any_wake) {
