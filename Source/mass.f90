@@ -197,13 +197,23 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
 
    RHO_RMW=>WORK_PAD
 
-   !$OMP PARALLEL DO PRIVATE(ZZ_GET,MW_G) SCHEDULE(STATIC)
+   !$OMP PARALLEL DO PRIVATE(I,J,K,N) SCHEDULE(STATIC) IF(IBAR*JBAR*KBAR>=16384)
    DO K=-1,KBP1+1
       DO J=-1,JBP1+1
          DO I=-1,IBP1+1
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_MOLECULAR_WEIGHT(ZZ_GET,MW_G)
-            RHO_RMW(I,J,K) = RHOP(I,J,K)/MW_G
+            RHO_RMW(I,J,K) = MWR_Z(1)*ZZP(I,J,K,1)
+         ENDDO
+      ENDDO
+      DO N=2,N_TRACKED_SPECIES
+         DO J=-1,JBP1+1
+            DO I=-1,IBP1+1
+               RHO_RMW(I,J,K) = RHO_RMW(I,J,K) + MWR_Z(N)*ZZP(I,J,K,N)
+            ENDDO
+         ENDDO
+      ENDDO
+      DO J=-1,JBP1+1
+         DO I=-1,IBP1+1
+            RHO_RMW(I,J,K) = RHOP(I,J,K)*RHO_RMW(I,J,K)
          ENDDO
       ENDDO
    ENDDO
@@ -324,27 +334,27 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
    ! Now correct the max face value of (RHO*ZZ) such that SUM(RHO*ZZ/MW)_FACE = RHO_FACE/MW_FACE
    ! (necessary condition to preserve isothermal flow)
 
-   !$OMP PARALLEL DO PRIVATE(N,MW_G) SCHEDULE(STATIC)
+   !$OMP PARALLEL DO PRIVATE(I,J,K,N,MW_G) SCHEDULE(STATIC) IF(IBAR*JBAR*KBAR>=16384)
    DO K=0,KBAR
       DO J=0,JBAR
          DO I=0,IBAR
             N=MAXLOC(FX(I,J,K,1:N_TRACKED_SPECIES),1)
             MW_G = SPECIES_MIXTURE(N)%MW
             FX(I,J,K,N) = MW_G*MAX( 0._EB, FX(I,J,K,0) &
-                                           - SUM(FX(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                           - SUM(FX(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+                                           - SUM(FX(I,J,K,1:(N-1))*MWR_Z(1:(N-1))) &
+                                           - SUM(FX(I,J,K,(N+1):N_TRACKED_SPECIES)*MWR_Z((N+1):N_TRACKED_SPECIES)) )
 
             N=MAXLOC(FY(I,J,K,1:N_TRACKED_SPECIES),1)
             MW_G = SPECIES_MIXTURE(N)%MW
             FY(I,J,K,N) = MW_G*MAX( 0._EB, FY(I,J,K,0) &
-                                           - SUM(FY(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                           - SUM(FY(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+                                           - SUM(FY(I,J,K,1:(N-1))*MWR_Z(1:(N-1))) &
+                                           - SUM(FY(I,J,K,(N+1):N_TRACKED_SPECIES)*MWR_Z((N+1):N_TRACKED_SPECIES)) )
 
             N=MAXLOC(FZ(I,J,K,1:N_TRACKED_SPECIES),1)
             MW_G = SPECIES_MIXTURE(N)%MW
             FZ(I,J,K,N) = MW_G*MAX( 0._EB, FZ(I,J,K,0) &
-                                           - SUM(FZ(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                           - SUM(FZ(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+                                           - SUM(FZ(I,J,K,1:(N-1))*MWR_Z(1:(N-1))) &
+                                           - SUM(FZ(I,J,K,(N+1):N_TRACKED_SPECIES)*MWR_Z((N+1):N_TRACKED_SPECIES)) )
          ENDDO
       ENDDO
    ENDDO
@@ -365,15 +375,13 @@ END SUBROUTINE MASS_FINITE_DIFFERENCES
 SUBROUTINE DENSITY(T,DT,NM)
 
 !$ USE OMP_LIB, ONLY: OMP_GET_THREAD_NUM
-USE PHYSICAL_FUNCTIONS, ONLY : GET_SPECIFIC_GAS_CONSTANT
 USE MANUFACTURED_SOLUTIONS, ONLY: VD2D_MMS_Z_OF_RHO,VD2D_MMS_Z_SRC,UF_MMS,WF_MMS,VD2D_MMS_RHO_OF_Z,VD2D_MMS_Z_SRC
 USE SOOT_ROUTINES, ONLY: SETTLING_VELOCITY
 USE CC_SCALARS, ONLY : ROTATED_CUBE_RHS_ZZ
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
-REAL(EB) :: TNOW,RHS,Q_Z,XHAT,ZHAT
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
+REAL(EB) :: TNOW,RHS,Q_Z,XHAT,ZHAT,RSUM_LOC
 INTEGER :: I,J,K,N,IW
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: DEL_RHO_D_DEL_Z__0
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW
@@ -439,7 +447,7 @@ CASE(.TRUE.) PREDICTOR_STEP
 
    ! Predictor step for mass density
 
-   !$OMP DO PRIVATE(N,I,J,K,RHS)
+   !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
    DO N=1,N_TOTAL_SCALARS
       DO K=1,KBAR
          DO J=1,JBAR
@@ -497,11 +505,11 @@ CASE(.TRUE.) PREDICTOR_STEP
       CALL ROTATED_CUBE_RHS_ZZ(T,DT,NM)
    ENDIF
 
-   !$OMP PARALLEL PRIVATE(ZZ_GET)
+   !$OMP PARALLEL
 
    ! Get rho = sum(rho*Y_alpha)
 
-   !$OMP DO
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -519,16 +527,16 @@ CASE(.TRUE.) PREDICTOR_STEP
    !$ ENDIF
    !$OMP BARRIER
 
-   ALLOCATE(ZZ_GET(1:N_TOTAL_SCALARS))
-
    ! Extract mass fraction from RHO * ZZ
 
-   !$OMP DO
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZS(I,J,K,1:N_TOTAL_SCALARS) = ZZS(I,J,K,1:N_TOTAL_SCALARS)/RHOS(I,J,K)
+            DO N=1,N_TOTAL_SCALARS
+               ZZS(I,J,K,N) = ZZS(I,J,K,N)/RHOS(I,J,K)
+            ENDDO
          ENDDO
       ENDDO
    ENDDO
@@ -550,34 +558,23 @@ CASE(.TRUE.) PREDICTOR_STEP
    !$ ENDIF
    !$OMP BARRIER
 
-   ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i)
+   ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i) and predicted temperature from Equation of State
 
-   !$OMP DO
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RSUM_LOC)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZS(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM(I,J,K))
+            RSUM_LOC = 0._EB
+            DO N=1,N_TRACKED_SPECIES
+               RSUM_LOC = RSUM_LOC + MWR_Z(N)*ZZS(I,J,K,N)
+            ENDDO
+            RSUM(I,J,K) = R0*RSUM_LOC
+            TMP(I,J,K)  = PBAR_S(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHOS(I,J,K))
          ENDDO
       ENDDO
    ENDDO
    !$OMP END DO
-
-   ! Extract predicted temperature at next time step from Equation of State
-
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            TMP(I,J,K) = PBAR_S(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHOS(I,J,K))
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-
-   DEALLOCATE(ZZ_GET)
 
    !$OMP END PARALLEL
 
@@ -615,7 +612,7 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
 
    ! Compute species mass density at the next time step
 
-   !$OMP DO PRIVATE(N,I,J,K,RHS)
+   !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
    DO N=1,N_TOTAL_SCALARS
       DO K=1,KBAR
          DO J=1,JBAR
@@ -680,9 +677,9 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
 
    ! Get rho = sum(rho*Y_alpha)
 
-   !$OMP PARALLEL PRIVATE(ZZ_GET)
+   !$OMP PARALLEL
 
-   !$OMP DO
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -700,16 +697,16 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    !$ ENDIF
    !$OMP BARRIER
 
-   ALLOCATE(ZZ_GET(1:N_TOTAL_SCALARS))
-
    ! Extract Y_n from rho*Y_n
 
-   !$OMP DO
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ(I,J,K,1:N_TOTAL_SCALARS) = ZZ(I,J,K,1:N_TOTAL_SCALARS)/RHO(I,J,K)
+            DO N=1,N_TOTAL_SCALARS
+               ZZ(I,J,K,N) = ZZ(I,J,K,N)/RHO(I,J,K)
+            ENDDO
          ENDDO
       ENDDO
    ENDDO
@@ -731,34 +728,23 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    !$ ENDIF
    !$OMP BARRIER
 
-   ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i)
+   ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i) and temperature from Equation of State
 
-   !$OMP DO
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RSUM_LOC)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM(I,J,K))
+            RSUM_LOC = 0._EB
+            DO N=1,N_TRACKED_SPECIES
+               RSUM_LOC = RSUM_LOC + MWR_Z(N)*ZZ(I,J,K,N)
+            ENDDO
+            RSUM(I,J,K) = R0*RSUM_LOC
+            TMP(I,J,K)  = PBAR(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHO(I,J,K))
          ENDDO
       ENDDO
    ENDDO
    !$OMP END DO
-
-   ! Extract predicted temperature at next time step from Equation of State
-
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            TMP(I,J,K) = PBAR(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHO(I,J,K))
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-
-   DEALLOCATE(ZZ_GET)
 
    !$OMP END PARALLEL
 

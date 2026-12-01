@@ -122,6 +122,18 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
          RHO_D_TURB = MAX(0._EB,MU-MU_DNS)*RSC_T
       ELSE
          RHO_D = MAX(0._EB,MU)*RSC_T
+         IF (PERIODIC_TEST==7) RHO_D = DIFF_MMS
+         IF (CHECK_VN) THEN
+            !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+            DO K=0,KBP1
+               DO J=0,JBP1
+                  DO I=0,IBP1
+                     D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),RHO_D(I,J,K)/(RHOP(I,J,K)+TWENTY_EPSILON_EB))
+                  ENDDO
+               ENDDO
+            ENDDO
+            !$OMP END PARALLEL DO
+         ENDIF
       ENDIF
    ENDIF
 
@@ -130,6 +142,7 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
       IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
          RHO_D = 0._EB
          D_Z_N = D_Z(:,N)
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,D_Z_TEMP) IF(IBAR*JBAR*KBAR>=16384)
          DO K=0,KBP1
             DO J=0,JBP1
                DO I=0,IBP1
@@ -138,31 +151,34 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
                ENDDO
             ENDDO
          ENDDO
-      ENDIF
+         !$OMP END PARALLEL DO
 
-      IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
-         SM=>SPECIES_MIXTURE(N)
-         IF (SM%SC_T_USER>TWENTY_EPSILON_EB) THEN
-            RHO_D = RHO_D + RHO_D_TURB*SC_T/SM%SC_T_USER
-         ELSE
-            RHO_D = RHO_D + RHO_D_TURB
+         IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+            SM=>SPECIES_MIXTURE(N)
+            IF (SM%SC_T_USER>TWENTY_EPSILON_EB) THEN
+               RHO_D = RHO_D + RHO_D_TURB*SC_T/SM%SC_T_USER
+            ELSE
+               RHO_D = RHO_D + RHO_D_TURB
+            ENDIF
          ENDIF
-      ENDIF
 
-      ! Manufactured solution
+         ! Manufactured solution
 
-      IF (PERIODIC_TEST==7) RHO_D = DIFF_MMS
+         IF (PERIODIC_TEST==7) RHO_D = DIFF_MMS
 
-      ! Store max diffusivity for stability check
+         ! Store max diffusivity for stability check
 
-      IF (CHECK_VN) THEN
-         DO K=0,KBP1
-            DO J=0,JBP1
-               DO I=0,IBP1
-                  D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),RHO_D(I,J,K)/(RHOP(I,J,K)+TWENTY_EPSILON_EB))
+         IF (CHECK_VN) THEN
+            !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+            DO K=0,KBP1
+               DO J=0,JBP1
+                  DO I=0,IBP1
+                     D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),RHO_D(I,J,K)/(RHOP(I,J,K)+TWENTY_EPSILON_EB))
+                  ENDDO
                ENDDO
             ENDDO
-         ENDDO
+            !$OMP END PARALLEL DO
+         ENDIF
       ENDIF
 
       ! Compute rho*D del Z
@@ -970,11 +986,10 @@ END SUBROUTINE ENTHALPY_ADVECTION_NEW
 SUBROUTINE SPECIES_ADVECTION_PART_1_NEW
 
 USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
-USE PHYSICAL_FUNCTIONS, ONLY: GET_MOLECULAR_WEIGHT
 ! INTEGER, INTENT(IN) :: N
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHO_Z_P,RHO_RMW,FX_P,FY_P,FZ_P
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: FX_ZZ,FY_ZZ,FZ_ZZ
-REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES),MW_G
+REAL(EB) :: MW_G
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP
@@ -1091,13 +1106,23 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
 
    RHO_RMW=>WORK_PAD
 
-   !$OMP PARALLEL DO PRIVATE(ZZ_GET,MW_G) SCHEDULE(STATIC)
+   !$OMP PARALLEL DO PRIVATE(I,J,K,N) SCHEDULE(STATIC) IF(IBAR*JBAR*KBAR>=16384)
    DO K=-1,KBP1+1
       DO J=-1,JBP1+1
          DO I=-1,IBP1+1
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_MOLECULAR_WEIGHT(ZZ_GET,MW_G)
-            RHO_RMW(I,J,K) = RHOP(I,J,K)/MW_G
+            RHO_RMW(I,J,K) = MWR_Z(1)*ZZP(I,J,K,1)
+         ENDDO
+      ENDDO
+      DO N=2,N_TRACKED_SPECIES
+         DO J=-1,JBP1+1
+            DO I=-1,IBP1+1
+               RHO_RMW(I,J,K) = RHO_RMW(I,J,K) + MWR_Z(N)*ZZP(I,J,K,N)
+            ENDDO
+         ENDDO
+      ENDDO
+      DO J=-1,JBP1+1
+         DO I=-1,IBP1+1
+            RHO_RMW(I,J,K) = RHOP(I,J,K)*RHO_RMW(I,J,K)
          ENDDO
       ENDDO
    ENDDO
@@ -1110,7 +1135,7 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
    CALL GET_SCALAR_FACE_VALUE(VV,RHO_RMW,FY_P,1,IBAR,0,JBAR,1,KBAR,2,I_FLUX_LIMITER)
    CALL GET_SCALAR_FACE_VALUE(WW,RHO_RMW,FZ_P,1,IBAR,1,JBAR,0,KBAR,3,I_FLUX_LIMITER)
 
-   !$OMP PARALLEL PRIVATE(IW,WC,BC,B1,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK,ZZ_GET)
+   !$OMP PARALLEL PRIVATE(IW,WC,BC,B1,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK)
    U_TEMP => U_WORK
    F_TEMP => F_WORK
    Z_TEMP => Z_WORK
@@ -1185,27 +1210,27 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
    ! Now correct the max face value of (RHO*ZZ) such that SUM(RHO*ZZ/MW)_FACE = RHO_FACE/MW_FACE
    ! (necessary condition to preserve isothermal flow)
 
-   !$OMP PARALLEL DO PRIVATE(N,MW_G) SCHEDULE(STATIC)
+   !$OMP PARALLEL DO PRIVATE(I,J,K,N,MW_G) SCHEDULE(STATIC) IF(IBAR*JBAR*KBAR>=16384)
    DO K=0,KBAR
       DO J=0,JBAR
          DO I=0,IBAR
             N=MAXLOC(FX_ZZ(I,J,K,1:N_TRACKED_SPECIES),1)
             MW_G = SPECIES_MIXTURE(N)%MW
             FX_ZZ(I,J,K,N) = MW_G*MAX( 0._EB, FX_ZZ(I,J,K,0) &
-                                      - SUM(FX_ZZ(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                      - SUM(FX_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+                                      - SUM(FX_ZZ(I,J,K,1:(N-1))*MWR_Z(1:(N-1))) &
+                                      - SUM(FX_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)*MWR_Z((N+1):N_TRACKED_SPECIES)) )
 
             N=MAXLOC(FY_ZZ(I,J,K,1:N_TRACKED_SPECIES),1)
             MW_G = SPECIES_MIXTURE(N)%MW
             FY_ZZ(I,J,K,N) = MW_G*MAX( 0._EB, FY_ZZ(I,J,K,0) &
-                                      - SUM(FY_ZZ(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                      - SUM(FY_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+                                      - SUM(FY_ZZ(I,J,K,1:(N-1))*MWR_Z(1:(N-1))) &
+                                      - SUM(FY_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)*MWR_Z((N+1):N_TRACKED_SPECIES)) )
 
             N=MAXLOC(FZ_ZZ(I,J,K,1:N_TRACKED_SPECIES),1)
             MW_G = SPECIES_MIXTURE(N)%MW
             FZ_ZZ(I,J,K,N) = MW_G*MAX( 0._EB, FZ_ZZ(I,J,K,0) &
-                                      - SUM(FZ_ZZ(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                      - SUM(FZ_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+                                      - SUM(FZ_ZZ(I,J,K,1:(N-1))*MWR_Z(1:(N-1))) &
+                                      - SUM(FZ_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)*MWR_Z((N+1):N_TRACKED_SPECIES)) )
          ENDDO
       ENDDO
    ENDDO
@@ -1434,8 +1459,8 @@ USE CC_SCALARS, ONLY : ADD_CUTCELL_D_PBAR_DT, ADD_LINKEDCELL_D_PBAR_DT, GET_CUTC
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: DT
-REAL(EB), POINTER, DIMENSION(:,:,:) :: DP,RTRM,DIV
-REAL(EB) :: USUM_ADD(N_ZONE),UN_P
+REAL(EB), POINTER, DIMENSION(:,:,:) :: DP,RTRM
+REAL(EB) :: USUM_ADD(N_ZONE),UN_P,DIV_LOC
 REAL(EB) :: RDT,TNOW,P_EQ,SUM_P_PSUM,SUM_USUM,SUM_DSUM,SUM_PSUM
 LOGICAL :: OPEN_ZONE
 REAL(EB), POINTER, DIMENSION(:) :: D_PBAR_DT_P
@@ -1603,30 +1628,32 @@ ENDDO BC_LOOP
 
 ! Compute time derivative of the divergence, dD/dt
 
-DIV=>WORK1
-
 IF (PREDICTOR) THEN
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,DIV_LOC) IF(IBAR*JBAR*KBAR>=16384)
    DO K = 1,KBAR
       DO J = 1,JBAR
          DO I = 1,IBAR
-            DIV(I,J,K) = (R(I)*U(I,J,K)-R(I-1)*U(I-1,J,K))*RDX(I)*RRN(I) + (V(I,J,K)-V(I,J-1,K))*RDY(J) + &
-                         (W(I,J,K)-W(I,J,K-1))*RDZ(K)
+            DIV_LOC = (R(I)*U(I,J,K)-R(I-1)*U(I-1,J,K))*RDX(I)*RRN(I) + (V(I,J,K)-V(I,J-1,K))*RDY(J) + &
+                      (W(I,J,K)-W(I,J,K-1))*RDZ(K)
+            DDDT(I,J,K) = (DP(I,J,K)-DIV_LOC)*RDT
          ENDDO
       ENDDO
    ENDDO
-   DDDT = (DP-DIV)*RDT
+   !$OMP END PARALLEL DO
 ELSEIF (CORRECTOR) THEN
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,DIV_LOC) IF(IBAR*JBAR*KBAR>=16384)
    DO K = 1,KBAR
       DO J = 1,JBAR
          DO I = 1,IBAR
-            DIV(I,J,K) = (R(I)*U(I,J,K) -R(I-1)*U(I-1,J,K)) *RDX(I)*RRN(I) + (V(I,J,K)- V(I,J-1,K)) *RDY(J) + &
-                         (W(I,J,K) -W(I,J,K-1)) *RDZ(K) &
-                       + (R(I)*US(I,J,K)-R(I-1)*US(I-1,J,K))*RDX(I)*RRN(I) + (VS(I,J,K)-VS(I,J-1,K))*RDY(J) + &
-                         (WS(I,J,K)-WS(I,J,K-1))*RDZ(K)
+            DIV_LOC = (R(I)*U(I,J,K) -R(I-1)*U(I-1,J,K)) *RDX(I)*RRN(I) + (V(I,J,K)- V(I,J-1,K)) *RDY(J) + &
+                      (W(I,J,K) -W(I,J,K-1)) *RDZ(K) &
+                    + (R(I)*US(I,J,K)-R(I-1)*US(I-1,J,K))*RDX(I)*RRN(I) + (VS(I,J,K)-VS(I,J-1,K))*RDY(J) + &
+                      (WS(I,J,K)-WS(I,J,K-1))*RDZ(K)
+            DDDT(I,J,K) = (2._EB*DP(I,J,K)-DIV_LOC)*RDT
          ENDDO
       ENDDO
    ENDDO
-   DDDT = (2._EB*DP-DIV)*RDT
+   !$OMP END PARALLEL DO
 ENDIF
 
 T_USED(2)=T_USED(2)+CURRENT_TIME()-TNOW
