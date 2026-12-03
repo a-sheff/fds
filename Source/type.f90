@@ -1704,6 +1704,16 @@ TYPE PATCH_TYPE
    INTEGER :: I1,I2,J1,J2,K1,K2,IG1,IG2,JG1,JG2,KG1,KG2,IOR=0,OBST_INDEX=0,VENT_INDEX=0,MESH_INDEX=0
 END TYPE PATCH_TYPE
 
+TYPE SUPERWALL_TILE_TYPE
+   INTEGER :: IW_CHILD(4)=0          !< Wall indices of the 4 child cells (1=leader, 2..4=followers)
+   INTEGER :: SURF_INDEX=0           !< Common SURFACE index of the 2x2 tile
+   INTEGER :: NWP=0                  !< Number of 1-D solid heat transfer nodes
+   LOGICAL :: ACTIVE=.FALSE.         !< .TRUE. while merged as 2x2 super-wall; permanently .FALSE. after splitting
+   REAL(EB) :: SAVE_Q_RAD_IN=0._EB   !< Saved leader Q_RAD_IN during merged solve
+   REAL(EB) :: SAVE_HTC=0._EB        !< Saved leader HEAT_TRANS_COEF during merged solve
+   REAL(EB) :: SAVE_TMP_G=0._EB      !< Saved leader TMP_G during merged solve
+END TYPE SUPERWALL_TILE_TYPE
+
 TYPE BOUNDARY_FILE_TYPE
    INTEGER :: DEBUG=0,INDEX,PROP_INDEX,Z_INDEX=-999,Y_INDEX=-999,PART_INDEX=0,TIME_INTEGRAL_INDEX=0,MATL_INDEX=0
    CHARACTER(LABEL_LENGTH) :: SMOKEVIEW_LABEL
