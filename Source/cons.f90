@@ -896,6 +896,13 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
 
+INTEGER, PARAMETER :: RAD_SCHEME_UPWIND = 1 !< First-order upwind RTE spatial scheme (default)
+INTEGER, PARAMETER :: RAD_SCHEME_CLAM   = 2 !< Second-order CLAM / Van Leer flux-limited TVD RTE scheme
+INTEGER, PARAMETER :: RAD_SCHEME_MINMOD = 3 !< Second-order MINMOD flux-limited TVD RTE scheme
+INTEGER :: RADIATION_SCHEME_FLAG = RAD_SCHEME_UPWIND !< Active RTE spatial differencing scheme
+INTEGER :: RTE_DEFERRED_CORRECTION_ITERATIONS = 1    !< Deferred-correction sweeps per angle for high-order RTE
+CHARACTER(16) :: RADIATION_SCHEME = 'UPWIND'         !< Namelist selector: UPWIND, CLAM (or SECOND_ORDER/TVD), MINMOD
+
 END MODULE RADCONS
 
 !> \brief Variables for DVODE solver usage

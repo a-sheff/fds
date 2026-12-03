@@ -3781,21 +3781,23 @@ USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
 REAL(EB) :: RAP, AX, AXU, AXD, AY, AYU, AYD, AZ, AZU, AZD, VC, RU, RD, RP, AFD, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,VC1,AY1,AZ1,DLO,COS_DLO,AILFU, &
-            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3)
+            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3), &
+            DIXM, DIXP, DIYM, DIYP, DIZM, DIZP, S_DC
 
 INTEGER  :: N,NN,IIG,JJG,KKG,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
             KSTART, KEND, KSTEP, NSTART, NEND, NSTEP, &
             I_UIID, N_UPDATES, IBND, NOM, ARRAY_INDEX,NRA, &
-            IMIN, JMIN, KMIN, IMAX, JMAX, KMAX, N_SLICE, M_IJK, IJK, LL,IO
+            IMIN, JMIN, KMIN, IMAX, JMAX, KMAX, N_SLICE, M_IJK, IJK, LL,IO, I_DC, &
+            N_SLICE_START, N_SLICE_END, JS_DC, JE_DC
 INTEGER  :: IADD,IFACE,INDCF
 INTEGER, ALLOCATABLE :: IJK_SLICE(:,:)
 REAL(EB) :: XID,YJD,ZKD,KAPPA_PART_SINGLE,DLF,DLA(3),TSI,TMP_EXTERIOR,TEMP_ORIENTATION(3),&
             COS_DLO_ARR(NUMBER_RADIATION_ANGLES)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
-REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE, IL_PREV
 INTEGER :: IID,JJD,KKD,IP
-LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP
+LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP, USE_HIGH_ORDER_RTE
 REAL(EB), POINTER, DIMENSION(:,:,:) :: IL,UIIOLD,KAPPA_PART,KFST4_PART,EXTCOE,SCAEFF,SCAEFF_G,IL_UP
 REAL(EB), POINTER, DIMENSION(:)     :: OUTRAD_W,INRAD_W,OUTRAD_F,INRAD_F,IL_F
 TYPE (OMESH_TYPE), POINTER :: M2
@@ -4213,6 +4215,9 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       RTE_SOURCE = KFST4_GAS + KFST4_PART + &
                    RSA_RAT*(SCAEFF+SCAEFF_G)*UIIOLD
 
+      USE_HIGH_ORDER_RTE = (RADIATION_SCHEME_FLAG /= RAD_SCHEME_UPWIND) .AND. (.NOT. CYLINDRICAL) .AND. (.NOT. TWO_D)
+      IF (USE_HIGH_ORDER_RTE) ALLOCATE(IL_PREV(0:IBP1,0:JBP1,0:KBP1))
+
       UII = 0._EB
 
       ! Compute boundary condition intensity emissivity*sigma*Tw**4/pi or emissivity*QRADOUT/pi for wall with internal radiation
@@ -4605,6 +4610,157 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
                ENDDO IPROP_LOOP
 
+               ! Optional 2nd-order bounded TVD/CLAM deferred-correction sweeps.
+               ! Uses frozen Pass-1 intensities in IL_PREV to add symmetric, strictly
+               ! conservative face-flux corrections while preserving the positive upwind LHS.
+               IF (USE_HIGH_ORDER_RTE) THEN
+                  N_SLICE_START = ISTEP*ISTART + MERGE(JMIN, -JMAX, JSTEP>0) + KSTEP*KSTART
+                  N_SLICE_END   = ISTEP*IEND   + MERGE(JMAX, -JMIN, JSTEP>0) + KSTEP*KEND
+                  DC_ITER_LOOP: DO I_DC = 1, RTE_DEFERRED_CORRECTION_ITERATIONS
+                     IL_PREV = IL
+                     IPROP_DC_LOOP: DO N_SLICE = N_SLICE_START, N_SLICE_END
+                        M_IJK = 0
+                        DO K = KMIN, KMAX
+                           IF (ISTEP*JSTEP > 0) THEN
+                              JS_DC = MAX(JMIN, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMAX))
+                              JE_DC = MIN(JMAX, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMIN))
+                           ELSE IF (ISTEP*JSTEP < 0) THEN
+                              JS_DC = MAX(JMIN, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMIN))
+                              JE_DC = MIN(JMAX, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMAX))
+                           ENDIF
+                           IF (JS_DC > JE_DC) CYCLE
+                           DO J = JS_DC, JE_DC
+                              I = ISTEP * (N_SLICE - J*JSTEP - K*KSTEP)
+                              M_IJK = M_IJK + 1
+                              IJK_SLICE(:,M_IJK) = (/I,J,K/)
+                           ENDDO
+                        ENDDO
+
+                        !$OMP PARALLEL DO SCHEDULE(GUIDED) &
+                        !$OMP& PRIVATE(I, J, K, AY1, AX, VC1, AZ1, IC, ILXU, ILYU, AILFU, &
+                        !$OMP& ILZU, VC, AY, AZ, AXU, AYU, AZU, AXD, AYD, AZD, AFD, &
+                        !$OMP& IW, WC, BR, CF, CFA, BC, DLF, A_SUM, AIU_SUM, RAP, &
+                        !$OMP& ICF, INDCF, IADD, IFACE, DIXM, DIXP, DIYM, DIYP, DIZM, DIZP, S_DC)
+
+                        SLICE_DC_LOOP: DO IJK = 1, M_IJK
+                           I = IJK_SLICE(1,IJK)
+                           J = IJK_SLICE(2,IJK)
+                           K = IJK_SLICE(3,IJK)
+
+                           AY1 = DZ(K) * ABS(DLY(N))
+                           AX  = DY(J) * DZ(K) * ABS(DLX(N))
+                           VC1 = DY(J) * DZ(K)
+                           AZ1 = DY(J) * ABS(DLZ(N))
+                           ILXU  = IL(I-ISTEP,J,K)
+                           ILYU  = IL(I,J-JSTEP,K)
+                           ILZU  = IL(I,J,K-KSTEP)
+                           IC = CELL_INDEX(I,J,K)
+                           IF (IC/=0) THEN
+                              IF (CELL(IC)%SOLID) CYCLE SLICE_DC_LOOP
+                              IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
+                              IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
+                              IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
+                           ENDIF
+                           VC  = DX(I) * VC1
+                           AY  = DX(I) * AY1
+                           AZ  = DX(I) * AZ1
+
+                           AXU = AX; AXD = AX
+                           AYU = AY; AYD = AY
+                           AZU = AZ; AZD = AZ
+                           AILFU = 0._EB; AFD = 0._EB
+
+                           IF (CC_IBM) THEN
+                              IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) CYCLE SLICE_DC_LOOP
+                              INDCF = CCVAR(I,J,K,CC_IDCF)
+                              IF (INDCF>0) THEN
+                                 CF => CUT_FACE(INDCF)
+                                 DO IFACE=1,CF%NFACE
+                                    CFA => CFACE(CF%CFACE_INDEX(IFACE))
+                                    BC => BOUNDARY_COORD(CFA%BC_INDEX)
+                                    DLF = DOT_PRODUCT(FACE%NVEC_RAD(IAXIS:KAXIS,CF%FC(IFACE)),DLA)
+                                    IF (DLF>0._EB) THEN
+                                       BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
+                                       AILFU = AILFU + DLF*CFA%AREA*BR%BAND(IBND)%ILW(N)
+                                    ELSEIF (DLF<0._EB) THEN
+                                       AFD = AFD + ABS(DLF)*CFA%AREA
+                                    ENDIF
+                                 ENDDO
+                                 IADD= -(1+ISTEP)/2
+                                 ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
+                                 IF (ICF>0) AXU = AXU*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXU = 0._EB
+                                 IADD= (ISTEP-1)/2
+                                 ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
+                                 IF (ICF>0) AXD = AXD*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXD = 0._EB
+                                 IADD= -(1+JSTEP)/2
+                                 ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
+                                 IF (ICF>0) AYU = AYU*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYU = 0._EB
+                                 IADD= (JSTEP-1)/2
+                                 ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
+                                 IF (ICF>0) AYD = AYD*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYD = 0._EB
+                                 IADD= -(1+KSTEP)/2
+                                 ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
+                                 IF (ICF>0) AZU = AZU*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZU = 0._EB
+                                 IADD= (KSTEP-1)/2
+                                 ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
+                                 IF (ICF>0) AZD = AZD*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZD = 0._EB
+                                 IF(ALL((/EXTCOE(I,J,K),AXD+AYD+AZD+AFD/)<TWO_EPSILON_EB)) CYCLE SLICE_DC_LOOP
+                                 IC = CCVAR(I,J,K,CC_IDCC)
+                                 VC = VC*CUT_CELL(IC)%ALPHA_CC
+                              ENDIF
+                           ENDIF
+
+                           ! Symmetric TVD/CLAM deferred-correction face fluxes from frozen IL_PREV
+                           DIXM = 0._EB; DIXP = 0._EB
+                           DIYM = 0._EB; DIYP = 0._EB
+                           DIZM = 0._EB; DIZP = 0._EB
+                           IF (RADI_FACE_ELIGIBLE(I-2*ISTEP,J,K,I-ISTEP,J,K,I,J,K,1)) THEN
+                              DIXM = TVD_FACE_DELTA(IL_PREV(I-2*ISTEP,J,K),IL_PREV(I-ISTEP,J,K),IL_PREV(I,J,K), &
+                                                    DX(I-2*ISTEP),DX(I-ISTEP),DX(I),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I-ISTEP,J,K,I,J,K,I+ISTEP,J,K,1)) THEN
+                              DIXP = TVD_FACE_DELTA(IL_PREV(I-ISTEP,J,K),IL_PREV(I,J,K),IL_PREV(I+ISTEP,J,K), &
+                                                    DX(I-ISTEP),DX(I),DX(I+ISTEP),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I,J-2*JSTEP,K,I,J-JSTEP,K,I,J,K,2)) THEN
+                              DIYM = TVD_FACE_DELTA(IL_PREV(I,J-2*JSTEP,K),IL_PREV(I,J-JSTEP,K),IL_PREV(I,J,K), &
+                                                    DY(J-2*JSTEP),DY(J-JSTEP),DY(J),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I,J-JSTEP,K,I,J,K,I,J+JSTEP,K,2)) THEN
+                              DIYP = TVD_FACE_DELTA(IL_PREV(I,J-JSTEP,K),IL_PREV(I,J,K),IL_PREV(I,J+JSTEP,K), &
+                                                    DY(J-JSTEP),DY(J),DY(J+JSTEP),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I,J,K-2*KSTEP,I,J,K-KSTEP,I,J,K,3)) THEN
+                              DIZM = TVD_FACE_DELTA(IL_PREV(I,J,K-2*KSTEP),IL_PREV(I,J,K-KSTEP),IL_PREV(I,J,K), &
+                                                    DZ(K-2*KSTEP),DZ(K-KSTEP),DZ(K),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I,J,K-KSTEP,I,J,K,I,J,K+KSTEP,3)) THEN
+                              DIZP = TVD_FACE_DELTA(IL_PREV(I,J,K-KSTEP),IL_PREV(I,J,K),IL_PREV(I,J,K+KSTEP), &
+                                                    DZ(K-KSTEP),DZ(K),DZ(K+KSTEP),RADIATION_SCHEME_FLAG)
+                           ENDIF
+
+                           S_DC    = AX*(DIXM - DIXP) + AY*(DIYM - DIYP) + AZ*(DIZM - DIZP)
+                           A_SUM   = AXD + AYD + AZD + AFD
+                           AIU_SUM = AXU*ILXU + AYU*ILYU + AZU*ILZU + AILFU
+
+                           IF (SOLID_PARTICLES) &
+                              IL_UP(I,J,K) = MAX(0._EB, (AIU_SUM + AX*DIXM + AY*DIYM + AZ*DIZM)/A_SUM)
+                           RAP = 1._EB/(A_SUM + EXTCOE(I,J,K)*VC*RSA(N))
+                           IL(I,J,K) = MAX(0._EB, RAP * (AIU_SUM + S_DC + VC*RSA(N)*RFPI*RTE_SOURCE(I,J,K)))
+
+                        ENDDO SLICE_DC_LOOP
+                        !$OMP END PARALLEL DO
+
+                     ENDDO IPROP_DC_LOOP
+                  ENDDO DC_ITER_LOOP
+               ENDIF
+
             ENDIF GEOMETRY2
 
             ! Copy the Y-downwind intensities to Y-upwind in cylindrical case
@@ -4807,6 +4963,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       ENDDO
 
       DEALLOCATE(RTE_SOURCE)
+      IF (ALLOCATED(IL_PREV)) DEALLOCATE(IL_PREV)
 
    ENDIF INTENSITY_UPDATE
 
@@ -5193,6 +5350,82 @@ REAL(EB),INTENT(IN) :: SOOT_MASS_CONCENTRATION,TTMP
 KAPPA_SOOT = SOOT_MASS_CONCENTRATION*(1232.4_EB+0.591552_EB*(TTMP-2000._EB))
 
 END FUNCTION KAPPA_SOOT
+
+
+!> \brief Check whether an interior gas face (between cells U and D with upwind cell UU)
+!>        is eligible for symmetric 2nd-order TVD/CLAM deferred correction.
+!>        Returns the exact same decision for both adjacent cells to preserve flux conservation.
+
+LOGICAL FUNCTION RADI_FACE_ELIGIBLE(IUU,JUU,KUU,IU,JU,KU,ID,JD,KD,IAX)
+
+USE COMPLEX_GEOMETRY, ONLY: CC_CGSC,CC_SOLID,CC_IDCF
+INTEGER, INTENT(IN) :: IUU,JUU,KUU,IU,JU,KU,ID,JD,KD,IAX
+INTEGER :: IC_UU,IC_U,IC_D
+
+RADI_FACE_ELIGIBLE = .FALSE.
+IF (IUU<1 .OR. IUU>IBAR .OR. IU<1 .OR. IU>IBAR .OR. ID<1 .OR. ID>IBAR) RETURN
+IF (JUU<1 .OR. JUU>JBAR .OR. JU<1 .OR. JU>JBAR .OR. JD<1 .OR. JD>JBAR) RETURN
+IF (KUU<1 .OR. KUU>KBAR .OR. KU<1 .OR. KU>KBAR .OR. KD<1 .OR. KD>KBAR) RETURN
+
+IC_UU = CELL_INDEX(IUU,JUU,KUU)
+IF (IC_UU /= 0) THEN
+   IF (CELL(IC_UU)%SOLID) RETURN
+ENDIF
+IC_U = CELL_INDEX(IU,JU,KU)
+IF (IC_U /= 0) THEN
+   IF (CELL(IC_U)%SOLID) RETURN
+   IF (CELL_ILW(IC_U,IAX) > -1.E6_EB) RETURN
+ENDIF
+IC_D = CELL_INDEX(ID,JD,KD)
+IF (IC_D /= 0) THEN
+   IF (CELL(IC_D)%SOLID) RETURN
+   IF (CELL_ILW(IC_D,IAX) > -1.E6_EB) RETURN
+ENDIF
+IF (CC_IBM) THEN
+   IF (CCVAR(IUU,JUU,KUU,CC_CGSC)==CC_SOLID .OR. CCVAR(IUU,JUU,KUU,CC_IDCF)>0) RETURN
+   IF (CCVAR(IU, JU, KU, CC_CGSC)==CC_SOLID .OR. CCVAR(IU, JU, KU, CC_IDCF)>0) RETURN
+   IF (CCVAR(ID, JD, KD, CC_CGSC)==CC_SOLID .OR. CCVAR(ID, JD, KD, CC_IDCF)>0) RETURN
+ENDIF
+RADI_FACE_ELIGIBLE = .TRUE.
+
+END FUNCTION RADI_FACE_ELIGIBLE
+
+
+!> \brief Compute the bounded 2nd-order face intensity correction (I_f^HO - I_U)
+!>        using non-uniform-grid-aware CLAM (Van Leer harmonic) or MINMOD TVD limiters.
+
+PURE REAL(EB) FUNCTION TVD_FACE_DELTA(IUU,IU,ID,DUU,DU,DD,SCHEME_FLAG)
+
+REAL(EB), INTENT(IN) :: IUU,IU,ID,DUU,DU,DD
+INTEGER,  INTENT(IN) :: SCHEME_FLAG
+REAL(EB) :: D_UP,D_DN,R_RATIO,PSI,W_FACE,FRAC
+
+D_UP = IU - IUU
+D_DN = ID - IU
+IF (D_UP*D_DN <= 0._EB) THEN
+   TVD_FACE_DELTA = 0._EB
+   RETURN
+ENDIF
+IF (ABS(D_DN) <= 1.E-30_EB) THEN
+   TVD_FACE_DELTA = 0._EB
+   RETURN
+ENDIF
+
+R_RATIO = (D_UP*(DU + DD)) / (D_DN*(DUU + DU))
+SELECT CASE (SCHEME_FLAG)
+   CASE (RAD_SCHEME_CLAM)
+      PSI = (2._EB*R_RATIO) / (1._EB + R_RATIO)
+   CASE (RAD_SCHEME_MINMOD)
+      PSI = MIN(1._EB, R_RATIO)
+   CASE DEFAULT
+      PSI = 0._EB
+END SELECT
+
+W_FACE = DU / (DU + DD)
+FRAC   = MIN(W_FACE*PSI, 1._EB - 1.E-12_EB)
+TVD_FACE_DELTA = FRAC * D_DN
+
+END FUNCTION TVD_FACE_DELTA
 
 
 END MODULE RAD
