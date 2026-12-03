@@ -476,12 +476,14 @@ LOGICAL, ALLOCATABLE, DIMENSION(:) :: RADIATION_COMPLETED  !< Indicates that the
 
 LOGICAL :: RANDOM_ROTATION=.FALSE.                         !< If TRUE, randomly rotate solid angles each full RTE solve
 LOGICAL :: ALLOW_RANDOM_RADIATION_ROTATION=.FALSE.         !< A derived variable, to block random rotation fo cyl and 2d cases
+LOGICAL :: RAY_TRACE_DEVC=.FALSE.                          !< True if any DEVC requests opt-in backward ray-tracing
 
 INTEGER :: NUMBER_SPECTRAL_BANDS=0                         !< Number of wavelength bands for rad solver (1 for gray gas)
 INTEGER :: NUMBER_RADIATION_ANGLES=0                       !< Number of solid angles over which radiation is solved
 INTEGER :: ANGLE_INCREMENT=0                               !< Indicates how many radiation angles are updated in one time step
 INTEGER :: RADIATION_ITERATIONS=1                          !< Number of times to repeat radiation solve in a single time step
 INTEGER :: INITIAL_RADIATION_ITERATIONS                    !< Number of radiation solves before time stepping starts
+INTEGER :: RAY_TRACE_RAYS=512                              !< Number of cosine-weighted QMC rays per ray-traced DEVC
 
 REAL(EB) :: RTE_SOURCE_CORRECTION_FACTOR=1._EB   !< Multiplicative factor used in correcting RTE source term
 REAL(EB) :: RAD_Q_SUM=0._EB   !< \f$ \sum_{ijk} \left( \chi_{\rm r} \dot{q}_{ijk}''' + \kappa_{ijk} U_{ijk} \right) V_{ijk} \f$
@@ -865,6 +867,7 @@ REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DLB                !< Mean bottom compo
 REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DLB_COMP           !< Mean bottom component of RAYN vector (cylindrical case)
 REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RSA                !< Array of solid angles
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: DLO_ORIENTATION    !< COS of orientation vector w.r.t fvm angle vectors
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RT_DIR_LOCAL       !< Precomputed QMC hemisphere directions (3, RAY_TRACE_RAYS)
 
 INTEGER, ALLOCATABLE, DIMENSION(:,:)  :: DLM                !< Mirroring indices
 INTEGER, ALLOCATABLE, DIMENSION(:)    :: NRP                !< Number of radiation phi angles at each theta band
