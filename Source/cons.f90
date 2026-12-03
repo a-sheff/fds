@@ -558,9 +558,12 @@ INTEGER, ALLOCATABLE, DIMENSION(:) :: I_OFFSET                   !< Spatial inde
 
 INTEGER :: ICYC,NFRAMES,PERIODIC_TEST=0,SIM_MODE=3,TURB_MODEL=0,FISHPAK_BC(3)=-1,&
            STOP_AT_ITER=0,WALL_INCREMENT=2,WALL_COUNTER=0,&
-           CLIP_DT_RESTRICTIONS_MAX=5,BNDF_TIME_INTEGRALS=0
+           CLIP_DT_RESTRICTIONS_MAX=5,BNDF_TIME_INTEGRALS=0,&
+           WALL_MAX_STRIDE=8
 
 LOGICAL  :: UPDATE_DEVICES_AGAIN=.FALSE.
+LOGICAL  :: ADAPTIVE_WALL_STEPPING=.FALSE.        !< Enable per-wall adaptive time-stepping for inert 1-D walls
+REAL(EB) :: WALL_QNET_WAKE_TOL=5.0_EB             !< Net heat-flux threshold (W/m2) to wake a quiescent wall cell
 
 ! Miscellaneous mesh dimensions
 
