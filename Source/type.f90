@@ -225,7 +225,8 @@ TYPE BOUNDARY_ONE_D_TYPE
    INTEGER :: BACK_INDEX=0      !< WALL index of back side of obstruction or exterior wall cell
    INTEGER :: BACK_MESH=0       !< Mesh number on back side of obstruction or exterior wall cell
    INTEGER :: BACK_SURF=0       !< SURF_INDEX on back side of obstruction or exterior wall cell
-   INTEGER :: PYROLYSIS_MODEL=0 !< Indicator of a pyrolysis model used in depth
+   INTEGER :: PYROLYSIS_MODEL=0     !< Indicator of a pyrolysis model used in depth
+   INTEGER :: ADAPTIVE_STEP_COUNT=0 !< Counter of solid heat transfer calls for r-adaptive remeshing
 
    INTEGER, ALLOCATABLE, DIMENSION(:) :: N_LAYER_CELLS        !< (1:N_LAYERS) Number of cells in the layer
    INTEGER, ALLOCATABLE, DIMENSION(:) :: REMESH_NWP           !< (1:N_LAYERS) Stored target NWP value
