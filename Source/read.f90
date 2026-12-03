@@ -10155,9 +10155,9 @@ LOGICAL :: OPTICALLY_THIN
 CHARACTER(LABEL_LENGTH) :: DIFFERENCING_SCHEME
 NAMELIST /RADI/ ANGLE_INCREMENT,BAND_LIMITS,C_MAX,C_MIN,DIFFERENCING_SCHEME,INITIAL_RADIATION_ITERATIONS,KAPPA0,&
                 KBA_SWEEP,MIE_MINIMUM_DIAMETER,MIE_MAXIMUM_DIAMETER,MIE_NDG,NMIEANG,NUMBER_RADIATION_ANGLES,&
-                OPTICALLY_THIN,PATH_LENGTH,QR_CLIP,RADIATION,RADIATION_ITERATIONS,RADTMP,RANDOM_ROTATION,&
-                TIME_STEP_INCREMENT,WIDE_BAND_MODEL,WSGG_MODEL,RADIATION_AVERAGE,&
-                RADIATION_SMOOTHING_FACTOR,RADIATION_SMOOTHING_TIME,&
+                OPTICALLY_THIN,PATH_LENGTH,QR_CLIP,RADIATION,RADIATION_BG_ANGLE_INCREMENT,RADIATION_ITERATIONS,&
+                RADIATION_SOURCE_SPLIT,RADTMP,RANDOM_ROTATION,TIME_STEP_INCREMENT,WIDE_BAND_MODEL,WSGG_MODEL,&
+                RADIATION_AVERAGE,RADIATION_SMOOTHING_FACTOR,RADIATION_SMOOTHING_TIME,&
                 DYNAMIC_RAD_AVERAGE,DYNAMIC_RAD_AVERAGE_DELTA
 
 REAL(EB) THETALOW,THETAUP
@@ -10184,9 +10184,11 @@ MIE_MAXIMUM_DIAMETER = 0._EB
 MIE_MINIMUM_DIAMETER = 0._EB
 MIE_NDG              = 50
 OPTICALLY_THIN       = .FALSE.
-DIFFERENCING_SCHEME  = 'null'   ! if not given: EXPONENTIAL with random rotation, STEP without (below)
-KBA_SWEEP            = .TRUE.   ! on by default; off if the user sets KBA_SWEEP=F, and for 2D and cylindrical cases
-RANDOM_ROTATION      = .TRUE.   ! on by default; off if the user sets it to F, and for 2D and cylindrical cases
+DIFFERENCING_SCHEME          = 'null'   ! if not given: EXPONENTIAL with random rotation, STEP without (below)
+KBA_SWEEP                    = .TRUE.   ! on by default; off if the user sets KBA_SWEEP=F, and for 2D and cylindrical cases
+RANDOM_ROTATION              = .TRUE.   ! on by default; off if the user sets it to F, and for 2D and cylindrical cases
+RADIATION_SOURCE_SPLIT       = .FALSE.
+RADIATION_BG_ANGLE_INCREMENT = 5
 
 ! Read radiation parameters twice: the first read gives RANDOM_ROTATION, which sets the defaults below, and the second
 ! read restores the values given by the user. Random rotation is not available for 2D and cylindrical cases.
@@ -10275,6 +10277,7 @@ ENDIF
 
 RADTMP = RADTMP + TMPM
 QR_CLIP = QR_CLIP*1000._EB  ! kW/m3 to W/m3
+RADIATION_BG_ANGLE_INCREMENT = MAX(1,MIN(50,RADIATION_BG_ANGLE_INCREMENT))
 
 ! Spatial differencing scheme for the FVM radiation solver. A scheme given by the user is used as given; otherwise
 ! EXPONENTIAL with random rotation and STEP without.
@@ -10393,6 +10396,11 @@ ELSE
       N = N + NRP(I)
    ENDDO
    NUMBER_RADIATION_ANGLES = N
+
+   IF (RADIATION_SOURCE_SPLIT .AND. .NOT.CYLINDRICAL .AND. .NOT.TWO_D .AND. NUMBER_SPECTRAL_BANDS==1) THEN
+      ANGLE_INCREMENT = MIN(RADIATION_BG_ANGLE_INCREMENT,NUMBER_RADIATION_ANGLES)
+      UIIDIM = ANGLE_INCREMENT
+   ENDIF
 
 ENDIF
 
