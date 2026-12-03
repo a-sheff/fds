@@ -871,6 +871,7 @@ INTEGER, ALLOCATABLE, DIMENSION(:)    :: NRP                !< Number of radiati
 
 REAL(EB) :: RADTMP                !< Radiation temperature (K) for absorption properties (Mie)
 REAL(EB) :: PATH_LENGTH           !< Mean path length for the gray gas absorption coefficient (m)
+REAL(EB) :: PATH_LENGTH_FARFIELD=-1._EB !< Mean path length for far-field (non-flaming) absorption coefficient (m)
 REAL(EB) :: DGROUP_A
 REAL(EB) :: DGROUP_B
 REAL(EB) :: WEIGH_CYL             !< Weight factor for cylindrical coordinates where all intensities represent 2 angles
