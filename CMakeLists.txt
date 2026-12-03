@@ -14,6 +14,7 @@ option(USE_SUNDIALS        "Use the sundials library"                 ON)
 option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system" OFF)
 
 option(USE_OPENMP          "Use OpenMP"                               ON)
+option(USE_POSIX_AIO       "Use POSIX C99 background-thread async I/O" ON)
 
 # The existing FDS makefile links MKL statically, but this is optional and can
 # be changed to dynamic
@@ -25,6 +26,7 @@ add_executable(fds
     Source/main.f90
     Source/prec.f90
     Source/cons.f90
+    Source/aio_mod.f90
     Source/chem.f90
     Source/prop.f90
     Source/devc.f90
@@ -115,6 +117,14 @@ if (USE_OPENMP)
     # Use OpenMP
     find_package(OpenMP REQUIRED)
     target_link_libraries(fds PUBLIC OpenMP::OpenMP_Fortran)
+endif()
+
+if (USE_POSIX_AIO AND NOT WIN32)
+    enable_language(C)
+    find_package(Threads REQUIRED)
+    target_sources(fds PRIVATE Source/aio.c)
+    target_compile_definitions(fds PRIVATE WITH_POSIX_AIO)
+    target_link_libraries(fds PRIVATE Threads::Threads)
 endif()
 
 # Set compiler flags for various compilers
