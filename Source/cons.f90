@@ -882,8 +882,10 @@ REAL(EB) :: RTMPMAX               !< Maximum temperature (K) for tabulation of r
 REAL(EB) :: RTMPMIN               !< Minimum temperature (K) for tabulation of radiative properties
 REAL(EB) :: MIE_MINIMUM_DIAMETER  !< Minimum droplet size (micron) considered in Mie initialization
 REAL(EB) :: MIE_MAXIMUM_DIAMETER  !< Maximum droplet size (micron) considered in Mie initialization
+REAL(EB) :: RADIATION_TEMP_TOL=10.0_EB !< Per-mesh temperature-change threshold (K) forcing an adaptive radiation sweep
 
 INTEGER :: TIME_STEP_INCREMENT    !< Frequency of calls to radiation solver
+INTEGER :: RADIATION_DT_MAX_MULT=4 !< Maximum cadence multiplier on TIME_STEP_INCREMENT for calm/far-field meshes
 INTEGER :: NMIEANG                !< Number of angle bins in forward scattering integration
 INTEGER :: NRDMIE                 !< Number of particle radii in Mie calculations
 INTEGER :: NLMBDMIE               !< Number of wavelengths in Mie calculations
@@ -895,6 +897,7 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: ADAPTIVE_RADIATION_STEPPING=.FALSE. !< Opt-in fast emission refresh and per-mesh adaptive radiation cadence
 
 END MODULE RADCONS
 
