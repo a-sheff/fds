@@ -892,9 +892,11 @@ INTEGER :: NRT                    !< Number of radiation theta angles
 INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
+INTEGER :: QMC_ROT_INDEX=0        !< Sequence counter for quasi-random radiation angle rotation
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: QUASI_RANDOM_ROTATION=.FALSE. !< Use low-discrepancy R3 Kronecker sequence for radiation angle rotation
 
 END MODULE RADCONS
 
