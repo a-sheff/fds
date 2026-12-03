@@ -892,9 +892,11 @@ INTEGER :: NRT                    !< Number of radiation theta angles
 INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
+INTEGER :: RADIATION_BG_ANGLE_INCREMENT=5 !< Background angular stride for source-isolated split
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: RADIATION_SOURCE_SPLIT=.FALSE. !< Split RTE into coarse background and full-sphere flame pass
 
 END MODULE RADCONS
 
