@@ -226,6 +226,8 @@ TYPE BOUNDARY_ONE_D_TYPE
    INTEGER :: BACK_MESH=0       !< Mesh number on back side of obstruction or exterior wall cell
    INTEGER :: BACK_SURF=0       !< SURF_INDEX on back side of obstruction or exterior wall cell
    INTEGER :: PYROLYSIS_MODEL=0 !< Indicator of a pyrolysis model used in depth
+   INTEGER :: STEP_COUNT=0      !< Consecutive skipped CALL_HT_1D steps since last solve
+   INTEGER :: STEP_STRIDE=1     !< Adaptive CALL_HT_1D step stride for inert thermally-thick walls
 
    INTEGER, ALLOCATABLE, DIMENSION(:) :: N_LAYER_CELLS        !< (1:N_LAYERS) Number of cells in the layer
    INTEGER, ALLOCATABLE, DIMENSION(:) :: REMESH_NWP           !< (1:N_LAYERS) Stored target NWP value
@@ -234,6 +236,11 @@ TYPE BOUNDARY_ONE_D_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: MATL_INDEX           !< (1:N_MATL) Number of materials
 
    REAL(EB) :: LAYER_DIVIDE_DEPTH=0._EB !< Distance from surface that divides the direction of evolved pyrolyzates (m)
+   REAL(EB) :: BC_CLOCK_LOCAL=0._EB     !< Last simulation time this wall solved 1-D conduction (s)
+   REAL(EB) :: Q_RAD_IN_ACCUM=0._EB     !< Time-integrated incident radiative flux over skipped steps (J/m2)
+   REAL(EB) :: HTC_ACCUM=0._EB          !< Time-integrated convective heat transfer coefficient over skipped steps (J/m2/K)
+   REAL(EB) :: TMP_G_ACCUM=0._EB        !< Time-integrated HTC*TMP_G over skipped steps (J/m2)
+   REAL(EB) :: DT_ACCUM=0._EB           !< Accumulated skipped time interval since last solve (s)
 
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: M_DOT_S_PP          !< (1:N_MATL) Mass production rate of solid species
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: X                   !< (0:NWP) Depth (m), \f$ x_{{\rm s},i} \f$
