@@ -3283,6 +3283,19 @@ ENDDO
 ! Calculate angle specific variables
 CALL CALCULATE_FVM_ANGLES()
 
+! Allocate runtime active flame counters for Kim & Trouve N_crit diagnostic
+
+IF (CHECK_NRA_CRITICAL) THEN
+   ALLOCATE(NRA_ACT_STEPS(LOWER_MESH_INDEX:UPPER_MESH_INDEX),STAT=IZERO)
+   CALL ChkMemErr('RADI','NRA_ACT_STEPS',IZERO)
+   NRA_ACT_STEPS   = 0
+   NRA_ACT_VOL_SUM = 0._EB
+   NRA_ACT_VX_SUM  = 0._EB
+   NRA_ACT_VY_SUM  = 0._EB
+   NRA_ACT_VZ_SUM  = 0._EB
+   NRA_ACT_VZ2_SUM = 0._EB
+ENDIF
+
 ! Allocate array needed by angle-specific RADF output files
 
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
@@ -3301,56 +3314,98 @@ END SUBROUTINE INIT_RADIATION
 SUBROUTINE CALCULATE_FVM_ANGLES()
 
 REAL(EB) :: THETAUP,THETALOW,PHIUP,PHILOW,F_THETA,THETA,PHI
-INTEGER  :: NRA,N,I,J,K,IIM,JJM,NN,II,JJ,NI
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: COS_TH,SIN_TH
+INTEGER  :: NRA,N,I,J,K,IIM,JJM,NN,II,JJ,NI,M_HALF
 
 NRA = NUMBER_RADIATION_ANGLES
 
-N = 0
-DO I=1,NRT
-   DO J=1,NRP(I)
-      N = N + 1
-      THETALOW  = PI*REAL(I-1)/REAL(NRT)
-      THETAUP   = PI*REAL(I)/REAL(NRT)
-      F_THETA   = 0.5_EB*(THETAUP-THETALOW  - COS(THETAUP)*SIN(THETAUP) + COS(THETALOW)*SIN(THETALOW))
-      THETA = 0.5_EB*(THETAUP+THETALOW)
-      IF (CYLINDRICAL) THEN
-         PHILOW = PI*REAL(J-1)/REAL(NRP(I))
-         PHIUP  = PI*REAL(J)/REAL(NRP(I))
-      ELSEIF (TWO_D) THEN
-         PHILOW = TWOPI*REAL(J-1)/REAL(NRP(I)) + PIO2
-         PHIUP  = TWOPI*REAL(J)/REAL(NRP(I))   + PIO2
-      ELSE
-         PHILOW = TWOPI*REAL(J-1)/REAL(NRP(I))
-         PHIUP  = TWOPI*REAL(J)/REAL(NRP(I))
-      ENDIF
-      PHI=0.5_EB*(PHILOW+PHIUP)
-      RSA(N) = (PHIUP-PHILOW)*(COS(THETALOW)-COS(THETAUP))
-      IF (CYLINDRICAL) THEN
-         MERI_COMP(N) =  (SIN(PHIUP)-SIN(PHILOW)) *F_THETA
-         AZIM_COMP(N) =  (-SIN(DPHI0/2.)*(SIN(PHIUP)-SIN(PHILOW))  +COS(DPHI0/2.)*(COS(PHILOW)-COS(PHIUP)))*F_THETA
-         DLB_COMP(N)  =  (-SIN(DPHI0/2.)*(SIN(PHIUP)-SIN(PHILOW))  -COS(DPHI0/2.)*(COS(PHILOW)-COS(PHIUP)))*F_THETA
-         AXIS_COMP(N) = 0.5_EB*(PHIUP-PHILOW)   * ((SIN(THETAUP))**2-(SIN(THETALOW))**2)
-         DLANG_LOCAL(1,N)  = SIN(THETA)*COS(PHI)
-         DLANG_LOCAL(2,N)  = SIN(THETA)*SIN(PHI)
-         DLANG_LOCAL(3,N)  = COS(THETA)
-         IF (N==1000000) WRITE(LU_ERR,'(A)') 'This line should never get executed. It is here only to prevent optimization.'
-      ELSEIF (TWO_D) THEN
-         MERI_COMP(N) = (SIN(PHIUP)-SIN(PHILOW))*F_THETA
-         AZIM_COMP(N) = 0._EB
-         AXIS_COMP(N) = (COS(PHILOW)-COS(PHIUP))*F_THETA
-         DLANG_LOCAL(1,N)  = COS(PHI)
-         DLANG_LOCAL(2,N)  = 0._EB
-         DLANG_LOCAL(3,N)  = SIN(PHI)
-      ELSE
-         MERI_COMP(N)=(SIN(PHIUP)-SIN(PHILOW))*F_THETA
-         AZIM_COMP(N)=(COS(PHILOW)-COS(PHIUP))*F_THETA
-         AXIS_COMP(N)=0.5_EB*(PHIUP-PHILOW)      * ((SIN(THETAUP))**2-(SIN(THETALOW))**2)
+IF (ALLOCATED(THETA_LIMIT)) THEN
+   M_HALF = NRT / 2
+   ALLOCATE(COS_TH(0:NRT))
+   ALLOCATE(SIN_TH(0:NRT))
+   COS_TH(0)      =  1._EB
+   SIN_TH(0)      =  0._EB
+   COS_TH(M_HALF) =  0._EB
+   SIN_TH(M_HALF) =  1._EB
+   COS_TH(NRT)    = -1._EB
+   SIN_TH(NRT)    =  0._EB
+   DO I=1,M_HALF-1
+      COS_TH(I)     =  COS(THETA_LIMIT(I))
+      SIN_TH(I)     =  SIN(THETA_LIMIT(I))
+      COS_TH(NRT-I) = -COS_TH(I)
+      SIN_TH(NRT-I) =  SIN_TH(I)
+   ENDDO
+
+   N = 0
+   DO I=1,NRT
+      THETALOW = THETA_LIMIT(I-1)
+      THETAUP  = THETA_LIMIT(I)
+      F_THETA  = 0.5_EB*(THETAUP - THETALOW - COS_TH(I)*SIN_TH(I) + COS_TH(I-1)*SIN_TH(I-1))
+      THETA    = 0.5_EB*(THETAUP + THETALOW)
+      DO J=1,NRP(I)
+         N = N + 1
+         PHILOW = TWOPI*REAL(J-1,EB)/REAL(NRP(I),EB)
+         PHIUP  = TWOPI*REAL(J,EB)/REAL(NRP(I),EB)
+         PHI    = 0.5_EB*(PHILOW + PHIUP)
+         RSA(N)           = (PHIUP - PHILOW)*(COS_TH(I-1) - COS_TH(I))
+         MERI_COMP(N)     = (SIN(PHIUP) - SIN(PHILOW))*F_THETA
+         AZIM_COMP(N)     = (COS(PHILOW) - COS(PHIUP))*F_THETA
+         AXIS_COMP(N)     = 0.5_EB*(PHIUP - PHILOW)*(SIN_TH(I)**2 - SIN_TH(I-1)**2)
          DLANG_LOCAL(1,N) = SIN(THETA)*COS(PHI)
          DLANG_LOCAL(2,N) = SIN(THETA)*SIN(PHI)
          DLANG_LOCAL(3,N) = COS(THETA)
-      ENDIF
+      ENDDO
    ENDDO
-ENDDO
+
+   DEALLOCATE(COS_TH,SIN_TH)
+ELSE
+   N = 0
+   DO I=1,NRT
+      DO J=1,NRP(I)
+         N = N + 1
+         THETALOW  = PI*REAL(I-1)/REAL(NRT)
+         THETAUP   = PI*REAL(I)/REAL(NRT)
+         F_THETA   = 0.5_EB*(THETAUP-THETALOW  - COS(THETAUP)*SIN(THETAUP) + COS(THETALOW)*SIN(THETALOW))
+         THETA = 0.5_EB*(THETAUP+THETALOW)
+         IF (CYLINDRICAL) THEN
+            PHILOW = PI*REAL(J-1)/REAL(NRP(I))
+            PHIUP  = PI*REAL(J)/REAL(NRP(I))
+         ELSEIF (TWO_D) THEN
+            PHILOW = TWOPI*REAL(J-1)/REAL(NRP(I)) + PIO2
+            PHIUP  = TWOPI*REAL(J)/REAL(NRP(I))   + PIO2
+         ELSE
+            PHILOW = TWOPI*REAL(J-1)/REAL(NRP(I))
+            PHIUP  = TWOPI*REAL(J)/REAL(NRP(I))
+         ENDIF
+         PHI=0.5_EB*(PHILOW+PHIUP)
+         RSA(N) = (PHIUP-PHILOW)*(COS(THETALOW)-COS(THETAUP))
+         IF (CYLINDRICAL) THEN
+            MERI_COMP(N) =  (SIN(PHIUP)-SIN(PHILOW)) *F_THETA
+            AZIM_COMP(N) =  (-SIN(DPHI0/2.)*(SIN(PHIUP)-SIN(PHILOW))  +COS(DPHI0/2.)*(COS(PHILOW)-COS(PHIUP)))*F_THETA
+            DLB_COMP(N)  =  (-SIN(DPHI0/2.)*(SIN(PHIUP)-SIN(PHILOW))  -COS(DPHI0/2.)*(COS(PHILOW)-COS(PHIUP)))*F_THETA
+            AXIS_COMP(N) = 0.5_EB*(PHIUP-PHILOW)   * ((SIN(THETAUP))**2-(SIN(THETALOW))**2)
+            DLANG_LOCAL(1,N)  = SIN(THETA)*COS(PHI)
+            DLANG_LOCAL(2,N)  = SIN(THETA)*SIN(PHI)
+            DLANG_LOCAL(3,N)  = COS(THETA)
+            IF (N==1000000) WRITE(LU_ERR,'(A)') 'This line should never get executed. It is here only to prevent optimization.'
+         ELSEIF (TWO_D) THEN
+            MERI_COMP(N) = (SIN(PHIUP)-SIN(PHILOW))*F_THETA
+            AZIM_COMP(N) = 0._EB
+            AXIS_COMP(N) = (COS(PHILOW)-COS(PHIUP))*F_THETA
+            DLANG_LOCAL(1,N)  = COS(PHI)
+            DLANG_LOCAL(2,N)  = 0._EB
+            DLANG_LOCAL(3,N)  = SIN(PHI)
+         ELSE
+            MERI_COMP(N)=(SIN(PHIUP)-SIN(PHILOW))*F_THETA
+            AZIM_COMP(N)=(COS(PHILOW)-COS(PHIUP))*F_THETA
+            AXIS_COMP(N)=0.5_EB*(PHIUP-PHILOW)      * ((SIN(THETAUP))**2-(SIN(THETALOW))**2)
+            DLANG_LOCAL(1,N) = SIN(THETA)*COS(PHI)
+            DLANG_LOCAL(2,N) = SIN(THETA)*SIN(PHI)
+            DLANG_LOCAL(3,N) = COS(THETA)
+         ENDIF
+      ENDDO
+   ENDDO
+ENDIF
 
 ! Calculate mirroring matrix
 N = 0
@@ -3781,7 +3836,8 @@ USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
 REAL(EB) :: RAP, AX, AXU, AXD, AY, AYU, AYD, AZ, AZU, AZD, VC, RU, RD, RP, AFD, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,VC1,AY1,AZ1,DLO,COS_DLO,AILFU, &
-            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3)
+            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3), &
+            VOL_ACT,VX_ACT,VY_ACT,VZ_ACT,VZ2_ACT
 
 INTEGER  :: N,NN,IIG,JJG,KKG,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
@@ -4906,6 +4962,47 @@ IF (SOLID_PARTICLES .AND. UPDATE_INTENSITY) THEN
 ENDIF
 
 DEALLOCATE(IJK_SLICE)
+
+! Accumulate active flame statistics (CHI_R*Q > QR_CLIP) for Kim & Trouve N_crit diagnostic
+
+IF (CHECK_NRA_CRITICAL .AND. UPDATE_INTENSITY .AND. .NOT.INITIALIZATION_PHASE .AND. &
+    .NOT.SOLID_PHASE_ONLY .AND. RAD_ITER==RADIATION_ITERATIONS) THEN
+   VOL_ACT = 0._EB
+   VX_ACT  = 0._EB
+   VY_ACT  = 0._EB
+   VZ_ACT  = 0._EB
+   VZ2_ACT = 0._EB
+   ALPHA_CC = 1._EB
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            IF (CC_IBM) THEN
+               ALPHA_CC = 1._EB
+               IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+               IC = CCVAR(I,J,K,CC_IDCC)
+               IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
+            ENDIF
+            IF (CHI_R(I,J,K)*Q(I,J,K) > QR_CLIP) THEN
+               VOL     = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+               VOL_ACT = VOL_ACT + VOL
+               VX_ACT  = VX_ACT  + VOL*XC(I)
+               VY_ACT  = VY_ACT  + VOL*YC(J)
+               VZ_ACT  = VZ_ACT  + VOL*ZC(K)
+               VZ2_ACT = VZ2_ACT + VOL*(ZC(K)**2 + DZ(K)**2/12._EB)
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+   IF (VOL_ACT > TWENTY_EPSILON_EB) THEN
+      NRA_ACT_VOL_SUM   = NRA_ACT_VOL_SUM + VOL_ACT
+      NRA_ACT_VX_SUM    = NRA_ACT_VX_SUM  + VX_ACT
+      NRA_ACT_VY_SUM    = NRA_ACT_VY_SUM  + VY_ACT
+      NRA_ACT_VZ_SUM    = NRA_ACT_VZ_SUM  + VZ_ACT
+      NRA_ACT_VZ2_SUM   = NRA_ACT_VZ2_SUM + VZ2_ACT
+      NRA_ACT_STEPS(NM) = NRA_ACT_STEPS(NM) + 1
+   ENDIF
+ENDIF
 
 ! Write out intensities to the radiation file (RADF)
 

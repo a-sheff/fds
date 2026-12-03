@@ -868,6 +868,8 @@ REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: DLO_ORIENTATION    !< COS of orientatio
 
 INTEGER, ALLOCATABLE, DIMENSION(:,:)  :: DLM                !< Mirroring indices
 INTEGER, ALLOCATABLE, DIMENSION(:)    :: NRP                !< Number of radiation phi angles at each theta band
+REAL(EB), ALLOCATABLE, DIMENSION(:)   :: THETA_LIMIT        !< Polar angle band edges (0:NRT) for non-uniform weighting
+INTEGER, ALLOCATABLE, DIMENSION(:)    :: NRA_ACT_STEPS      !< Count of active flame radiation updates per mesh
 
 REAL(EB) :: RADTMP                !< Radiation temperature (K) for absorption properties (Mie)
 REAL(EB) :: PATH_LENGTH           !< Mean path length for the gray gas absorption coefficient (m)
@@ -882,6 +884,24 @@ REAL(EB) :: RTMPMAX               !< Maximum temperature (K) for tabulation of r
 REAL(EB) :: RTMPMIN               !< Minimum temperature (K) for tabulation of radiative properties
 REAL(EB) :: MIE_MINIMUM_DIAMETER  !< Minimum droplet size (micron) considered in Mie initialization
 REAL(EB) :: MIE_MAXIMUM_DIAMETER  !< Maximum droplet size (micron) considered in Mie initialization
+REAL(EB) :: ANGULAR_WEIGHT_ALPHA=1._EB !< Equatorial concentration factor for non-uniform angular weighting
+REAL(EB) :: NRA_CRIT_A_FIRE=0._EB      !< Prescribed burner area (m2) for Kim & Trouve N_crit check
+REAL(EB) :: NRA_CRIT_D_EQ=0._EB        !< Equivalent fire diameter (m)
+REAL(EB) :: NRA_CRIT_Q_DOT=0._EB       !< Peak prescribed HRR (kW)
+REAL(EB) :: NRA_CRIT_L_FLAME=0._EB     !< Heskestad mean flame height (m)
+REAL(EB) :: NRA_CRIT_S_FLAME=0._EB     !< Pre-run flame emitting area MAX(A_fire,L_f*D) (m2)
+REAL(EB) :: NRA_CRIT_R_TARGET=0._EB    !< Mean target separation distance (m)
+REAL(EB) :: NRA_CRIT_R_MAX=0._EB       !< Max target separation distance (m)
+REAL(EB) :: NRA_CRIT_5=0._EB           !< Pre-run Kim & Trouve N_crit (N_Omega=5)
+REAL(EB) :: NRA_CRIT_10=0._EB          !< Pre-run Kim & Trouve N_crit (N_Omega=10)
+REAL(EB) :: NRA_CRIT_X_FIRE=0._EB      !< Prescribed burner centroid x (m)
+REAL(EB) :: NRA_CRIT_Y_FIRE=0._EB      !< Prescribed burner centroid y (m)
+REAL(EB) :: NRA_CRIT_Z_FIRE=0._EB      !< Prescribed burner centroid z (m)
+REAL(EB) :: NRA_ACT_VOL_SUM=0._EB      !< Time-summed active flame volume on this rank (m3)
+REAL(EB) :: NRA_ACT_VX_SUM=0._EB       !< Time-summed volume-weighted x moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VY_SUM=0._EB       !< Time-summed volume-weighted y moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VZ_SUM=0._EB       !< Time-summed volume-weighted z moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VZ2_SUM=0._EB      !< Time-summed volume-weighted z^2 moment of active flame (m5)
 
 INTEGER :: TIME_STEP_INCREMENT    !< Frequency of calls to radiation solver
 INTEGER :: NMIEANG                !< Number of angle bins in forward scattering integration
@@ -892,9 +912,15 @@ INTEGER :: NRT                    !< Number of radiation theta angles
 INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
+INTEGER :: NRA_CRIT_N_DEVC=0      !< Number of heat-flux DEVC targets used in N_crit check
+
+CHARACTER(LABEL_LENGTH) :: ANGULAR_WEIGHTING='UNIFORM' !< Solid-angle weighting ('UNIFORM','EQUATORIAL','ASPECT_RATIO')
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: CHECK_NRA_CRITICAL=.FALSE. !< Enable Kim & Trouve (2023) N_crit starburst diagnostic
+LOGICAL :: NRA_CRIT_HAS_FIRE=.FALSE.  !< True if prescribed burner surface found at initialization
+LOGICAL :: NRA_CRIT_HAS_DEVC=.FALSE.  !< True if heat-flux DEVC target found at initialization
 
 END MODULE RADCONS
 

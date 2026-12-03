@@ -10057,15 +10057,20 @@ END SUBROUTINE READ_PRES
 SUBROUTINE READ_RADI
 
 USE RADCONS
+INTEGER, PARAMETER :: N_QUAD=256
 REAL(EB) :: BAND_LIMITS(MAX_NUMBER_SPECTRAL_BANDS+1)
 LOGICAL :: OPTICALLY_THIN
-NAMELIST /RADI/ ANGLE_INCREMENT,BAND_LIMITS,C_MAX,C_MIN,INITIAL_RADIATION_ITERATIONS,KAPPA0,&
+NAMELIST /RADI/ ANGLE_INCREMENT,ANGULAR_WEIGHTING,BAND_LIMITS,C_MAX,C_MIN,CHECK_NRA_CRITICAL,&
+                INITIAL_RADIATION_ITERATIONS,KAPPA0,&
                 MIE_MINIMUM_DIAMETER,MIE_MAXIMUM_DIAMETER,MIE_NDG,NMIEANG,NUMBER_RADIATION_ANGLES,&
                 OPTICALLY_THIN,PATH_LENGTH,QR_CLIP,RADIATION,RADIATION_ITERATIONS,RADTMP,RANDOM_ROTATION,&
                 TIME_STEP_INCREMENT,WIDE_BAND_MODEL,WSGG_MODEL
 
-REAL(EB) THETALOW,THETAUP
-INTEGER  NRA,N
+REAL(EB) :: THETALOW,THETAUP,LX_DOM,LY_DOM,LZ_DOM,DOMAIN_AR,ALPHA,BETA,W_TOT,DTH,I_HALF,I_FULL,&
+            NRT_UNIF_REAL,NRT_RATIO,T0,T1,TM,F0,FM,F1,F_VAL,TARGET_F,T_CUR,W_FRAC,DIFF_MIN,DIFF_VAL,&
+            F_TAB(0:N_QUAD)
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: R_NRP
+INTEGER  :: NRA,N,M_HALF,K_BRK,ITER,N_HALF_TARGET,I_BEST
 
 ! Set default values
 
@@ -10090,6 +10095,9 @@ MIE_MAXIMUM_DIAMETER = 0._EB
 MIE_MINIMUM_DIAMETER = 0._EB
 MIE_NDG              = 50
 OPTICALLY_THIN       = .FALSE.
+ANGULAR_WEIGHTING    = 'UNIFORM'
+ANGULAR_WEIGHT_ALPHA = 1._EB
+CHECK_NRA_CRITICAL   = .FALSE.
 
 ! Read radiation parameters
 
@@ -10103,6 +10111,17 @@ READ_LOOP: DO
    ENDIF
 ENDDO READ_LOOP
 23 REWIND(LU_INPUT) ; INPUT_FILE_LINE_NUMBER = 0
+
+! Validate ANGULAR_WEIGHTING and fall back to UNIFORM for 2D or CYLINDRICAL
+
+SELECT CASE (TRIM(ANGULAR_WEIGHTING))
+   CASE ('UNIFORM','EQUATORIAL','ASPECT_RATIO')
+   CASE DEFAULT
+      WRITE(MESSAGE,'(3A)') 'ERROR: Invalid ANGULAR_WEIGHTING = ',TRIM(ANGULAR_WEIGHTING), &
+                            ' on RADI line. Use UNIFORM, EQUATORIAL, or ASPECT_RATIO.'
+      CALL SHUTDOWN(MESSAGE) ; RETURN
+END SELECT
+IF (CYLINDRICAL .OR. TWO_D) ANGULAR_WEIGHTING = 'UNIFORM'
 
 ! A few conversions
 
@@ -10168,37 +10187,151 @@ ELSE
 
    NRA = NUMBER_RADIATION_ANGLES
 
-   ! Determine the number of polar angles (theta)
+   ! Determine equatorial concentration factor for non-uniform 3D Cartesian angular weighting
 
-   IF (CYLINDRICAL) THEN
-      NRT = NINT(SQRT(REAL(NRA)))
-   ELSEIF (TWO_D) THEN
-      NRT = 1
+   IF (ANGULAR_WEIGHTING=='EQUATORIAL') THEN
+      ANGULAR_WEIGHT_ALPHA = 2.5_EB
+   ELSEIF (ANGULAR_WEIGHTING=='ASPECT_RATIO') THEN
+      LX_DOM = XF_MAX - XS_MIN
+      LY_DOM = YF_MAX - YS_MIN
+      LZ_DOM = ZF_MAX - ZS_MIN
+      DOMAIN_AR = MAX(LX_DOM,LY_DOM) / MAX(LZ_DOM,1.E-6_EB)
+      ANGULAR_WEIGHT_ALPHA = MIN(4._EB,MAX(1._EB,DOMAIN_AR))
    ELSE
-      NRT = 2*NINT(0.5_EB*1.17*REAL(NRA)**(1._EB/2.26))
+      ANGULAR_WEIGHT_ALPHA = 1._EB
    ENDIF
 
-   ! Determine number of azimuthal angles (phi)
+   WEIGHTED_IF: IF (ANGULAR_WEIGHTING/='UNIFORM' .AND. ANGULAR_WEIGHT_ALPHA > 1._EB + 1.E-6_EB) THEN
 
-   ALLOCATE(NRP(1:NRT),STAT=IZERO)
-   CALL ChkMemErr('INIT','NRP',IZERO)
+      ! Ellipsoid-projected equatorial weighting: w(theta) = 1 / (sin^2(theta) + alpha^2*cos^2(theta))
+      ! Preserves even NRT, NRP(I) divisible by 4, exact symmetry across x=0, y=0, z=0, zero overhangs.
 
-   N = 0
-   DO I=1,NRT
+      ALPHA = ANGULAR_WEIGHT_ALPHA
+      BETA  = SQRT(ALPHA*ALPHA - 1._EB)
+      W_TOT = 2._EB*ATAN(BETA)/BETA
+
+      DTH = PIO2 / REAL(N_QUAD,EB)
+      F_TAB(0) = 0._EB
+      DO K=1,N_QUAD
+         T0 = REAL(K-1,EB)*DTH
+         T1 = REAL(K,EB)*DTH
+         TM = 0.5_EB*(T0 + T1)
+         F0 = 1._EB / SQRT(SIN(T0)**2 + (ALPHA*COS(T0))**2)
+         FM = 1._EB / SQRT(SIN(TM)**2 + (ALPHA*COS(TM))**2)
+         F1 = 1._EB / SQRT(SIN(T1)**2 + (ALPHA*COS(T1))**2)
+         F_TAB(K) = F_TAB(K-1) + (DTH/6._EB)*(F0 + 4._EB*FM + F1)
+      ENDDO
+      I_HALF = F_TAB(N_QUAD)
+      I_FULL = 2._EB*I_HALF
+
+      NRT_UNIF_REAL = 1.17_EB*REAL(NRA,EB)**(1._EB/2.26_EB)
+      NRT_RATIO     = (I_FULL*RPI) / SQRT(0.5_EB*W_TOT)
+      NRT           = MAX(2, 2*NINT(0.5_EB*NRT_UNIF_REAL*NRT_RATIO))
+      M_HALF        = NRT / 2
+
+      ALLOCATE(THETA_LIMIT(0:NRT),STAT=IZERO)
+      CALL ChkMemErr('INIT','THETA_LIMIT',IZERO)
+      ALLOCATE(NRP(1:NRT),STAT=IZERO)
+      CALL ChkMemErr('INIT','NRP',IZERO)
+
+      THETA_LIMIT(0)      = 0._EB
+      THETA_LIMIT(M_HALF) = PIO2
+      THETA_LIMIT(NRT)    = PI
+      DO I=1,M_HALF-1
+         TARGET_F = (REAL(I,EB)/REAL(M_HALF,EB))*I_HALF
+         K_BRK = 1
+         DO K=1,N_QUAD
+            IF (F_TAB(K)>=TARGET_F) THEN
+               K_BRK = K
+               EXIT
+            ENDIF
+         ENDDO
+         T0 = REAL(K_BRK-1,EB)*DTH
+         T1 = REAL(K_BRK,EB)*DTH
+         F0 = 1._EB / SQRT(SIN(T0)**2 + (ALPHA*COS(T0))**2)
+         T_CUR = T0 + (T1-T0)*(TARGET_F-F_TAB(K_BRK-1)) / MAX(F_TAB(K_BRK)-F_TAB(K_BRK-1),TWENTY_EPSILON_EB)
+         DO ITER=1,5
+            TM = 0.5_EB*(T0 + T_CUR)
+            FM = 1._EB / SQRT(SIN(TM)**2 + (ALPHA*COS(TM))**2)
+            F1 = 1._EB / SQRT(SIN(T_CUR)**2 + (ALPHA*COS(T_CUR))**2)
+            F_VAL = F_TAB(K_BRK-1) + ((T_CUR-T0)/6._EB)*(F0 + 4._EB*FM + F1)
+            T_CUR = MIN(T1,MAX(T0,T_CUR - (F_VAL-TARGET_F)/F1))
+         ENDDO
+         THETA_LIMIT(I)       = T_CUR
+         THETA_LIMIT(NRT - I) = PI - T_CUR
+      ENDDO
+
+      ALLOCATE(R_NRP(1:M_HALF),STAT=IZERO)
+      CALL ChkMemErr('INIT','R_NRP',IZERO)
+      N_HALF_TARGET = 4*MAX(M_HALF, NINT(0.125_EB*REAL(NRA,EB)))
+      DO I=1,M_HALF
+         W_FRAC   = (ATAN(BETA*COS(THETA_LIMIT(I-1))) - ATAN(BETA*COS(THETA_LIMIT(I)))) / (BETA*W_TOT)
+         R_NRP(I) = 2._EB*REAL(N_HALF_TARGET,EB)*W_FRAC
+         NRP(I)   = MAX(4, 4*NINT(0.25_EB*R_NRP(I)))
+      ENDDO
+
+      DO WHILE (SUM(NRP(1:M_HALF)) < N_HALF_TARGET)
+         I_BEST = MAXLOC(R_NRP(1:M_HALF) - REAL(NRP(1:M_HALF),EB), DIM=1)
+         NRP(I_BEST) = NRP(I_BEST) + 4
+      ENDDO
+      DO WHILE (SUM(NRP(1:M_HALF)) > N_HALF_TARGET)
+         DIFF_MIN = HUGE_EB
+         I_BEST = 0
+         DO I=1,M_HALF
+            IF (NRP(I) > 4) THEN
+               DIFF_VAL = R_NRP(I) - REAL(NRP(I),EB)
+               IF (DIFF_VAL < DIFF_MIN) THEN
+                  DIFF_MIN = DIFF_VAL
+                  I_BEST = I
+               ENDIF
+            ENDIF
+         ENDDO
+         IF (I_BEST==0) EXIT
+         NRP(I_BEST) = NRP(I_BEST) - 4
+      ENDDO
+
+      DO I=1,M_HALF
+         NRP(NRT - I + 1) = NRP(I)
+      ENDDO
+      DEALLOCATE(R_NRP)
+
+      NUMBER_RADIATION_ANGLES = SUM(NRP(1:NRT))
+
+   ELSE WEIGHTED_IF
+
+      ! Determine the number of polar angles (theta)
+
       IF (CYLINDRICAL) THEN
-         NRP(I) = NINT(REAL(NRA)/(REAL(NRT)))
+         NRT = NINT(SQRT(REAL(NRA)))
       ELSEIF (TWO_D) THEN
-         NRP(I) = 4*NINT(0.25_EB*REAL(NRA))
+         NRT = 1
       ELSE
-         THETALOW = PI*REAL(I-1)/REAL(NRT)
-         THETAUP  = PI*REAL(I)/REAL(NRT)
-         NRP(I) = NINT(0.5_EB*REAL(NRA)*(COS(THETALOW)-COS(THETAUP)))
-         NRP(I) = MAX(4,NRP(I))
-         NRP(I) = 4*NINT(0.25_EB*REAL(NRP(I)))
+         NRT = 2*NINT(0.5_EB*1.17*REAL(NRA)**(1._EB/2.26))
       ENDIF
-      N = N + NRP(I)
-   ENDDO
-   NUMBER_RADIATION_ANGLES = N
+
+      ! Determine number of azimuthal angles (phi)
+
+      ALLOCATE(NRP(1:NRT),STAT=IZERO)
+      CALL ChkMemErr('INIT','NRP',IZERO)
+
+      N = 0
+      DO I=1,NRT
+         IF (CYLINDRICAL) THEN
+            NRP(I) = NINT(REAL(NRA)/(REAL(NRT)))
+         ELSEIF (TWO_D) THEN
+            NRP(I) = 4*NINT(0.25_EB*REAL(NRA))
+         ELSE
+            THETALOW = PI*REAL(I-1)/REAL(NRT)
+            THETAUP  = PI*REAL(I)/REAL(NRT)
+            NRP(I) = NINT(0.5_EB*REAL(NRA)*(COS(THETALOW)-COS(THETAUP)))
+            NRP(I) = MAX(4,NRP(I))
+            NRP(I) = 4*NINT(0.25_EB*REAL(NRP(I)))
+         ENDIF
+         N = N + NRP(I)
+      ENDDO
+      NUMBER_RADIATION_ANGLES = N
+
+   ENDIF WEIGHTED_IF
 
 ENDIF
 
