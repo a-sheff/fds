@@ -1072,11 +1072,13 @@ USE MATH_FUNCTIONS, ONLY : EVALUATE_RAMP, BOX_MULLER, INTERPOLATE1D_UNIFORM
 REAL(EB), INTENT(IN) :: T,DT
 REAL(EB) :: UN,DD,MFT,TSI,RSUM_F,MPUA_SUM,RHO_F_PREVIOUS,RN1,RN2,MFT_UNIFORM,Q_NEW(MAX_QDOTPP_REF)
 REAL(EB) :: T_SCALE(MAX_QDOTPP_REF),QDOTPP_REF(MAX_QDOTPP_REF),QDOTPP_T(MAX_QDOTPP_REF), &
-            QDOTPP,QDOTPP1,QDOTPP2,DT_SPYRO(MAX_QDOTPP_REF),CP,H_G,MW_RATIO,Q_LIQUID_F
+            QDOTPP,QDOTPP1,QDOTPP2,DT_SPYRO(MAX_QDOTPP_REF),CP,H_G,MW_RATIO,Q_LIQUID_F, &
+            T_SCALE_T(MAX_QDOTPP_REF),T_SCALE_EFF,HOC_EFF_T,Q_IN_RAW,Q_EXT_CHECK
 REAL(EB) :: RVC,M_DOT_PPP_SINGLE,ZZ_GET(1:N_TRACKED_SPECIES),DENOM
 INTEGER :: N,NS,IDX1,IDX2,NQ,ITER,IIO,JJO,KKO,OBST_INDEX,OTHER_MESH_OBST_INDEX,LL,SPECIES_BC_INDEX,IC,ICG
 INTEGER, INTENT(IN), OPTIONAL :: WALL_INDEX,CFACE_INDEX,PARTICLE_INDEX
-TYPE(RAMPS_TYPE), POINTER :: RP,RP_E2T,RP_REF
+LOGICAL :: SPYRO_EXTINGUISHED
+TYPE(RAMPS_TYPE), POINTER :: RP,RP_E2T,RP_REF,RP_HOC
 TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
@@ -1217,13 +1219,20 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
    CASE (SPECIFIED_MASS_FLUX) METHOD_OF_MASS_TRANSFER
 
       ! (S-Pyro) Calculate smoothed incident heat flux if cone scaling is applied
-      
+
+      SPYRO_EXTINGUISHED = .FALSE.
       IF (SF%N_QDOTPP_REF > 0 .AND. B1%T_IGN <=T .AND. PREDICTOR) THEN
          DT_SPYRO(1:SF%N_THICK_REF) = DT * SF%SPYRO_TH_FACTOR(1:SF%N_THICK_REF)
          TSI = MIN(T-B1%T_IGN+DT, SF%REFERENCE_HEAT_FLUX_TIME_INTERVAL+DT)
          IF (SOLID_PHASE_ONLY .AND. .NOT. SF%INERT_Q_REF) THEN
-            B1%Q_IN_SMOOTH = (B1%Q_IN_SMOOTH *(TSI-DT) + DT * &
-               Q_REF_FIT(SUM(B1%M_DOT_G_PP_ACTUAL)*SF%HOC_EFF,SF%HOC_EFF,SF%Y_S_EFF,SF%CHI_R_EFF,B1%Q_RAD_IN/B1%EMISSIVITY))/TSI
+            IF (SF%RAMP_HOC_INDEX > 0) THEN
+               Q_IN_RAW = (B1%Q_IN_SMOOTH *(TSI-DT) + DT * &
+                  Q_REF_FIT(SUM(B1%M_DOT_G_PP_ACTUAL)*(SF%HOC_EFF/B1%SPYRO_HOC_FAC), &
+                            SF%HOC_EFF,SF%Y_S_EFF,SF%CHI_R_EFF,B1%Q_RAD_IN/B1%EMISSIVITY))/TSI
+            ELSE
+               Q_IN_RAW = (B1%Q_IN_SMOOTH *(TSI-DT) + DT * &
+                  Q_REF_FIT(SUM(B1%M_DOT_G_PP_ACTUAL)*SF%HOC_EFF,SF%HOC_EFF,SF%Y_S_EFF,SF%CHI_R_EFF,B1%Q_RAD_IN/B1%EMISSIVITY))/TSI
+            ENDIF
          ELSE
             IF (LIQUID_DROPLETS) THEN
                Q_LIQUID_F = -SUM(B2%LP_CPUA(:)) + B1%Q_CONDENSE
@@ -1231,13 +1240,31 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                Q_LIQUID_F = B1%Q_CONDENSE
             ENDIF
             IF (B1%EMISSIVITY > 0._EB) THEN
-               B1%Q_IN_SMOOTH = (B1%Q_IN_SMOOTH *(TSI-DT) + DT*(Q_LIQUID_F+B1%Q_CON_F+B1%Q_RAD_IN/B1%EMISSIVITY))/TSI
+               Q_IN_RAW = (B1%Q_IN_SMOOTH *(TSI-DT) + DT*(Q_LIQUID_F+B1%Q_CON_F+B1%Q_RAD_IN/B1%EMISSIVITY))/TSI
             ELSE
-               B1%Q_IN_SMOOTH = (B1%Q_IN_SMOOTH *(TSI-DT) + DT*(Q_LIQUID_F+B1%Q_CON_F+B1%Q_RAD_IN))/TSI
+               Q_IN_RAW = (B1%Q_IN_SMOOTH *(TSI-DT) + DT*(Q_LIQUID_F+B1%Q_CON_F+B1%Q_RAD_IN))/TSI
             ENDIF
          ENDIF
-         B1%Q_IN_SMOOTH = MIN(MAX(SF%MINIMUM_SCALING_HEAT_FLUX,B1%Q_IN_SMOOTH),SF%MAXIMUM_SCALING_HEAT_FLUX)
-         B1%Q_IN_SMOOTH_INT(1:SF%N_THICK_REF) = B1%Q_IN_SMOOTH_INT(1:SF%N_THICK_REF) + DT_SPYRO(1:SF%N_THICK_REF) * B1%Q_IN_SMOOTH
+         IF (SF%EXTINCTION_HEAT_FLUX > 0._EB) THEN
+            IF (SOLID_PHASE_ONLY .AND. .NOT. SF%INERT_Q_REF) THEN
+               IF (B1%EMISSIVITY > 0._EB) THEN
+                  Q_EXT_CHECK = B1%Q_RAD_IN / B1%EMISSIVITY
+               ELSE
+                  Q_EXT_CHECK = B1%Q_RAD_IN
+               ENDIF
+            ELSE
+               Q_EXT_CHECK = Q_IN_RAW
+            ENDIF
+            IF (Q_EXT_CHECK < SF%EXTINCTION_HEAT_FLUX) SPYRO_EXTINGUISHED = .TRUE.
+         ENDIF
+         IF (SF%TMP_EXT > 1._EB .AND. B1%TMP_F < SF%TMP_EXT) SPYRO_EXTINGUISHED = .TRUE.
+         IF (SPYRO_EXTINGUISHED) THEN
+            B1%Q_IN_SMOOTH = MIN(MAX(0._EB,Q_IN_RAW),SF%MAXIMUM_SCALING_HEAT_FLUX)
+         ELSE
+            B1%Q_IN_SMOOTH = MIN(MAX(SF%MINIMUM_SCALING_HEAT_FLUX,Q_IN_RAW),SF%MAXIMUM_SCALING_HEAT_FLUX)
+            B1%Q_IN_SMOOTH_INT(1:SF%N_THICK_REF) = B1%Q_IN_SMOOTH_INT(1:SF%N_THICK_REF) + &
+                                                   DT_SPYRO(1:SF%N_THICK_REF) * B1%Q_IN_SMOOTH
+         ENDIF
       ENDIF
 
       ! If the current time is before the "activation" time, T_IGN, apply simple BCs and get out
@@ -1258,7 +1285,9 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
 
       ! (S-Pyro) If the user has specified the burning rate, evaluate the ramp and other related parameters
 
-      IF (SF%N_QDOTPP_REF > 0 .AND. N_REACTIONS>=1 .AND. PREDICTOR .AND. B1%T_IGN <=T) THEN
+      QDOTPP = 0._EB
+      T_SCALE_EFF = 0._EB
+      IF (SF%N_QDOTPP_REF > 0 .AND. N_REACTIONS>=1 .AND. PREDICTOR .AND. B1%T_IGN <=T .AND. .NOT. SPYRO_EXTINGUISHED) THEN
          DO N = 1,SF%N_THICK_REF
             DO IDX1 = 1, SF%THICK2QREF(N,0)
                NQ = SF%THICK2QREF(N,IDX1)
@@ -1281,8 +1310,10 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
             IDX2 = SF%THICK2QREF(N,SF%THICK2QREF(N,0))
             IF (B1%Q_IN_SMOOTH <= QDOTPP_REF(IDX1)) THEN
                QDOTPP_T(N) = MAX(0._EB,(Q_NEW(IDX1) - B1%QDOTPP_INT(IDX1))/DT_SPYRO(N))
+               IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_T(N) = T_SCALE(IDX1)
             ELSEIF (B1%Q_IN_SMOOTH > QDOTPP_REF(IDX2)) THEN
                QDOTPP_T(N) = MAX(0._EB,(Q_NEW(IDX2) - B1%QDOTPP_INT(IDX2))/DT_SPYRO(N))
+               IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_T(N) = T_SCALE(IDX2)
             ELSE
                DO NQ=IDX1+1,IDX2
                   IF (B1%Q_IN_SMOOTH <= QDOTPP_REF(NQ)) THEN
@@ -1290,6 +1321,8 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                      QDOTPP2 = MAX(0._EB,(Q_NEW(NQ)  - B1%QDOTPP_INT(NQ))/DT_SPYRO(N))
                      QDOTPP_T(N) = QDOTPP1 + (QDOTPP2 - QDOTPP1)*(B1%Q_IN_SMOOTH - QDOTPP_REF(NQ-1))/&
                                    (QDOTPP_REF(NQ)-QDOTPP_REF(NQ-1))
+                     IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_T(N) = T_SCALE(NQ-1) + (T_SCALE(NQ) - T_SCALE(NQ-1))* &
+                                   (B1%Q_IN_SMOOTH - QDOTPP_REF(NQ-1))/(QDOTPP_REF(NQ)-QDOTPP_REF(NQ-1))
                      EXIT
                   ENDIF
                ENDDO
@@ -1297,18 +1330,32 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
          ENDDO
          IF (SF%SPYRO_TH_FACTOR(1) >= 1._EB) THEN
             QDOTPP = QDOTPP_T(1)
+            IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_EFF = T_SCALE_T(1)
          ELSE
             IF (SF%SPYRO_TH_FACTOR(SF%N_THICK_REF) <= 1._EB) THEN
                QDOTPP = QDOTPP_T(SF%N_THICK_REF)
+               IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_EFF = T_SCALE_T(SF%N_THICK_REF)
             ELSE
                DO N=2,SF%N_THICK_REF
                   IF (SF%SPYRO_TH_FACTOR(N) > 1._EB) THEN
                      QDOTPP = QDOTPP_T(N-1) + (QDOTPP_T(N) - QDOTPP_T(N-1)) * (1._EB-SF%SPYRO_TH_FACTOR(N-1)) / &
                                               (SF%SPYRO_TH_FACTOR(N) - SF%SPYRO_TH_FACTOR(N-1))
+                     IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_EFF = T_SCALE_T(N-1) + (T_SCALE_T(N) - T_SCALE_T(N-1)) * &
+                                              (1._EB-SF%SPYRO_TH_FACTOR(N-1)) / (SF%SPYRO_TH_FACTOR(N) - SF%SPYRO_TH_FACTOR(N-1))
                      EXIT
                   ENDIF
                ENDDO
             ENDIF
+         ENDIF
+         IF (SF%RAMP_HOC_INDEX > 0) THEN
+            RP_HOC => RAMPS(SF%RAMP_HOC_INDEX)
+            IF (RP_HOC%DEVC_INDEX <= 0 .AND. RP_HOC%CTRL_INDEX <= 0 .AND. RP_HOC%DEVC_DEP_INDEX <= 0 .AND. &
+                RP_HOC%CTRL_DEP_INDEX <= 0 .AND. .NOT. RP_HOC%EXTERNAL_FILE .AND. .NOT. RP_HOC%CYCLING) THEN
+               CALL INTERPOLATE1D_UNIFORM(0,RP_HOC%INTERPOLATED_DATA(:),(T_SCALE_EFF-RP_HOC%T_MIN)*RP_HOC%RDT,HOC_EFF_T)
+            ELSE
+               HOC_EFF_T = EVALUATE_RAMP(T_SCALE_EFF,SF%RAMP_HOC_INDEX)
+            ENDIF
+            B1%SPYRO_HOC_FAC = SF%HOC_BASE / (MAX(HOC_EFF_T,1._EB)*1000._EB)
          ENDIF
          B1%QDOTPP_INT(1:SF%N_QDOTPP_REF) = Q_NEW(1:SF%N_QDOTPP_REF)
       ENDIF
@@ -1326,14 +1373,18 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
             ENDIF
             ! Check for cone data burning rate and compute scaled rate and time
             IF (SF%N_QDOTPP_REF > 0 .AND. N_REACTIONS>=1) THEN
-               IF (B1%T_IGN > T) THEN
+               IF (B1%T_IGN > T .OR. SPYRO_EXTINGUISHED) THEN
                   B1%M_DOT_G_PP_ACTUAL(N) = 0._EB
                ELSE
                   IF (PREDICTOR) THEN
                      B1%M_DOT_G_PP_ACTUAL(N) = QDOTPP*SF%MASS_FLUX(N)
                   ELSE
-                     ! Reset the mass flux to the actual value for the corrector step 
-                     B1%M_DOT_G_PP_ACTUAL(N) = B1%M_DOT_G_PP_ACTUAL(N) / SF%M_DOT_G_PP_ACTUAL_FAC
+                     ! Reset the mass flux to the actual value for the corrector step
+                     IF (SF%RAMP_HOC_INDEX > 0) THEN
+                        B1%M_DOT_G_PP_ACTUAL(N) = B1%M_DOT_G_PP_ACTUAL(N) / B1%SPYRO_HOC_FAC
+                     ELSE
+                        B1%M_DOT_G_PP_ACTUAL(N) = B1%M_DOT_G_PP_ACTUAL(N) / SF%M_DOT_G_PP_ACTUAL_FAC
+                     ENDIF
                   ENDIF
                ENDIF
             ! Trapezoidal HRR curve for level set spread
@@ -1349,7 +1400,11 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                B1%M_DOT_G_PP_ACTUAL(N) = EVALUATE_RAMP(TSI,SF%RAMP(N)%INDEX,TAU=SF%RAMP(N)%TAU)*SF%MASS_FLUX(N)
             ENDIF
             B1%M_DOT_G_PP_ADJUST(N) = B1%M_DOT_G_PP_ACTUAL(N)*SF%M_DOT_G_PP_ADJUST_FAC*B1%AREA_ADJUST
-            B1%M_DOT_G_PP_ACTUAL(N) = B1%M_DOT_G_PP_ACTUAL(N)*SF%M_DOT_G_PP_ACTUAL_FAC
+            IF (SF%N_QDOTPP_REF > 0 .AND. N_REACTIONS>=1 .AND. SF%RAMP_HOC_INDEX > 0) THEN
+               B1%M_DOT_G_PP_ACTUAL(N) = B1%M_DOT_G_PP_ACTUAL(N)*B1%SPYRO_HOC_FAC
+            ELSE
+               B1%M_DOT_G_PP_ACTUAL(N) = B1%M_DOT_G_PP_ACTUAL(N)*SF%M_DOT_G_PP_ACTUAL_FAC
+            ENDIF
          ENDIF
          MFT = MFT + B1%M_DOT_G_PP_ADJUST(N)
       ENDDO SUM_MASSFLUX_LOOP
@@ -3043,6 +3098,10 @@ ENDIF
 ! If the surface temperature is less than the extinction temperature, stop the burning
 
 IF (SF%TMP_IGN<50000._EB .AND. B1%TMP_F<SF%TMP_EXT .AND. B1%T_IGN<T) B1%T_IGN = HUGE(1._EB)
+IF (SF%N_QDOTPP_REF > 0 .AND. SF%TMP_EXT > 1._EB .AND. B1%TMP_F < SF%TMP_EXT .AND. B1%T_IGN <= T) THEN
+   B1%T_IGN = HUGE(1._EB)
+   IF (SF%FTP_CR > 0._EB) B1%INT_FTP = 0._EB
+ENDIF
 
 CONTAINS
 
