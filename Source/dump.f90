@@ -3328,10 +3328,30 @@ SURFLOOP: DO N=0,N_SURF
          IF (SF%BACKING==VOID)      WRITE(LU_OUTPUT,'(A)') '     Backing to void'
          IF (SF%BACKING==INSULATED) WRITE(LU_OUTPUT,'(A)') '     Insulated Backing'
          IF (SF%BACKING==EXPOSED)   WRITE(LU_OUTPUT,'(A)') '     Exposed Backing'
+         IF (CHECK_SOLID_WARNINGS .AND. SF%BACKING==EXPOSED .AND. SF%N_EXPOSED_DOWNGRADED>0) THEN
+            WRITE(LU_OUTPUT,'(A,A,A,I0,A)') '     WARNING: SURF ',TRIM(SF%ID), &
+               ' explicitly sets BACKING=''EXPOSED'', but ',SF%N_EXPOSED_DOWNGRADED, &
+               ' wall cell(s) exceeded THICKNESS and were downgraded to VOID.'
+            WRITE(LU_OUTPUT,'(A)') &
+               '              Consider &MISC MULTICELL_EXPOSED_BACKING=.TRUE. or a 1-cell-thick OBST.'
+         ENDIF
       ENDIF
       IF (SF%GEOMETRY==SURF_CYLINDRICAL) WRITE(LU_OUTPUT,'(A)') '     Assumed cylindrical surface'
       IF (SF%GEOMETRY==SURF_INNER_CYLINDRICAL) WRITE(LU_OUTPUT,'(A)') '     Assumed (inner) cylindrical surface'
       IF (SF%GEOMETRY==SURF_SPHERICAL)   WRITE(LU_OUTPUT,'(A)') '     Assumed spherical surface'
+      IF (CHECK_SOLID_WARNINGS .AND. SF%PYROLYSIS_MODEL==PYROLYSIS_PREDICTED .AND. &
+          ALLOCATED(SF%STRETCH_FACTOR_SPECIFIED)) THEN
+         DO NL=1,SF%N_LAYERS
+            IF (.NOT.SF%STRETCH_FACTOR_SPECIFIED(NL) .AND. SF%STRETCH_FACTOR(NL)>1._EB+TWENTY_EPSILON_EB .AND. &
+                SF%N_LAYER_MATL(NL)>0) THEN
+               IF (ANY(MATERIAL(SF%LAYER_MATL_INDEX(NL,1:SF%N_LAYER_MATL(NL)))%N_REACTIONS>0)) THEN
+                  WRITE(LU_OUTPUT,'(A,A,A,I0,A,F4.2,A)') '     WARNING: SURF ',TRIM(SF%ID), &
+                     ' Layer ',NL,' has reacting MATL with default STRETCH_FACTOR=',SF%STRETCH_FACTOR(NL), &
+                     ' (consider STRETCH_FACTOR=1.0 or &MISC AUTO_UNIFORM_PYROLYSIS_GRID=.TRUE.).'
+               ENDIF
+            ENDIF
+         ENDDO
+      ENDIF
    ELSEIF (SF%THERMAL_BC_INDEX==THERMALLY_THICK .AND. (SF%VARIABLE_THICKNESS .OR. SF%HT_DIM>1)) THEN
       WRITE(LU_OUTPUT,'(A)')      '     Internal noding and material information taken from underlying obstructions'
    ENDIF THICK
@@ -8941,7 +8961,8 @@ REAL(EB),INTENT(IN) :: T
 REAL(EB) :: Q_CON,RHOSUM,VOLSUM,ZZ_GET(1:N_TRACKED_SPECIES),Y_SPECIES,DEPTH,ASH_DEPTH,UN,H_S,RHO_D_DYDN,U_CELL,V_CELL,W_CELL,&
             LTMP,ATMP,CTMP,H_W_EFF,X0,VOL,DN,PRESS,&
             NVEC(3),PVEC(3),TAU_IJ(3,3),VEL_CELL(3),VEL_WALL(3),MU_WALL,RHO_WALL,FVEC(3),SVEC(3),TVEC1(3),TVEC2(3),&
-            PR1,PR2,Z1,Z2,RADIUS,CUT_FACE_AREA,SOLID_PHASE_OUTPUT_CTF,AAA,BBB,CCC,ALP,BET,GAM,MMM,DTMP,HTC,DPDN,G_VEC(3)
+            PR1,PR2,Z1,Z2,RADIUS,CUT_FACE_AREA,SOLID_PHASE_OUTPUT_CTF,AAA,BBB,CCC,ALP,BET,GAM,MMM,DTMP,HTC,DPDN,G_VEC(3),&
+            THICKNESS_D,X_C,X_L,X_R,T_L,T_R,W_D
 INTEGER :: I_DEPTH,II2,JJ2,KK2,IIG,JJG,KKG,NN,IWX,SURF_INDEX,I,J,NWP,M_INDEX,ICC,IND1,IND2,IC2,ITMP,ICF,JCF,NFACE,NR,&
            MATL_INDEX,OUTPUT_INDEX
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
@@ -9079,7 +9100,57 @@ SOLID_PHASE_SELECT: SELECT CASE(INDX)
    CASE( 5) ! WALL TEMPERATURE
       SOLID_PHASE_OUTPUT = B1%TMP_F - TMPM
    CASE( 6) ! INSIDE WALL TEMPERATURE
-      SOLID_PHASE_OUTPUT = ONE_D%TMP(I_DEPTH) - TMPM
+      IF (INTERPOLATE_WALL_DEPTH .AND. .NOT.PRESENT(OPT_NODE_INDEX) .AND. PRESENT(OPT_DEVC_INDEX)) THEN
+         NWP = SUM(ONE_D%N_LAYER_CELLS(1:ONE_D%N_LAYERS))
+         IF (NWP>0) THEN
+            THICKNESS_D = SUM(ONE_D%LAYER_THICKNESS(1:ONE_D%N_LAYERS))
+            IF (DV%DEPTH > TWENTY_EPSILON_EB) THEN
+               DEPTH = DV%DEPTH
+            ELSE
+               DEPTH = MAX(0._EB,THICKNESS_D+DV%DEPTH)
+            ENDIF
+            DEPTH = MIN(THICKNESS_D,MAX(0._EB,DEPTH))
+            II2 = MIN(NWP,MAX(1,I_DEPTH))
+            IF (DEPTH<ONE_D%X(II2-1) .OR. DEPTH>ONE_D%X(II2)) THEN
+               II2 = NWP
+               DO I=NWP,1,-1
+                  IF (DEPTH<=ONE_D%X(I)) II2 = I
+               ENDDO
+            ENDIF
+            X_C = 0.5_EB*(ONE_D%X(II2-1) + ONE_D%X(II2))
+            IF (DEPTH<=X_C) THEN
+               X_R = X_C
+               T_R = ONE_D%TMP(II2)
+               IF (II2==1) THEN
+                  X_L = 0._EB
+                  T_L = B1%TMP_F
+               ELSE
+                  X_L = 0.5_EB*(ONE_D%X(II2-2) + ONE_D%X(II2-1))
+                  T_L = ONE_D%TMP(II2-1)
+               ENDIF
+            ELSE
+               X_L = X_C
+               T_L = ONE_D%TMP(II2)
+               IF (II2==NWP) THEN
+                  X_R = ONE_D%X(NWP)
+                  T_R = B1%TMP_B
+               ELSE
+                  X_R = 0.5_EB*(ONE_D%X(II2) + ONE_D%X(II2+1))
+                  T_R = ONE_D%TMP(II2+1)
+               ENDIF
+            ENDIF
+            IF (X_R-X_L > TWENTY_EPSILON_EB) THEN
+               W_D = MIN(1._EB,MAX(0._EB,(DEPTH-X_L)/(X_R-X_L)))
+               SOLID_PHASE_OUTPUT = T_L + W_D*(T_R-T_L) - TMPM
+            ELSE
+               SOLID_PHASE_OUTPUT = ONE_D%TMP(II2) - TMPM
+            ENDIF
+         ELSE
+            SOLID_PHASE_OUTPUT = B1%TMP_F - TMPM
+         ENDIF
+      ELSE
+         SOLID_PHASE_OUTPUT = ONE_D%TMP(I_DEPTH) - TMPM
+      ENDIF
    CASE( 7) ! BURNING RATE
       IF (N_REACTIONS>0) THEN
          SOLID_PHASE_OUTPUT = 0._EB

@@ -981,6 +981,7 @@ TYPE SURFACE_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_SIZE_FACTOR
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_SIZE           !< Specified constant cell size (m)
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: STRETCH_FACTOR
+   LOGICAL, ALLOCATABLE, DIMENSION(:) :: STRETCH_FACTOR_SPECIFIED !< Indicates if user specified STRETCH_FACTOR per layer
    REAL(EB), DIMENSION(MAX_LAYERS) :: LAYER_DENSITY,&
         MOISTURE_CONTENT,SURFACE_VOLUME_RATIO,PACKING_RATIO,KAPPA_S=-1._EB,RENODE_DELTA_T
    REAL(EB), DIMENSION(MAX_LAYERS) :: DELAMINATION_TMP,DELAMINATION_DENSITY !< Temp. and density criteria for layer delam.
@@ -1005,6 +1006,8 @@ TYPE SURFACE_TYPE
    LOGICAL :: HORIZONTAL=.FALSE.                     !< Indicates if a cylinder is horizontally oriented
    LOGICAL :: EMISSIVITY_SPECIFIED=.FALSE.           !< Indicates if user has specified a surface emissivity
    LOGICAL :: EMISSIVITY_BACK_SPECIFIED=.FALSE.      !< Indicates if user has specified a back surface emissivity
+   LOGICAL :: BACKING_SPECIFIED=.FALSE.              !< Indicates if user explicitly specified BACKING
+   INTEGER :: N_EXPOSED_DOWNGRADED=0                 !< Count of wall cells where explicit EXPOSED backing downgraded to VOID
    LOGICAL :: INERT_Q_REF                            !< Treat REFERENCE_HEAT_FLUX as an inert atmosphere test
    LOGICAL :: ALLOW_UNDERSIDE_PARTICLES=.FALSE.      !< Allow droplets to move along downward facing surfaces
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
