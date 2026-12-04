@@ -3116,11 +3116,14 @@ REAL(EB), INTENT(IN) :: DELTA_N_TMP,T
 INTEGER, INTENT(IN) :: NM
 INTEGER, INTENT(IN), OPTIONAL :: WALL_INDEX_IN,PARTICLE_INDEX_IN,CFACE_INDEX_IN
 LOGICAL, INTENT(IN), OPTIONAL :: BACK_SIDE,SKIP_BLOWING
-LOGICAL :: BLOWING
+LOGICAL :: BLOWING,BLOWING_CORR
 INTEGER  :: SURF_GEOMETRY,ITMP,I,HTR
 REAL(EB) :: RE,H_NATURAL,H_FORCED,FRICTION_VELOCITY,YPLUS,ZSTAR,DN,TMP_FILM,MU_G,K_G,CP_G,&
-            R_DROP,CONV_LENGTH,GR,RA,NUSSELT_FORCED,NUSSELT_FREE,NUSSELT_IMPINGE,PHI,XX,H_FIXED
+            R_DROP,CONV_LENGTH,GR,RA,NUSSELT_FORCED,NUSSELT_FREE,NUSSELT_IMPINGE,PHI,XX,H_FIXED,&
+            U_IMP,U_EFF,RE_IMP,NUSSELT_STAG,NUSSELT_MIXED,NU_FREE_POS,NU_FORCED_POS,NU_IMP_POS,NU_MAX,&
+            U_CELL,V_CELL,W_CELL,M_DOT_G_PP,B_BLOW,BLOW_FAC,TMP_CLIP
 INTEGER, PARAMETER :: NATURAL=1,FORCED=2,IMPACT=3,RESOLVED=4
+REAL(EB), PARAMETER :: C_IMP_STAG=4.0_EB  ! Calibrated local stagnation Nu = C_imp * Re_imp^0.5 * Pr^(1/3)
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(SURFACE_TYPE), INTENT(IN), POINTER :: SF
 TYPE(WALL_TYPE), POINTER :: WC
@@ -3131,6 +3134,7 @@ TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 
 M => MESHES(NM)
+NULLIFY(B2)
 CONV_LENGTH = SF%CONV_LENGTH
 IF (PRESENT(BACK_SIDE)) THEN
    H_FIXED = SF%H_FIXED_B
@@ -3138,10 +3142,13 @@ ELSE
    H_FIXED = SF%H_FIXED
 ENDIF
 
+BLOWING = SF%BLOWING
+BLOWING_CORR = SF%BLOWING_CORRECTION
 IF (PRESENT(SKIP_BLOWING)) THEN
-   BLOWING = .NOT. SKIP_BLOWING
-ELSE
-   BLOWING = SF%BLOWING
+   IF (SKIP_BLOWING) THEN
+      BLOWING = .FALSE.
+      BLOWING_CORR = .FALSE.
+   ENDIF
 ENDIF
 
 ! Determine if this is a particle or wall cell
@@ -3202,7 +3209,55 @@ ELSE H_FIXED_IF
 
       HTC_MODEL_SELECT: SELECT CASE(SF%HEAT_TRANSFER_MODEL)
          CASE(DEFAULT_HTC_MODEL,IMPINGING_JET_HTC_MODEL)
-            RE = B1%RHO_G*B1%U_TANG*CONV_LENGTH/MU_G
+            NUSSELT_STAG = 0._EB
+            IF (SF%LOCAL_IMPINGING_JET) THEN
+               ! Local normal approach velocity U_imp on the off-wall face of (IIG,JJG,KKG) opposing outward wall normal IOR:
+               !   U_eff = sqrt(U_tang^2 + U_imp^2), Re_imp = rho_g * U_imp * L / mu_g,
+               !   Nu_stag = C_imp * Re_imp^0.5 * Pr^(1/3) (C_imp = 4.0; tapers to 0 for U_imp <= 0).
+               U_IMP = 0._EB
+               IF (PRESENT(WALL_INDEX_IN)) THEN
+                  IF (PREDICTOR) THEN
+                     SELECT CASE(BC%IOR)
+                        CASE( 1) ; U_IMP = MAX(0._EB,-M%US(BC%IIG,BC%JJG,BC%KKG))
+                        CASE(-1) ; U_IMP = MAX(0._EB, M%US(BC%IIG-1,BC%JJG,BC%KKG))
+                        CASE( 2) ; U_IMP = MAX(0._EB,-M%VS(BC%IIG,BC%JJG,BC%KKG))
+                        CASE(-2) ; U_IMP = MAX(0._EB, M%VS(BC%IIG,BC%JJG-1,BC%KKG))
+                        CASE( 3) ; U_IMP = MAX(0._EB,-M%WS(BC%IIG,BC%JJG,BC%KKG))
+                        CASE(-3) ; U_IMP = MAX(0._EB, M%WS(BC%IIG,BC%JJG,BC%KKG-1))
+                     END SELECT
+                  ELSE
+                     SELECT CASE(BC%IOR)
+                        CASE( 1) ; U_IMP = MAX(0._EB,-M%U(BC%IIG,BC%JJG,BC%KKG))
+                        CASE(-1) ; U_IMP = MAX(0._EB, M%U(BC%IIG-1,BC%JJG,BC%KKG))
+                        CASE( 2) ; U_IMP = MAX(0._EB,-M%V(BC%IIG,BC%JJG,BC%KKG))
+                        CASE(-2) ; U_IMP = MAX(0._EB, M%V(BC%IIG,BC%JJG-1,BC%KKG))
+                        CASE( 3) ; U_IMP = MAX(0._EB,-M%W(BC%IIG,BC%JJG,BC%KKG))
+                        CASE(-3) ; U_IMP = MAX(0._EB, M%W(BC%IIG,BC%JJG,BC%KKG-1))
+                     END SELECT
+                  ENDIF
+               ELSEIF (PRESENT(CFACE_INDEX_IN)) THEN
+                  IF (PREDICTOR) THEN
+                     U_CELL = 0.5_EB*(M%US(BC%IIG,BC%JJG,BC%KKG)+M%US(BC%IIG-1,BC%JJG,BC%KKG))
+                     V_CELL = 0.5_EB*(M%VS(BC%IIG,BC%JJG,BC%KKG)+M%VS(BC%IIG,BC%JJG-1,BC%KKG))
+                     W_CELL = 0.5_EB*(M%WS(BC%IIG,BC%JJG,BC%KKG)+M%WS(BC%IIG,BC%JJG,BC%KKG-1))
+                  ELSE
+                     U_CELL = 0.5_EB*(M%U(BC%IIG,BC%JJG,BC%KKG)+M%U(BC%IIG-1,BC%JJG,BC%KKG))
+                     V_CELL = 0.5_EB*(M%V(BC%IIG,BC%JJG,BC%KKG)+M%V(BC%IIG,BC%JJG-1,BC%KKG))
+                     W_CELL = 0.5_EB*(M%W(BC%IIG,BC%JJG,BC%KKG)+M%W(BC%IIG,BC%JJG,BC%KKG-1))
+                  ENDIF
+                  U_IMP = MAX(0._EB,-(BC%NVEC(1)*U_CELL+BC%NVEC(2)*V_CELL+BC%NVEC(3)*W_CELL))
+               ENDIF
+               IF (U_IMP > 0._EB) THEN
+                  U_EFF = SQRT(B1%U_TANG**2 + U_IMP**2)
+                  RE = B1%RHO_G*U_EFF*CONV_LENGTH/MU_G
+                  RE_IMP = B1%RHO_G*U_IMP*CONV_LENGTH/MU_G
+                  NUSSELT_STAG = C_IMP_STAG*SQRT(RE_IMP)*PR_ONTH
+               ELSE
+                  RE = B1%RHO_G*B1%U_TANG*CONV_LENGTH/MU_G
+               ENDIF
+            ELSE
+               RE = B1%RHO_G*B1%U_TANG*CONV_LENGTH/MU_G
+            ENDIF
             GR = GRAV*ABS(DELTA_N_TMP)*CONV_LENGTH**3*(B1%RHO_G/MU_G)**2/TMP_FILM
             IF (SF%BOUNDARY_FUEL_MODEL) THEN
                SURF_GEOMETRY = SURF_CYLINDRICAL
@@ -3223,8 +3278,22 @@ ELSE H_FIXED_IF
                XX = SQRT( (SF%XYZ(1)-BC%X)**2 + (SF%XYZ(2)-BC%Y)**2 + (SF%XYZ(3)-BC%Z)**2 )
                NUSSELT_IMPINGE = SF%H_FIXED*EXP(-0.5_EB * (XX / SF%HTC_SIGMA)**2) * CONV_LENGTH/K_G
             ENDIF
+            IF (SF%LOCAL_IMPINGING_JET) NUSSELT_IMPINGE = MAX(NUSSELT_IMPINGE,NUSSELT_STAG)
             IF (PRESENT(PARTICLE_INDEX_IN)) THEN
-               HEAT_TRANSFER_COEFFICIENT = MAX(NUSSELT_FORCED,NUSSELT_FREE)*K_G/CONV_LENGTH
+               IF (SF%MIXED_CONVECTION) THEN
+                  ! Churchill cubic mixed-convection blend: Nu_mixed = (Nu_free^3 + Nu_forced^3)^(1/3)
+                  NU_FREE_POS = MAX(0._EB,NUSSELT_FREE)
+                  NU_FORCED_POS = MAX(0._EB,NUSSELT_FORCED)
+                  NU_MAX = MAX(NU_FREE_POS,NU_FORCED_POS)
+                  IF (NU_MAX > TWENTY_EPSILON_EB) THEN
+                     NUSSELT_MIXED = NU_MAX*((NU_FREE_POS/NU_MAX)**3 + (NU_FORCED_POS/NU_MAX)**3)**ONTH
+                  ELSE
+                     NUSSELT_MIXED = 0._EB
+                  ENDIF
+                  HEAT_TRANSFER_COEFFICIENT = NUSSELT_MIXED*K_G/CONV_LENGTH
+               ELSE
+                  HEAT_TRANSFER_COEFFICIENT = MAX(NUSSELT_FORCED,NUSSELT_FREE)*K_G/CONV_LENGTH
+               ENDIF
                ! BOUNDARY_PROP2 not allocated for particles
             ELSE
                B2%HEAT_TRANSFER_REGIME=MAXLOC((/NUSSELT_FREE,NUSSELT_FORCED,NUSSELT_IMPINGE,2._EB*CONV_LENGTH/DN/),DIM=1)
@@ -3238,7 +3307,22 @@ ELSE H_FIXED_IF
                   CASE(RESOLVED)
                      B2%Z_STAR = 1._EB
                END SELECT
-               HEAT_TRANSFER_COEFFICIENT = MAX(NUSSELT_FREE,NUSSELT_FORCED,NUSSELT_IMPINGE,2._EB*CONV_LENGTH/DN)*K_G/CONV_LENGTH
+               IF (SF%MIXED_CONVECTION) THEN
+                  ! Churchill cubic mixed-convection blend retaining resolved-gradient floor MAX(h_mixed, 2*k/dn)
+                  NU_FREE_POS = MAX(0._EB,NUSSELT_FREE)
+                  NU_FORCED_POS = MAX(0._EB,NUSSELT_FORCED)
+                  NU_IMP_POS = MAX(0._EB,NUSSELT_IMPINGE)
+                  NU_MAX = MAX(NU_FREE_POS,NU_FORCED_POS,NU_IMP_POS)
+                  IF (NU_MAX > TWENTY_EPSILON_EB) THEN
+                     NUSSELT_MIXED = NU_MAX*((NU_FREE_POS/NU_MAX)**3 + (NU_FORCED_POS/NU_MAX)**3 + &
+                                             (NU_IMP_POS/NU_MAX)**3)**ONTH
+                  ELSE
+                     NUSSELT_MIXED = 0._EB
+                  ENDIF
+                  HEAT_TRANSFER_COEFFICIENT = MAX(NUSSELT_MIXED,2._EB*CONV_LENGTH/DN)*K_G/CONV_LENGTH
+               ELSE
+                  HEAT_TRANSFER_COEFFICIENT = MAX(NUSSELT_FREE,NUSSELT_FORCED,NUSSELT_IMPINGE,2._EB*CONV_LENGTH/DN)*K_G/CONV_LENGTH
+               ENDIF
             ENDIF
          CASE(LOGLAW_HTC_MODEL)
             CALL GET_SPECIFIC_HEAT(B1%ZZ_G,CP_G,TMP_FILM)
@@ -3261,7 +3345,25 @@ ELSE H_FIXED_IF
    ENDIF HTC_TYPE_IF
 ENDIF H_FIXED_IF
 
-IF (BLOWING .AND. .NOT. SF%BOUNDARY_FUEL_MODEL .AND. SIM_MODE /= DNS_MODE .AND. ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
+IF (BLOWING_CORR .AND. .NOT. SF%BOUNDARY_FUEL_MODEL .AND. SIM_MODE /= DNS_MODE .AND. ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
+   ! Spalding / stagnant-film pyrolysis-blowing correction:
+   !   B = clamp(m''_gas * cp_g / h_0, 0, 50),  h_eff = h_0 * B / (exp(B) - 1)
+   !   with Taylor expansion 1 - B/2 + B^2/12 for B < 1e-4 and exact factor 1.0 when m''_gas <= 0.
+   M_DOT_G_PP = SUM(B1%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES))
+   BLOW_FAC = 1._EB
+   IF (M_DOT_G_PP > TWENTY_EPSILON_EB .AND. HEAT_TRANSFER_COEFFICIENT > TWENTY_EPSILON_EB) THEN
+      TMP_CLIP = MAX(1._EB,MIN(REAL(I_MAX_TEMP,EB),TMP_FILM))
+      CALL GET_SPECIFIC_HEAT(B1%ZZ_G,CP_G,TMP_CLIP)
+      B_BLOW = MIN(50._EB,M_DOT_G_PP*CP_G/HEAT_TRANSFER_COEFFICIENT)
+      IF (B_BLOW < 1.E-4_EB) THEN
+         BLOW_FAC = 1._EB - 0.5_EB*B_BLOW + (B_BLOW*B_BLOW)/12._EB
+      ELSE
+         BLOW_FAC = B_BLOW/(EXP(B_BLOW) - 1._EB)
+      ENDIF
+      HEAT_TRANSFER_COEFFICIENT = HEAT_TRANSFER_COEFFICIENT*BLOW_FAC
+   ENDIF
+   IF (SF%INCLUDE_BOUNDARY_PROP2_TYPE .AND. ASSOCIATED(B2)) B2%BLOWING_CORRECTION = BLOW_FAC
+ELSEIF (BLOWING .AND. .NOT. SF%BOUNDARY_FUEL_MODEL .AND. SIM_MODE /= DNS_MODE .AND. ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
    PHI = 0._EB
    IF (SF%INCLUDE_BOUNDARY_PROP2_TYPE) B2%BLOWING_CORRECTION=0._EB
    ITMP = MIN(I_MAX_TEMP,INT(TMP_FILM))
