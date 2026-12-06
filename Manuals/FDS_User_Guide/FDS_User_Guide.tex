@@ -2249,6 +2249,28 @@ If a surface is emitting (``blowing'') or removing (``sucking'') gas, the flow n
 \end{equation}
 where $h$ is the unadjusted heat transfer coefficient, $\dot{m}''$ is the mass flow rate per unit area (positive for blowing), and $c_p$ is the specific heat of the gas.,
 
+\subsubsection{Mixed Convection, Local Impinging-Jet, and Pyrolysis-Blowing Options (Beta)}
+\label{info:convection_beta}
+
+Three opt-in beta extensions to the empirical LES convective heat transfer model can be enabled globally on the \ct{MISC} line (all default to \ct{F}) and overridden individually on any \ct{SURF} line:
+\begin{itemize}
+    \item \ct{MIXED_CONVECTION}: Replaces the abrupt maximum selection in Eq.~(\ref{q_con}) with Churchill's cubic mixed-convection blend for the default and impinging-jet heat transfer models:
+    \begin{equation}
+        \NU_{\rm mixed} = \left( \NU_{\rm free,+}^3 + \NU_{\rm forced,+}^3 + \NU_{\rm impinge,+}^3 \right)^{1/3}
+        \quad ; \quad
+        h = \frac{k}{L} \, \max \left( \NU_{\rm mixed} , \frac{2L}{\delta n} \right)
+    \end{equation}
+    where subscript $+$ denotes non-negative clamping and $\NU_{\rm impinge}=0$ unless an impinging-jet model is active. For Lagrangian particles, $h = (k/L) \left( \NU_{\rm free,+}^3 + \NU_{\rm forced,+}^3 \right)^{1/3}$.
+    \item \ct{LOCAL_IMPINGING_JET}: Automatically adds local stagnation heat transfer on Cartesian walls and immersed-boundary cut-faces subjected to flow directed toward the surface, without requiring manual \ct{XYZ} or \ct{HEAT_TRANSFER_COEFFICIENT_SIGMA} parameters. Using the local normal approach velocity $u_{\rm imp} = \max(0, -\bu_{\rm off} \cdot \bn)$ on the off-wall face of the adjacent gas cell (or the cell-centered velocity on cut-faces), FDS evaluates the forced-convection Reynolds number with $u_{\rm eff} = \sqrt{u_{\rm tang}^2 + u_{\rm imp}^2}$ and computes a local stagnation Nusselt number $\NU_{\rm stag} = 4.0 \, \RE_{\rm imp}^{1/2} \, \PR^{1/3}$ with $\RE_{\rm imp} = \rho u_{\rm imp} L / \mu$ (zero when $u_{\rm imp} \le 0$), setting $\NU_{\rm impinge} = \max(\NU_{\rm impinge}, \NU_{\rm stag})$.
+    \item \ct{BLOWING_CORRECTION}: Applies the Spalding stagnant-film blowing attenuation~\cite{Spalding:1} to surfaces emitting gas ($\dm_{\rm g}'' > 0$) in non-DNS simulations (excluding the boundary fuel model):
+    \begin{equation}
+        h_{\rm eff} = h_0 \, \frac{B}{\exp(B) - 1}
+        \quad ; \quad
+        B = \min\!\left( 50 ,\; \frac{\dm_{\rm g}'' c_p}{h_0} \right)
+    \end{equation}
+    where $h_0$ is the unattenuated convective heat transfer coefficient, $\dm_{\rm g}''$ is the total emitted gas mass flux per unit area, and $c_p$ is the gas specific heat evaluated at the film temperature. Unlike \ct{BLOWING}, \ct{BLOWING_CORRECTION} applies only to outward gas blowing (factor of 1 when $\dm_{\rm g}'' \le 0$), takes precedence over \ct{BLOWING} when both are set to \ct{T}, and is bypassed when computing \ct{GAUGE HEAT FLUX}.
+\end{itemize}
+
 
 \subsubsection{Specifying the Heat Flux at a Solid Surface}
 \label{info:net_and_convective_heat_flux}
@@ -12694,6 +12716,7 @@ Keyword                                         & Type         & Description    
 \ct{AEROSOL_SCRUBBING}                          & Logical      & Section~\ref{info:scrubbing}            &              & \ct{F}           \\ \hline
 \ct{AGGLOMERATION}                              & Logical      & Section~\ref{info:agglomeration}        &              & \ct{T}           \\ \hline
 \ct{ALIGNMENT_TOLERANCE}                        & Real         & Section~\ref{info:mesh_alignment}       &              & 0.001             \\ \hline
+\ct{BLOWING_CORRECTION}                         & Logical      & Section~\ref{info:convection_beta}      &              & \ct{F}           \\ \hline
 \ct{BNDF_DEFAULT}                               & Logical      & Section~\ref{info:BNDF}                 &              & \ct{T}           \\ \hline
 \ct{C_DEARDORFF}                                & Real         & Section~\ref{info:LES}                  &              & 0.1               \\ \hline
 \ct{CFL_MAX}                                    & Real         & Section~\ref{info:CFL}                  &              & 1.0               \\ \hline
@@ -12727,10 +12750,12 @@ Keyword                                         & Type         & Description    
 \ct{LES_FILTER_TYPE}                            & Character    & Section~\ref{info:LES}                  &              & \ct{'MEAN'}      \\ \hline
 \ct{LEVEL_SET_ELLIPSE}                          & Logical      & Section~\ref{info:level_set}            &              & \ct{T}           \\ \hline
 \ct{LEVEL_SET_MODE}                             & Integer      & Section~\ref{info:level_set}            &              & 0                 \\ \hline
+\ct{LOCAL_IMPINGING_JET}                        & Logical      & Section~\ref{info:convection_beta}      &              & \ct{F}           \\ \hline
 \ct{MAXIMUM_VISIBILITY}                         & Real         & Section~\ref{info:visibility}           &  m           &  30               \\ \hline
 \ct{MAX_LEAK_PATHS}                             & Integer      & Section~\ref{info:Leaks}                &              &  200              \\ \hline
 \ct{MAX_RAMPS}                                  & Integer      & Section~\ref{info:RAMP}                 &              &  100              \\ \hline
 \ct{MINIMUM_ZONE_VOLUME}                        & Real         & Section~\ref{info:filling_zones}        & \unit{m^3}   & 0 \rule{0pt}{2.3ex} \\ \hline
+\ct{MIXED_CONVECTION}                           & Logical      & Section~\ref{info:convection_beta}      &              & \ct{F}           \\ \hline
 \ct{MPI_TIMEOUT}                                & Real         & Section~\ref{info:Errors}               &  s           & 600               \\ \hline
 \ct{NEAR_WALL_PARTICLE_INTERPOLATION}           & Logical      & Section~\ref{info:particle_drag}        &              & \ct{F}            \\ \hline
 \ct{NEIGHBOR_SEPARATION_DISTANCE}               & Real         & Section~\ref{info:HT3D_Limitations}     &  m           & 0                 \\ \hline
@@ -13511,6 +13536,7 @@ Keyword                                               & Type            & Descri
 \ct{AREA_MULTIPLIER}                                  & Real            & Section~\ref{info:area_mult}              &                     & 1.0                     \\ \hline
 \ct{BACKING}                                          & Character       & Section~\ref{info:BACKING}                &                     & \ct{'EXPOSED'}         \\ \hline
 \ct{BLOWING}                                          & Logical         & Section~\ref{info:blowing}                &                     &                         \\ \hline
+\ct{BLOWING_CORRECTION}                               & Logical         & Section~\ref{info:convection_beta}        &                     & \ct{F}                  \\ \hline
 \ct{BURN_AWAY}                                        & Logical         & Section~\ref{info:BURN_AWAY}              &                     & \ct{F}                  \\ \hline
 \ct{BURN_DURATION}                                    & Real            &  Section~\ref{info:BURN_DURATION}          & s                   & 1000000                 \\ \hline
 \ct{CELL_SIZE(:)}                                     & Real Array      & Section~\ref{info:solid_phase_stability}  & m                   &                         \\ \hline
@@ -13561,6 +13587,7 @@ Keyword                                               & Type            & Descri
 \ct{LEAK_PATH}                                        & Int.~Pair       & Section~\ref{info:Leaks}                  &                     &                         \\ \hline
 \ct{LEAK_PATH_ID}                                     & Character~Pair  & Section~\ref{info:Leaks}                  &                     &                         \\ \hline
 \ct{LENGTH}                                           & Real            & Section~\ref{info:PART_GEOMETRY}          & m                   &                         \\ \hline
+\ct{LOCAL_IMPINGING_JET}                              & Logical         & Section~\ref{info:convection_beta}        &                     & \ct{F}                  \\ \hline
 \ct{MASS_FLUX(:)}                                     & Real Array      & Section~\ref{info:MASS_FLUX}              & \unit{kg/(m^2.s)}   &  \rule{0pt}{2.3ex}      \\ \hline
 \ct{MASS_FLUX_TOTAL}                                  & Real            & Section~\ref{info:MASS_FLUX_TOTAL}        & \unit{kg/(m^2.s)}   &  \rule{0pt}{2.3ex}      \\ \hline
 \ct{MASS_FLUX_VAR}                                    & Real            & Section~\ref{info:MASS_FLUX_VAR}          &                     &                         \\ \hline
@@ -13575,6 +13602,7 @@ Keyword                                               & Type            & Descri
 \ct{MINIMUM_LAYER_MASS_FRACTION(:)}                   & Real Array      & Section~\ref{info:solid_phase_stability}  &                     & \num{1e-12} \rule{0pt}{2.3ex} \\ \hline
 \ct{MINIMUM_LAYER_THICKNESS(:)}                       & Real Array      & Section~\ref{info:solid_phase_stability}  & m                   & \num{1E-6} \rule{0pt}{2.3ex} \\ \hline
 \ct{MINIMUM_SCALING_HEAT_FLUX}                        & Real            & Section~\ref{info:scaled_burning}         & \unit{kW/m^2}       & 0                       \\ \hline
+\ct{MIXED_CONVECTION}                                 & Logical         & Section~\ref{info:convection_beta}        &                     & \ct{F}                  \\ \hline
 \ct{MLRPUA}                                           & Real            & Section~\ref{info:gas_burner}             & \unit{kg/(m^2.s)}   &                         \\ \hline
 \ct{MOISTURE_CONTENT(:)}                              & Real Array      & Section~\ref{info:vegetation}             &                     & 0                       \\ \hline
 \ct{N_LAYER_CELLS_MAX(:)}                             & Integer Array   & Section~\ref{info:solid_phase_stability}  &                     & 1000                    \\ \hline
