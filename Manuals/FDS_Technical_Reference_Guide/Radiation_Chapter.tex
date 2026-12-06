@@ -538,6 +538,29 @@ three spatial directions are known, and the intensity $I_{ijk}^l$ can be solved 
 all the upwind intensities are determined from solid or gas phase boundaries. In theory, iterations are needed if the reflections
 or scattering are important, or if the scenario is optically very thick. Currently, no iterations are made.
 
+\subsubsection{Far-Field Coarsened RTE Sweep (Beta)}
+
+For three-dimensional, obstacle-free Cartesian meshes without cut cells, active combustion ($\chi_{\rm r} \, \dq''' \le \dq_{\rm clip}'''$ in all gas cells), or odd/small cell counts (even cell counts of at least 8 in each direction), the discrete RTE sweep can optionally be solved on a $2 \times 2 \times 2$ coarsened mesh of size $(\bar{I}/2) \times (\bar{J}/2) \times (\bar{K}/2)$ (activated via \ct{FARFIELD_RADIATION_COARSEN=T} on \ct{RADI}). Ineligible meshes fall back automatically to the native fine-grid sweep.
+
+Each coarse cell $(I,J,K)$ spans the $2 \times 2 \times 2$ block of fine cells $B_{IJK} = \{2I-1,2I\} \times \{2J-1,2J\} \times \{2K-1,2K\}$ with combined grid spacings $\dx_I^{\rm c} = \dx_{2I-1} + \dx_{2I}$, $\dy_J^{\rm c} = \dy_{2J-1} + \dy_{2J}$, and $\dz_K^{\rm c} = \dz_{2K-1} + \dz_{2K}$. The effective extinction coefficient $\kappa_{{\rm ext},ijk}$ and total volumetric emission and in-scattering source $S_{ijk}$ (where $S_{ijk} = 4\pi \kappa_{ijk} I_{{\rm b},ijk}$ for a non-scattering gas) are restricted conservatively by volume integration over each $2 \times 2 \times 2$ block:
+\be
+   (\kappa V)_{IJK}^{\rm c} = \sum_{(i,j,k) \in B_{IJK}} \kappa_{{\rm ext},ijk} \, V_{ijk}
+   \quad ; \quad
+   (B V)_{IJK}^{\rm c} = \frac{1}{4\pi} \sum_{(i,j,k) \in B_{IJK}} S_{ijk} \, V_{ijk}
+\ee
+For each swept control angle $l$, incoming intensities on the three upwind external boundary faces are restricted by area-weighted $2 \times 2$ averaging over the constituent fine face areas; for example, on an upwind $x$-face,
+\be
+   I_{{\rm in},JK}^{{\rm c},l} = \frac{1}{\dy_J^{\rm c} \dz_K^{\rm c}} \sum_{k=2K-1}^{2K} \sum_{j=2J-1}^{2J} \dy_j \dz_k \, I_{{\rm in},jk}^l
+\ee
+with analogous averages on the upwind $y$- and $z$-faces. The upwind marching equation~(\ref{RTEdiscrete5}) is then solved directly on the coarse grid:
+\be
+   \left( A_x^{\rm c} |D_x^l| + A_y^{\rm c} |D_y^l| + A_z^{\rm c} |D_z^l| + (\kappa V)_{IJK}^{\rm c} \delta\Omega^l \right) I_{IJK}^{{\rm c},l}
+   = A_x^{\rm c} |D_x^l| I_{xu}^{{\rm c},l} + A_y^{\rm c} |D_y^l| I_{yu}^{{\rm c},l} + A_z^{\rm c} |D_z^l| I_{zu}^{{\rm c},l} + (B V)_{IJK}^{\rm c} \delta\Omega^l
+\ee
+where $A_x^{\rm c} = \dy_J^{\rm c} \dz_K^{\rm c}$, $A_y^{\rm c} = \dx_I^{\rm c} \dz_K^{\rm c}$, and $A_z^{\rm c} = \dx_I^{\rm c} \dy_J^{\rm c}$, while accumulating the coarse angle-integrated intensity $U_{IJK}^{\rm c} = \sum_l I_{IJK}^{{\rm c},l} \delta\Omega^l$.
+
+After each coarse-angle sweep, intensities are prolongated back to the fine grid using bounded trilinear interpolation with weights $3/4$ on the parent coarse cell and $1/4$ on the nearest adjacent coarse cell along each axis (clamped at mesh boundaries so no extrapolation occurs). When neither oriented particles nor angle-resolved radiation output files are active, per-angle prolongation is restricted to the three outgoing boundary faces (using the corresponding bounded bilinear weights) and point-wise mesh-interface transfer points, avoiding full 3D per-angle prolongation. After the angle sweep completes, $U^{\rm c}$ is prolongated in 3D to the fine grid so that the radiative energy source term $-\nabla \cdot \dbq_{\rm r}''$ is evaluated at full fine-grid resolution.
+
 % \textbf{Random rotation of angular directions:}
 % To mitigate ray effects in the predicted wall radiative heat flux, the local meridional ($x'$), azimuthal ($y'$), and axial ($z'$) coordinate system may be randomly rotated at selected time steps. The angular coordinates, $\theta$ and $\phi$, are then evaluated with respect to the rotated coordinate system. Figure~\ref{fig:FVMAngularRotation} illustrates the angular discretization for several orientations of the local coordinate system. In this example, the azimuthal ($y'$) and axial ($z'$) axes are rotated in the $YZ$ plane, while the meridional ($x'$) axis remains unchanged. When random rotation is enabled, a new random orientation of the local coordinate system is assigned at each selected time step. Consequently, rays originating from a source intersect distant target surfaces along different discrete directions over time. This variation improves the effective angular coverage and substantially reduces ray effects in the time-averaged wall radiative heat flux. Figure~\ref{fig:rad_rand_rot_cube_hit} demonstrates this effect for an angular discretization containing 24 discrete directions. After 100 random rotations, the ray-intersection locations provide nearly uniform coverage of the enclosure surfaces. Increasing the number of rotations to 500 produces still more uniform surface coverage.
 
