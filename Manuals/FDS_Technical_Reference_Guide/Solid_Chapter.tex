@@ -223,6 +223,44 @@ and the volume fraction of component $\alpha$ is computed as
 where $\rho_\alpha$ is the true density of material $\alpha$. Multi-component solids are defined by specifying the mass fractions, $Y_\alpha$, and densities, $\rho_\alpha$, of the individual components of the composite.
 
 
+\subsection{Localized Adaptive and SIMD-Batched Three-Dimensional Heat Conduction}
+\label{sec:adaptive_ht3d}
+
+As detailed in Appendix~\ref{solid-phase-discretization}, the optional three-dimensional solid heat conduction model (\ct{HT3D}) splits Eq.~(\ref{ht3d}) into three directional one-dimensional Crank-Nicolson sweeps, Eq.~(\ref{ht3d_xyz}), coupled through explicit transverse enthalpy exchange. When the opt-in beta parameter \ct{ADAPTIVE_HT3D=T} is set on \ct{MISC}, FDS accelerates these sweeps for inert Cartesian \ct{HT3D} solids using quiescent line skipping, per-mesh solver-class grouping with 8-wide SIMD batched Thomas solves, and Compressed Sparse Row (CSR) transverse temperature exchange.
+
+\subsubsection{Quiescent Line Skipping}
+
+For any inert, non-reacting Cartesian \ct{HT3D} line with zero internal heat source and zero liquid heat flux, the implicit tridiagonal solve is bypassed whenever the line is thermally uniform and subject to negligible boundary forcing. Let $\Delta T_{\rm tol}$ denote the user-specified tolerance \ct{HT3D_GRAD_TOL} (default 0.5~K; skipping is disabled if $\Delta T_{\rm tol} \le 0$). A sweep line with $N$ internal cells and ghost nodes $0$ and $N+1$ is classified as quiescent if:
+\begin{enumerate}
+\item On each non-Dirichlet exposed or void boundary face, the net surface heat flux satisfies
+\be
+   \left| \dq_{\rm net}'' \right| < q_{\rm tol} \equiv \min\!\left( 5 \; \unit{W/m^2},\; 10 \; \unit{W/(m^2.K)} \, \Delta T_{\rm tol} \right)
+\ee
+and on any Dirichlet boundary face with prescribed temperature $T_{\rm bc}$, both $|T_{\rm bc} - T_{{\rm s},1}| < 0.01\,\Delta T_{\rm tol}$ and $|T_{\rm bc} - T_{\rm w}| < 0.01\,\Delta T_{\rm tol}$ hold (with the analogous condition at node $N$ on the back surface).
+\item The temperature spread along the full 1-D stencil (including ghost nodes and any Dirichlet boundary temperatures) satisfies
+\be
+   \max_{0 \le i \le N+1} T_{{\rm s},i} - \min_{0 \le i \le N+1} T_{{\rm s},i} < \Delta T_{\rm tol}
+\ee
+\end{enumerate}
+On a skipped line, the nodal temperature increments are set to zero ($\Delta T_{{\rm s},i} = 0$) while surface temperatures, convective and radiative boundary diagnostics, and ignition/extinction checks are updated consistently.
+
+\subsubsection{Per-Mesh Grouping and 8-Wide SoA SIMD Batched Thomas Sweeps}
+
+For each mesh and coordinate sweep direction ($x$, $y$, $z$), FDS caches and partitions all eligible inert Cartesian \ct{HT3D} wall lines ($2 \le N \le N_{\max}$) by the pair $(\text{CLASS}, N)$, where $N$ (\ct{NWP}) is the number of internal solid cells and \ct{CLASS} identifies one of three solver kernels:
+\begin{itemize}
+\item \emph{Uniform constant-property lines:} uniform node spacing $\delta x$, uniform constant thermal conductivity $k_{\rm s}$ and volumetric heat capacity $\rho_{\rm s} c_{\rm s}$, and uniform volumetric heat source.
+\item \emph{Heterogeneous or non-uniform constant-property lines:} variable node spacing, multiple layers or spatially varying constant $k_{\rm s}$ and $\rho_{\rm s} c_{\rm s}$, or non-uniform volumetric heat sources, with harmonic-averaged interface conductivities.
+\item \emph{Temperature-dependent lines:} materials with temperature-dependent thermal conductivity $k_{\rm s}(T)$ or specific heat $c_{\rm s}(T)$ ramps evaluated per node at each sweep.
+\end{itemize}
+Ineligible lines (for example, reacting/pyrolyzing solids, burn-away surfaces, internal radiation, single-node lines, or runs with \ct{CHECK_FO=T}) are assigned to a fallback group solved by the standard scalar routine. The per-mesh cache is automatically invalidated and rebuilt if obstructions are created or removed.
+
+During each directional sweep, active (non-quiescent) lines within each $(\text{CLASS}, N)$ group are gathered into 8-wide Structure-of-Arrays (SoA) workspaces of layout $(8, N)$ so that the Crank-Nicolson tridiagonal assembly, forward elimination, and back substitution of Eq.~(\ref{tridiagonal_1}) execute with 8-wide SIMD vectorization across independent lines. When the explicit temperature-change estimate $\Delta T_{\rm s}^*$ exceeds \ct{DELTA_TMP_MAX}, uniform-class lines with \ct{EXPOSED} or \ct{INSULATED} backing undergo masked 8-wide SIMD substepping: active lanes compute individual substep sizes capped by \ct{TIME_STEP_FACTOR}, advance in lockstep through the 8-wide Thomas kernel while completed lanes are masked out, and accumulate exact time-averaged front convective and radiative fluxes over the full sweep step. Substepped lines in general or void-backed configurations fall back per lane to the scalar substepped solver.
+
+\subsubsection{Active Bounding Box and CSR Temperature Exchange}
+
+After each directional sweep, nodes with $|\Delta T_{{\rm s},i}| > 10^{-10}$~K expand a per-mesh 3-D active bounding box. During the transverse enthalpy exchange step (Appendix~\ref{solid-phase-discretization}), orthogonal lines and nodal ranges lying outside this active bounding box are bypassed on single-mesh simulations. In addition, for single-mesh inert domains with temperature-independent specific heat and no thin-wall cells, the transverse overlap relationships for each sweep direction are precompiled into flat Compressed Sparse Row (CSR) tables storing contiguous source indices into a direction-flat $\Delta T_{\rm s}$ array and precomputed capacity-weighted overlap factors $w_j (\rho_{\rm s} c_{\rm s})_j / (\rho_{\rm s} c_{\rm s})_i$, along with single-owner solid grid-cell write indices. This replaces pointer-chasing indirect traversal and atomic updates with linear memory reads and race-free writes.
+
+
 
 \newpage
 
