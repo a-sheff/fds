@@ -2458,6 +2458,8 @@ The default parameters governing the node spacing are appropriate for simple hea
 \end{description}
 When all the material of a shrinking surface is consumed but \ct{BURN_AWAY} is not prescribed, the surface temperature is set to \ct{TMP_GAS_BACK}, the convective heat flux to zero, and the burning rate to zero.
 
+As an opt-in beta performance feature, setting \ct{WALL_SIMD_BATCH=T} on the \ct{MISC} line (default \ct{F}) enables an 8-wide Structure-of-Arrays (SoA) SIMD batched tridiagonal Thomas solver for eligible 1-D inert thermally-thick wall cells. Eligible wall cells sharing the same \ct{SURF} definition (and therefore identical in-depth node count and geometry) are grouped into 8-wide batches and solved simultaneously using the exact discrete Crank--Nicolson formulation, matching the scalar solver for both constant and temperature-dependent material properties, adaptive sub-stepping (\ct{DELTA_TMP_MAX} and \ct{TIME_STEP_FACTOR}), \ct{INSULATED} and \ct{VOID} backings, Dirichlet boundary temperatures, and volumetric \ct{HEAT_SOURCE} terms. Ineligible surfaces---including pyrolyzing or reacting surfaces, shrinking or burning-away walls (\ct{BURN_AWAY} or variable thickness), surfaces with in-depth radiation penetration, \ct{BACKING='EXPOSED'} coupled walls, 3-D heat conduction (\ct{HT3D=T}), boundary fuel models, particle-emitting surfaces, thin walls, and cut-faces---fall back automatically to the standard scalar \ct{SOLID_HEAT_TRANSFER} solver, as do all walls when liquid droplets, wall condensation, or \ct{CHECK_FO=T} are active.
+
 See Sec.~\ref{solid_phase_verification} for ways to check and improve the accuracy of the solid phase calculation.
 
 
@@ -12783,6 +12785,7 @@ Keyword                                         & Type         & Description    
 \ct{VISIBILITY_FACTOR}                          & Real         & Section~\ref{info:visibility}           &             & 3                 \\ \hline
 \ct{VN_MAX}                                     & Real         & Section~\ref{info:VN}                   &             & 1.0               \\ \hline
 \ct{VN_MIN}                                     & Real         & Section~\ref{info:VN}                   &             & 0.8               \\ \hline
+\ct{WALL_SIMD_BATCH}                            & Logical      & Section~\ref{info:solid_phase_stability}&             & \ct{F}            \\ \hline
 \ct{Y_CO2_INFTY}                                & Real         & Section~\ref{info:simple_chemistry}     &  kg/kg      & 0.000595          \\ \hline
 \ct{Y_O2_INFTY}                                 & Real         & Section~\ref{info:simple_chemistry}     &  kg/kg      & 0.232378          \\ \hline
 \end{xltabular}
