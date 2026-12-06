@@ -44,6 +44,16 @@ On the back surface, there are two possible boundary conditions: (1) if the back
 \ee
 The numerical solution of the solid phase heat equation is presented in detail in Appendix~\ref{solid-phase-discretization}.
 
+As an opt-in beta performance option (\ct{ADAPTIVE_WALL_STEPPING=T} on \ct{MISC}), eligible one-dimensional inert thermally-thick solid walls (with \ct{INSULATED} or \ct{VOID} backing and without pyrolysis, internal radiation, Dirichlet boundary conditions, backside gas heating, internal heat sources, droplets, or condensation) advance with a per-wall integer stride $S \in [1, S_{\max}]$ relative to the global solid-phase update interval $\dt_{\rm bc}$, where $S_{\max}$ is set by \ct{WALL_MAX_STRIDE} (clamped to $1 \le S_{\max} \le 32$). On each global solid update, FDS evaluates the instantaneous net heat flux $\dq_{\rm net}'' = \dq_{\rm r,in}'' - \dq_{\rm r,out}'' + h(T_{\rm g} - T_{\rm s,f})$. Quiescent wall cells remaining within 0.05~K of ambient temperature at both front and back surfaces with $|\dq_{\rm net}''| < \dq_{\rm wake}''$ (\ct{WALL_QNET_WAKE_TOL}) and accumulated step time below 1.0~s skip the conduction solve while holding $S = 1$, providing immediate wake-up on the update that $|\dq_{\rm net}''| \ge \dq_{\rm wake}''$. During skipped updates, each cell accumulates elapsed time $\Delta t_{\rm acc} = \sum \dt_{\rm bc}$ together with time-integrated gas-side boundary forcing, and when the cell steps it solves the one-dimensional Crank--Nicolson system over $\Delta t_{\rm local} = \Delta t_{\rm acc} + \dt_{\rm bc}$ using exact time-averaged forcing:
+\be
+  \overline{\dq_{\rm r,in}''} = \frac{1}{\Delta t_{\rm local}} \sum \dq_{\rm r,in}'' \, \dt_{\rm bc}
+  \quad ; \quad
+  \overline{h} = \frac{1}{\Delta t_{\rm local}} \sum h \, \dt_{\rm bc}
+  \quad ; \quad
+  \overline{T_{\rm g}} = \frac{\sum h \, T_{\rm g} \, \dt_{\rm bc}}{\sum h \, \dt_{\rm bc}}
+\ee
+Following each solve, letting $\Delta T_{\rm w}$ denote the maximum magnitude of the front surface, back surface, and first-node temperature changes over the step, the stride doubles up to $S_{\max}$ when $\Delta T_{\rm w} < 0.5$~K (for non-quiescent cells) and resets to $S = 1$ when $\Delta T_{\rm w} > 2.0$~K. Reacting, exposed-backing, three-dimensional, and other ineligible walls always execute at stride $S = 1$, and all accumulated intervals are forcibly synchronized before restart outputs and simulation termination.
+
 \subsection{Radiation Heat Transfer to Solids}
 \label{inradsection}
 

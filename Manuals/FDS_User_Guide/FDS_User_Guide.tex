@@ -2458,6 +2458,8 @@ The default parameters governing the node spacing are appropriate for simple hea
 \end{description}
 When all the material of a shrinking surface is consumed but \ct{BURN_AWAY} is not prescribed, the surface temperature is set to \ct{TMP_GAS_BACK}, the convective heat flux to zero, and the burning rate to zero.
 
+As an opt-in beta performance feature, setting \ct{ADAPTIVE_WALL_STEPPING=T} on the \ct{MISC} line (default \ct{F}) enables per-wall adaptive time-stepping strides for eligible 1-D inert thermally-thick wall cells. Eligible surfaces (1-D inert solid boundaries with \ct{INSULATED} or \ct{VOID} backing and without pyrolysis, \ct{BURN_AWAY}, boundary fuel models, in-depth radiation, Dirichlet temperatures, backside gas heating, ignition criteria, particle emission, internal heat sources, liquid droplets, or condensation) adapt their local update stride up to \ct{WALL_MAX_STRIDE} (integer on \ct{MISC}, default 8, clamped between 1 and 32) multiples of the global solid update interval (\ct{WALL_INCREMENT}). Quiescent walls remaining within 0.05~K of ambient temperature whose instantaneous net heat flux magnitude stays below \ct{WALL_QNET_WAKE_TOL} (real on \ct{MISC}, default 5.0~\unit{W/m^2}, clamped to at least 0) and whose accumulated step time is below 1.0~s skip conduction solves while keeping stride 1, ensuring immediate wake-up as soon as the net heat flux reaches \ct{WALL_QNET_WAKE_TOL}. Across skipped updates, FDS accumulates elapsed time and time-integrated incident radiative flux, convective heat transfer coefficient, and $h$-weighted gas temperature, then advances the 1-D solid solver over the accumulated interval using exact time-averaged gas-side forcing. After each solve, the per-wall stride doubles (up to \ct{WALL_MAX_STRIDE}) when the maximum wall temperature change is below 0.5~K and resets to 1 when it exceeds 2.0~K. Pyrolyzing, reacting, exposed-backing, 3-D (\ct{HT3D=T}), and other active or ineligible surfaces automatically run at stride 1, flushing any accumulated forcing if a cell transitions to ineligible. All pending forcing is synchronized automatically before restart files are written and at simulation end, and per-wall adaptive state is preserved across restarts.
+
 See Sec.~\ref{solid_phase_verification} for ways to check and improve the accuracy of the solid phase calculation.
 
 
@@ -12690,6 +12692,7 @@ Keyword                                         & Type         & Description    
 \hline
 Keyword                                         & Type         & Description                             & Units        & Default   \\ \hline  \hline
 \endhead
+\ct{ADAPTIVE_WALL_STEPPING}                     & Logical      & Section~\ref{info:solid_phase_stability}&              & \ct{F}           \\ \hline
 \ct{AEROSOL_AL2O3}                              & Logical      & Section~\ref{info:RADI_Gas_and_Soot}    &              & \ct{F}           \\ \hline
 \ct{AEROSOL_SCRUBBING}                          & Logical      & Section~\ref{info:scrubbing}            &              & \ct{F}           \\ \hline
 \ct{AGGLOMERATION}                              & Logical      & Section~\ref{info:agglomeration}        &              & \ct{T}           \\ \hline
@@ -12783,6 +12786,8 @@ Keyword                                         & Type         & Description    
 \ct{VISIBILITY_FACTOR}                          & Real         & Section~\ref{info:visibility}           &             & 3                 \\ \hline
 \ct{VN_MAX}                                     & Real         & Section~\ref{info:VN}                   &             & 1.0               \\ \hline
 \ct{VN_MIN}                                     & Real         & Section~\ref{info:VN}                   &             & 0.8               \\ \hline
+\ct{WALL_MAX_STRIDE}                            & Integer      & Section~\ref{info:solid_phase_stability}&             & 8                 \\ \hline
+\ct{WALL_QNET_WAKE_TOL}                         & Real         & Section~\ref{info:solid_phase_stability}& \unit{W/m^2}& 5.0 \rule{0pt}{2.3ex} \\ \hline
 \ct{Y_CO2_INFTY}                                & Real         & Section~\ref{info:simple_chemistry}     &  kg/kg      & 0.000595          \\ \hline
 \ct{Y_O2_INFTY}                                 & Real         & Section~\ref{info:simple_chemistry}     &  kg/kg      & 0.232378          \\ \hline
 \end{xltabular}
