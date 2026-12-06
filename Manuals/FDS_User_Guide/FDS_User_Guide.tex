@@ -5828,6 +5828,8 @@ If you are using multiple meshes, the radiation solver cannot transfer energy fr
 
 The radiation solver is called before the start of the calculation to establish the radiation field in the event that you specify something to have a non-ambient temperature initially. By default, the radiation and wall boundary routines are iterated three times to establish thermal equilibrium. To change the number of iterations, set \ct{INITIAL_RADIATION_ITERATIONS} on the \ct{RADI} line.
 
+As an opt-in beta performance feature for three-dimensional Cartesian gray-gas simulations, setting \ct{ADAPTIVE_RADIATION_STEPPING=T} on the \ct{RADI} line (default \ct{F}) enables a lightweight every-step emission refresh combined with per-mesh adaptive radiation sweep cadence. On each base radiation step (every \ct{TIME_STEP_INCREMENT} calls), each mesh checks whether combustion is active ($\chi_{\rm r}\dot{q}'''$ exceeds \ct{QR_CLIP}), whether its maximum gas temperature has changed by more than \ct{RADIATION_TEMP_TOL} (default 10.0~K) since its last full sweep, or whether the incoming radiation across neighboring mesh interfaces has shifted by more than 1~\%. Active meshes sweep at the base \ct{TIME_STEP_INCREMENT} cadence, whereas calm or far-field meshes progressively double their effective sweep interval up to \ct{RADIATION_DT_MAX_MULT} (default~4, clamped to the range 1 to 16) times \ct{TIME_STEP_INCREMENT}. On time steps between discrete-angle sweeps (when no radiative particles or evaporating droplets are active), FDS refreshes the local gas-phase radiative loss term using the current gas temperature and cached incident radiation intensity and absorption coefficient (updating the absorption coefficient in hot or reacting cells) without performing an angular transport sweep. This option is restricted to three-dimensional gray-gas radiation and is automatically disabled for two-dimensional (\ct{TWO_D=T}), cylindrical (\ct{CYLINDRICAL=T}), \ct{WIDE_BAND_MODEL=T}, \ct{WSGG_MODEL=T}, or multi-band \ct{BAND_LIMITS} simulations.
+
 
 \section{Absorption Coefficient of Gases and Soot}
 \label{info:RADI_Gas_and_Soot}
@@ -13218,6 +13220,7 @@ Keyword                            & Type         & Description                 
 \hline
 Keyword                            & Type         & Description                          & Units           & Default   \\ \hline  \hline
 \endhead
+\ct{ADAPTIVE_RADIATION_STEPPING}   & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{F}         \\ \hline
 \ct{ANGLE_INCREMENT}               & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 5              \\ \hline
 \ct{BAND_LIMITS}                   & Real Array   & Section~\ref{info:RADI_Wide_Band}    & \unit{\micro m} &                \\ \hline
 \ct{C_MAX}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 100            \\ \hline
@@ -13233,7 +13236,9 @@ Keyword                            & Type         & Description                 
 \ct{PATH_LENGTH}                   & Real         & Section~\ref{info:RadCal}            &   m             & 0.1            \\ \hline
 \ct{QR_CLIP}                       & Real         & Section~\ref{info:RTE_Source_Correction} & \unit{kW/m^3}   & 1              \\ \hline
 \ct{RADIATION}                     & Logical      & Section~\ref{info:radiation_off}     &                 & \ct{T}   \\ \hline
+\ct{RADIATION_DT_MAX_MULT}         & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 4              \\ \hline
 \ct{RADIATION_ITERATIONS}          & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 1              \\ \hline
+\ct{RADIATION_TEMP_TOL}            & Real         & Section~\ref{info:RADI_Resolution}   & K               & 10.0           \\ \hline
 \ct{RADTMP}                        & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\degreeCelsius} & 900            \\ \hline
 %\ct{RANDOM_ROTATION}              & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{F}  \\ \hline
 \ct{TIME_STEP_INCREMENT}           & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3\,(3D),2\,(2D) \\ \hline
