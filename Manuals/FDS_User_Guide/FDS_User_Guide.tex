@@ -5828,6 +5828,26 @@ If you are using multiple meshes, the radiation solver cannot transfer energy fr
 
 The radiation solver is called before the start of the calculation to establish the radiation field in the event that you specify something to have a non-ambient temperature initially. By default, the radiation and wall boundary routines are iterated three times to establish thermal equilibrium. To change the number of iterations, set \ct{INITIAL_RADIATION_ITERATIONS} on the \ct{RADI} line.
 
+\subsection{Non-Uniform Angular Weighting (Beta)}
+\label{info:RADI_Angular_Weighting}
+
+In horizontally elongated domains such as wide open spaces, corridors, tunnels, or outdoor fire scenarios, distant targets generally lie near the horizontal plane ($\theta \approx \pi/2$), while uniform solid-angle discretization devotes a significant fraction of the discrete directions to steep polar angles. As an opt-in beta feature for three-dimensional Cartesian simulations, you can concentrate discrete control angles near the horizontal plane without increasing the total \ct{NUMBER_RADIATION_ANGLES} by setting \ct{ANGULAR_WEIGHTING} on the \ct{RADI} line. The available options are:
+\begin{itemize}
+\item \ct{'UNIFORM'} (default): Standard uniform solid-angle discretization ($\alpha = 1$).
+\item \ct{'EQUATORIAL'}: Applies an ellipsoid-projected equatorial weighting with a fixed concentration factor $\alpha = 2.5$.
+\item \ct{'ASPECT_RATIO'}: Automatically sets the equatorial concentration factor from the overall domain extents $(L_x, L_y, L_z)$ as $\alpha = \min\!\left(4, \, \max\!\left(1, \, \max(L_x, L_y)/L_z\right)\right)$.
+\end{itemize}
+Two-dimensional and cylindrical simulations automatically fall back to \ct{'UNIFORM'}. Both weighted options preserve an even number of polar bands with an exact boundary at the horizontal plane ($\theta = \pi/2$), azimuthal counts divisible by 4 in every band, exact symmetry across the $x=0$, $y=0$, and $z=0$ planes (avoiding control-angle overhangs and preserving mirror boundary reflections), and exact $4\pi$ solid-angle normalization. Because the equatorial control angles subtend smaller solid angles $\delta\Omega_{\rm eq} < 4\pi/N_{\rm total}$, the effective horizontal angular resolution increases relative to a uniform sphere with the same total number of angles.
+
+\subsection{Critical Angular Resolution Diagnostic (Beta)}
+\label{info:RADI_Check_NRA_Critical}
+
+To assess whether \ct{NUMBER_RADIATION_ANGLES} is sufficient to avoid ray effects (starburst patterns) at distant targets according to the criterion of Kim and Trouv\'{e}~\cite{KimYJ_Trouve:FSJ2023} (Eq.~(\ref{eq:NRA_critical})), you can enable an opt-in beta diagnostic by setting \ct{CHECK_NRA_CRITICAL=T} on the \ct{RADI} line (default \ct{F}). Diagnostic summaries are written to the \ct{CHID.out} file both before time stepping begins and at the end of the simulation.
+
+During initialization, FDS inspects solid surfaces with prescribed \ct{HRRPUA} or \ct{MLRPUA} to compute the total burner area $A_{\rm fire}$, equivalent diameter $D$, peak prescribed heat release rate, Heskestad mean flame height $L_{\rm f}$, and pre-run emitting area $S_{\rm flame} = \max(A_{\rm fire}, \, L_{\rm f} D)$. It evaluates the mean and maximum separation distance $R$ from the estimated flame midpoint to radiative heat-flux, radiometer, or integrated-intensity \ct{DEVC} targets (defaulting to half the domain diagonal if no such devices exist) and reports $N_{\rm crit}$ for $N_\Omega = 5$ and $N_\Omega = 10$. When \ct{ANGULAR_WEIGHTING} is non-uniform, the diagnostic also reports the effective equatorial resolution $4\pi/\delta\Omega_{\rm eq}$. A starburst advisory is printed whenever \ct{NUMBER_RADIATION_ANGLES} is below $N_{\rm crit}$ for $N_\Omega = 5$.
+
+During the simulation, FDS accumulates global volume and vertical spatial moments of active flaming cells ($\chi_{\rm r} \, \dot{q}''' >$~\ct{QR_CLIP}) on radiation updates. At the end of the run, these moments are used to compute the time-averaged active flame volume, effective flame height, effective diameter, and active emitting area $S_{\rm act}$, and a runtime $N_{\rm crit}$ summary is appended to \ct{CHID.out}.
+
 
 \section{Absorption Coefficient of Gases and Soot}
 \label{info:RADI_Gas_and_Soot}
@@ -13219,9 +13239,11 @@ Keyword                            & Type         & Description                 
 Keyword                            & Type         & Description                          & Units           & Default   \\ \hline  \hline
 \endhead
 \ct{ANGLE_INCREMENT}               & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 5              \\ \hline
+\ct{ANGULAR_WEIGHTING}             & Character    & Section~\ref{info:RADI_Angular_Weighting} &            & \ct{'UNIFORM'} \\ \hline
 \ct{BAND_LIMITS}                   & Real Array   & Section~\ref{info:RADI_Wide_Band}    & \unit{\micro m} &                \\ \hline
 \ct{C_MAX}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 100            \\ \hline
 \ct{C_MIN}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 0.1            \\ \hline
+\ct{CHECK_NRA_CRITICAL}            & Logical      & Section~\ref{info:RADI_Check_NRA_Critical} &           & \ct{F}         \\ \hline
 \ct{INITIAL_RADIATION_ITERATIONS}  & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3              \\ \hline
 \ct{KAPPA0}                        & Real         & Section~\ref{info:RADI_Gas_and_Soot} & 1/m             & 0              \\ \hline
 \ct{MIE_MINIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 0.5            \\ \hline
