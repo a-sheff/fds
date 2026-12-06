@@ -44,6 +44,13 @@ On the back surface, there are two possible boundary conditions: (1) if the back
 \ee
 The numerical solution of the solid phase heat equation is presented in detail in Appendix~\ref{solid-phase-discretization}.
 
+As an opt-in beta performance option (\ct{WALL_SUPERCELL_TILING=T} on \ct{MISC}), contiguous planar $2 \times 2$ blocks of compatible one-dimensional inert thermally-thick wall cells sharing identical orientation, surface properties, layer discretization, and initial thermal and density state (with \ct{INSULATED} or \ct{VOID} backing and excluding reacting, shrinking, backside-coupled, cut-face, droplet, and condensing walls) are partitioned into super-wall tiles consisting of one leader cell and three follower cells. On each solid update, every active tile checks the heat-flux and adjacent gas-temperature spreads across its four member cells $k \in \{1, 2, 3, 4\}$:
+\begin{align}
+  \Delta \dq'' &= \max \left( \max_k \dq_{{\rm r,in},k}'' - \min_k \dq_{{\rm r,in},k}'', \; \max_k \dq_{{\rm c},k}'' - \min_k \dq_{{\rm c},k}'', \; \max_k \dq_{{\rm tot},k}'' - \min_k \dq_{{\rm tot},k}'' \right) \\
+  \Delta T_{\rm g} &= \max_k T_{{\rm g},k} - \min_k T_{{\rm g},k}
+\end{align}
+where $\dq_{{\rm c},k}'' = h_k (T_{{\rm g},k} - T_{{\rm s,f},k})$ and $\dq_{{\rm tot},k}'' = \dq_{{\rm r,in},k}'' + \dq_{{\rm c},k}''$. While all four cells remain valid and satisfy $\Delta \dq'' \le \dq_{\rm tile}''$ (\ct{WALL_TILE_FLUX_TOL}) and $\Delta T_{\rm g} \le 2.0$~K, area-weighted averages of $\dq_{\rm r,in}''$, $h$, and $T_{\rm g}$ across the tile are supplied to a single one-dimensional Crank--Nicolson solve on the leader cell, and the updated surface thermal state is scattered to the three followers. If either spread exceeds its tolerance or any member cell becomes ineligible, the leader's full in-depth temperature, conductivity, volumetric heat capacity, and component density profiles are cloned into the three followers and the tile permanently splits into four independent $1 \times 1$ wall cells. Active tiles also synchronize their in-depth state prior to restart outputs and geometry reassignments.
+
 \subsection{Radiation Heat Transfer to Solids}
 \label{inradsection}
 
