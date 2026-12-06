@@ -2458,6 +2458,8 @@ The default parameters governing the node spacing are appropriate for simple hea
 \end{description}
 When all the material of a shrinking surface is consumed but \ct{BURN_AWAY} is not prescribed, the surface temperature is set to \ct{TMP_GAS_BACK}, the convective heat flux to zero, and the burning rate to zero.
 
+As an opt-in beta feature, setting \ct{ADAPTIVE_WALL_NODES=T} on the \ct{MISC} line (default \ct{F}) enables $r$-adaptive moving in-depth solid nodes for 1-D single-layer thermally-thick solids containing at least 8 in-depth cells (excluding surfaces with in-depth radiation penetration or \ct{GEOMETRY='INNER CYLINDRICAL'}). Whenever the in-depth temperature span exceeds 20~K, FDS periodically redistributes the fixed number of solid cells toward regions of steep temperature gradient, high temperature curvature, and active pyrolysis using a smoothed monitor function with bounded cell-size grading, and transfers per-component solid masses and sensible enthalpy onto the updated grid via conservative volume-overlap remapping. The integer parameter \ct{ADAPTIVE_WALL_REMESH_INTERVAL} on \ct{MISC} (default 10, clamped to at least 1) sets the number of solid heat-transfer updates between remesh checks; per-wall step counters are preserved across restarts. When \ct{ADAPTIVE_WALL_NODES=T}, in-depth solid \ct{DEVC} outputs evaluate quantities at the specified \ct{DEPTH} using piecewise-linear interpolation across the moving node centers (see Sec.~\ref{info:DEPTH}).
+
 See Sec.~\ref{solid_phase_verification} for ways to check and improve the accuracy of the solid phase calculation.
 
 
@@ -9784,6 +9786,8 @@ To record the solid conductivity (\unit{W/(m.K)}), use \ct{QUANTITY='SOLID CONDU
 
 Note that these inner solid quantities are allowed only for devices (\ct{DEVC}) or profiles (\ct{PROF}), not contoured boundaries (\ct{BNDF}).
 
+When the opt-in beta $r$-adaptive node option \ct{ADAPTIVE_WALL_NODES=T} is enabled on \ct{MISC} (Sec.~\ref{info:solid_phase_stability}), solid cell centers move over time. To prevent step discontinuities at a fixed measurement location, in-depth \ct{DEVC} outputs---\ct{'INSIDE WALL TEMPERATURE'}, \ct{'SOLID DENSITY'} (total or per \ct{MATL_ID}), \ct{'SOLID SPECIFIC HEAT'}, \ct{'SOLID CONDUCTIVITY'}, \ct{'SOLID MASS FRACTION'}, and \ct{'SOLID ENTHALPY'}---are evaluated by piecewise-linear interpolation between the moving node centers bracketing the requested \ct{DEPTH} (and linearly to the front or back surface temperature when \ct{DEPTH} lies between a boundary surface and its adjacent cell center). In this mode, \ct{'INSIDE WALL DEPTH'} returns the clamped target depth, and \ct{PROF} profiles output values at the current moving node coordinates.
+
 \subsubsection{Back Surface Temperature}
 \label{info:BACK}
 
@@ -12690,6 +12694,8 @@ Keyword                                         & Type         & Description    
 \hline
 Keyword                                         & Type         & Description                             & Units        & Default   \\ \hline  \hline
 \endhead
+\ct{ADAPTIVE_WALL_NODES}                        & Logical      & Section~\ref{info:solid_phase_stability}&              & \ct{F}           \\ \hline
+\ct{ADAPTIVE_WALL_REMESH_INTERVAL}              & Integer      & Section~\ref{info:solid_phase_stability}&              & 10               \\ \hline
 \ct{AEROSOL_AL2O3}                              & Logical      & Section~\ref{info:RADI_Gas_and_Soot}    &              & \ct{F}           \\ \hline
 \ct{AEROSOL_SCRUBBING}                          & Logical      & Section~\ref{info:scrubbing}            &              & \ct{F}           \\ \hline
 \ct{AGGLOMERATION}                              & Logical      & Section~\ref{info:agglomeration}        &              & \ct{T}           \\ \hline
