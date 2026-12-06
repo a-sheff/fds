@@ -2498,6 +2498,17 @@ Here, $\tau$ is just a unity time scale for the purpose of unit consistency. The
 
 You can specify an internal source for the solid obstruction using \ct{INTERNAL_HEAT_SOURCE} on the \ct{OBST} line. Its units are \unit{kW/m^3} and the default value is zero. An optional time ramp can be specified using \ct{RAMP_IHS}.
 
+\subsubsection{Localized Adaptive and SIMD-Batched 3-D Conduction (Beta)}
+\label{info:HT3D_Adaptive}
+
+For large domains containing extensive \ct{HT3D} solids where heating is localized, an opt-in beta performance acceleration can be enabled by setting \ct{ADAPTIVE_HT3D=T} on the \ct{MISC} line (default \ct{F}). When enabled, FDS accelerates the 3-D ADI solid conduction sweeps in three ways without modifying the underlying Crank-Nicolson discretization for active cells:
+\begin{itemize}
+    \item \emph{Quiescent 1-D line skipping:} Inert Cartesian \ct{HT3D} sweep lines with zero internal and liquid heat sources skip the tridiagonal solve whenever both the front and back boundary heat fluxes are negligible and the temperature spread across all internal and ghost nodes along the line is less than \ct{HT3D_GRAD_TOL} on \ct{MISC} (units of K, default 0.5~K). Surface temperature and flux diagnostics remain updated on skipped lines. Setting \ct{HT3D_GRAD_TOL=0} disables quiescent line skipping while retaining SIMD batching and fast temperature exchange.
+    \item \emph{8-wide SIMD batched Thomas sweeps:} Active inert Cartesian \ct{HT3D} lines are grouped per mesh and sweep direction by material/grid class (uniform constant-property, heterogeneous or non-uniform constant-property, and temperature-dependent $k(T)$ or $c_p(T)$) and node count, then solved in 8-wide Structure-of-Arrays (SoA) SIMD batches. High-Fourier-number uniform lines that exceed \ct{DELTA_TMP_MAX} perform masked 8-wide SIMD substepping; pyrolyzing or other ineligible lines fall back automatically to the scalar solver.
+    \item \emph{Active bounding-box pruning and CSR temperature exchange:} Transverse temperature exchange between orthogonal sweep directions skips lines outside the active bounding box of nodes whose temperature changed during the current sweep. For single-mesh inert domains with constant specific heat and no thin walls, overlap weights are precompiled into flat Compressed Sparse Row (CSR) exchange tables for fast contiguous updates.
+\end{itemize}
+At normal simulation completion, \ct{CHID.out} reports the fraction of skipped \ct{HT3D} sweeps and the fraction of active sweeps executed in SIMD batches.
+
 \subsection{Limitations}
 \label{info:HT3D_Limitations}
 
@@ -12690,6 +12701,7 @@ Keyword                                         & Type         & Description    
 \hline
 Keyword                                         & Type         & Description                             & Units        & Default   \\ \hline  \hline
 \endhead
+\ct{ADAPTIVE_HT3D}                              & Logical      & Section~\ref{info:HT3D_Basics}          &              & \ct{F}           \\ \hline
 \ct{AEROSOL_AL2O3}                              & Logical      & Section~\ref{info:RADI_Gas_and_Soot}    &              & \ct{F}           \\ \hline
 \ct{AEROSOL_SCRUBBING}                          & Logical      & Section~\ref{info:scrubbing}            &              & \ct{F}           \\ \hline
 \ct{AGGLOMERATION}                              & Logical      & Section~\ref{info:agglomeration}        &              & \ct{T}           \\ \hline
@@ -12717,6 +12729,7 @@ Keyword                                         & Type         & Description    
 \ct{GRAVITATIONAL_SETTLING}                     & Logical      & Section~\ref{info:deposition}           &              & \ct{T}           \\ \hline
 \ct{GVEC(3)}                                    & Real Array   & Section~\ref{info:GVEC}                 & \unit{m/s^2} & 0,0,-9.81 \rule{0pt}{2.3ex} \\ \hline
 \ct{H_F_REFERENCE_TEMPERATURE}                  & Real         & Section~\ref{info:enthalpy}             & \unit{\degreeCelsius} & 25.               \\ \hline
+\ct{HT3D_GRAD_TOL}                              & Real         & Section~\ref{info:HT3D_Basics}          & K            & 0.5               \\ \hline
 \ct{HUMIDITY}                                   & Real         & Section~\ref{info:humidity}             & \%           & 40                \\ \hline
 \ct{HVAC_LOCAL_PRESSURE}                        & Logical      & Section~\ref{info:HVAC}                 &              &  \ct{T}          \\ \hline
 \ct{HVAC_MASS_TRANSPORT_CELL_L}                 & Real         & Section ~\ref{info:hvacmasstransport}   & m            &                   \\ \hline
