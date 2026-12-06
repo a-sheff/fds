@@ -246,7 +246,7 @@ Usually, the user specifies a desired heat release rate per unit area (HRRPUA), 
 \subsection{Scaling the Burning Rate by the Heat Flux}
 \label{spyro_algorithm}
 
-This approach, called Spyro, is a modified version of the specified heat release rate discussed in the prior subsection. Spyro uses data from one or more cone calorimeter or similar experiments where a sample is exposed to fixed incident radiative flux while mass loss and/or the heat release rate is measured. Data can come from either inert gasification tests or tests where pyrolyzed material is allowed to burn. A detailed justification of the approach can be found in Appendix~\ref{spyro_appendix}.
+This approach, called Spyro~\cite{Hodges:IAFSS2023}, is a modified version of the specified heat release rate discussed in the prior subsection. Spyro uses data from one or more cone calorimeter or similar experiments where a sample is exposed to fixed incident radiative flux while mass loss and/or the heat release rate is measured. Data can come from either inert gasification tests or tests where pyrolyzed material is allowed to burn. A detailed justification of the approach can be found in Appendix~\ref{spyro_appendix}.
 
 
 Spyro assumes that the general shape of the mass loss rate or heat release rate curve for a material sample is constant and that the curve's magnitude and duration is a function of the incident heat flux to the sample and the sample thickness. With this assumption the burning rate for a cone test at one exposure and tested thickness can be scaled to a different exposure and thickness, i.e., the as modeled sample thickness and the incident heat flux predicted during an FDS simulation. The algorithm operates as follows:
@@ -275,6 +275,18 @@ Spyro assumes that the general shape of the mass loss rate or heat release rate 
 		\item Interpolate the $\dq_{\Delta x_j}''$ to $\Delta x_{ref}$ using $\Delta x_j$ to obtain the HRRPUA for applied for the grid cell.
 	\end{enumerate}
 \end{enumerate}
+
+Two opt-in beta extensions are available on \ct{SURF} lines using the Spyro model:
+
+\begin{itemize}
+\item \emph{Variable effective heat of combustion} (\ct{RAMP_HOC}): For charring or multi-component materials whose effective heat of combustion varies over the course of burning, the user may supply a time-dependent effective heat of combustion $\Delta H_{\rm c,eff}(t_{\rm scaled})$ (in \unit{kJ/kg}, bounded below by 1~\unit{kJ/kg}) via \ct{RAMP_HOC}. At each time step, the equivalent scaled burning time $t_{\rm scaled}$ is interpolated across the reference heat flux and thickness curves using the same weights as the scaled HRRPUA. The actual solid mass loss rate is then scaled relative to the base gas-phase heat of combustion $\Delta H_{\unit{c}}$:
+\be
+   \dm_{\rm f,solid}'' = \dm_{\rm f}'' \, \frac{\Delta H_{\unit{c}}}{\Delta H_{\rm c,eff}(t_{\rm scaled})}
+\ee
+while the gas-phase fuel supply remains tied to the scaled cone heat release rate curve.
+
+\item \emph{Fuel-energy-conserving local extinction and re-ignition} (\ct{EXTINCTION_HEAT_FLUX}, \ct{EXTINCTION_TEMPERATURE}): When a critical extinction heat flux $\dq_{\rm ext}''$ (\ct{EXTINCTION_HEAT_FLUX}, requiring \ct{MINIMUM_SCALING_HEAT_FLUX} $<$ \ct{EXTINCTION_HEAT_FLUX}) or a surface extinction temperature $T_{\rm ext}$ (\ct{EXTINCTION_TEMPERATURE}) is specified on a Spyro surface, burning pauses locally whenever the unclipped smoothed incident heat flux falls below $\dq_{\rm ext}''$ (or the incident radiative flux falls below $\dq_{\rm ext}''$ in non-inert \ct{SOLID_PHASE_ONLY} runs) or when $T_{\rm w} < T_{\rm ext}$. During extinction, $\dm_{\rm f}''$ is set to zero and both the integrated incident energy $E_i''$ and cumulative reference HRR integral are frozen so that unburned fuel energy is conserved. When extinguished by low incident heat flux alone, burning resumes seamlessly from the conserved fuel state once the incident flux recovers to or above $\dq_{\rm ext}''$; when extinguished by $T_{\rm w} < T_{\rm ext}$, the surface ignition state (including any flux-time product integral) is reset so that re-ignition requires satisfying the ignition criterion again before burning resumes from the conserved state.
+\end{itemize}
 
 
 
