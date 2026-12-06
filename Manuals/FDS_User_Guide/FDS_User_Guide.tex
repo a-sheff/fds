@@ -5828,6 +5828,20 @@ If you are using multiple meshes, the radiation solver cannot transfer energy fr
 
 The radiation solver is called before the start of the calculation to establish the radiation field in the event that you specify something to have a non-ambient temperature initially. By default, the radiation and wall boundary routines are iterated three times to establish thermal equilibrium. To change the number of iterations, set \ct{INITIAL_RADIATION_ITERATIONS} on the \ct{RADI} line.
 
+\subsection{Target-Only Backward Ray-Tracing for Heat-Flux Devices (Beta)}
+\label{info:RADI_Ray_Trace}
+
+When accurate radiative heat flux measurements are needed at a small number of distant target devices without increasing \ct{NUMBER_RADIATION_ANGLES} globally across the entire domain, you can enable target-only backward quasi-Monte Carlo (QMC) ray-tracing on individual \ct{DEVC} lines by setting \ct{RAY_TRACE=T} (default \ct{F}). The number of cosine-weighted hemisphere rays traced per flagged device is controlled by the integer parameter \ct{RAY_TRACE_RAYS} on the \ct{RADI} line (default 512, minimum 16). This is an opt-in beta feature for Cartesian simulations (3D and 2D, gray-gas and multi-band wide-band or WSGG models; not cylindrical) with \ct{RADIATION=T}.
+
+Backward ray-tracing is a target-only diagnostic that replaces the incident radiative heat flux $\dot{q}_{\rm inc}''$ reported by flagged heat-flux devices without modifying the underlying FVM radiation field or the gas-phase and solid-phase energy balances. The supported \ct{DEVC} output \ct{QUANTITY} types are:
+\begin{itemize}
+\item Wall devices on solid or open boundaries: \ct{'RADIATIVE HEAT FLUX'}, \ct{'TOTAL HEAT FLUX'}, \ct{'GAUGE HEAT FLUX'}, \ct{'INCIDENT HEAT FLUX'}, and \ct{'RADIOMETER'}.
+\item Oriented gas-phase target devices: \ct{'RADIATIVE HEAT FLUX GAS'}, \ct{'GAUGE HEAT FLUX GAS'}, and \ct{'RADIOMETER GAS'} (honoring the device \ct{ORIENTATION} and \ct{VIEW_ANGLE}).
+\end{itemize}
+Surface options such as \ct{EXTERNAL_FLUX} and \ct{SKIP_INRAD} are respected. When no \ct{DEVC} line sets \ct{RAY_TRACE=T}, no extra arrays are allocated and there is zero memory or computational overhead. When enabled, FDS caches only the per-cell extinction and RTE emission/in-scattering source fields on each radiation update, and point devices reuse their ray-traced incident heat flux until the next radiation update.
+
+Rays march across stretched grid cells, internal obstructions, specular mirror boundaries, and adjacent meshes belonging to the same MPI process (up to 32 mesh crossings). When a ray encounters an MPI rank boundary (or a partial solid overlap or crossing limit), it terminates smoothly by sampling the nearest incoming-angle interpolated FVM boundary intensity from the neighboring mesh.
+
 
 \section{Absorption Coefficient of Gases and Soot}
 \label{info:RADI_Gas_and_Soot}
@@ -10748,6 +10762,8 @@ The units for \ct{'RADIANCE'} are \unit{kW/m^2}/sr.
 
 For \ct{QUANTITY} types ending in \ct{GAS}, a view angle for the radiation component of the device can be set using \ct{VIEW_ANGLE} on \ct{PROP}. Wall devices can only have a 180\unit{\degree} view angle.
 
+To mitigate FVM ray effects at distant targets (opt-in beta feature), you can set \ct{RAY_TRACE=T} on individual \ct{DEVC} lines requesting \ct{'RADIATIVE HEAT FLUX'}, \ct{'TOTAL HEAT FLUX'}, \ct{'GAUGE HEAT FLUX'}, \ct{'INCIDENT HEAT FLUX'}, \ct{'RADIOMETER'}, or their oriented \ct{GAS} counterparts; see Section~\ref{info:RADI_Ray_Trace}.
+
 
 \subsection{Adiabatic Surface Temperature}
 \label{info:AST}
@@ -12132,6 +12148,7 @@ Keyword                 & Type            & Description                         
 \ct{QUANTITY}           & Character       & Section~\ref{info:DEVC}                                         &       &               \\ \hline
 \ct{QUANTITY2}          & Character       & Section~\ref{info:time_integral}                                &       &               \\ \hline
 \ct{QUANTITY_RANGE}     & Real(2)         & Section~\ref{info:statistics}                                   &       & \num{-1E50},\num{1E50} \rule{0pt}{2.3ex} \\ \hline
+\ct{RAY_TRACE}          & Logical         & Section~\ref{info:RADI_Ray_Trace}                               &       & \ct{F}       \\ \hline
 \ct{REAC_ID}            & Character       & Section~\ref{info:gasoutputquantities}                          &       &               \\ \hline
 \ct{RELATIVE}           & Logical         & Section~\ref{info:out:DEVC}                                     &       & \ct{F}       \\ \hline
 \ct{R_ID}               & Character       & Section~\ref{info:line_file}                                    &       &               \\ \hline
@@ -13236,6 +13253,7 @@ Keyword                            & Type         & Description                 
 \ct{RADIATION_ITERATIONS}          & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 1              \\ \hline
 \ct{RADTMP}                        & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\degreeCelsius} & 900            \\ \hline
 %\ct{RANDOM_ROTATION}              & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{F}  \\ \hline
+\ct{RAY_TRACE_RAYS}                & Integer      & Section~\ref{info:RADI_Ray_Trace}    &                 & 512            \\ \hline
 \ct{TIME_STEP_INCREMENT}           & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3\,(3D),2\,(2D) \\ \hline
 \ct{WIDE_BAND_MODEL}               & Logical      & Section~\ref{info:RADI_Wide_Band}    &                 & \ct{F}  \\ \hline
 \ct{WSGG_MODEL}                    & Logical      & Section~\ref{info:RADI_WSGG}         &                 & \ct{F}  \\ \hline

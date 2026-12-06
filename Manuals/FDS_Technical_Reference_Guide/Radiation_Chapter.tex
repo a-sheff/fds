@@ -818,6 +818,40 @@ Computationally intensive integration over all the incoming directions
 is avoided by keeping the solid angle discretization symmetric on the $x$, $y$ and $z$ planes.
 The connection matrix associates one incoming direction $l'$ to each mirrored direction on each wall cell.
 
+\subsubsection{Target-Only Quasi-Monte Carlo Backward Ray-Tracing (Beta)}
+
+At distant heat-flux measurement devices, finite-volume angular discretization can introduce ray effects without significantly affecting the global gas-phase energy balance. As an opt-in beta diagnostic for Cartesian meshes (activated per device via \ct{RAY_TRACE=T} on \ct{DEVC}, with ray count $N_{\rm rays}$ set by \ct{RAY_TRACE_RAYS} on \ct{RADI}, default 512, minimum 16), FDS can compute the incident radiative heat flux $\dq_{\rm inc}''$ directly by backward quasi-Monte Carlo (QMC) ray-tracing over the device's inward hemisphere.
+
+Cosine-weighted hemisphere directions are precomputed deterministically from the two-dimensional Roberts $R_2$ low-discrepancy sequence:
+\be
+   u_{1,m} = \left(\frac{1}{2} + m \alpha_1\right) \bmod 1
+   \quad ; \quad
+   u_{2,m} = \left(\frac{1}{2} + m \alpha_2\right) \bmod 1
+   \quad ; \quad
+   m = 1, \dots, N_{\rm rays}
+\ee
+where $\alpha_1 = 1/\phi_2 \approx 0.754878$, $\alpha_2 = 1/\phi_2^2 \approx 0.569840$, and $\phi_2 \approx 1.324718$ is the real root of $\phi_2^3 = \phi_2 + 1$. Each sample $(u_{1,m}, u_{2,m}) \in [0,1)^2$ is transformed to $(a,b) = (2u_{1,m}-1, \, 2u_{2,m}-1) \in [-1,1)^2$, mapped onto the unit disk via the Shirley--Chiu concentric square-to-disk mapping
+\be
+   (r, \varphi) =
+   \begin{cases}
+      \left(a, \, \dfrac{\pi}{4}\dfrac{b}{a}\right), & |a| > |b| \\[6pt]
+      \left(b, \, \dfrac{\pi}{2} - \dfrac{\pi}{4}\dfrac{a}{b}\right), & |b| \ge |a|,\; |b| > 0 \\[6pt]
+      (0, 0), & a = b = 0
+   \end{cases}
+\ee
+and projected onto the unit hemisphere (Malley's method) to form cosine-weighted local direction components $(d_1, d_2, d_n) = \left(r\cos\varphi, \, r\sin\varphi, \, \sqrt{\max(0, 1 - d_1^2 - d_2^2)}\right)$, which are rotated into the target's inward normal coordinate frame. For oriented gas-phase targets with a narrow view angle $\theta_{\rm view} < 180^\circ$, $(d_1, d_2)$ are scaled by $\sin(\theta_{\rm view}/2)$ prior to evaluating $d_n$.
+
+Each backward ray $m$ is marched from the target origin through the three-dimensional Cartesian mesh using an exact Amanatides--Woo Digital Differential Analyzer (DDA) generalized to stretched grids. Along the path segment $\Delta s$ across each traversed gas cell $(i,j,k)$, the radiative intensity and transmittance in spectral band $n$ are integrated analytically by the Beer--Lambert law using the cached cell extinction coefficient $\kappa_{n,ijk}$ and volumetric emission plus in-scattering source $S_{n,ijk}$:
+\be
+   I_{n,m} \leftarrow I_{n,m} + \tau_{n,m} \frac{S_{n,ijk}}{4\pi \kappa_{n,ijk}} \left(1 - {\rm e}^{-\kappa_{n,ijk} \Delta s}\right)
+   \quad ; \quad
+   \tau_{n,m} \leftarrow \tau_{n,m} \, {\rm e}^{-\kappa_{n,ijk} \Delta s}
+\ee
+with a second-order Taylor series used when $\kappa_{n,ijk} \Delta s \le 10^{-5}$ and early termination once $\tau_{n,m} < 10^{-5}$ across all bands. Rays terminate at solid obstructions (adding the attenuated emitted and diffuse reflected FVM wall intensity) or open boundaries (adding the attenuated ambient or exterior blackbody intensity), reflect specularly at mirror boundaries (up to 64 bounces), and cross seamlessly into adjacent meshes on the same MPI rank (up to 32 crossings); at MPI rank boundaries or crossing limits, the ray terminates by sampling the nearest incoming-angle interpolated FVM boundary intensity. Because the ray directions follow a cosine-weighted probability density $\cos\theta/\pi$, the incident radiative heat flux is estimated as
+\be
+   \dq_{\rm inc}'' = \frac{\pi}{N_{\rm rays}} \sum_{m=1}^{N_{\rm rays}} \sum_{n=1}^{N} I_{n,m}
+\ee
+
 
 \clearpage
 
