@@ -414,6 +414,35 @@ the total number of angles is $N_{\Omega} = N_{\theta} \times
 N_{\phi}$. In addition, the angle of the vertical slice of the cylinder is
 chosen to be the same as $\delta\phi$.
 
+\subsubsection{Non-Uniform Equatorial Angular Weighting (Beta)}
+
+For three-dimensional Cartesian domains with large horizontal-to-vertical aspect ratios, solid angles can optionally be concentrated near the horizontal plane ($\theta = \pi/2$) using an ellipsoid-projected polar weighting function (activated via \ct{ANGULAR_WEIGHTING} on \ct{RADI}):
+\be
+   w(\theta) = \frac{1}{\sin^2\theta + \alpha^2 \cos^2\theta}
+\ee
+where $\alpha \ge 1$ is the equatorial concentration factor, set to $\alpha = 2.5$ for \ct{'EQUATORIAL'} and $\alpha = \min\!\left(4, \, \max\!\left(1, \, \max(L_x,L_y)/L_z\right)\right)$ for \ct{'ASPECT_RATIO'}, with $(L_x,L_y,L_z)$ denoting the global domain dimensions. For $\alpha = 1$ (\ct{'UNIFORM'}), or in two-dimensional and cylindrical geometries, the standard uniform discretization is recovered.
+
+Defining $\beta = \sqrt{\alpha^2 - 1}$ and the total polar weight integral
+\be
+   W_{\rm tot} = \int_0^\pi w(\theta)\sin\theta \, \d\theta = \frac{2}{\beta}\arctan(\beta)
+\ee
+the polar band edges $0 = \theta_0 < \theta_1 < \dots < \theta_{N_\theta} = \pi$ are placed by partitioning the polar metric integral $F(\theta) = \int_0^\theta \sqrt{w(\theta')} \, \d\theta'$ into $N_\theta/2$ equal intervals over $[0,\pi/2]$ (evaluated numerically with composite Simpson quadrature and Newton refinement) and enforcing equatorial reflection symmetry $\theta_{N_\theta - i} = \pi - \theta_i$ with $\theta_{N_\theta/2} = \pi/2$. The number of polar bands is scaled from the uniform empirical rule as $N_\theta = 2\,\mathrm{nint}\!\left(\frac{1}{2} \cdot 1.17 N_\Omega^{1/2.26} \cdot [2 F(\pi/2)/\pi]/\sqrt{W_{\rm tot}/2}\right) \ge 2$. In each northern-hemisphere band $i = 1, \dots, N_\theta/2$, the azimuthal count $N_\phi(\theta_i)$ is allocated proportional to the band's weighted solid-angle fraction
+\be
+   W_i = \frac{1}{W_{\rm tot}} \int_{\theta_{i-1}}^{\theta_i} w(\theta)\sin\theta \, \d\theta
+       = \frac{\arctan(\beta\cos\theta_{i-1}) - \arctan(\beta\cos\theta_i)}{\beta \, W_{\rm tot}}
+\ee
+rounded to a positive multiple of 4, adjusted to match the requested hemisphere total, and mirrored to the southern hemisphere via $N_\phi(\theta_{N_\theta - i + 1}) = N_\phi(\theta_i)$. Because $N_\theta$ remains even with an exact band edge at $\theta = \pi/2$ and every $N_\phi(\theta_i)$ is divisible by 4, the weighted angular grid preserves exact symmetry across $x=0$, $y=0$, and $z=0$, avoids control-angle overhangs, keeps the mirror reflection mapping unchanged, and satisfies exact analytical directional weights Eqs.~(\ref{eq:directional_weights1})--(\ref{eq:directional_weights3}) and normalization $\sum_{l=1}^{N_\Omega} \delta\Omega^l = 4\pi$.
+
+\subsubsection{Critical Angular Resolution Diagnostic (Beta)}
+
+To diagnose potential ray effects at distant targets, FDS implements an opt-in evaluation of the critical number of radiation control angles derived by Kim and Trouv\'{e}~\cite{KimYJ_Trouve:FSJ2023} (enabled via \ct{CHECK_NRA_CRITICAL=T} on \ct{RADI}):
+\be
+   N_{\rm crit} = \frac{4\pi R^2 N_\Omega}{S_{\rm flame}}
+\ee
+where $R$ is the source-to-target separation distance, $S_{\rm flame}$ is the characteristic emitting area of the fire source, and $N_\Omega \in [5,10]$ denotes the target number of discrete control angles subtending the flame source as viewed from the target (distinct from the total discrete angle count on the sphere).
+
+Prior to time stepping, a pre-run estimate is computed from prescribed burner surfaces with area $A_{\rm fire}$, equivalent diameter $D = \sqrt{4 A_{\rm fire}/\pi}$, and peak heat release rate $\dQ$ (in kW), using the Heskestad mean flame height $L_{\rm f} = \max(0.1\,\mathrm{m}, \, 0.235\,\dQ^{2/5} - 1.02\,D)$~\cite{Heskestad:FSJ1983} and $S_{\rm flame} = \max(A_{\rm fire}, \, L_{\rm f} D)$. During the simulation, volume and vertical spatial moments of active flaming cells ($\chi_{\rm r} \, \dq''' > \dq_{\rm clip}'''$) are accumulated over radiation updates to obtain a runtime effective flame height $H_{\rm act} = \max(\dx_{\rm char}, \, \sqrt{12\,\mathrm{Var}(z)})$, mean cross-sectional area $A_{\rm cross} = V_{\rm act}/H_{\rm act}$, effective diameter $D_{\rm act} = \sqrt{4 A_{\rm cross}/\pi}$, and active emitting area $S_{\rm act} = \max(A_{\rm cross}, \, H_{\rm act} D_{\rm act})$. Both pre-run and end-of-run $N_{\rm crit}$ ranges (along with the effective equatorial resolution $4\pi/\delta\Omega_{\rm eq}$ when non-uniform weighting is enabled) are reported in the diagnostic output file.
+
 
 
 \subsection{Spatial Discretization}
