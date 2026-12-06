@@ -42,6 +42,7 @@ On the back surface, there are two possible boundary conditions: (1) if the back
 \be
  -k_{\rm s}\frac{\partial T_{\rm s}}{\partial x} = 0
 \ee
+For 1-D obstructions with an exposed back surface (\ct{BACKING='EXPOSED'}), FDS pairs opposing wall cells along the inward surface normal when the solid spans at most the prescribed layer thickness; otherwise, the back boundary defaults to an ambient void. When the opt-in beta parameter \ct{MULTICELL_EXPOSED_BACKING=T} is set on \ct{MISC}, internal wall cells continue marching across contiguous solid cells of the same obstruction within the same mesh until the opposing surface is reached, pairing the front and back gas environments across multi-cell-thick obstructions while solving Eq.~(\ref{1dheat}) over the prescribed solid thickness.
 The numerical solution of the solid phase heat equation is presented in detail in Appendix~\ref{solid-phase-discretization}.
 
 \subsection{Radiation Heat Transfer to Solids}
@@ -221,6 +222,44 @@ and the volume fraction of component $\alpha$ is computed as
   \label{volfrac}
 \ee
 where $\rho_\alpha$ is the true density of material $\alpha$. Multi-component solids are defined by specifying the mass fractions, $Y_\alpha$, and densities, $\rho_\alpha$, of the individual components of the composite.
+
+
+\subsection{Thermally-Thin Lumped-Capacitance Approximation and In-Depth Sampling}
+\label{sec:lumped_thin_solid}
+
+\subsubsection{Lumped-Capacitance Fast-Path for Thermally-Thin Solids}
+
+When the opt-in beta parameter \ct{LUMPED_THIN_SOLID=T} is enabled on \ct{MISC}, FDS applies a lumped-capacitance fast-path to single-layer, inert, Cartesian 1-D wall cells, cut-faces, and solid particles (without internal radiation, burn-away, or Dirichlet boundary conditions) whenever internal conduction resistance is negligible relative to surface heat transfer. Let $L$ be the layer thickness, $k_{\rm s}$ and $\rho_{\rm s} c_{\rm s}$ be the component-averaged thermal conductivity and volumetric heat capacity evaluated at the thickness-averaged temperature $T_{\rm s}$, and define the effective front and back heat transfer coefficients including linearized thermal radiation as
+\be
+   h_{{\rm eff},{\rm f}} = h_{\rm f} + 4 \, \epsilon_{\rm f} \, \sigma \, T_{\rm s}^3
+   \quad ; \quad
+   h_{{\rm eff},{\rm b}} = h_{\rm b} + 4 \, \epsilon_{\rm b} \, \sigma \, T_{\rm s}^3
+\ee
+(omitting the radiative term when radiation is disabled). For a multi-node solid ($N > 1$), the lumped formulation is used only when the existing nodal and surface temperature spread is less than 1~K and the effective Biot number satisfies
+\be
+   \mathrm{Bi} = \frac{\max\!\left( h_{{\rm eff},{\rm f}} ,\, h_{{\rm eff},{\rm b}} \right) L}{k_{\rm s}} < 0.05
+\ee
+Whenever $\mathrm{Bi} \ge 0.05$ or an internal temperature gradient of at least 1~K exists, the cell reverts seamlessly to the full 1-D Crank-Nicolson tridiagonal solver of Appendix~\ref{solid-phase-discretization}.
+
+On eligible cells, the uniform solid temperature $T_{\rm s}$ is integrated over each solid-phase step $\dt$ (with adaptive substepping $\dt_{\rm sub}$ enforcing the \ct{DELTA_TMP_MAX} and \ct{TIME_STEP_FACTOR} limits) via the energy-conserving semi-implicit update
+\be
+   T_{\rm s}^{n+1} = T_{\rm s}^n + \frac{\dt_{\rm sub} \, \dq_{\rm net}''}{\rho_{\rm s} c_{\rm s} L + \dt_{\rm sub} \, A_{\rm lin}}
+\ee
+where
+\begin{align}
+   \dq_{\rm net}'' &= h_{\rm f} (T_{{\rm g},{\rm f}} - T_{\rm s}^n) + \dq_{{\rm r,in},{\rm f}}'' - \epsilon_{\rm f} \sigma (T_{\rm s}^n)^4 + \dq_{{\rm liq},{\rm f}}'' \nonumber \\
+                   &\quad + h_{\rm b} (T_{{\rm g},{\rm b}} - T_{\rm s}^n) + \dq_{{\rm r,in},{\rm b}}'' - \epsilon_{\rm b} \sigma (T_{\rm s}^n)^4 + \dq_{{\rm liq},{\rm b}}'' + \dq_{\rm s}''' L \\
+   A_{\rm lin}     &= \frac{1}{2} (h_{\rm f} + h_{\rm b}) + 2 (\epsilon_{\rm f} + \epsilon_{\rm b}) \, \sigma \, (T_{\rm s}^n)^3
+\end{align}
+Matching the Crank-Nicolson linearization in Appendix~\ref{solid-phase-discretization}, the front convective flux $\dq_{\rm c,f}'' = h_{\rm f} \left[ T_{{\rm g},{\rm f}} - \frac{1}{2}(T_{\rm s}^n + T_{\rm s}^{n+1}) \right]$ and linearized outgoing radiative flux $\dq_{\rm r,out}'' = \epsilon_{\rm f} \sigma \left[ (T_{\rm s}^n)^4 + 2 (T_{\rm s}^n)^3 (T_{\rm s}^{n+1} - T_{\rm s}^n) \right]$ are time-averaged across substeps so that net surface energy transfer exactly balances the change in solid internal energy $\rho_{\rm s} c_{\rm s} L \, (T_{\rm s}^{n+1} - T_{\rm s}^n)$.
+
+\subsubsection{Piecewise-Linear In-Depth Temperature Sampling}
+
+By default, point device diagnostics requesting \ct{INSIDE WALL TEMPERATURE} at a prescribed depth $x$ return the discrete cell-center temperature $T_{{\rm s},i}$ of the solid cell containing $x$. When the opt-in beta parameter \ct{INTERPOLATE_WALL_DEPTH=T} is set on \ct{DUMP}, FDS clamps the requested depth to $x \in [0, L]$ (measuring negative depth inputs from the back surface $x_N = L$) and evaluates a piecewise-linear interpolant between the two bracketing sample locations $(x_{\rm L}, T_{\rm L})$ and $(x_{\rm R}, T_{\rm R})$:
+\be
+   T_{\rm s}(x) = T_{\rm L} + \frac{x - x_{\rm L}}{x_{\rm R} - x_{\rm L}} \, (T_{\rm R} - T_{\rm L})
+\ee
+where interior sample points lie at solid cell centers $x_{c,i} = \frac{1}{2}(x_{i-1} + x_i)$ with temperatures $T_{{\rm s},i}$, while the front and back boundary intervals use the surface values $(0, T_{\rm f})$ for $x \le x_{c,1}$ and $(x_N, T_{\rm b})$ for $x \ge x_{c,N}$.
 
 
 
