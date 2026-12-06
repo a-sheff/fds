@@ -44,6 +44,14 @@ On the back surface, there are two possible boundary conditions: (1) if the back
 \ee
 The numerical solution of the solid phase heat equation is presented in detail in Appendix~\ref{solid-phase-discretization}.
 
+As an opt-in beta discretization option (\ct{ADAPTIVE_WALL_NODES=T} on \ct{MISC}), FDS supports $r$-adaptive moving in-depth nodes for one-dimensional single-layer thermally-thick solids with at least $N = 8$ interior cells (excluding in-depth radiation and inner-cylindrical geometry). Whenever the in-depth temperature span exceeds 20~K, node adaptation is evaluated on the first qualifying update and every \ct{ADAPTIVE_WALL_REMESH_INTERVAL} solid updates thereafter using a normalized monitor density,
+\be
+  M_i = 1 + \alpha_T \frac{G_i}{G_{\rm ref}} + \alpha_C \frac{C_i}{C_{\rm ref}} + \alpha_P \frac{P_i}{P_{\rm ref}}
+\ee
+where $G_i$ is the cell-centered temperature gradient magnitude, $C_i$ is the temperature curvature magnitude, $P_i = \sum_\alpha |\dot{\rho}_{\alpha,i}|$ is the total reaction-rate magnitude for predicted pyrolysis (zero for inert solids or steps already remeshed by shrinking), $G_{\rm ref}$, $C_{\rm ref}$, and $P_{\rm ref}$ are positive normalization scales, and $(\alpha_T,\alpha_C,\alpha_P)=(6,3,10)$. After two passes of a $[0.25, 0.5, 0.25]$ smoothing filter, the integral $\int M(x) \d x$ is equidistributed across the $N$ cells to obtain target face positions subject to a minimum cell-size floor and a maximum adjacent cell-width ratio of 1.95. Remapping is skipped unless the maximum relative node displacement exceeds 0.45 of the local cell width, and accepted node positions are under-relaxed by 0.5 before re-enforcing the floor and grading limits.
+
+To conserve each solid component's mass and total sensible energy exactly in Cartesian, cylindrical, and spherical geometries, cell-averaged species densities $\rho_{\alpha,i}$ and volumetric sensible enthalpy $u_i = \sum_\alpha \rho_{\alpha,i}[h_\alpha(T_{{\rm s},i}) - h_\alpha(0)]$ are reconstructed in cumulative volume coordinates $V(x)$ using total-variation-diminishing (TVD) minmod slope-limited linear profiles bounded by local extrema and integrated exactly over old-to-new cell volume overlaps. New cell temperatures $T_{{\rm s},i}$ are then recovered by safeguarded Newton--bisection inversion of the mixture sensible enthalpy relation, and ghost-node temperatures and harmonic face conductivities are refreshed. When \ct{ADAPTIVE_WALL_NODES=T}, fixed-depth in-depth device queries (\ct{INSIDE WALL TEMPERATURE}, \ct{SOLID DENSITY}, and related in-depth solid properties) evaluate values by piecewise-linear interpolation between the bracketing moving cell centers, interpolating linearly to the front or back surface temperature when the target depth lies between a boundary face and its adjacent cell center.
+
 \subsection{Radiation Heat Transfer to Solids}
 \label{inradsection}
 
