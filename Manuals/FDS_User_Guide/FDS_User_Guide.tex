@@ -5848,6 +5848,13 @@ The absorption coefficient is a function of gas composition and temperature. In 
 
 For a given gas temperature and species composition, RadCal computes a single effective absorption coefficient that is independent of wavelength. To calculate this coefficient, a user-specified \ct{PATH_LENGTH} (m) is needed. Its default value is 0.1~m. The choice of \ct{PATH_LENGTH} can be based on the physical size of the fire, the compartment, or the overall computational domain, depending on the application. The default value has been chosen to capture accurately radiation heat transfer in and around the fire itself. A useful ``rule of thumb'' for this length scale is $4V/A$, where $V$ is the volume of the region of interest and $A$ is the encompassing surface area. This region might be the volume occupied by the fire itself or a flashed-over compartment. Alternatively, if the application involves calculating the heat flux to distant targets, a more appropriate \ct{PATH_LENGTH} might be the distance from the fire to the target. A sensitivity analysis should be done in any case to determine how the chosen \ct{PATH_LENGTH} affects the predicted values.
 
+In large open-space or multi-scale domains, a single global \ct{PATH_LENGTH} forces a trade-off between flame-scale radiation and long-range far-field gas attenuation. As an opt-in beta feature for RadCal-based gray-gas and wide-band models (when \ct{KAPPA0} is not set and \ct{WSGG_MODEL=F}), two additional path-length parameters are available:
+\begin{itemize}
+\item \ct{PATH_LENGTH_FARFIELD} (m) on the \ct{RADI} line (default $-1.0$, disabled): when set to a positive value, FDS precomputes a second RadCal absorption-coefficient lookup table at \ct{PATH_LENGTH_FARFIELD}. Active flaming gas cells ($\chi_{\rm r} \, \dot{q}''' >$~\ct{QR_CLIP}) continue to use the short global \ct{PATH_LENGTH} table, while all non-flaming far-field gas cells use the \ct{PATH_LENGTH_FARFIELD} table.
+\item \ct{RADIATION_PATH_LENGTH} (m) on individual \ct{MESH} lines (default $-1.0$, disabled): when set to a positive value on a mesh, all gas cells in that mesh use a RadCal lookup table evaluated at \ct{RADIATION_PATH_LENGTH}, overriding both the global \ct{PATH_LENGTH} and \ct{PATH_LENGTH_FARFIELD} on that mesh.
+\end{itemize}
+Per-mesh RadCal lookup tables are automatically deduplicated across meshes owned by each MPI process: meshes sharing the same positive \ct{RADIATION_PATH_LENGTH} (or matching \ct{PATH_LENGTH} or \ct{PATH_LENGTH_FARFIELD}) reuse a single lookup table without redundant initialization or memory allocation. Active far-field and per-mesh mean beam lengths are reported in the \ct{CHID.out} file.
+
 \subsubsection{Radiation temperature}
 
 The effective absorption coefficient depends on two terms: the absorption (or transmission) of incident radiation through a gas layer, and the emission of the gas layer itself. The calculation of the transmission term assumes that the spectral distribution of the incident (incoming) radiation has the form of Planck function, which depends on the assumed temperature of the radiation source. In RadCal, this temperature is assigned to a {\em wall temperature}. As the temperature of the radiation source, incident in any given location of the domain, cannot be known, it must be assumed. This assumed radiation temperature can be specified using \ct{RADTMP} input. Normally, it should correspond to the effective radiation temperature of flames. The default value is 900~\unit{\degreeCelsius}.
@@ -12662,6 +12669,7 @@ Keyword                           & Type                      & Description     
 \ct{IJK}                          & Integer Triplet           & Section~\ref{info:MESH_Basics}           &       & 10,10,10         \\ \hline
 \ct{MPI_PROCESS}                  & Integer                   & Section~\ref{info:multimesh}             &       &                  \\ \hline
 \ct{MULT_ID}                      & Character                 & Section~\ref{info:MULT}                  &       &                  \\ \hline
+\ct{RADIATION_PATH_LENGTH}        & Real                      & Section~\ref{info:RadCal}                & m     & -1.0             \\ \hline
 \ct{RGB}                          & Integer Triplet           & Section~\ref{info:multimesh}             &       &                  \\ \hline
 \ct{TRNX_ID}                      & Character                 & Section~\ref{info:TRNX}                  &       &                  \\ \hline
 \ct{TRNY_ID}                      & Character                 & Section~\ref{info:TRNX}                  &       &                  \\ \hline
@@ -13231,6 +13239,7 @@ Keyword                            & Type         & Description                 
 \ct{NUMBER_RADIATION_ANGLES}       & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 100\,(3D),60\,(2D) \\ \hline
 \ct{OPTICALLY_THIN}                & Logical      & Section~\ref{info:OPTICALLY_THIN}    &                 & \ct{F}  \\ \hline
 \ct{PATH_LENGTH}                   & Real         & Section~\ref{info:RadCal}            &   m             & 0.1            \\ \hline
+\ct{PATH_LENGTH_FARFIELD}          & Real         & Section~\ref{info:RadCal}            &   m             & -1.0           \\ \hline
 \ct{QR_CLIP}                       & Real         & Section~\ref{info:RTE_Source_Correction} & \unit{kW/m^3}   & 1              \\ \hline
 \ct{RADIATION}                     & Logical      & Section~\ref{info:radiation_off}     &                 & \ct{T}   \\ \hline
 \ct{RADIATION_ITERATIONS}          & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 1              \\ \hline
