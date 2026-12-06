@@ -5828,6 +5828,22 @@ If you are using multiple meshes, the radiation solver cannot transfer energy fr
 
 The radiation solver is called before the start of the calculation to establish the radiation field in the event that you specify something to have a non-ambient temperature initially. By default, the radiation and wall boundary routines are iterated three times to establish thermal equilibrium. To change the number of iterations, set \ct{INITIAL_RADIATION_ITERATIONS} on the \ct{RADI} line.
 
+\subsection{Far-Field Radiation Coarsening (Beta)}
+\label{info:RADI_Farfield_Coarsen}
+
+In multi-mesh simulations with large far-field domains away from the fire, the discrete RTE can optionally be solved on a $2 \times 2 \times 2$ coarsened radiation grid on eligible far-field meshes by setting \ct{FARFIELD_RADIATION_COARSEN=T} on the \ct{RADI} line (default \ct{F}). This is an opt-in beta feature intended to reduce the computational cost of radiation sweeps in meshes where radiative gradients are smooth.
+
+Eligibility for coarsening is evaluated dynamically for each mesh and spectral band at every radiation update. A mesh uses the $2 \times 2 \times 2$ coarsened RTE sweep only when all of the following conditions are satisfied:
+\begin{itemize}
+\item The mesh is three-dimensional and Cartesian (not 2D, not cylindrical, and without immersed-boundary cut cells).
+\item The number of grid cells in each coordinate direction (\ct{IJK}) is even and at least 8.
+\item The mesh contains no internal obstructions or solid walls (an obstacle-free gas-phase mesh).
+\item No gas cell in the mesh exceeds the flaming threshold, i.e., $\chi_{\rm r} \, \dot{q}''' \le$~\ct{QR_CLIP} everywhere in the mesh.
+\end{itemize}
+Any mesh that does not satisfy these criteria---for example, a mesh containing active combustion, internal obstructions, odd or small cell counts, or cut cells---automatically falls back to the standard full-resolution RTE sweep without user intervention. If active combustion later enters a previously coarsened mesh, that mesh reverts automatically to full resolution on the next radiation update.
+
+On an eligible mesh, paired cell widths are combined (supporting stretched grids), gas and particle extinction and emission source terms are restricted to the coarse grid by volume weighting, incoming external boundary intensities are restricted by area-weighted $2 \times 2$ averaging, and the coarsened RTE is swept across the active discrete angles. Outgoing boundary intensities (and full 3D per-angle intensities when oriented particles or \ct{RADF} output files are present) as well as the angle-integrated intensity are then prolongated back to the fine grid via bounded trilinear interpolation so that boundary heat fluxes, mesh-to-mesh intensity exchanges, and the gas-phase radiative divergence are evaluated on the native fine mesh.
+
 
 \section{Absorption Coefficient of Gases and Soot}
 \label{info:RADI_Gas_and_Soot}
@@ -13222,6 +13238,7 @@ Keyword                            & Type         & Description                 
 \ct{BAND_LIMITS}                   & Real Array   & Section~\ref{info:RADI_Wide_Band}    & \unit{\micro m} &                \\ \hline
 \ct{C_MAX}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 100            \\ \hline
 \ct{C_MIN}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 0.1            \\ \hline
+\ct{FARFIELD_RADIATION_COARSEN}    & Logical      & Section~\ref{info:RADI_Farfield_Coarsen} &                 & \ct{F}         \\ \hline
 \ct{INITIAL_RADIATION_ITERATIONS}  & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3              \\ \hline
 \ct{KAPPA0}                        & Real         & Section~\ref{info:RADI_Gas_and_Soot} & 1/m             & 0              \\ \hline
 \ct{MIE_MINIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 0.5            \\ \hline
