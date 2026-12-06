@@ -5824,6 +5824,8 @@ The frequency of calls to the radiation solver can be changed from every 3 time 
 
 %Additionally, to mitigate ray effects in the wall radiative heat flux, the option \ct{RANDOM_ROTATION} randomly rotates the local meridian ($x$), azimuthal ($y$), and axial ($z$) coordinate system used to define the angular coordinates $\theta$ and $\phi$. If \ct{RANDOM_ROTATION} is true, this rotation is performed after each complete sweep of the angular directions.
 
+As an opt-in beta feature on three-dimensional Cartesian meshes, setting \ct{QUASI_RANDOM_ROTATION=T} on the \ct{RADI} line (default \ct{F}) mitigates ray effects by deterministically rotating the local coordinate frame of the discrete radiation angles after each complete sweep of all angles using the three-dimensional low-discrepancy $R_3$ Kronecker sequence. Because consecutive rotations cover the unit sphere more uniformly than pseudo-random draws and are identical across all MPI processes without random-number broadcasts, the time-averaged radiative heat flux converges more smoothly and reproducibly. After each rotation, stored wall, cut-face, oriented-particle, and mesh-interface intensities are mapped onto the rotated control angles via solid-angle-consistent inverse-distance-squared interpolation that preserves uniform isothermal radiation fields exactly. This option is inactive for two-dimensional (\ct{TWO_D=T}) and cylindrical (\ct{CYLINDRICAL=T}) simulations.
+
 If you are using multiple meshes, the radiation solver cannot transfer energy from mesh to mesh within a single time step. If you notice an obvious delay in the propagation of radiative intensity from one mesh to another, you can increase the number of times the radiative intensity is updated within a single time step using \ct{RADIATION_ITERATIONS}, which is 1 by default. You rarely need to do this, unless it is obvious from the animation of various slice files.
 
 The radiation solver is called before the start of the calculation to establish the radiation field in the event that you specify something to have a non-ambient temperature initially. By default, the radiation and wall boundary routines are iterated three times to establish thermal equilibrium. To change the number of iterations, set \ct{INITIAL_RADIATION_ITERATIONS} on the \ct{RADI} line.
@@ -13232,6 +13234,7 @@ Keyword                            & Type         & Description                 
 \ct{OPTICALLY_THIN}                & Logical      & Section~\ref{info:OPTICALLY_THIN}    &                 & \ct{F}  \\ \hline
 \ct{PATH_LENGTH}                   & Real         & Section~\ref{info:RadCal}            &   m             & 0.1            \\ \hline
 \ct{QR_CLIP}                       & Real         & Section~\ref{info:RTE_Source_Correction} & \unit{kW/m^3}   & 1              \\ \hline
+\ct{QUASI_RANDOM_ROTATION}         & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{F}         \\ \hline
 \ct{RADIATION}                     & Logical      & Section~\ref{info:radiation_off}     &                 & \ct{T}   \\ \hline
 \ct{RADIATION_ITERATIONS}          & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 1              \\ \hline
 \ct{RADTMP}                        & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\degreeCelsius} & 900            \\ \hline
