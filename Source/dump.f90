@@ -9103,7 +9103,7 @@ IF (RAY_TRACE_DEVC .AND. RADIATION .AND. .NOT.CYLINDRICAL .AND. .NOT.CC_IBM .AND
             ELSE
                SIN_HVA = SQRT(MAX(0._EB, 1._EB - MAX(0._EB, COS_HALF_VIEW_ANGLE(LP%ORIENTATION_INDEX))**2))
                CALL RAY_TRACE_DEVC_FLUX(NM,T,BC%X,BC%Y,BC%Z,BC%IIG,BC%JJG,BC%KKG,0,&
-                                        RT_ORI_VEC,SIN_HVA,Q_INC_RT)
+                                        RT_ORI_VEC,SIN_HVA,Q_INC_RT,OPT_LP_INDEX=OPT_LP_INDEX)
                IF (CAN_CACHE_RT) THEN
                   DV%RT_Q_INC   = Q_INC_RT
                   DV%RT_LAST_ID = MESHES(NM)%RT_UPDATE_ID
