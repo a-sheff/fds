@@ -5838,7 +5838,7 @@ Eligibility for coarsening is evaluated dynamically for each mesh and spectral b
 \item The mesh is three-dimensional and Cartesian (not 2D, not cylindrical, and without immersed-boundary cut cells).
 \item The number of grid cells in each coordinate direction (\ct{IJK}) is even and at least 8.
 \item The mesh contains no internal obstructions or solid walls (an obstacle-free gas-phase mesh).
-\item No gas cell in the mesh exceeds the flaming threshold, i.e., $\chi_{\rm r} \, \dot{q}''' \le$~\ct{QR_CLIP} everywhere in the mesh.
+\item No gas cell in the mesh exceeds the flaming or volumetric heat-source threshold ($\max(\chi_{\rm r} \, \dot{q}''', \dot{q}''') \le$~\ct{QR_CLIP}), particle extinction stays low ($\kappa_{\rm part} \le 0.1~\unit{m^{-1}}$), and boundary emission across mesh faces remains smooth.
 \end{itemize}
 Any mesh that does not satisfy these criteria---for example, a mesh containing active combustion, internal obstructions, odd or small cell counts, or cut cells---automatically falls back to the standard full-resolution RTE sweep without user intervention. If active combustion later enters a previously coarsened mesh, that mesh reverts automatically to full resolution on the next radiation update.
 
