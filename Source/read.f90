@@ -10098,6 +10098,7 @@ OPTICALLY_THIN       = .FALSE.
 ANGULAR_WEIGHTING    = 'UNIFORM'
 ANGULAR_WEIGHT_ALPHA = 1._EB
 CHECK_NRA_CRITICAL   = .FALSE.
+RANDOM_ROTATION_DISABLED_WEIGHT = .FALSE.
 
 ! Read radiation parameters
 
@@ -10187,6 +10188,13 @@ ELSE
 
    NRA = NUMBER_RADIATION_ANGLES
 
+   IF (NRA<1) THEN
+      CALL SHUTDOWN('ERROR: NUMBER_RADIATION_ANGLES must be >= 1 on RADI line.') ; RETURN
+   ENDIF
+   IF (ANGULAR_WEIGHTING/='UNIFORM' .AND. NRA<8) THEN
+      CALL SHUTDOWN('ERROR: NUMBER_RADIATION_ANGLES must be >= 8 for non-uniform ANGULAR_WEIGHTING on RADI line.') ; RETURN
+   ENDIF
+
    ! Determine equatorial concentration factor for non-uniform 3D Cartesian angular weighting
 
    IF (ANGULAR_WEIGHTING=='EQUATORIAL') THEN
@@ -10202,6 +10210,13 @@ ELSE
    ENDIF
 
    WEIGHTED_IF: IF (ANGULAR_WEIGHTING/='UNIFORM' .AND. ANGULAR_WEIGHT_ALPHA > 1._EB + 1.E-6_EB) THEN
+
+      ! Disable random rotation for non-uniform solid angles (INTERPOLATE_IL assumes uniform RSA)
+
+      IF (RANDOM_ROTATION) THEN
+         RANDOM_ROTATION = .FALSE.
+         RANDOM_ROTATION_DISABLED_WEIGHT = .TRUE.
+      ENDIF
 
       ! Ellipsoid-projected equatorial weighting: w(theta) = 1 / (sin^2(theta) + alpha^2*cos^2(theta))
       ! Preserves even NRT, NRP(I) divisible by 4, exact symmetry across x=0, y=0, z=0, zero overhangs.

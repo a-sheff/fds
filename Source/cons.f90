@@ -869,7 +869,6 @@ REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: DLO_ORIENTATION    !< COS of orientatio
 INTEGER, ALLOCATABLE, DIMENSION(:,:)  :: DLM                !< Mirroring indices
 INTEGER, ALLOCATABLE, DIMENSION(:)    :: NRP                !< Number of radiation phi angles at each theta band
 REAL(EB), ALLOCATABLE, DIMENSION(:)   :: THETA_LIMIT        !< Polar angle band edges (0:NRT) for non-uniform weighting
-INTEGER, ALLOCATABLE, DIMENSION(:)    :: NRA_ACT_STEPS      !< Count of active flame radiation updates per mesh
 
 REAL(EB) :: RADTMP                !< Radiation temperature (K) for absorption properties (Mie)
 REAL(EB) :: PATH_LENGTH           !< Mean path length for the gray gas absorption coefficient (m)
@@ -913,6 +912,7 @@ INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 INTEGER :: NRA_CRIT_N_DEVC=0      !< Number of heat-flux DEVC targets used in N_crit check
+INTEGER :: NRA_ACT_GLOBAL_STEPS=0 !< Global count of radiation updates with active flame on any mesh
 
 CHARACTER(LABEL_LENGTH) :: ANGULAR_WEIGHTING='UNIFORM' !< Solid-angle weighting ('UNIFORM','EQUATORIAL','ASPECT_RATIO')
 
@@ -921,6 +921,8 @@ LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
 LOGICAL :: CHECK_NRA_CRITICAL=.FALSE. !< Enable Kim & Trouve (2023) N_crit starburst diagnostic
 LOGICAL :: NRA_CRIT_HAS_FIRE=.FALSE.  !< True if prescribed burner surface found at initialization
 LOGICAL :: NRA_CRIT_HAS_DEVC=.FALSE.  !< True if heat-flux DEVC target found at initialization
+LOGICAL :: NRA_ACT_STEP_LOCAL=.FALSE. !< True if any local mesh had active flame on current radiation step
+LOGICAL :: RANDOM_ROTATION_DISABLED_WEIGHT=.FALSE. !< True if RANDOM_ROTATION was disabled due to non-uniform weighting
 
 END MODULE RADCONS
 
