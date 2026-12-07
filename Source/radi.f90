@@ -3730,6 +3730,16 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             ENDDO
          ENDDO
       ENDIF
+      IF (M2%NIC_S>0 .AND. ALLOCATED(M2%IL_BG_S)) THEN
+         DO LL=1,M2%NIC_S
+            ILW_OLD = M2%IL_BG_S(LL,:)
+            M2%IL_BG_S(LL,:) = 0._EB
+            DO I_INTP=1,N_INTP
+               M2%IL_BG_S(LL,:) = M2%IL_BG_S(LL,:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+            ENDDO
+            M2%IL_BG_S(LL,:) = M2%IL_BG_S(LL,:)/RSA(:)
+         ENDDO
+      ENDIF
    ENDDO
 ENDDO
 T_USED(9)=T_USED(9)+CURRENT_TIME()-TNOW
@@ -3814,8 +3824,8 @@ REAL(EB) :: XID,YJD,ZKD,KAPPA_PART_SINGLE,DLF,DLA(3),TSI,TMP_EXTERIOR,TEMP_ORIEN
             COS_DLO_ARR(NUMBER_RADIATION_ANGLES)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE
-INTEGER :: IID,JJD,KKD,IP,IM_MIR,N_MIRROR_W,N_NIC_S_TOT,USLOT,OFF_S
-INTEGER, ALLOCATABLE, DIMENSION(:) :: MIR_IW_MAP,IL_S_OFF,UPD_SLOT
+INTEGER :: IID,JJD,KKD,IP,IM_MIR,N_MIRROR_W,N_NIC_S_TOT,OFF_S
+INTEGER, ALLOCATABLE, DIMENSION(:) :: MIR_IW_MAP,IL_S_OFF
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: INRAD_W_FLAME,PART_INRAD_FLAME,PART_IL_FLAME
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: IL_MIRROR_FLAME,IL_S_FLAME
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: UII_FLAME
@@ -4314,7 +4324,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       IF (USE_SOURCE_SPLIT) THEN
          CALL SWEEP_FLAME_COMPONENT(NRA,N_UPDATES,EXTCOE,RTE_SOURCE,HAS_FLAME_SPLIT,&
                                     UII_FLAME,INRAD_W_FLAME,N_MIRROR_W,MIR_IW_MAP,IL_MIRROR_FLAME,&
-                                    N_NIC_S_TOT,IL_S_OFF,UPD_SLOT,IL_S_FLAME,&
+                                    N_NIC_S_TOT,IL_S_OFF,IL_S_FLAME,&
                                     PART_INRAD_FLAME,PART_IL_FLAME)
       ENDIF
 
@@ -4397,6 +4407,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                            IL(II,JJ,KK) = IL(II,JJ,KK) + OMESH(NOM)%IL_R(LL,N,IBND)
                         ENDDO
                         IL(II,JJ,KK) = IL(II,JJ,KK)/REAL(EXTERNAL_WALL(IW)%NIC_MAX-EXTERNAL_WALL(IW)%NIC_MIN+1,EB)
+                        IF (HAS_FLAME_SPLIT) IL(II,JJ,KK) = MIN(IL(II,JJ,KK),1.5_EB*RPI_SIGMA*TMPA4)
                      CASE DEFAULT ! solid wall
                         IF (HAS_FLAME_SPLIT) THEN
                            BR%BAND(IBND)%ILW(N) = OUTRAD_W(IW) + RPI*(1._EB-B1%EMISSIVITY)*(INRAD_W(IW)+INRAD_W_FLAME(IW))
@@ -4753,11 +4764,9 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                IF (NM==NOM) CYCLE INTERPOLATION_LOOP
                M2=>OMESH(NOM)
                IF (M2%NIC_S==0) CYCLE INTERPOLATION_LOOP
-               IF (HAS_FLAME_SPLIT .AND. N_NIC_S_TOT>0) THEN
-                  USLOT = UPD_SLOT(N)
-                  OFF_S = IL_S_OFF(NOM)
+               IF (USE_SOURCE_SPLIT) THEN
                   OTHER_WALL_LOOP_SP: DO LL=1,M2%NIC_S
-                     M2%IL_S(LL,N,IBND) = IL(M2%IIO_S(LL),M2%JJO_S(LL),M2%KKO_S(LL)) + IL_S_FLAME(OFF_S+LL,USLOT)
+                     M2%IL_BG_S(LL,N) = IL(M2%IIO_S(LL),M2%JJO_S(LL),M2%KKO_S(LL))
                   ENDDO OTHER_WALL_LOOP_SP
                ELSE
                   OTHER_WALL_LOOP: DO LL=1,M2%NIC_S
@@ -4823,6 +4832,25 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
          ENDDO ANGLE_LOOP
 
       ENDDO UPDATE_LOOP
+
+      ! Combine full-sphere flame and background boundary intensities across all angles
+      IF (USE_SOURCE_SPLIT) THEN
+         DO NOM=1,NMESHES
+            IF (NM==NOM) CYCLE
+            M2 => OMESH(NOM)
+            IF (M2%NIC_S==0) CYCLE
+            IF (HAS_FLAME_SPLIT .AND. N_NIC_S_TOT>0) THEN
+               OFF_S = IL_S_OFF(NOM)
+               DO N=1,NRA
+                  DO LL=1,M2%NIC_S
+                     M2%IL_S(LL,N,1) = M2%IL_BG_S(LL,N) + IL_S_FLAME(OFF_S+LL,N)
+                  ENDDO
+               ENDDO
+            ELSE
+               M2%IL_S(:,:,1) = M2%IL_BG_S(:,:)
+            ENDIF
+         ENDDO
+      ENDIF
 
       ! Compute incoming flux on walls and particles
       DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
@@ -4984,7 +5012,6 @@ IF (ALLOCATED(INRAD_W_FLAME))    DEALLOCATE(INRAD_W_FLAME)
 IF (ALLOCATED(MIR_IW_MAP))       DEALLOCATE(MIR_IW_MAP)
 IF (ALLOCATED(IL_MIRROR_FLAME))  DEALLOCATE(IL_MIRROR_FLAME)
 IF (ALLOCATED(IL_S_OFF))         DEALLOCATE(IL_S_OFF)
-IF (ALLOCATED(UPD_SLOT))         DEALLOCATE(UPD_SLOT)
 IF (ALLOCATED(IL_S_FLAME))       DEALLOCATE(IL_S_FLAME)
 IF (ALLOCATED(PART_INRAD_FLAME)) DEALLOCATE(PART_INRAD_FLAME)
 IF (ALLOCATED(PART_IL_FLAME))    DEALLOCATE(PART_IL_FLAME)
@@ -5024,7 +5051,7 @@ END SUBROUTINE RADIATION_FVM
 
 SUBROUTINE SWEEP_FLAME_COMPONENT(NRA,N_UPDATES,EXTCOE,RTE_SOURCE,HAS_FLAME_SPLIT,&
                                  UII_FLAME,INRAD_W_FLAME,N_MIRROR_W,MIR_IW_MAP,IL_MIRROR_FLAME,&
-                                 N_NIC_S_TOT,IL_S_OFF,UPD_SLOT,IL_S_FLAME,&
+                                 N_NIC_S_TOT,IL_S_OFF,IL_S_FLAME,&
                                  PART_INRAD_FLAME,PART_IL_FLAME)
 
 USE MEMORY_FUNCTIONS, ONLY: CHKMEMERR
@@ -5039,23 +5066,27 @@ INTEGER,  INTENT(OUT)   :: N_MIRROR_W
 INTEGER,  ALLOCATABLE, INTENT(OUT) :: MIR_IW_MAP(:)
 REAL(EB), ALLOCATABLE, INTENT(OUT) :: IL_MIRROR_FLAME(:,:)
 INTEGER,  INTENT(OUT)   :: N_NIC_S_TOT
-INTEGER,  ALLOCATABLE, INTENT(OUT) :: IL_S_OFF(:),UPD_SLOT(:)
+INTEGER,  ALLOCATABLE, INTENT(OUT) :: IL_S_OFF(:)
 REAL(EB), ALLOCATABLE, INTENT(OUT) :: IL_S_FLAME(:,:)
 REAL(EB), ALLOCATABLE, INTENT(OUT) :: PART_INRAD_FLAME(:),PART_IL_FLAME(:)
 
-INTEGER :: I,J,K,N,IC,IW,IW_U,N_WALL_TOT,NW_TOT,IOR_IDX,NEXT_AIC,N_UPD_ANG,NOM_L,OFF_L,LL_L,IM_L,IP_L,IZERO
-INTEGER :: I_FL1,I_FL2,J_FL1,J_FL2,K_FL1,K_FL2,N_FLUID,N_HOT,N_HOT_MAX
+INTEGER :: I,J,K,N,IC,IW,IW_U,N_WALL_TOT,NW_TOT,IOR_IDX,NOM_L,OFF_L,LL_L,IM_L,IP_L,IZERO
+INTEGER :: I_FL1,I_FL2,J_FL1,J_FL2,K_FL1,K_FL2,N_FLUID,N_HOT,N_HOT_MAX,N_INTP_W
+INTEGER :: I_S1,I_S2,J_S1,J_S2,K_S1,K_S2,IOR_UP_X,IOR_UP_Y,IOR_UP_Z,IOR_UP_LIST(3),I_UP_IDX,IOR_UP
+INTEGER :: IDX_H,N_ACT_HALO,IH_L,NIC1_L,NIC2_L
 INTEGER :: I_AS,I_AE,ISTEP,I_AMIN,I_AMAX,J_AS,J_AE,JSTEP,J_AMIN,J_AMAX,K_AS,K_AE,KSTEP,K_AMIN,K_AMAX
-INTEGER :: IW_X_IDX,IW_Y_IDX,IW_Z_IDX,IOR_X,IOR_Y,IOR_Z,IDX_W,IW_L,IIG_L,JJG_L,KKG_L,USLOT,OFF_S
-INTEGER :: NW_IOR(6),IOR_OFF(7),IOR_CUR(6)
+INTEGER :: IW_X_IDX,IW_Y_IDX,IW_Z_IDX,IOR_X,IOR_Y,IOR_Z,IDX_W,IW_L,IIG_L,JJG_L,KKG_L,OFF_S
+INTEGER :: NW_IOR(6),IOR_OFF(7),IOR_CUR(6),INTP_IOR(6),INTP_OFF(7),INTP_CUR(6)
 INTEGER, ALLOCATABLE :: WALL_IOR_IW(:),WALL_IOR_I(:),WALL_IOR_J(:),WALL_IOR_K(:)
+INTEGER, ALLOCATABLE :: INTP_IW(:),INTP_II(:),INTP_JJ(:),INTP_KK(:),INTP_IIG(:),INTP_JJG(:),INTP_KKG(:)
+INTEGER, ALLOCATABLE :: ACT_HALO_I(:),ACT_HALO_J(:),ACT_HALO_K(:)
 INTEGER, ALLOCATABLE :: MIR_IOR(:),MIR_I(:),MIR_J(:),MIR_K(:)
-REAL(EB) :: BG_CAP_BASE,SRC_TOT,EXT_C,BG_LEVEL
+REAL(EB) :: BG_CAP_BASE,I_BG_CAP,SRC_TOT,EXT_C,BG_LEVEL,INV_NIC,IL_H_AVG,IL_H_EX
 REAL(EB) :: DLX_A,DLY_A,DLZ_A,RSA_N,RSA_RFPI,DZ_K,AY1_K,DY_J,VC1,AX,AZ1,DX_I,VC,AY,AZ
 REAL(EB) :: A_SUM,ILXU,ILYU,ILZU,AIU_SUM,RAP,IL_CUR,W_FAC,DLO_L,COS_DLO_L,TEMP_ORI(3)
-REAL(EB), ALLOCATABLE :: RTE_SOURCE_FLAME(:,:,:)
+REAL(EB), ALLOCATABLE :: RTE_SOURCE_FLAME(:,:,:),ACT_HALO_VAL(:)
 REAL(EB), ALLOCATABLE :: IL_FL(:,:,:),UII_FL_LOC(:,:,:),INRAD_FL_LOC(:),IL_UP_FL(:,:,:),PART_FL_LOC(:)
-LOGICAL :: IN_FLAME_JK,NEED_IL_UP,HAS_ORI_PART,IS_ORI_RAMP
+LOGICAL :: IN_FLAME_JK,NEED_IL_UP,HAS_ORI_PART,IS_ORI_RAMP,HAS_INTERNAL_FLAME,HAS_HOT_HALO
 TYPE(WALL_TYPE), POINTER :: WC_L
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC_L
 TYPE(OMESH_TYPE), POINTER :: M2_L
@@ -5073,6 +5104,7 @@ I_FL1 = IBAR + 1 ; I_FL2 = 0
 J_FL1 = JBAR + 1 ; J_FL2 = 0
 K_FL1 = KBAR + 1 ; K_FL2 = 0
 BG_CAP_BASE = 1.5_EB*FOUR_SIGMA*TMPA4
+I_BG_CAP    = BG_CAP_BASE*RFPI
 N_FLUID = 0
 N_HOT   = 0
 
@@ -5108,9 +5140,57 @@ IF (RAD_SPLIT_ACTIVE) THEN
 ELSE
    N_HOT_MAX = (9*N_FLUID)/20
 ENDIF
-HAS_FLAME_SPLIT = (I_FL1<=I_FL2 .AND. N_HOT>0 .AND. N_HOT<=N_HOT_MAX)
+
+! Detect bright flame radiation entering from neighboring meshes through interpolated boundaries
+
+HAS_HOT_HALO = .FALSE.
+N_INTP_W     = 0
+INTP_IOR     = 0
+IF (NMESHES>1 .AND. N_HOT<=N_HOT_MAX) THEN
+   DO IW=1,N_EXTERNAL_WALL_CELLS
+      WC_L => WALL(IW)
+      IF (WC_L%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
+      BC_L => BOUNDARY_COORD(WC_L%BC_INDEX)
+      IC = CELL_INDEX(BC_L%IIG,BC_L%JJG,BC_L%KKG)
+      IF (IC/=0) THEN
+         IF (CELL(IC)%SOLID) CYCLE
+      ENDIF
+      SELECT CASE(BC_L%IOR)
+         CASE( 1); INTP_IOR(1) = INTP_IOR(1) + 1
+         CASE(-1); INTP_IOR(2) = INTP_IOR(2) + 1
+         CASE( 2); INTP_IOR(3) = INTP_IOR(3) + 1
+         CASE(-2); INTP_IOR(4) = INTP_IOR(4) + 1
+         CASE( 3); INTP_IOR(5) = INTP_IOR(5) + 1
+         CASE(-3); INTP_IOR(6) = INTP_IOR(6) + 1
+         CASE DEFAULT; CYCLE
+      END SELECT
+      N_INTP_W = N_INTP_W + 1
+      IF (HAS_HOT_HALO) CYCLE
+      NOM_L   = EXTERNAL_WALL(IW)%NOM
+      M2_L    => OMESH(NOM_L)
+      NIC1_L  = EXTERNAL_WALL(IW)%NIC_MIN
+      NIC2_L  = EXTERNAL_WALL(IW)%NIC_MAX
+      INV_NIC = 1._EB/REAL(NIC2_L-NIC1_L+1,EB)
+      DO N=1,NRA
+         IF (DLN(BC_L%IOR,N)<=0._EB) CYCLE
+         IL_H_AVG = 0._EB
+         DO LL_L=NIC1_L,NIC2_L
+            IL_H_AVG = IL_H_AVG + M2_L%IL_R(LL_L,N,1)
+         ENDDO
+         IF (IL_H_AVG*INV_NIC - I_BG_CAP > TWENTY_EPSILON_EB) THEN
+            HAS_HOT_HALO = .TRUE.
+            EXIT
+         ENDIF
+      ENDDO
+   ENDDO
+ENDIF
+
+HAS_INTERNAL_FLAME = (I_FL1<=I_FL2 .AND. N_HOT>0)
+HAS_FLAME_SPLIT    = ((HAS_INTERNAL_FLAME .OR. HAS_HOT_HALO) .AND. N_HOT<=N_HOT_MAX)
 
 ! Force a full synchronized background sweep whenever split mode toggles .FALSE. <-> .TRUE.
+! Pre-incrementing by +1 before ANGLE_INCREMENT loop iterations (+0 mod ANGLE_INCREMENT) lands
+! on the exact same post-step ANGLE_INC_COUNTER as non-toggling meshes (+1).
 
 IF (HAS_FLAME_SPLIT .NEQV. RAD_SPLIT_ACTIVE) THEN
    IF (N_UPDATES<ANGLE_INCREMENT) THEN
@@ -5124,27 +5204,69 @@ IF (.NOT.HAS_FLAME_SPLIT) RETURN
 
 ! Continuously split RTE_SOURCE = MIN(SRC_TOT,EXT_C*BG_CAP_BASE) + MAX(0,SRC_TOT-BG_LEVEL)
 
-ALLOCATE(RTE_SOURCE_FLAME(I_FL1:I_FL2,J_FL1:J_FL2,K_FL1:K_FL2),STAT=IZERO)
-CALL ChkMemErr('RADI','RTE_SOURCE_FLAME',IZERO)
-DO K=K_FL1,K_FL2
-   DO J=J_FL1,J_FL2
-      DO I=I_FL1,I_FL2
-         RTE_SOURCE_FLAME(I,J,K) = 0._EB
-         IC = CELL_INDEX(I,J,K)
-         IF (IC/=0) THEN
-            IF (CELL(IC)%SOLID) CYCLE
-         ENDIF
-         SRC_TOT = RTE_SOURCE(I,J,K)
-         IF (SRC_TOT<=TWENTY_EPSILON_EB) CYCLE
-         EXT_C = EXTCOE(I,J,K)
-         BG_LEVEL = MIN(SRC_TOT,EXT_C*BG_CAP_BASE)
-         IF (SRC_TOT - BG_LEVEL > TWENTY_EPSILON_EB) THEN
-            RTE_SOURCE_FLAME(I,J,K) = SRC_TOT - BG_LEVEL
-            RTE_SOURCE(I,J,K)       = BG_LEVEL
-         ENDIF
+IF (HAS_INTERNAL_FLAME) THEN
+   ALLOCATE(RTE_SOURCE_FLAME(I_FL1:I_FL2,J_FL1:J_FL2,K_FL1:K_FL2),STAT=IZERO)
+   CALL ChkMemErr('RADI','RTE_SOURCE_FLAME',IZERO)
+   DO K=K_FL1,K_FL2
+      DO J=J_FL1,J_FL2
+         DO I=I_FL1,I_FL2
+            RTE_SOURCE_FLAME(I,J,K) = 0._EB
+            IC = CELL_INDEX(I,J,K)
+            IF (IC/=0) THEN
+               IF (CELL(IC)%SOLID) CYCLE
+            ENDIF
+            SRC_TOT = RTE_SOURCE(I,J,K)
+            IF (SRC_TOT<=TWENTY_EPSILON_EB) CYCLE
+            EXT_C = EXTCOE(I,J,K)
+            BG_LEVEL = MIN(SRC_TOT,EXT_C*BG_CAP_BASE)
+            IF (SRC_TOT - BG_LEVEL > TWENTY_EPSILON_EB) THEN
+               RTE_SOURCE_FLAME(I,J,K) = SRC_TOT - BG_LEVEL
+               RTE_SOURCE(I,J,K)       = BG_LEVEL
+            ENDIF
+         ENDDO
       ENDDO
    ENDDO
-ENDDO
+ENDIF
+
+! Group upwind interpolated-boundary walls by face orientation for bright incoming halo sweeps
+
+IF (HAS_HOT_HALO) THEN
+   INTP_OFF(1) = 1
+   DO IOR_IDX=1,6
+      INTP_OFF(IOR_IDX+1) = INTP_OFF(IOR_IDX) + INTP_IOR(IOR_IDX)
+   ENDDO
+   ALLOCATE(INTP_IW(1:N_INTP_W),INTP_II(1:N_INTP_W),INTP_JJ(1:N_INTP_W),INTP_KK(1:N_INTP_W),&
+            INTP_IIG(1:N_INTP_W),INTP_JJG(1:N_INTP_W),INTP_KKG(1:N_INTP_W),STAT=IZERO)
+   CALL ChkMemErr('RADI','INTP_IW',IZERO)
+   INTP_CUR = INTP_OFF(1:6)
+   DO IW=1,N_EXTERNAL_WALL_CELLS
+      WC_L => WALL(IW)
+      IF (WC_L%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
+      BC_L => BOUNDARY_COORD(WC_L%BC_INDEX)
+      IC = CELL_INDEX(BC_L%IIG,BC_L%JJG,BC_L%KKG)
+      IF (IC/=0) THEN
+         IF (CELL(IC)%SOLID) CYCLE
+      ENDIF
+      SELECT CASE(BC_L%IOR)
+         CASE( 1); IOR_IDX = 1
+         CASE(-1); IOR_IDX = 2
+         CASE( 2); IOR_IDX = 3
+         CASE(-2); IOR_IDX = 4
+         CASE( 3); IOR_IDX = 5
+         CASE(-3); IOR_IDX = 6
+         CASE DEFAULT; CYCLE
+      END SELECT
+      IDX_H = INTP_CUR(IOR_IDX)
+      INTP_IW(IDX_H)  = IW
+      INTP_II(IDX_H)  = BC_L%II
+      INTP_JJ(IDX_H)  = BC_L%JJ
+      INTP_KK(IDX_H)  = BC_L%KK
+      INTP_IIG(IDX_H) = BC_L%IIG
+      INTP_JJG(IDX_H) = BC_L%JJG
+      INTP_KKG(IDX_H) = BC_L%KKG
+      INTP_CUR(IOR_IDX) = IDX_H + 1
+   ENDDO
+ENDIF
 
 ! Allocate flame outputs and group incoming solid/open walls by orientation (IOR)
 
@@ -5243,23 +5365,7 @@ IF (N_NIC_S_TOT>0) THEN
       IL_S_OFF(NOM_L) = OFF_L
       OFF_L = OFF_L + OMESH(NOM_L)%NIC_S
    ENDDO
-   ALLOCATE(UPD_SLOT(1:NRA),STAT=IZERO)
-   CALL ChkMemErr('RADI','UPD_SLOT',IZERO)
-   UPD_SLOT = 0
-   N_UPD_ANG = 0
-   IF (N_UPDATES==ANGLE_INCREMENT) THEN
-      N_UPD_ANG = NRA
-      DO N=1,NRA
-         UPD_SLOT(N) = N
-      ENDDO
-   ELSE
-      NEXT_AIC = MOD(ANGLE_INC_COUNTER,ANGLE_INCREMENT) + 1
-      DO N=NRA-NEXT_AIC+1,1,-ANGLE_INCREMENT
-         N_UPD_ANG = N_UPD_ANG + 1
-         UPD_SLOT(N) = N_UPD_ANG
-      ENDDO
-   ENDIF
-   ALLOCATE(IL_S_FLAME(1:N_NIC_S_TOT,1:N_UPD_ANG),STAT=IZERO)
+   ALLOCATE(IL_S_FLAME(1:N_NIC_S_TOT,1:NRA),STAT=IZERO)
    CALL ChkMemErr('RADI','IL_S_FLAME',IZERO)
    IL_S_FLAME = 0._EB
 ENDIF
@@ -5278,13 +5384,17 @@ NEED_IL_UP = HAS_ORI_PART
 ! Full-sphere sweep (N = 1..NRA) of the localized flame component, skipping all cold upstream cells
 
 !$OMP PARALLEL IF(OPENMP_AVAILABLE_THREADS>1) &
-!$OMP& PRIVATE(N,I,J,K,IC,IW_U,IZERO,I_AS,I_AE,ISTEP,I_AMIN,I_AMAX,J_AS,J_AE,JSTEP,J_AMIN,J_AMAX, &
+!$OMP& PRIVATE(N,I,J,K,IC,IW_U,IZERO,I_S1,I_S2,J_S1,J_S2,K_S1,K_S2, &
+!$OMP&         I_AS,I_AE,ISTEP,I_AMIN,I_AMAX,J_AS,J_AE,JSTEP,J_AMIN,J_AMAX, &
 !$OMP&         K_AS,K_AE,KSTEP,K_AMIN,K_AMAX,IW_X_IDX,IW_Y_IDX,IW_Z_IDX,IOR_X,IOR_Y,IOR_Z, &
+!$OMP&         IOR_UP_X,IOR_UP_Y,IOR_UP_Z,IOR_UP_LIST,I_UP_IDX,IOR_UP,IDX_H,N_ACT_HALO,IH_L, &
+!$OMP&         NIC1_L,NIC2_L,INV_NIC,IL_H_AVG,IL_H_EX, &
 !$OMP&         DLX_A,DLY_A,DLZ_A,RSA_N,RSA_RFPI,DZ_K,AY1_K,DY_J,VC1,AX,AZ1,DX_I,VC,AY,AZ, &
 !$OMP&         A_SUM,ILXU,ILYU,ILZU,AIU_SUM,RAP,IL_CUR,IN_FLAME_JK,W_FAC,IDX_W,IW_L, &
-!$OMP&         IIG_L,JJG_L,KKG_L,IM_L,NOM_L,M2_L,LL_L,USLOT,OFF_S,IP_L,LP_L,LPC_L,BC_L,IN_L, &
+!$OMP&         IIG_L,JJG_L,KKG_L,IM_L,NOM_L,M2_L,LL_L,OFF_S,IP_L,LP_L,LPC_L,BC_L,IN_L, &
 !$OMP&         TEMP_ORI,IS_ORI_RAMP,COS_DLO_L,DLO_L, &
-!$OMP&         IL_FL,UII_FL_LOC,INRAD_FL_LOC,IL_UP_FL,PART_FL_LOC)
+!$OMP&         IL_FL,UII_FL_LOC,INRAD_FL_LOC,IL_UP_FL,PART_FL_LOC, &
+!$OMP&         ACT_HALO_I,ACT_HALO_J,ACT_HALO_K,ACT_HALO_VAL)
 
 ALLOCATE(IL_FL(0:IBP1,0:JBP1,0:KBP1),STAT=IZERO)
 CALL ChkMemErr('RADI','IL_FL',IZERO)
@@ -5305,6 +5415,11 @@ IF (HAS_ORI_PART) THEN
    CALL ChkMemErr('RADI','PART_FL_LOC',IZERO)
    PART_FL_LOC = 0._EB
 ENDIF
+IF (HAS_HOT_HALO) THEN
+   ALLOCATE(ACT_HALO_I(1:N_INTP_W),ACT_HALO_J(1:N_INTP_W),ACT_HALO_K(1:N_INTP_W),&
+            ACT_HALO_VAL(1:N_INTP_W),STAT=IZERO)
+   CALL ChkMemErr('RADI','ACT_HALO_I',IZERO)
+ENDIF
 
 !$OMP DO SCHEDULE(DYNAMIC,4)
 FLAME_ANGLE_LOOP: DO N=1,NRA
@@ -5316,38 +5431,108 @@ FLAME_ANGLE_LOOP: DO N=1,NRA
    RSA_RFPI = RSA_N*RFPI
 
    IF (DLX(N)>0._EB) THEN
-      I_AS = I_FL1 ; I_AE = IBAR  ; ISTEP =  1 ; I_AMIN = I_FL1 ; I_AMAX = IBAR  ; IOR_X = 1
+      IOR_UP_X = 1
    ELSEIF (DLX(N)<0._EB) THEN
-      I_AS = I_FL2 ; I_AE = 1     ; ISTEP = -1 ; I_AMIN = 1     ; I_AMAX = I_FL2 ; IOR_X = 2
+      IOR_UP_X = 2
    ELSE
-      I_AS = I_FL1 ; I_AE = I_FL2 ; ISTEP =  1 ; I_AMIN = I_FL1 ; I_AMAX = I_FL2 ; IOR_X = 0
+      IOR_UP_X = 0
+   ENDIF
+   IF (DLY(N)>0._EB) THEN
+      IOR_UP_Y = 3
+   ELSEIF (DLY(N)<0._EB) THEN
+      IOR_UP_Y = 4
+   ELSE
+      IOR_UP_Y = 0
+   ENDIF
+   IF (DLZ(N)>0._EB) THEN
+      IOR_UP_Z = 5
+   ELSEIF (DLZ(N)<0._EB) THEN
+      IOR_UP_Z = 6
+   ELSE
+      IOR_UP_Z = 0
+   ENDIF
+
+   I_S1 = I_FL1 ; I_S2 = I_FL2
+   J_S1 = J_FL1 ; J_S2 = J_FL2
+   K_S1 = K_FL1 ; K_S2 = K_FL2
+   N_ACT_HALO = 0
+
+   IF (HAS_HOT_HALO) THEN
+      IOR_UP_LIST(1) = IOR_UP_X
+      IOR_UP_LIST(2) = IOR_UP_Y
+      IOR_UP_LIST(3) = IOR_UP_Z
+      DO I_UP_IDX=1,3
+         IOR_UP = IOR_UP_LIST(I_UP_IDX)
+         IF (IOR_UP==0) CYCLE
+         DO IDX_H=INTP_OFF(IOR_UP),INTP_OFF(IOR_UP+1)-1
+            IW_L    = INTP_IW(IDX_H)
+            NOM_L   = EXTERNAL_WALL(IW_L)%NOM
+            M2_L    => OMESH(NOM_L)
+            NIC1_L  = EXTERNAL_WALL(IW_L)%NIC_MIN
+            NIC2_L  = EXTERNAL_WALL(IW_L)%NIC_MAX
+            INV_NIC = 1._EB/REAL(NIC2_L-NIC1_L+1,EB)
+            IL_H_AVG = 0._EB
+            DO LL_L=NIC1_L,NIC2_L
+               IL_H_AVG = IL_H_AVG + M2_L%IL_R(LL_L,N,1)
+            ENDDO
+            IL_H_EX = IL_H_AVG*INV_NIC - I_BG_CAP
+            IF (IL_H_EX>TWENTY_EPSILON_EB) THEN
+               N_ACT_HALO = N_ACT_HALO + 1
+               ACT_HALO_I(N_ACT_HALO)   = INTP_II(IDX_H)
+               ACT_HALO_J(N_ACT_HALO)   = INTP_JJ(IDX_H)
+               ACT_HALO_K(N_ACT_HALO)   = INTP_KK(IDX_H)
+               ACT_HALO_VAL(N_ACT_HALO) = IL_H_EX
+               IIG_L = INTP_IIG(IDX_H) ; JJG_L = INTP_JJG(IDX_H) ; KKG_L = INTP_KKG(IDX_H)
+               IF (IIG_L<I_S1) I_S1 = IIG_L
+               IF (IIG_L>I_S2) I_S2 = IIG_L
+               IF (JJG_L<J_S1) J_S1 = JJG_L
+               IF (JJG_L>J_S2) J_S2 = JJG_L
+               IF (KKG_L<K_S1) K_S1 = KKG_L
+               IF (KKG_L>K_S2) K_S2 = KKG_L
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDIF
+
+   IF (I_S1>I_S2) CYCLE FLAME_ANGLE_LOOP
+
+   IF (DLX(N)>0._EB) THEN
+      I_AS = I_S1 ; I_AE = IBAR ; ISTEP =  1 ; I_AMIN = I_S1 ; I_AMAX = IBAR ; IOR_X = 1
+   ELSEIF (DLX(N)<0._EB) THEN
+      I_AS = I_S2 ; I_AE = 1    ; ISTEP = -1 ; I_AMIN = 1    ; I_AMAX = I_S2 ; IOR_X = 2
+   ELSE
+      I_AS = I_S1 ; I_AE = I_S2 ; ISTEP =  1 ; I_AMIN = I_S1 ; I_AMAX = I_S2 ; IOR_X = 0
    ENDIF
 
    IF (DLY(N)>0._EB) THEN
-      J_AS = J_FL1 ; J_AE = JBAR  ; JSTEP =  1 ; J_AMIN = J_FL1 ; J_AMAX = JBAR  ; IOR_Y = 3
+      J_AS = J_S1 ; J_AE = JBAR ; JSTEP =  1 ; J_AMIN = J_S1 ; J_AMAX = JBAR ; IOR_Y = 3
    ELSEIF (DLY(N)<0._EB) THEN
-      J_AS = J_FL2 ; J_AE = 1     ; JSTEP = -1 ; J_AMIN = 1     ; J_AMAX = J_FL2 ; IOR_Y = 4
+      J_AS = J_S2 ; J_AE = 1    ; JSTEP = -1 ; J_AMIN = 1    ; J_AMAX = J_S2 ; IOR_Y = 4
    ELSE
-      J_AS = J_FL1 ; J_AE = J_FL2 ; JSTEP =  1 ; J_AMIN = J_FL1 ; J_AMAX = J_FL2 ; IOR_Y = 0
+      J_AS = J_S1 ; J_AE = J_S2 ; JSTEP =  1 ; J_AMIN = J_S1 ; J_AMAX = J_S2 ; IOR_Y = 0
    ENDIF
 
    IF (DLZ(N)>0._EB) THEN
-      K_AS = K_FL1 ; K_AE = KBAR  ; KSTEP =  1 ; K_AMIN = K_FL1 ; K_AMAX = KBAR  ; IOR_Z = 5
+      K_AS = K_S1 ; K_AE = KBAR ; KSTEP =  1 ; K_AMIN = K_S1 ; K_AMAX = KBAR ; IOR_Z = 5
    ELSEIF (DLZ(N)<0._EB) THEN
-      K_AS = K_FL2 ; K_AE = 1     ; KSTEP = -1 ; K_AMIN = 1     ; K_AMAX = K_FL2 ; IOR_Z = 6
+      K_AS = K_S2 ; K_AE = 1    ; KSTEP = -1 ; K_AMIN = 1    ; K_AMAX = K_S2 ; IOR_Z = 6
    ELSE
-      K_AS = K_FL1 ; K_AE = K_FL2 ; KSTEP =  1 ; K_AMIN = K_FL1 ; K_AMAX = K_FL2 ; IOR_Z = 0
+      K_AS = K_S1 ; K_AE = K_S2 ; KSTEP =  1 ; K_AMIN = K_S1 ; K_AMAX = K_S2 ; IOR_Z = 0
    ENDIF
 
    IW_X_IDX = -ISTEP
    IW_Y_IDX = -2*JSTEP
    IW_Z_IDX = -3*KSTEP
 
-   ! Zero the 3 upwind boundary planes immediately upstream of the active downwind sub-box
+   ! Zero the 3 upwind boundary planes immediately upstream of the active downwind sub-box,
+   ! then scatter any bright incoming interpolated-boundary flame intensities onto ghost cells
 
    IL_FL(I_AS-ISTEP,J_AMIN:J_AMAX,K_AMIN:K_AMAX) = 0._EB
    IL_FL(I_AMIN:I_AMAX,J_AS-JSTEP,K_AMIN:K_AMAX) = 0._EB
    IL_FL(I_AMIN:I_AMAX,J_AMIN:J_AMAX,K_AS-KSTEP) = 0._EB
+   DO IH_L=1,N_ACT_HALO
+      IL_FL(ACT_HALO_I(IH_L),ACT_HALO_J(IH_L),ACT_HALO_K(IH_L)) = ACT_HALO_VAL(IH_L)
+   ENDDO
 
    ! Cache-friendly unit-stride sweep strictly over the active downwind sub-box
 
@@ -5359,8 +5544,8 @@ FLAME_ANGLE_LOOP: DO N=1,NRA
          VC1  = DY_J*DZ_K
          AX   = VC1*DLX_A
          AZ1  = DY_J*DLZ_A
-         IN_FLAME_JK = (J>=J_FL1 .AND. J<=J_FL2 .AND. K>=K_FL1 .AND. K<=K_FL2)
-         ILXU = 0._EB
+         IN_FLAME_JK = (HAS_INTERNAL_FLAME .AND. J>=J_FL1 .AND. J<=J_FL2 .AND. K>=K_FL1 .AND. K<=K_FL2)
+         ILXU = IL_FL(I_AS-ISTEP,J,K)
 
          IF (IN_FLAME_JK) THEN
             DO I=I_AS,I_AE,ISTEP
@@ -5376,15 +5561,18 @@ FLAME_ANGLE_LOOP: DO N=1,NRA
                   ENDIF
                   IW_U = CELL(IC)%WALL_INDEX(IW_X_IDX)
                   IF (IW_U>0) THEN
-                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY) ILXU = 0._EB
+                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY .AND. &
+                         WALL(IW_U)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) ILXU = 0._EB
                   ENDIF
                   IW_U = CELL(IC)%WALL_INDEX(IW_Y_IDX)
                   IF (IW_U>0) THEN
-                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY) ILYU = 0._EB
+                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY .AND. &
+                         WALL(IW_U)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) ILYU = 0._EB
                   ENDIF
                   IW_U = CELL(IC)%WALL_INDEX(IW_Z_IDX)
                   IF (IW_U>0) THEN
-                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY) ILZU = 0._EB
+                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY .AND. &
+                         WALL(IW_U)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) ILZU = 0._EB
                   ENDIF
                ENDIF
                DX_I    = DX(I)
@@ -5418,15 +5606,18 @@ FLAME_ANGLE_LOOP: DO N=1,NRA
                   ENDIF
                   IW_U = CELL(IC)%WALL_INDEX(IW_X_IDX)
                   IF (IW_U>0) THEN
-                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY) ILXU = 0._EB
+                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY .AND. &
+                         WALL(IW_U)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) ILXU = 0._EB
                   ENDIF
                   IW_U = CELL(IC)%WALL_INDEX(IW_Y_IDX)
                   IF (IW_U>0) THEN
-                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY) ILYU = 0._EB
+                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY .AND. &
+                         WALL(IW_U)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) ILYU = 0._EB
                   ENDIF
                   IW_U = CELL(IC)%WALL_INDEX(IW_Z_IDX)
                   IF (IW_U>0) THEN
-                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY) ILZU = 0._EB
+                     IF (WALL(IW_U)%BOUNDARY_TYPE/=NULL_BOUNDARY .AND. &
+                         WALL(IW_U)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) ILZU = 0._EB
                   ENDIF
                ENDIF
                DX_I    = DX(I)
@@ -5503,27 +5694,24 @@ FLAME_ANGLE_LOOP: DO N=1,NRA
       ENDDO
    ENDIF
 
-   ! Multi-mesh boundary intensities for angles updated in this call's background pass
+   ! Multi-mesh boundary intensities across all NRA angles
 
    IF (N_NIC_S_TOT>0) THEN
-      USLOT = UPD_SLOT(N)
-      IF (USLOT>0) THEN
-         DO NOM_L=1,NMESHES
-            IF (NM==NOM_L) CYCLE
-            M2_L => OMESH(NOM_L)
-            IF (M2_L%NIC_S==0) CYCLE
-            OFF_S = IL_S_OFF(NOM_L)
-            DO LL_L=1,M2_L%NIC_S
-               IIG_L = M2_L%IIO_S(LL_L)
-               IF (IIG_L<I_AMIN .OR. IIG_L>I_AMAX) CYCLE
-               JJG_L = M2_L%JJO_S(LL_L)
-               IF (JJG_L<J_AMIN .OR. JJG_L>J_AMAX) CYCLE
-               KKG_L = M2_L%KKO_S(LL_L)
-               IF (KKG_L<K_AMIN .OR. KKG_L>K_AMAX) CYCLE
-               IL_S_FLAME(OFF_S+LL_L,USLOT) = IL_FL(IIG_L,JJG_L,KKG_L)
-            ENDDO
+      DO NOM_L=1,NMESHES
+         IF (NM==NOM_L) CYCLE
+         M2_L => OMESH(NOM_L)
+         IF (M2_L%NIC_S==0) CYCLE
+         OFF_S = IL_S_OFF(NOM_L)
+         DO LL_L=1,M2_L%NIC_S
+            IIG_L = M2_L%IIO_S(LL_L)
+            IF (IIG_L<I_AMIN .OR. IIG_L>I_AMAX) CYCLE
+            JJG_L = M2_L%JJO_S(LL_L)
+            IF (JJG_L<J_AMIN .OR. JJG_L>J_AMAX) CYCLE
+            KKG_L = M2_L%KKO_S(LL_L)
+            IF (KKG_L<K_AMIN .OR. KKG_L>K_AMAX) CYCLE
+            IL_S_FLAME(OFF_S+LL_L,N) = IL_FL(IIG_L,JJG_L,KKG_L)
          ENDDO
-      ENDIF
+      ENDDO
    ENDIF
 
    ! Oriented particle / radiometer targets
@@ -5579,10 +5767,13 @@ IF (HAS_ORI_PART) PART_INRAD_FLAME = PART_INRAD_FLAME + PART_FL_LOC
 DEALLOCATE(IL_FL,UII_FL_LOC,INRAD_FL_LOC)
 IF (NEED_IL_UP) DEALLOCATE(IL_UP_FL)
 IF (HAS_ORI_PART) DEALLOCATE(PART_FL_LOC)
+IF (HAS_HOT_HALO) DEALLOCATE(ACT_HALO_I,ACT_HALO_J,ACT_HALO_K,ACT_HALO_VAL)
 
 !$OMP END PARALLEL
 
-DEALLOCATE(RTE_SOURCE_FLAME,WALL_IOR_IW,WALL_IOR_I,WALL_IOR_J,WALL_IOR_K)
+IF (ALLOCATED(RTE_SOURCE_FLAME)) DEALLOCATE(RTE_SOURCE_FLAME)
+DEALLOCATE(WALL_IOR_IW,WALL_IOR_I,WALL_IOR_J,WALL_IOR_K)
+IF (HAS_HOT_HALO) DEALLOCATE(INTP_IW,INTP_II,INTP_JJ,INTP_KK,INTP_IIG,INTP_JJG,INTP_KKG)
 IF (N_MIRROR_W>0) DEALLOCATE(MIR_IOR,MIR_I,MIR_J,MIR_K)
 
 END SUBROUTINE SWEEP_FLAME_COMPONENT
