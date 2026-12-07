@@ -380,6 +380,7 @@ END TYPE BOUNDARY_PROP2_TYPE
 
 TYPE BOUNDARY_RADIA_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: IL              !< (1:NSB) Radiance (W/m2/sr); output only
+   REAL(EB) :: IL_BG=0._EB                                !< Background radiance for source-isolated split (W/m2/sr)
    TYPE(BAND_TYPE), ALLOCATABLE, DIMENSION(:) :: BAND     !< (1:NSB) Radiation wavelength band
 END TYPE BOUNDARY_RADIA_TYPE
 
