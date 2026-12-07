@@ -234,7 +234,9 @@ For any inert, non-reacting Cartesian \ct{HT3D} line with zero internal heat sou
 \begin{enumerate}
 \item On each non-Dirichlet exposed or void boundary face, the net surface heat flux satisfies
 \be
-   \left| \dq_{\rm net}'' \right| < q_{\rm tol} \equiv \min\!\left( 5 \; \unit{W/m^2},\; 10 \; \unit{W/(m^2.K)} \, \Delta T_{\rm tol} \right)
+   \left| \dq_{\rm net}'' \right| < q_{\rm tol} \equiv \min\!\left( 0.05 \; \unit{W/m^2},\; 0.1 \; \unit{W/(m^2.K)} \, \Delta T_{\rm tol} \right)
+   \quad \text{and} \quad
+   \left| \dq_{\rm net}'' \right| \dt_{\rm bc} < 10^{-4}\,\Delta T_{\rm tol}\,(\rho_{\rm s} c_{\rm s})_{\rm b}\,\delta x_{\rm b}
 \ee
 and on any Dirichlet boundary face with prescribed temperature $T_{\rm bc}$, both $|T_{\rm bc} - T_{{\rm s},1}| < 0.01\,\Delta T_{\rm tol}$ and $|T_{\rm bc} - T_{\rm w}| < 0.01\,\Delta T_{\rm tol}$ hold (with the analogous condition at node $N$ on the back surface).
 \item The temperature spread along the full 1-D stencil (including ghost nodes and any Dirichlet boundary temperatures) satisfies
@@ -242,7 +244,7 @@ and on any Dirichlet boundary face with prescribed temperature $T_{\rm bc}$, bot
    \max_{0 \le i \le N+1} T_{{\rm s},i} - \min_{0 \le i \le N+1} T_{{\rm s},i} < \Delta T_{\rm tol}
 \ee
 \end{enumerate}
-On a skipped line, the nodal temperature increments are set to zero ($\Delta T_{{\rm s},i} = 0$) while surface temperatures, convective and radiative boundary diagnostics, and ignition/extinction checks are updated consistently.
+To prevent cumulative drift under very gentle sustained heating, quiescent skipping is also bypassed periodically every 20 solid updates. On a skipped line, the nodal temperature increments are set to zero ($\Delta T_{{\rm s},i} = 0$) while surface temperatures, convective and radiative boundary diagnostics, and ignition/extinction checks are updated consistently.
 
 \subsubsection{Per-Mesh Grouping and 8-Wide SoA SIMD Batched Thomas Sweeps}
 
