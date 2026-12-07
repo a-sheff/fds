@@ -3543,7 +3543,24 @@ SENDING_MESH_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             T_USED(12) = T_USED(12) + CURRENT_TIME() - T_NOW_SUB
          ELSE
             M2=>MESHES(NOM)%OMESH(NM)
-            M2%IL_R = M3%IL_S
+            IF (ALLOW_RANDOM_RADIATION_ROTATION) THEN
+               IF (ICYC>1) THEN
+                  AIC = M%ANGLE_INC_COUNTER
+               ELSE
+                  AIC = ANG_INC_COUNTER
+               ENDIF
+               DO LL=1,M3%NIC_S
+                  IOR = M3%IOR_S(LL)
+                  DO NN2=1,NUMBER_SPECTRAL_BANDS
+                     DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+                        IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                        M2%IL_R(LL,NN1,NN2) = M3%IL_S(LL,NN1,NN2)
+                     ENDDO
+                  ENDDO
+               ENDDO
+            ELSE
+               M2%IL_R = M3%IL_S
+            ENDIF
          ENDIF
       ENDIF SEND_RADIATION
 
