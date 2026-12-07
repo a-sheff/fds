@@ -10195,6 +10195,7 @@ RANDOM_ROTATION      = .TRUE.   ! on by default; off if the user sets it to F, a
 ANGULAR_WEIGHTING    = 'UNIFORM'
 ANGULAR_WEIGHT_ALPHA = 1._EB
 CHECK_NRA_CRITICAL   = .FALSE.
+RANDOM_ROTATION_DISABLED_WEIGHT = .FALSE.
 
 ! Read radiation parameters twice: the first read gives RANDOM_ROTATION, which sets the defaults below, and the second
 ! read restores the values given by the user. Random rotation is not available for 2D and cylindrical cases.
@@ -10210,7 +10211,25 @@ DO I_READ=1,2
       ENDIF
    ENDDO READ_LOOP
    23 REWIND(LU_INPUT) ; INPUT_FILE_LINE_NUMBER = 0
-   IF (TWO_D .OR. CYLINDRICAL) RANDOM_ROTATION = .FALSE.
+   IF (TWO_D .OR. CYLINDRICAL) THEN
+      RANDOM_ROTATION   = .FALSE.
+      ANGULAR_WEIGHTING = 'UNIFORM'
+   ENDIF
+   IF (ANGULAR_WEIGHTING=='EQUATORIAL') THEN
+      ANGULAR_WEIGHT_ALPHA = 2.5_EB
+   ELSEIF (ANGULAR_WEIGHTING=='ASPECT_RATIO') THEN
+      LX_DOM = XF_MAX - XS_MIN
+      LY_DOM = YF_MAX - YS_MIN
+      LZ_DOM = ZF_MAX - ZS_MIN
+      DOMAIN_AR = MAX(LX_DOM,LY_DOM) / MAX(LZ_DOM,1.E-6_EB)
+      ANGULAR_WEIGHT_ALPHA = MIN(4._EB,MAX(1._EB,DOMAIN_AR))
+   ELSE
+      ANGULAR_WEIGHT_ALPHA = 1._EB
+   ENDIF
+   IF (ANGULAR_WEIGHTING/='UNIFORM' .AND. ANGULAR_WEIGHT_ALPHA > 1._EB + 1.E-6_EB .AND. RANDOM_ROTATION) THEN
+      RANDOM_ROTATION = .FALSE.
+      RANDOM_ROTATION_DISABLED_WEIGHT = .TRUE.
+   ENDIF
    IF (I_READ==2) EXIT
    ! With random rotation: running average and 24 angles (4 polar bands of 4,8,8,4). Without: no running average and
    ! 100 angles (60 in 2D), as before random rotation. ANGLE_INCREMENT is set below.
@@ -10380,6 +10399,13 @@ IF (.NOT.RADIATION) THEN
 ELSE
 
    NRA = NUMBER_RADIATION_ANGLES
+
+   IF (NRA<1) THEN
+      CALL SHUTDOWN('ERROR: NUMBER_RADIATION_ANGLES must be >= 1 on RADI line.') ; RETURN
+   ENDIF
+   IF (ANGULAR_WEIGHTING/='UNIFORM' .AND. NRA<8) THEN
+      CALL SHUTDOWN('ERROR: NUMBER_RADIATION_ANGLES must be >= 8 for non-uniform ANGULAR_WEIGHTING on RADI line.') ; RETURN
+   ENDIF
 
    ! Determine equatorial concentration factor for non-uniform 3D Cartesian angular weighting
 
