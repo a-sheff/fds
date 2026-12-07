@@ -822,14 +822,14 @@ The connection matrix associates one incoming direction $l'$ to each mirrored di
 
 In standard three-dimensional gray-gas simulations, discrete-angle RTE sweeps are executed uniformly across all meshes every \ct{TIME_STEP_INCREMENT} hydrodynamic time steps. As an opt-in formulation for three-dimensional Cartesian gray-gas calculations (\ct{ADAPTIVE_RADIATION_STEPPING=T} on the \ct{RADI} line), FDS decouples the angular transport sweeps from the local gas-phase emission update and adapts the sweep cadence independently on each mesh.
 
-On every base radiation step, each mesh evaluates three local state indicators: the mesh-maximum gas temperature $T_{\max}$, the mesh-maximum local radiative heat release rate $(\chi_{\rm r}\dq''')_{\max}$, and the sum of incoming neighbor-mesh interface intensities $I_{\rm halo}$. A discrete-angle RTE sweep is performed immediately, and the mesh cadence multiplier $s$ is reset to~1, whenever any of the following conditions holds:
+On every base radiation step, each mesh evaluates local state indicators: the mesh-maximum and mean gas temperatures $T_{\max}$ and $\overline{T}$, the maximum solid wall and particle surface temperature $T_{{\rm w},\max}$, the mesh-maximum local radiative heat release rate $(\chi_{\rm r}\dq''')_{\max}$, the sum of wall and solid-particle boundary emission and external fluxes $Q_{\rm bc}$, and the sum of incoming neighbor-mesh interface intensities $I_{\rm halo}$. A discrete-angle RTE sweep is performed immediately, and the mesh cadence multiplier $s$ is reset to~1, whenever any of the following conditions holds:
 \begin{itemize}
   \item Active combustion or a prescribed volumetric heat source is present on the mesh, i.e., $(\chi_{\rm r}\dq''')_{\max}$ exceeds \ct{QR_CLIP} on the current or previous sweep.
-  \item The mesh-maximum gas temperature has changed since the last sweep by more than the tolerance $\Delta T_{\rm tol}$ set by \ct{RADIATION_TEMP_TOL} (default 10.0~K):
+  \item The mesh-maximum gas temperature, mean gas temperature, or maximum wall/solid-particle surface temperature has changed since the last sweep by more than the tolerance $\Delta T_{\rm tol}$ set by \ct{RADIATION_TEMP_TOL} (default 10.0~K):
     \be
       \left| T_{\max} - T_{\max}^{\rm last} \right| > \Delta T_{\rm tol}
     \ee
-  \item The incoming neighbor-mesh halo intensity sum $I_{\rm halo}$ has changed by more than 1~\% relative to its previous value (or become nonzero from zero).
+  \item The incoming neighbor-mesh halo intensity sum $I_{\rm halo}$ or boundary flux sum $Q_{\rm bc}$ has changed by more than 1~\% relative to its previous value (or become nonzero from zero).
   \item A restart file write, initialization step, or forced full-angle update requires angular synchronization across meshes.
 \end{itemize}
 When none of these triggers fires on a mesh, its effective sweep stride doubles after each calm sweep up to the maximum multiplier $M_{\max}$ specified by \ct{RADIATION_DT_MAX_MULT} (default~4, clamped to the range 1 to 16):
@@ -842,7 +842,7 @@ On intermediate time steps when a mesh skips the discrete-angle RTE sweep (and n
 \be
   -\nabla\!\cdot \dbq_{{\rm r},ijk}'' = \kappa_{ijk}\, U_{ijk} - 4\pi\,\kappa_{ijk}\, I_{{\rm b},ijk} = \kappa_{ijk}\, U_{ijk} - 4\kappa_{ijk}\,\sigma T_{ijk}^4
 \ee
-where the emission term $4\pi\kappa_{ijk} I_{{\rm b},ijk}$ is scaled by the global RTE source correction factor $C$ from Eq.~(\ref{corrected_emission_source_term}) in cells whose $\chi_{\rm r}\dq'''_{ijk}$ exceeds \ct{QR_CLIP}, and $\kappa_{ijk}$ is refreshed locally in reacting cells or cells whose temperature departs from ambient by more than $\Delta T_{\rm tol}$. This keeps local thermal emission responsive to gas temperature changes at every time step without repeating the angular sweeps. The adaptive stepping option is automatically disabled for two-dimensional, cylindrical, and multi-band spectral calculations.
+where the emission term $4\pi\kappa_{ijk} I_{{\rm b},ijk}$ is scaled by the global RTE source correction factor $C$ from Eq.~(\ref{corrected_emission_source_term}) in cells whose $\chi_{\rm r}\dq'''_{ijk}$ exceeds \ct{QR_CLIP}, and $\kappa_{ijk}$ is refreshed locally in reacting cells or cells whose temperature departs from ambient by more than $\Delta T_{\rm tol}$. This keeps local thermal emission responsive to gas temperature changes at every time step without repeating the angular sweeps. The adaptive stepping option is automatically disabled for two-dimensional, cylindrical, multi-band spectral, and \ct{RANDOM_ROTATION=T} calculations.
 
 
 \clearpage
