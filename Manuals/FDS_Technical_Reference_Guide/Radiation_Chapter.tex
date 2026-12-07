@@ -57,8 +57,8 @@ As detailed in Appendix~\ref{absorption_coefficients}, the RadCal narrow-band mo
 
 As an opt-in beta extension for RadCal-based gray-gas and wide-band models, FDS supports two-scale flame/far-field and per-mesh mean beam lengths:
 \begin{enumerate}
-\item When a positive per-mesh \ct{RADIATION_PATH_LENGTH}, $L_m > 0$, is specified on a \ct{MESH} line, all gas cells in mesh $m$ evaluate $\kappa_n(Y, T, L_m)$ from a RadCal table built at $L_m$. Per-mesh lookup tables are deduplicated across meshes on each MPI rank whenever positive values of $L_m$ match $L$, $L_{\rm far}$, or another mesh's path length.
-\item Otherwise, when a positive \ct{PATH_LENGTH_FARFIELD}, $L_{\rm far} > 0$, is specified on \ct{RADI}, FDS precomputes a secondary RadCal lookup table at $L_{\rm far}$ and selects the absorption coefficient per cell according to the flaming criterion:
+\item When a non-negative per-mesh \ct{RADIATION_PATH_LENGTH}, $L_m \ge 0$, is specified on a \ct{MESH} line (with $L_m = 0$ selecting the optically-thin Planck-mean limit), all gas cells in mesh $m$ evaluate $\kappa_n(Y, T, L_m)$ from a RadCal table built at $L_m$. Per-mesh lookup tables are deduplicated across meshes on each MPI rank whenever non-negative values of $L_m$ match $L$, $L_{\rm far}$, or another mesh's path length.
+\item Otherwise, when a non-negative \ct{PATH_LENGTH_FARFIELD}, $L_{\rm far} \ge 0$, is specified on \ct{RADI} (with $L_{\rm far} = 0$ selecting the Planck-mean limit), FDS precomputes a secondary RadCal lookup table at $L_{\rm far}$ and selects the absorption coefficient per cell according to the flaming criterion:
 \be
    \kappa_{n,ijk} =
    \begin{cases}
@@ -67,7 +67,7 @@ As an opt-in beta extension for RadCal-based gray-gas and wide-band models, FDS 
    \end{cases}
 \ee
 so that active flaming cells retain the short flame-scale beam length $L$ while non-flaming far-field gases use $L_{\rm far}$.
-\item When neither parameter is positive (default $-1.0$), all cells use the single global table at $L$.
+\item When both parameters are negative (default $-1.0$), all cells use the single global table at $L$.
 \end{enumerate}
 
 \begin{table}[p]
