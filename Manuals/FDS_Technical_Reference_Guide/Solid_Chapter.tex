@@ -42,7 +42,7 @@ On the back surface, there are two possible boundary conditions: (1) if the back
 \be
  -k_{\rm s}\frac{\partial T_{\rm s}}{\partial x} = 0
 \ee
-For 1-D obstructions with an exposed back surface (\ct{BACKING='EXPOSED'}), FDS pairs opposing wall cells along the inward surface normal when the solid spans at most the prescribed layer thickness; otherwise, the back boundary defaults to an ambient void. When the opt-in beta parameter \ct{MULTICELL_EXPOSED_BACKING=T} is set on \ct{MISC}, internal wall cells continue marching across contiguous solid cells of the same obstruction within the same mesh until the opposing surface is reached, pairing the front and back gas environments across multi-cell-thick obstructions while solving Eq.~(\ref{1dheat}) over the prescribed solid thickness.
+For 1-D obstructions with an exposed back surface (\ct{BACKING='EXPOSED'}), FDS pairs opposing wall cells along the inward surface normal when the solid spans at most the prescribed layer thickness; otherwise, the back boundary defaults to an ambient void. When the opt-in beta parameter \ct{MULTICELL_EXPOSED_BACKING=T} is set on \ct{MISC}, internal wall cells on surfaces that explicitly specify \ct{BACKING='EXPOSED'} continue marching across contiguous solid cells of the same obstruction within the same mesh until the opposing surface is reached, pairing the front and back gas environments across multi-cell-thick obstructions while solving Eq.~(\ref{1dheat}) over the prescribed solid thickness.
 The numerical solution of the solid phase heat equation is presented in detail in Appendix~\ref{solid-phase-discretization}.
 
 \subsection{Radiation Heat Transfer to Solids}
@@ -235,11 +235,11 @@ When the opt-in beta parameter \ct{LUMPED_THIN_SOLID=T} is enabled on \ct{MISC},
    \quad ; \quad
    h_{{\rm eff},{\rm b}} = h_{\rm b} + 4 \, \epsilon_{\rm b} \, \sigma \, T_{\rm s}^3
 \ee
-(omitting the radiative term when radiation is disabled). For a multi-node solid ($N > 1$), the lumped formulation is used only when the existing nodal and surface temperature spread is less than 1~K and the effective Biot number satisfies
+(omitting the radiative term when radiation is disabled). The lumped formulation is used only when the existing nodal and surface temperature spread is less than 1~K (for $N > 1$), the effective Biot number satisfies
 \be
    \mathrm{Bi} = \frac{\max\!\left( h_{{\rm eff},{\rm f}} ,\, h_{{\rm eff},{\rm b}} \right) L}{k_{\rm s}} < 0.05
 \ee
-Whenever $\mathrm{Bi} \ge 0.05$ or an internal temperature gradient of at least 1~K exists, the cell reverts seamlessly to the full 1-D Crank-Nicolson tridiagonal solver of Appendix~\ref{solid-phase-discretization}.
+and the estimated internal temperature drops from net surface radiation ($\max(|\dq_{{\rm r,net,f}}''|,|\dq_{{\rm r,net,b}}''|) L / k_{\rm s}$) and any volumetric heat source ($|\dq_{\rm s}'''| L^2 / (2 k_{\rm s})$) each remain below 1~K. Whenever any of these guards is exceeded, the cell reverts seamlessly to the full 1-D Crank-Nicolson tridiagonal solver of Appendix~\ref{solid-phase-discretization}.
 
 On eligible cells, the uniform solid temperature $T_{\rm s}$ is integrated over each solid-phase step $\dt$ (with adaptive substepping $\dt_{\rm sub}$ enforcing the \ct{DELTA_TMP_MAX} and \ct{TIME_STEP_FACTOR} limits) via the energy-conserving semi-implicit update
 \be
