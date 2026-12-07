@@ -2777,7 +2777,7 @@ REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: Y2RADCAL_SPECIES !< Primitive species m
 REAL(EB), ALLOCATABLE, TARGET, DIMENSION(:,:,:,:) :: RADCAL_SPECIES2KAPPA ! Absorption coefficient look-up table
 REAL(EB), ALLOCATABLE, TARGET, DIMENSION(:,:,:,:) :: KAPPA_ARRAY_FAR !< Far-field (non-flaming) RadCal lookup table
 REAL(EB), ALLOCATABLE, TARGET, DIMENSION(:,:,:,:,:) :: MESH_KAPPA_TABLES !< Deduplicated per-mesh RadCal lookup tables
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: MESH_KAPPA_PATH_LENGTHS !< Unique positive per-mesh RadCal path lengths (m)
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: MESH_KAPPA_PATH_LENGTHS !< Unique non-negative per-mesh RadCal path lengths (m)
 INTEGER :: N_MESH_KAPPA_TABLES=0 !< Number of deduplicated per-mesh RadCal lookup tables
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: KAPPA_COND  !< Array to remove condensed species from absorption coefficient look-up
 INTEGER :: N_RADCAL_ARRAY_SIZE                     !< Number of radcal species present
@@ -2811,7 +2811,7 @@ USE RADCAL_CALC
 USE WSGG_ARRAYS
 REAL(EB) :: PLANCK_C2,KSI,LT
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: TMP_MESH_PLEN
-INTEGER  :: N,I,J,IPC,IZERO,NS,NRA,NSB,RADCAL_TEMP(16)=0,NM,IT
+INTEGER  :: N,I,J,IPC,IZERO,NS,NRA,NSB,RADCAL_TEMP(16),NM,IT
 LOGICAL  :: FOUND_TABLE
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE (RAD_FILE_TYPE), POINTER :: RF
@@ -2990,6 +2990,7 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
    ! Check for valid RADCAL species and setup arrays from ZZ to RADCAL_YY
 
    N_RADCAL_ARRAY_SIZE = 0
+   RADCAL_TEMP = 0
    GET_RADCAL_SPECIES: DO NS=1,N_SPECIES
       SELECT CASE (SPECIES(NS)%RADCAL_ID)
          CASE('CARBON DIOXIDE')
@@ -3157,29 +3158,31 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
       CALL ChkMemErr('RADI','RADCAL_SPECIES2KAPPA',IZERO)
       CALL BUILD_RADCAL_TABLE(PATH_LENGTH,RADCAL_SPECIES2KAPPA)
 
-      ! Optionally precompute far-field (non-flaming) RadCal lookup table
+      ! Optionally precompute far-field (non-flaming) RadCal lookup table (skip if KAPPA0 >= 0 or matches PATH_LENGTH)
 
-      IF (PATH_LENGTH_FARFIELD > 0._EB) THEN
-         ALLOCATE (KAPPA_ARRAY_FAR(N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,NSB),STAT=IZERO)
-         CALL ChkMemErr('RADI','KAPPA_ARRAY_FAR',IZERO)
-         CALL BUILD_RADCAL_TABLE(PATH_LENGTH_FARFIELD,KAPPA_ARRAY_FAR)
+      IF (KAPPA0 < 0._EB .AND. PATH_LENGTH_FARFIELD >= 0._EB) THEN
+         IF (ABS(PATH_LENGTH_FARFIELD - PATH_LENGTH) > TWENTY_EPSILON_EB*MAX(1._EB,PATH_LENGTH)) THEN
+            ALLOCATE (KAPPA_ARRAY_FAR(N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,NSB),STAT=IZERO)
+            CALL ChkMemErr('RADI','KAPPA_ARRAY_FAR',IZERO)
+            CALL BUILD_RADCAL_TABLE(PATH_LENGTH_FARFIELD,KAPPA_ARRAY_FAR)
+         ENDIF
       ENDIF
 
       ! Optionally precompute deduplicated per-mesh RadCal lookup tables for owned meshes
 
       N_MESH_KAPPA_TABLES = 0
-      IF (ANY(MESHES(LOWER_MESH_INDEX:UPPER_MESH_INDEX)%RADIATION_PATH_LENGTH > 0._EB)) THEN
+      IF (KAPPA0 < 0._EB .AND. ANY(MESHES(LOWER_MESH_INDEX:UPPER_MESH_INDEX)%RADIATION_PATH_LENGTH >= 0._EB)) THEN
          ALLOCATE(TMP_MESH_PLEN(UPPER_MESH_INDEX-LOWER_MESH_INDEX+1),STAT=IZERO)
          CALL ChkMemErr('RADI','TMP_MESH_PLEN',IZERO)
          DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             M => MESHES(NM)
             M%RADCAL_TABLE_INDEX = 0
-            IF (M%RADIATION_PATH_LENGTH <= 0._EB) CYCLE
+            IF (M%RADIATION_PATH_LENGTH < 0._EB) CYCLE
             IF (ABS(M%RADIATION_PATH_LENGTH - PATH_LENGTH) <= TWENTY_EPSILON_EB*MAX(1._EB,PATH_LENGTH)) THEN
                M%RADCAL_TABLE_INDEX = -1
                CYCLE
             ENDIF
-            IF (PATH_LENGTH_FARFIELD > 0._EB) THEN
+            IF (ALLOCATED(KAPPA_ARRAY_FAR)) THEN
                IF (ABS(M%RADIATION_PATH_LENGTH - PATH_LENGTH_FARFIELD) <= &
                    TWENTY_EPSILON_EB*MAX(1._EB,PATH_LENGTH_FARFIELD)) THEN
                   M%RADCAL_TABLE_INDEX = -2
@@ -4068,8 +4071,8 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
    ELSEIF (N_RADCAL_ARRAY_SIZE>0) THEN
 
       ! Precedence for RadCal path-length lookup tables:
-      !   1. Per-mesh RADIATION_PATH_LENGTH > 0 (TABLE_IDX /= 0) applies to all cells of this mesh.
-      !   2. Global PATH_LENGTH_FARFIELD > 0 (TABLE_IDX == 0, KAPPA_ARRAY_FAR allocated) uses global
+      !   1. Per-mesh RADIATION_PATH_LENGTH >= 0 (TABLE_IDX /= 0) applies to all cells of this mesh.
+      !   2. Global PATH_LENGTH_FARFIELD >= 0 (TABLE_IDX == 0, KAPPA_ARRAY_FAR allocated) uses global
       !      PATH_LENGTH in flaming cells (CHI_R*Q > QR_CLIP) and PATH_LENGTH_FARFIELD elsewhere.
       !   3. Default (both OFF): uses global PATH_LENGTH everywhere via RADCAL_SPECIES2KAPPA.
 
