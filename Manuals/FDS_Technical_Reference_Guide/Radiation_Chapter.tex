@@ -820,7 +820,7 @@ The connection matrix associates one incoming direction $l'$ to each mirrored di
 
 \subsubsection{Target-Only Quasi-Monte Carlo Backward Ray-Tracing (Beta)}
 
-At distant heat-flux measurement devices, finite-volume angular discretization can introduce ray effects without significantly affecting the global gas-phase energy balance. As an opt-in beta diagnostic for Cartesian meshes (activated per device via \ct{RAY_TRACE=T} on \ct{DEVC}, with ray count $N_{\rm rays}$ set by \ct{RAY_TRACE_RAYS} on \ct{RADI}, default 512, minimum 16), FDS can compute the incident radiative heat flux $\dq_{\rm inc}''$ directly by backward quasi-Monte Carlo (QMC) ray-tracing over the device's inward hemisphere.
+At distant heat-flux measurement devices, finite-volume angular discretization can introduce ray effects without significantly affecting the global gas-phase energy balance. As an opt-in beta diagnostic for Cartesian meshes without immersed-boundary cut cells (activated per device via \ct{RAY_TRACE=T} on \ct{DEVC}, with ray count $N_{\rm rays}$ set by \ct{RAY_TRACE_RAYS} on \ct{RADI}, default 512, minimum 16), FDS can compute the incident radiative heat flux $\dq_{\rm inc}''$ directly by backward quasi-Monte Carlo (QMC) ray-tracing over the device's inward hemisphere.
 
 Cosine-weighted hemisphere directions are precomputed deterministically from the two-dimensional Roberts $R_2$ low-discrepancy sequence:
 \be
@@ -847,7 +847,7 @@ Each backward ray $m$ is marched from the target origin through the three-dimens
    \quad ; \quad
    \tau_{n,m} \leftarrow \tau_{n,m} \, {\rm e}^{-\kappa_{n,ijk} \Delta s}
 \ee
-with a second-order Taylor series used when $\kappa_{n,ijk} \Delta s \le 10^{-5}$ and early termination once $\tau_{n,m} < 10^{-5}$ across all bands. Rays terminate at solid obstructions (adding the attenuated emitted and diffuse reflected FVM wall intensity) or open boundaries (adding the attenuated ambient or exterior blackbody intensity), reflect specularly at mirror boundaries (up to 64 bounces), and cross seamlessly into adjacent meshes on the same MPI rank (up to 32 crossings); at MPI rank boundaries or crossing limits, the ray terminates by sampling the nearest incoming-angle interpolated FVM boundary intensity. Because the ray directions follow a cosine-weighted probability density $\cos\theta/\pi$, the incident radiative heat flux is estimated as
+with a second-order Taylor series used when $\kappa_{n,ijk} \Delta s \le 10^{-5}$, early termination once $\tau_{n,m} < 10^{-5}$ across all bands, and subtraction of the target particle's own single-particle extinction and emission in its origin cell for oriented solid-particle devices. Rays terminate at solid obstructions (adding the attenuated emitted and diffuse reflected FVM wall intensity) or open boundaries (adding the attenuated ambient or exterior blackbody intensity), reflect specularly at mirror boundaries (up to 64 bounces), and cross seamlessly into adjacent meshes on the same MPI rank (up to 32 crossings); at MPI rank boundaries or crossing limits, the ray terminates by sampling the nearest incoming-angle interpolated FVM boundary intensity. Because the ray directions follow a cosine-weighted probability density $\cos\theta/\pi$, the incident radiative heat flux is estimated as
 \be
    \dq_{\rm inc}'' = \frac{\pi}{N_{\rm rays}} \sum_{m=1}^{N_{\rm rays}} \sum_{n=1}^{N} I_{n,m}
 \ee
