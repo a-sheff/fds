@@ -356,6 +356,8 @@ TYPE MESH_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RT_EXTCOE !< Extinction coefficient saved for DEVC ray-tracing (1/m)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RT_SOURCE !< RTE emission+scatter source saved for DEVC ray-tracing (W/m3)
    INTEGER :: RAD_CALL_COUNTER,ANGLE_INC_COUNTER,RT_UPDATE_ID=0
+   LOGICAL :: RT_HAS_SOLID_PART=.FALSE.
+   REAL(EB) :: RT_UPDATE_TIME=-1.E30_EB
 
    INTEGER, ALLOCATABLE, DIMENSION(:,:,:) :: INTERPOLATED_MESH
 
