@@ -3721,6 +3721,17 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             ENDDO
          ENDDO
       ENDIF
+      IF (M2%NIC_S>0 .AND. ALLOCATED(M2%IL_S)) THEN
+         DO LL=1,M2%NIC_S
+            DO IBND=1,NUMBER_SPECTRAL_BANDS
+               ILW_OLD = M2%IL_S(LL,:,IBND)
+               M2%IL_S(LL,:,IBND) = 0._EB
+               DO I_INTP=1,N_INTP
+                  M2%IL_S(LL,:,IBND) = M2%IL_S(LL,:,IBND) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDIF
    ENDDO
 ENDDO
 T_USED(9)=T_USED(9)+CURRENT_TIME()-TNOW
