@@ -8949,7 +8949,7 @@ REAL(EB) :: Q_CON,RHOSUM,VOLSUM,ZZ_GET(1:N_TRACKED_SPECIES),Y_SPECIES,DEPTH,ASH_
             DEPTH_LOC,XC_LO,XC_HI,W_DEPTH,W_TMP,TMP_DEPTH,RHO_DEPTH,H_LO,H_HI
 INTEGER :: I_DEPTH,II2,JJ2,KK2,IIG,JJG,KKG,NN,IWX,SURF_INDEX,I,J,NWP,M_INDEX,ICC,IND1,IND2,IC2,ITMP,ICF,JCF,NFACE,NR,&
            MATL_INDEX,OUTPUT_INDEX,I_DEPTH_LO,I_DEPTH_HI,NWP_DEPTH
-LOGICAL :: INTERP_DEPTH
+LOGICAL :: INTERP_DEPTH,ADAPT_ELIGIBLE
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
 TYPE(BOUNDARY_RADIA_TYPE), POINTER :: BR
@@ -9038,64 +9038,76 @@ IF (OUTPUT_QUANTITY(-INDX)%INSIDE_SOLID) THEN
       I_DEPTH = OPT_NODE_INDEX
    ELSE
       I_DEPTH = DV%I_DEPTH
-      IF (ADAPTIVE_WALL_NODES) THEN
+      ADAPT_ELIGIBLE = .FALSE.
+      IF (ADAPTIVE_WALL_NODES .AND. .NOT.B1%BURNAWAY) THEN
+         IF (SF%HT_DIM==1 .AND. ONE_D%N_LAYERS==1 .AND. SF%N_LAYERS==1 .AND. ONE_D%N_MATL>=1 .AND. &
+             .NOT.ONE_D%INTERNAL_RADIATION .AND. SF%GEOMETRY/=SURF_INNER_CYLINDRICAL) THEN
+            NWP_DEPTH = SUM(ONE_D%N_LAYER_CELLS(1:ONE_D%N_LAYERS))
+            IF (NWP_DEPTH>=8) ADAPT_ELIGIBLE = .TRUE.
+         ENDIF
+      ENDIF
+      IF (ADAPT_ELIGIBLE) THEN
          IF (DV%DEPTH > TWENTY_EPSILON_EB) THEN
             DEPTH = DV%DEPTH
          ELSE
             DEPTH = MAX(0._EB,SUM(ONE_D%LAYER_THICKNESS)+DV%DEPTH)
          ENDIF
-         NWP_DEPTH = SUM(ONE_D%N_LAYER_CELLS)
-         IF (NWP_DEPTH <= 0 .OR. B1%BURNAWAY .OR. SUM(ONE_D%LAYER_THICKNESS) <= TWENTY_EPSILON_EB .OR. &
-             DEPTH > SUM(ONE_D%LAYER_THICKNESS)) THEN
+         IF (SUM(ONE_D%LAYER_THICKNESS) <= TWENTY_EPSILON_EB) THEN
             RETURN
-         ENDIF
-         DEPTH_LOC = MIN(ONE_D%X(NWP_DEPTH), MAX(ONE_D%X(0), DEPTH))
-         I_DEPTH = NWP_DEPTH
-         DO II2=NWP_DEPTH,1,-1
-            IF (DEPTH_LOC<=ONE_D%X(II2)) I_DEPTH = II2
-         ENDDO
-         XC_LO = 0.5_EB*(ONE_D%X(0) + ONE_D%X(1))
-         XC_HI = 0.5_EB*(ONE_D%X(NWP_DEPTH-1) + ONE_D%X(NWP_DEPTH))
-         IF (DEPTH_LOC <= XC_LO) THEN
-            I_DEPTH_LO = 1
-            I_DEPTH_HI = 1
-            W_DEPTH    = 0._EB
-            IF (XC_LO - ONE_D%X(0) > TWENTY_EPSILON_EB) THEN
-               W_TMP = MIN(1._EB, MAX(0._EB, (DEPTH_LOC - ONE_D%X(0)) / (XC_LO - ONE_D%X(0))))
-            ELSE
-               W_TMP = 0._EB
+         ELSEIF (DEPTH > SUM(ONE_D%LAYER_THICKNESS)) THEN
+            IF (INDX /= 47) THEN
+               IF (ONE_D%PYROLYSIS_MODEL==PYROLYSIS_PREDICTED .OR. I_DEPTH==-1) RETURN
+               I_DEPTH = NWP_DEPTH
             ENDIF
-            TMP_DEPTH = (1._EB - W_TMP)*B1%TMP_F + W_TMP*ONE_D%TMP(1)
-         ELSEIF (DEPTH_LOC >= XC_HI) THEN
-            I_DEPTH_LO = NWP_DEPTH
-            I_DEPTH_HI = NWP_DEPTH
-            W_DEPTH    = 0._EB
-            IF (ONE_D%X(NWP_DEPTH) - XC_HI > TWENTY_EPSILON_EB) THEN
-               W_TMP = MIN(1._EB, MAX(0._EB, (DEPTH_LOC - XC_HI) / (ONE_D%X(NWP_DEPTH) - XC_HI)))
-            ELSE
-               W_TMP = 1._EB
-            ENDIF
-            TMP_DEPTH = (1._EB - W_TMP)*ONE_D%TMP(NWP_DEPTH) + W_TMP*B1%TMP_B
          ELSE
-            I_DEPTH_LO = 1
-            I_DEPTH_HI = NWP_DEPTH
-            DO II2=1,NWP_DEPTH-1
-               XC_LO = 0.5_EB*(ONE_D%X(II2-1) + ONE_D%X(II2))
-               XC_HI = 0.5_EB*(ONE_D%X(II2)   + ONE_D%X(II2+1))
-               IF (DEPTH_LOC <= XC_HI .OR. II2 == NWP_DEPTH-1) THEN
-                  I_DEPTH_LO = II2
-                  I_DEPTH_HI = II2 + 1
-                  IF (XC_HI - XC_LO > TWENTY_EPSILON_EB) THEN
-                     W_DEPTH = MIN(1._EB, MAX(0._EB, (DEPTH_LOC - XC_LO) / (XC_HI - XC_LO)))
-                  ELSE
-                     W_DEPTH = 0._EB
-                  ENDIF
-                  EXIT
-               ENDIF
+            DEPTH_LOC = MIN(ONE_D%X(NWP_DEPTH), MAX(ONE_D%X(0), DEPTH))
+            I_DEPTH = NWP_DEPTH
+            DO II2=NWP_DEPTH,1,-1
+               IF (DEPTH_LOC<=ONE_D%X(II2)) I_DEPTH = II2
             ENDDO
-            TMP_DEPTH = (1._EB - W_DEPTH)*ONE_D%TMP(I_DEPTH_LO) + W_DEPTH*ONE_D%TMP(I_DEPTH_HI)
+            XC_LO = 0.5_EB*(ONE_D%X(0) + ONE_D%X(1))
+            XC_HI = 0.5_EB*(ONE_D%X(NWP_DEPTH-1) + ONE_D%X(NWP_DEPTH))
+            IF (DEPTH_LOC <= XC_LO) THEN
+               I_DEPTH_LO = 1
+               I_DEPTH_HI = 1
+               W_DEPTH    = 0._EB
+               IF (XC_LO - ONE_D%X(0) > TWENTY_EPSILON_EB) THEN
+                  W_TMP = MIN(1._EB, MAX(0._EB, (DEPTH_LOC - ONE_D%X(0)) / (XC_LO - ONE_D%X(0))))
+               ELSE
+                  W_TMP = 0._EB
+               ENDIF
+               TMP_DEPTH = (1._EB - W_TMP)*B1%TMP_F + W_TMP*ONE_D%TMP(1)
+            ELSEIF (DEPTH_LOC >= XC_HI) THEN
+               I_DEPTH_LO = NWP_DEPTH
+               I_DEPTH_HI = NWP_DEPTH
+               W_DEPTH    = 0._EB
+               IF (ONE_D%X(NWP_DEPTH) - XC_HI > TWENTY_EPSILON_EB) THEN
+                  W_TMP = MIN(1._EB, MAX(0._EB, (DEPTH_LOC - XC_HI) / (ONE_D%X(NWP_DEPTH) - XC_HI)))
+               ELSE
+                  W_TMP = 1._EB
+               ENDIF
+               TMP_DEPTH = (1._EB - W_TMP)*ONE_D%TMP(NWP_DEPTH) + W_TMP*B1%TMP_B
+            ELSE
+               I_DEPTH_LO = 1
+               I_DEPTH_HI = NWP_DEPTH
+               DO II2=1,NWP_DEPTH-1
+                  XC_LO = 0.5_EB*(ONE_D%X(II2-1) + ONE_D%X(II2))
+                  XC_HI = 0.5_EB*(ONE_D%X(II2)   + ONE_D%X(II2+1))
+                  IF (DEPTH_LOC <= XC_HI .OR. II2 == NWP_DEPTH-1) THEN
+                     I_DEPTH_LO = II2
+                     I_DEPTH_HI = II2 + 1
+                     IF (XC_HI - XC_LO > TWENTY_EPSILON_EB) THEN
+                        W_DEPTH = MIN(1._EB, MAX(0._EB, (DEPTH_LOC - XC_LO) / (XC_HI - XC_LO)))
+                     ELSE
+                        W_DEPTH = 0._EB
+                     ENDIF
+                     EXIT
+                  ENDIF
+               ENDDO
+               TMP_DEPTH = (1._EB - W_DEPTH)*ONE_D%TMP(I_DEPTH_LO) + W_DEPTH*ONE_D%TMP(I_DEPTH_HI)
+            ENDIF
+            INTERP_DEPTH = .TRUE.
          ENDIF
-         INTERP_DEPTH = .TRUE.
       ELSEIF (ONE_D%PYROLYSIS_MODEL==PYROLYSIS_PREDICTED .OR. I_DEPTH==-1) THEN
          IF (DV%DEPTH > TWENTY_EPSILON_EB) THEN
             DEPTH = DV%DEPTH
@@ -9854,23 +9866,34 @@ SOLID_PHASE_SELECT: SELECT CASE(INDX)
    CASE(75) ! SOLID ENTHALPY
       SOLID_PHASE_OUTPUT = 0._EB
       IF (INTERP_DEPTH) THEN
-         H_LO = 0._EB
-         H_HI = 0._EB
-         ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(ONE_D%TMP(I_DEPTH_LO))))
-         DO J=1,ONE_D%N_MATL
-            IF (ONE_D%MATL_COMP(J)%RHO(I_DEPTH_LO)<=TWENTY_EPSILON_EB) CYCLE
-            ML => MATERIAL(ONE_D%MATL_INDEX(J))
-            H_LO = H_LO + ONE_D%MATL_COMP(J)%RHO(I_DEPTH_LO) * &
-                   (ML%H(ITMP)+(ONE_D%TMP(I_DEPTH_LO)-REAL(ITMP,EB))*(ML%H(MIN(I_MAX_TEMP,ITMP+1))-ML%H(ITMP)))
-         ENDDO
-         ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(ONE_D%TMP(I_DEPTH_HI))))
-         DO J=1,ONE_D%N_MATL
-            IF (ONE_D%MATL_COMP(J)%RHO(I_DEPTH_HI)<=TWENTY_EPSILON_EB) CYCLE
-            ML => MATERIAL(ONE_D%MATL_INDEX(J))
-            H_HI = H_HI + ONE_D%MATL_COMP(J)%RHO(I_DEPTH_HI) * &
-                   (ML%H(ITMP)+(ONE_D%TMP(I_DEPTH_HI)-REAL(ITMP,EB))*(ML%H(MIN(I_MAX_TEMP,ITMP+1))-ML%H(ITMP)))
-         ENDDO
-         SOLID_PHASE_OUTPUT = ((1._EB - W_DEPTH)*H_LO + W_DEPTH*H_HI) * 0.001_EB
+         IF (I_DEPTH_LO == I_DEPTH_HI) THEN
+            ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DEPTH)))
+            DO J=1,ONE_D%N_MATL
+               IF (ONE_D%MATL_COMP(J)%RHO(I_DEPTH_LO)<=TWENTY_EPSILON_EB) CYCLE
+               ML => MATERIAL(ONE_D%MATL_INDEX(J))
+               SOLID_PHASE_OUTPUT = SOLID_PHASE_OUTPUT + ONE_D%MATL_COMP(J)%RHO(I_DEPTH_LO) * &
+                      (ML%H(ITMP)+(TMP_DEPTH-REAL(ITMP,EB))*(ML%H(MIN(I_MAX_TEMP,ITMP+1))-ML%H(ITMP)))
+            ENDDO
+            SOLID_PHASE_OUTPUT = SOLID_PHASE_OUTPUT * 0.001_EB
+         ELSE
+            H_LO = 0._EB
+            H_HI = 0._EB
+            ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(ONE_D%TMP(I_DEPTH_LO))))
+            DO J=1,ONE_D%N_MATL
+               IF (ONE_D%MATL_COMP(J)%RHO(I_DEPTH_LO)<=TWENTY_EPSILON_EB) CYCLE
+               ML => MATERIAL(ONE_D%MATL_INDEX(J))
+               H_LO = H_LO + ONE_D%MATL_COMP(J)%RHO(I_DEPTH_LO) * &
+                      (ML%H(ITMP)+(ONE_D%TMP(I_DEPTH_LO)-REAL(ITMP,EB))*(ML%H(MIN(I_MAX_TEMP,ITMP+1))-ML%H(ITMP)))
+            ENDDO
+            ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(ONE_D%TMP(I_DEPTH_HI))))
+            DO J=1,ONE_D%N_MATL
+               IF (ONE_D%MATL_COMP(J)%RHO(I_DEPTH_HI)<=TWENTY_EPSILON_EB) CYCLE
+               ML => MATERIAL(ONE_D%MATL_INDEX(J))
+               H_HI = H_HI + ONE_D%MATL_COMP(J)%RHO(I_DEPTH_HI) * &
+                      (ML%H(ITMP)+(ONE_D%TMP(I_DEPTH_HI)-REAL(ITMP,EB))*(ML%H(MIN(I_MAX_TEMP,ITMP+1))-ML%H(ITMP)))
+            ENDDO
+            SOLID_PHASE_OUTPUT = ((1._EB - W_DEPTH)*H_LO + W_DEPTH*H_HI) * 0.001_EB
+         ENDIF
       ELSE
          SH_MATL_LOOP: DO J=1,ONE_D%N_MATL
             IF (ONE_D%MATL_COMP(J)%RHO(I_DEPTH)<=TWENTY_EPSILON_EB) CYCLE SH_MATL_LOOP
