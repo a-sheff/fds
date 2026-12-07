@@ -3120,8 +3120,8 @@ LOGICAL :: BLOWING,BLOWING_CORR
 INTEGER  :: SURF_GEOMETRY,ITMP,I,HTR
 REAL(EB) :: RE,H_NATURAL,H_FORCED,FRICTION_VELOCITY,YPLUS,ZSTAR,DN,TMP_FILM,MU_G,K_G,CP_G,&
             R_DROP,CONV_LENGTH,GR,RA,NUSSELT_FORCED,NUSSELT_FREE,NUSSELT_IMPINGE,PHI,XX,H_FIXED,&
-            U_IMP,U_EFF,RE_IMP,NUSSELT_STAG,NUSSELT_MIXED,NU_FREE_POS,NU_FORCED_POS,NU_IMP_POS,NU_MAX,&
-            U_CELL,V_CELL,W_CELL,M_DOT_G_PP,B_BLOW,BLOW_FAC,TMP_CLIP
+            U_IMP,U_EFF,RE_IMP,NUSSELT_STAG,NUSSELT_MIXED,NU_FREE_POS,NU_FORCED_POS,NU_IMP_POS,NU_FORCED_EFF,NU_MAX,&
+            U_CELL,V_CELL,W_CELL,M_DOT_G_PP,B_BLOW,BLOW_FAC
 INTEGER, PARAMETER :: NATURAL=1,FORCED=2,IMPACT=3,RESOLVED=4
 REAL(EB), PARAMETER :: C_IMP_STAG=4.0_EB  ! Calibrated local stagnation Nu = C_imp * Re_imp^0.5 * Pr^(1/3)
 TYPE(MESH_TYPE), POINTER :: M
@@ -3237,18 +3237,22 @@ ELSE H_FIXED_IF
                   ENDIF
                ELSEIF (PRESENT(CFACE_INDEX_IN)) THEN
                   IF (PREDICTOR) THEN
-                     U_CELL = 0.5_EB*(M%US(BC%IIG,BC%JJG,BC%KKG)+M%US(BC%IIG-1,BC%JJG,BC%KKG))
-                     V_CELL = 0.5_EB*(M%VS(BC%IIG,BC%JJG,BC%KKG)+M%VS(BC%IIG,BC%JJG-1,BC%KKG))
-                     W_CELL = 0.5_EB*(M%WS(BC%IIG,BC%JJG,BC%KKG)+M%WS(BC%IIG,BC%JJG,BC%KKG-1))
-                  ELSE
                      U_CELL = 0.5_EB*(M%U(BC%IIG,BC%JJG,BC%KKG)+M%U(BC%IIG-1,BC%JJG,BC%KKG))
                      V_CELL = 0.5_EB*(M%V(BC%IIG,BC%JJG,BC%KKG)+M%V(BC%IIG,BC%JJG-1,BC%KKG))
                      W_CELL = 0.5_EB*(M%W(BC%IIG,BC%JJG,BC%KKG)+M%W(BC%IIG,BC%JJG,BC%KKG-1))
+                  ELSE
+                     U_CELL = 0.5_EB*(M%US(BC%IIG,BC%JJG,BC%KKG)+M%US(BC%IIG-1,BC%JJG,BC%KKG))
+                     V_CELL = 0.5_EB*(M%VS(BC%IIG,BC%JJG,BC%KKG)+M%VS(BC%IIG,BC%JJG-1,BC%KKG))
+                     W_CELL = 0.5_EB*(M%WS(BC%IIG,BC%JJG,BC%KKG)+M%WS(BC%IIG,BC%JJG,BC%KKG-1))
                   ENDIF
                   U_IMP = MAX(0._EB,-(BC%NVEC(1)*U_CELL+BC%NVEC(2)*V_CELL+BC%NVEC(3)*W_CELL))
                ENDIF
                IF (U_IMP > 0._EB) THEN
-                  U_EFF = SQRT(B1%U_TANG**2 + U_IMP**2)
+                  IF (PRESENT(CFACE_INDEX_IN)) THEN
+                     U_EFF = B1%U_TANG
+                  ELSE
+                     U_EFF = SQRT(B1%U_TANG**2 + U_IMP**2)
+                  ENDIF
                   RE = B1%RHO_G*U_EFF*CONV_LENGTH/MU_G
                   RE_IMP = B1%RHO_G*U_IMP*CONV_LENGTH/MU_G
                   NUSSELT_STAG = C_IMP_STAG*SQRT(RE_IMP)*PR_ONTH
@@ -3312,10 +3316,10 @@ ELSE H_FIXED_IF
                   NU_FREE_POS = MAX(0._EB,NUSSELT_FREE)
                   NU_FORCED_POS = MAX(0._EB,NUSSELT_FORCED)
                   NU_IMP_POS = MAX(0._EB,NUSSELT_IMPINGE)
-                  NU_MAX = MAX(NU_FREE_POS,NU_FORCED_POS,NU_IMP_POS)
+                  NU_FORCED_EFF = MAX(NU_FORCED_POS,NU_IMP_POS)
+                  NU_MAX = MAX(NU_FREE_POS,NU_FORCED_EFF)
                   IF (NU_MAX > TWENTY_EPSILON_EB) THEN
-                     NUSSELT_MIXED = NU_MAX*((NU_FREE_POS/NU_MAX)**3 + (NU_FORCED_POS/NU_MAX)**3 + &
-                                             (NU_IMP_POS/NU_MAX)**3)**ONTH
+                     NUSSELT_MIXED = NU_MAX*((NU_FREE_POS/NU_MAX)**3 + (NU_FORCED_EFF/NU_MAX)**3)**ONTH
                   ELSE
                      NUSSELT_MIXED = 0._EB
                   ENDIF
@@ -3347,20 +3351,26 @@ ENDIF H_FIXED_IF
 
 IF (BLOWING_CORR .AND. .NOT. SF%BOUNDARY_FUEL_MODEL .AND. SIM_MODE /= DNS_MODE .AND. ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
    ! Spalding / stagnant-film pyrolysis-blowing correction:
-   !   B = clamp(m''_gas * cp_g / h_0, 0, 50),  h_eff = h_0 * B / (exp(B) - 1)
+   !   B = clamp(sum(m''_i * cp_i(T_film)) / h_0, 0, 50),  h_eff = h_0 * B / (exp(B) - 1)
    !   with Taylor expansion 1 - B/2 + B^2/12 for B < 1e-4 and exact factor 1.0 when m''_gas <= 0.
    M_DOT_G_PP = SUM(B1%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES))
    BLOW_FAC = 1._EB
    IF (M_DOT_G_PP > TWENTY_EPSILON_EB .AND. HEAT_TRANSFER_COEFFICIENT > TWENTY_EPSILON_EB) THEN
-      TMP_CLIP = MAX(1._EB,MIN(REAL(I_MAX_TEMP,EB),TMP_FILM))
-      CALL GET_SPECIFIC_HEAT(B1%ZZ_G,CP_G,TMP_CLIP)
-      B_BLOW = MIN(50._EB,M_DOT_G_PP*CP_G/HEAT_TRANSFER_COEFFICIENT)
-      IF (B_BLOW < 1.E-4_EB) THEN
-         BLOW_FAC = 1._EB - 0.5_EB*B_BLOW + (B_BLOW*B_BLOW)/12._EB
-      ELSE
-         BLOW_FAC = B_BLOW/(EXP(B_BLOW) - 1._EB)
+      ITMP = MAX(0,MIN(I_MAX_TEMP,INT(TMP_FILM)))
+      PHI = 0._EB
+      DO I=1,N_TRACKED_SPECIES
+         IF (ABS(B1%M_DOT_G_PP_ACTUAL(I)) <= TWENTY_EPSILON_EB) CYCLE
+         PHI = PHI + B1%M_DOT_G_PP_ACTUAL(I)*CP_Z(ITMP,I)
+      ENDDO
+      IF (PHI > TWENTY_EPSILON_EB) THEN
+         B_BLOW = MIN(50._EB,PHI/HEAT_TRANSFER_COEFFICIENT)
+         IF (B_BLOW < 1.E-4_EB) THEN
+            BLOW_FAC = 1._EB - 0.5_EB*B_BLOW + (B_BLOW*B_BLOW)/12._EB
+         ELSE
+            BLOW_FAC = B_BLOW/(EXP(B_BLOW) - 1._EB)
+         ENDIF
+         HEAT_TRANSFER_COEFFICIENT = HEAT_TRANSFER_COEFFICIENT*BLOW_FAC
       ENDIF
-      HEAT_TRANSFER_COEFFICIENT = HEAT_TRANSFER_COEFFICIENT*BLOW_FAC
    ENDIF
    IF (SF%INCLUDE_BOUNDARY_PROP2_TYPE .AND. ASSOCIATED(B2)) B2%BLOWING_CORRECTION = BLOW_FAC
 ELSEIF (BLOWING .AND. .NOT. SF%BOUNDARY_FUEL_MODEL .AND. SIM_MODE /= DNS_MODE .AND. ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
