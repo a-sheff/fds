@@ -3295,7 +3295,7 @@ ENDDO
 
 ! Precompute deterministic QMC cosine-weighted hemisphere directions for opt-in DEVC ray-tracing
 
-IF (RAY_TRACE_DEVC .AND. RADIATION) CALL INIT_RAY_TRACE_DIRECTIONS
+IF (RAY_TRACE_DEVC .AND. RADIATION .AND. .NOT.CYLINDRICAL .AND. .NOT.CC_IBM) CALL INIT_RAY_TRACE_DIRECTIONS
 
 END SUBROUTINE INIT_RADIATION
 
@@ -4217,9 +4217,11 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       RTE_SOURCE = KFST4_GAS + KFST4_PART + &
                    RSA_RAT*(SCAEFF+SCAEFF_G)*UIIOLD
 
-      IF (RAY_TRACE_DEVC) THEN
-         MESHES(NM)%RT_EXTCOE(1:IBAR,1:JBAR,1:KBAR,IBND) = EXTCOE(1:IBAR,1:JBAR,1:KBAR)
-         MESHES(NM)%RT_SOURCE(1:IBAR,1:JBAR,1:KBAR,IBND) = RTE_SOURCE(1:IBAR,1:JBAR,1:KBAR)
+      IF (RAY_TRACE_DEVC .AND. .NOT.CYLINDRICAL .AND. .NOT.CC_IBM) THEN
+         IF (ALLOCATED(MESHES(NM)%RT_EXTCOE)) THEN
+            MESHES(NM)%RT_EXTCOE(1:IBAR,1:JBAR,1:KBAR,IBND) = EXTCOE(1:IBAR,1:JBAR,1:KBAR)
+            MESHES(NM)%RT_SOURCE(1:IBAR,1:JBAR,1:KBAR,IBND) = RTE_SOURCE(1:IBAR,1:JBAR,1:KBAR)
+         ENDIF
       ENDIF
 
       UII = 0._EB
@@ -4849,7 +4851,9 @@ IF (UPDATE_INTENSITY) THEN
       ENDDO
    ENDDO
 
-   IF (RAY_TRACE_DEVC) MESHES(NM)%RT_UPDATE_ID = MESHES(NM)%RT_UPDATE_ID + 1
+   IF (RAY_TRACE_DEVC .AND. .NOT.CYLINDRICAL .AND. .NOT.CC_IBM) THEN
+      IF (ALLOCATED(MESHES(NM)%RT_EXTCOE)) MESHES(NM)%RT_UPDATE_ID = MESHES(NM)%RT_UPDATE_ID + 1
+   ENDIF
 
 ENDIF
 
@@ -5280,9 +5284,10 @@ REAL(EB) :: N_VEC(3),AUX(3),T1(3),T2(3),NNORM,T1NORM,D1,D2,DN,SX,SY,SZ
 REAL(EB) :: OX,OY,OZ,PX,PY,PZ,RSX,RSY,RSZ,TMAX_X,TMAX_Y,TMAX_Z,T_CUR,T_NEXT,DS
 REAL(EB) :: KAP,SRC,XI,ATTEN,TAU_MAX,I_SUM,I_W,INRAD_TMP,TMP_EXT,TSI,BBF,MOL_RAT,R_MIXTURE
 REAL(EB) :: MAX_DOT,DOT_VAL,INV_NIC,IL_FACE
+REAL(EB) :: PX_IN,PY_IN,PZ_IN,DX_NEXT,DY_NEXT,DZ_NEXT,TOL_X,TOL_Y,TOL_Z
 REAL(EB) :: BBFA(NUMBER_SPECTRAL_BANDS),TAU(NUMBER_SPECTRAL_BANDS),I_RAY(NUMBER_SPECTRAL_BANDS)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: Z_ARRAY
-LOGICAL :: NARROW_FOV,STEPPED_MESH,FOUND_IL
+LOGICAL :: NARROW_FOV,STEPPED_MESH,FOUND_IL,RAY_DONE,IS_SOLID_NEW,IN_BOUNDS_NEXT
 
 TYPE(MESH_TYPE), POINTER :: M0,MM,MM_NEXT
 TYPE(WALL_TYPE), POINTER :: WC
@@ -5402,6 +5407,8 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
    ENDIF
    CALL INIT_DDA_AXIS(SZ, OZ, MM%Z(K-1), MM%Z(K), STEP_Z, RSZ, TMAX_Z)
 
+   RAY_DONE = .FALSE.
+
    STEP_LOOP: DO N_STEPS = 1, MAX_STEPS
 
       IF (TMAX_X <= TMAX_Y .AND. TMAX_X <= TMAX_Z) THEN
@@ -5419,7 +5426,16 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
       ENDIF
 
       IF (T_NEXT >= 0.5_EB*HUGE_T .OR. EXIT_DIR == 0) THEN
-         I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
+         DO IBND = 1, NSB
+            KAP = MAX(0._EB, MM%RT_EXTCOE(I,J,K,IBND))
+            SRC = MAX(0._EB, MM%RT_SOURCE(I,J,K,IBND))
+            IF (KAP > 1.E-15_EB) THEN
+               I_RAY(IBND) = I_RAY(IBND) + TAU(IBND)*(RFPI*SRC/KAP)
+            ELSE
+               I_RAY(IBND) = I_RAY(IBND) + TAU(IBND)*BBFA(IBND)*RPI_SIGMA*TMPA4
+            ENDIF
+         ENDDO
+         RAY_DONE = .TRUE.
          EXIT STEP_LOOP
       ENDIF
 
@@ -5440,11 +5456,16 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
             I_RAY(1) = I_RAY(1) + TAU(1)*RFPI*SRC*DS*(1._EB - 0.5_EB*XI + SIXTH*XI*XI)
             TAU(1)   = TAU(1)*(1._EB - XI + 0.5_EB*XI*XI)
          ENDIF
-         IF (TAU(1) < 1.E-5_EB) EXIT STEP_LOOP
+         IF (TAU(1) < 1.E-8_EB) THEN
+            IF (KAP > 1.E-15_EB) I_RAY(1) = I_RAY(1) + TAU(1)*(RFPI*SRC/KAP)
+            TAU(1) = 0._EB
+            RAY_DONE = .TRUE.
+            EXIT STEP_LOOP
+         ENDIF
       ELSE
          TAU_MAX = 0._EB
          DO IBND = 1, NSB
-            IF (TAU(IBND) < 1.E-5_EB) CYCLE
+            IF (TAU(IBND) < 1.E-8_EB) CYCLE
             KAP = MAX(0._EB, MM%RT_EXTCOE(I,J,K,IBND))
             SRC = MAX(0._EB, MM%RT_SOURCE(I,J,K,IBND))
             XI  = KAP*DS
@@ -5456,9 +5477,16 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
                I_RAY(IBND) = I_RAY(IBND) + TAU(IBND)*RFPI*SRC*DS*(1._EB - 0.5_EB*XI + SIXTH*XI*XI)
                TAU(IBND)   = TAU(IBND)*(1._EB - XI + 0.5_EB*XI*XI)
             ENDIF
+            IF (TAU(IBND) < 1.E-8_EB) THEN
+               IF (KAP > 1.E-15_EB) I_RAY(IBND) = I_RAY(IBND) + TAU(IBND)*(RFPI*SRC/KAP)
+               TAU(IBND) = 0._EB
+            ENDIF
             IF (TAU(IBND) > TAU_MAX) TAU_MAX = TAU(IBND)
          ENDDO
-         IF (TAU_MAX < 1.E-5_EB) EXIT STEP_LOOP
+         IF (TAU_MAX < 1.E-8_EB) THEN
+            RAY_DONE = .TRUE.
+            EXIT STEP_LOOP
+         ENDIF
       ENDIF
 
       ! Inspect exited face of cell (I,J,K) for wall, open, mirror, or mesh boundary
@@ -5476,13 +5504,13 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
                IF (NSB == 1) THEN
                   I_W = RPI*B1%Q_RAD_OUT
                   IF (B1%EMISSIVITY < 1._EB - TWENTY_EPSILON_EB) THEN
-                     IF (B1%EMISSIVITY > 1.E-6_EB) THEN
-                        I_W = I_W + RPI*(1._EB - B1%EMISSIVITY)*(B1%Q_RAD_IN/B1%EMISSIVITY)
-                     ELSEIF (WC%BR_INDEX > 0) THEN
+                     IF (WC%BR_INDEX > 0 .AND. WC%BC_INDEX > 0) THEN
                         BR     => MM%BOUNDARY_RADIA(WC%BR_INDEX)
                         BC_HIT => MM%BOUNDARY_COORD(WC%BC_INDEX)
                         INRAD_TMP = SUM(-DLN(BC_HIT%IOR,:)*BR%BAND(1)%ILW(:), 1, DLN(BC_HIT%IOR,:)<0._EB)
-                        I_W = I_W + RPI*INRAD_TMP
+                        I_W = I_W + RPI*(1._EB - B1%EMISSIVITY)*INRAD_TMP
+                     ELSEIF (B1%EMISSIVITY > 1.E-6_EB) THEN
+                        I_W = I_W + RPI*(1._EB - B1%EMISSIVITY)*(B1%Q_RAD_IN/B1%EMISSIVITY)
                      ENDIF
                   ENDIF
                   I_RAY(1) = I_RAY(1) + TAU(1)*I_W
@@ -5495,7 +5523,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
                                (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE) + TWENTY_EPSILON_EB)
                   ENDIF
                   DO IBND = 1, NSB
-                     IF (WIDE_BAND_MODEL) THEN
+                     IF (WIDE_BAND_MODEL .OR. (NSB > 1 .AND. .NOT.WSGG_MODEL .AND. ALLOCATED(WL_LOW))) THEN
                         BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),B1%TMP_F)
                      ELSEIF (WSGG_MODEL) THEN
                         BBF = A_WSGG(B1%TMP_F,MOL_RAT,IBND)
@@ -5511,6 +5539,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
                      I_RAY(IBND) = I_RAY(IBND) + TAU(IBND)*I_W
                   ENDDO
                ENDIF
+               RAY_DONE = .TRUE.
                EXIT STEP_LOOP
 
             CASE (OPEN_BOUNDARY)
@@ -5523,6 +5552,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
                   ENDIF
                ENDIF
                I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMP_EXT**4
+               RAY_DONE = .TRUE.
                EXIT STEP_LOOP
 
             CASE (MIRROR_BOUNDARY)
@@ -5550,6 +5580,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
                      ENDIF
                   ENDIF
                   IF (.NOT.FOUND_IL) I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
+                  RAY_DONE = .TRUE.
                   EXIT STEP_LOOP
                ENDIF
 
@@ -5589,56 +5620,119 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
                IF (IW <= MM%N_EXTERNAL_WALL_CELLS) THEN
                   EWC => MM%EXTERNAL_WALL(IW)
                   NOM = EWC%NOM
-                  IF (NOM > 0 .AND. PROCESS(NOM) == MY_RANK .AND. N_MESH_CROSS < MAX_MESH_CROSS) THEN
-                     MM_NEXT => MESHES(NOM)
-                     IF (ALLOCATED(MM_NEXT%RT_EXTCOE)) THEN
-                        PX = OX + T_NEXT*SX
-                        PY = OY + T_NEXT*SY
-                        PZ = OZ + T_NEXT*SZ
-                        SELECT CASE (EXIT_DIR)
-                           CASE ( 1)
-                              I_NEW = 1 ; PX = MM_NEXT%X(0)
-                              IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
-                              K_NEW = FIND_CELL_1D(PZ,MM_NEXT%Z,MM_NEXT%KBAR)
-                           CASE (-1)
-                              I_NEW = MM_NEXT%IBAR ; PX = MM_NEXT%X(MM_NEXT%IBAR)
-                              IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
-                              K_NEW = FIND_CELL_1D(PZ,MM_NEXT%Z,MM_NEXT%KBAR)
-                           CASE ( 2)
-                              I_NEW = FIND_CELL_1D(PX,MM_NEXT%X,MM_NEXT%IBAR)
-                              J_NEW = 1 ; PY = MM_NEXT%Y(0)
-                              K_NEW = FIND_CELL_1D(PZ,MM_NEXT%Z,MM_NEXT%KBAR)
-                           CASE (-2)
-                              I_NEW = FIND_CELL_1D(PX,MM_NEXT%X,MM_NEXT%IBAR)
-                              J_NEW = MM_NEXT%JBAR ; PY = MM_NEXT%Y(MM_NEXT%JBAR)
-                              K_NEW = FIND_CELL_1D(PZ,MM_NEXT%Z,MM_NEXT%KBAR)
-                           CASE ( 3)
-                              I_NEW = FIND_CELL_1D(PX,MM_NEXT%X,MM_NEXT%IBAR)
-                              IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
-                              K_NEW = 1 ; PZ = MM_NEXT%Z(0)
-                           CASE (-3)
-                              I_NEW = FIND_CELL_1D(PX,MM_NEXT%X,MM_NEXT%IBAR)
-                              IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
-                              K_NEW = MM_NEXT%KBAR ; PZ = MM_NEXT%Z(MM_NEXT%KBAR)
-                        END SELECT
-                        IC_NEW = MM_NEXT%CELL_INDEX(I_NEW,J_NEW,K_NEW)
-                        IF (IC_NEW == 0 .OR. .NOT.MM_NEXT%CELL(IC_NEW)%SOLID) THEN
-                           N_MESH_CROSS = N_MESH_CROSS + 1
-                           CM = NOM
-                           MM => MM_NEXT
-                           I  = I_NEW ; J = J_NEW ; K = K_NEW
-                           OX = MIN(MAX(PX, MM%X(I-1)), MM%X(I))
-                           OY = MIN(MAX(PY, MM%Y(J-1)), MM%Y(J))
-                           OZ = MIN(MAX(PZ, MM%Z(K-1)), MM%Z(K))
-                           T_CUR = 0._EB
-                           CALL INIT_DDA_AXIS(SX, OX, MM%X(I-1), MM%X(I), STEP_X, RSX, TMAX_X)
-                           IF (TWO_D) THEN
-                              STEP_Y = 0 ; RSY = 0._EB ; TMAX_Y = HUGE_T
+                  IF (NOM > 0 .AND. N_MESH_CROSS < MAX_MESH_CROSS) THEN
+                     IF (PROCESS(NOM) == MY_RANK) THEN
+                        MM_NEXT => MESHES(NOM)
+                        IF (ALLOCATED(MM_NEXT%RT_EXTCOE) .AND. MM_NEXT%RT_UPDATE_ID > 0) THEN
+                           PX = OX + T_NEXT*SX
+                           PY = OY + T_NEXT*SY
+                           PZ = OZ + T_NEXT*SZ
+                           SELECT CASE (AXIS_HIT)
+                              CASE (1)
+                                 IF (EXIT_DIR > 0) THEN ; PX = MM%X(I) ; ELSE ; PX = MM%X(I-1) ; ENDIF
+                                 PY = MIN(MAX(PY, MM%Y(J-1)), MM%Y(J))
+                                 PZ = MIN(MAX(PZ, MM%Z(K-1)), MM%Z(K))
+                              CASE (2)
+                                 PX = MIN(MAX(PX, MM%X(I-1)), MM%X(I))
+                                 IF (EXIT_DIR > 0) THEN ; PY = MM%Y(J) ; ELSE ; PY = MM%Y(J-1) ; ENDIF
+                                 PZ = MIN(MAX(PZ, MM%Z(K-1)), MM%Z(K))
+                              CASE (3)
+                                 PX = MIN(MAX(PX, MM%X(I-1)), MM%X(I))
+                                 PY = MIN(MAX(PY, MM%Y(J-1)), MM%Y(J))
+                                 IF (EXIT_DIR > 0) THEN ; PZ = MM%Z(K) ; ELSE ; PZ = MM%Z(K-1) ; ENDIF
+                           END SELECT
+                           IN_BOUNDS_NEXT = .FALSE.
+                           IF (WC%BOUNDARY_TYPE == PERIODIC_BOUNDARY) THEN
+                              IN_BOUNDS_NEXT = .TRUE.
+                              SELECT CASE (EXIT_DIR)
+                                 CASE ( 1)
+                                    I_NEW = 1 ; PX = MM_NEXT%X(0)
+                                    IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
+                                    K_NEW = FIND_CELL_1D(PZ,MM_NEXT%Z,MM_NEXT%KBAR)
+                                 CASE (-1)
+                                    I_NEW = MM_NEXT%IBAR ; PX = MM_NEXT%X(MM_NEXT%IBAR)
+                                    IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
+                                    K_NEW = FIND_CELL_1D(PZ,MM_NEXT%Z,MM_NEXT%KBAR)
+                                 CASE ( 2)
+                                    I_NEW = FIND_CELL_1D(PX,MM_NEXT%X,MM_NEXT%IBAR)
+                                    J_NEW = 1 ; PY = MM_NEXT%Y(0)
+                                    K_NEW = FIND_CELL_1D(PZ,MM_NEXT%Z,MM_NEXT%KBAR)
+                                 CASE (-2)
+                                    I_NEW = FIND_CELL_1D(PX,MM_NEXT%X,MM_NEXT%IBAR)
+                                    J_NEW = MM_NEXT%JBAR ; PY = MM_NEXT%Y(MM_NEXT%JBAR)
+                                    K_NEW = FIND_CELL_1D(PZ,MM_NEXT%Z,MM_NEXT%KBAR)
+                                 CASE ( 3)
+                                    I_NEW = FIND_CELL_1D(PX,MM_NEXT%X,MM_NEXT%IBAR)
+                                    IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
+                                    K_NEW = 1 ; PZ = MM_NEXT%Z(0)
+                                 CASE (-3)
+                                    I_NEW = FIND_CELL_1D(PX,MM_NEXT%X,MM_NEXT%IBAR)
+                                    IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
+                                    K_NEW = MM_NEXT%KBAR ; PZ = MM_NEXT%Z(MM_NEXT%KBAR)
+                              END SELECT
                            ELSE
-                              CALL INIT_DDA_AXIS(SY, OY, MM%Y(J-1), MM%Y(J), STEP_Y, RSY, TMAX_Y)
+                              DX_NEXT = (MM_NEXT%X(MM_NEXT%IBAR) - MM_NEXT%X(0)) / REAL(MAX(1,MM_NEXT%IBAR),EB)
+                              DY_NEXT = (MM_NEXT%Y(MM_NEXT%JBAR) - MM_NEXT%Y(0)) / REAL(MAX(1,MM_NEXT%JBAR),EB)
+                              DZ_NEXT = (MM_NEXT%Z(MM_NEXT%KBAR) - MM_NEXT%Z(0)) / REAL(MAX(1,MM_NEXT%KBAR),EB)
+                              TOL_X   = 1.E-6_EB*DX_NEXT
+                              TOL_Y   = 1.E-6_EB*DY_NEXT
+                              TOL_Z   = 1.E-6_EB*DZ_NEXT
+                              PX_IN   = PX ; PY_IN = PY ; PZ_IN = PZ
+                              SELECT CASE (EXIT_DIR)
+                                 CASE ( 1)
+                                    PX_IN = PX + 1.E-7_EB*DX_NEXT*SIGN(1._EB,SX)
+                                    IN_BOUNDS_NEXT = (PX_IN > MM_NEXT%X(0) .AND. PX_IN < MM_NEXT%X(MM_NEXT%IBAR) .AND. &
+                                                      PZ_IN >= MM_NEXT%Z(0)-TOL_Z .AND. PZ_IN <= MM_NEXT%Z(MM_NEXT%KBAR)+TOL_Z)
+                                    IF (.NOT.TWO_D) IN_BOUNDS_NEXT = IN_BOUNDS_NEXT .AND. &
+                                       (PY_IN >= MM_NEXT%Y(0)-TOL_Y .AND. PY_IN <= MM_NEXT%Y(MM_NEXT%JBAR)+TOL_Y)
+                                 CASE (-1)
+                                    PX_IN = PX + 1.E-7_EB*DX_NEXT*SIGN(1._EB,SX)
+                                    IN_BOUNDS_NEXT = (PX_IN > MM_NEXT%X(0) .AND. PX_IN < MM_NEXT%X(MM_NEXT%IBAR) .AND. &
+                                                      PZ_IN >= MM_NEXT%Z(0)-TOL_Z .AND. PZ_IN <= MM_NEXT%Z(MM_NEXT%KBAR)+TOL_Z)
+                                    IF (.NOT.TWO_D) IN_BOUNDS_NEXT = IN_BOUNDS_NEXT .AND. &
+                                       (PY_IN >= MM_NEXT%Y(0)-TOL_Y .AND. PY_IN <= MM_NEXT%Y(MM_NEXT%JBAR)+TOL_Y)
+                                 CASE ( 2,-2)
+                                    PY_IN = PY + 1.E-7_EB*DY_NEXT*SIGN(1._EB,SY)
+                                    IN_BOUNDS_NEXT = (PY_IN > MM_NEXT%Y(0) .AND. PY_IN < MM_NEXT%Y(MM_NEXT%JBAR) .AND. &
+                                                      PX_IN >= MM_NEXT%X(0)-TOL_X .AND. &
+                                                      PX_IN <= MM_NEXT%X(MM_NEXT%IBAR)+TOL_X .AND. &
+                                                      PZ_IN >= MM_NEXT%Z(0)-TOL_Z .AND. PZ_IN <= MM_NEXT%Z(MM_NEXT%KBAR)+TOL_Z)
+                                 CASE ( 3,-3)
+                                    PZ_IN = PZ + 1.E-7_EB*DZ_NEXT*SIGN(1._EB,SZ)
+                                    IN_BOUNDS_NEXT = (PZ_IN > MM_NEXT%Z(0) .AND. PZ_IN < MM_NEXT%Z(MM_NEXT%KBAR) .AND. &
+                                                      PX_IN >= MM_NEXT%X(0)-TOL_X .AND. PX_IN <= MM_NEXT%X(MM_NEXT%IBAR)+TOL_X)
+                                    IF (.NOT.TWO_D) IN_BOUNDS_NEXT = IN_BOUNDS_NEXT .AND. &
+                                       (PY_IN >= MM_NEXT%Y(0)-TOL_Y .AND. PY_IN <= MM_NEXT%Y(MM_NEXT%JBAR)+TOL_Y)
+                              END SELECT
+                              IF (IN_BOUNDS_NEXT) THEN
+                                 I_NEW = FIND_CELL_1D(PX_IN,MM_NEXT%X,MM_NEXT%IBAR)
+                                 IF (TWO_D) THEN ; J_NEW = 1 ; ELSE ; J_NEW = FIND_CELL_1D(PY_IN,MM_NEXT%Y,MM_NEXT%JBAR) ; ENDIF
+                                 K_NEW = FIND_CELL_1D(PZ_IN,MM_NEXT%Z,MM_NEXT%KBAR)
+                              ENDIF
                            ENDIF
-                           CALL INIT_DDA_AXIS(SZ, OZ, MM%Z(K-1), MM%Z(K), STEP_Z, RSZ, TMAX_Z)
-                           STEPPED_MESH = .TRUE.
+                           IF (IN_BOUNDS_NEXT) THEN
+                              IC_NEW = MM_NEXT%CELL_INDEX(I_NEW,J_NEW,K_NEW)
+                              IS_SOLID_NEW = .FALSE.
+                              IF (IC_NEW > 0) IS_SOLID_NEW = MM_NEXT%CELL(IC_NEW)%SOLID
+                              IF (.NOT.IS_SOLID_NEW) THEN
+                                 N_MESH_CROSS = N_MESH_CROSS + 1
+                                 CM = NOM
+                                 MM => MM_NEXT
+                                 I  = I_NEW ; J = J_NEW ; K = K_NEW
+                                 OX = MIN(MAX(PX, MM%X(I-1)), MM%X(I))
+                                 OY = MIN(MAX(PY, MM%Y(J-1)), MM%Y(J))
+                                 OZ = MIN(MAX(PZ, MM%Z(K-1)), MM%Z(K))
+                                 T_CUR = 0._EB
+                                 CALL INIT_DDA_AXIS(SX, OX, MM%X(I-1), MM%X(I), STEP_X, RSX, TMAX_X)
+                                 IF (TWO_D) THEN
+                                    STEP_Y = 0 ; RSY = 0._EB ; TMAX_Y = HUGE_T
+                                 ELSE
+                                    CALL INIT_DDA_AXIS(SY, OY, MM%Y(J-1), MM%Y(J), STEP_Y, RSY, TMAX_Y)
+                                 ENDIF
+                                 CALL INIT_DDA_AXIS(SZ, OZ, MM%Z(K-1), MM%Z(K), STEP_Z, RSZ, TMAX_Z)
+                                 STEPPED_MESH = .TRUE.
+                              ENDIF
+                           ENDIF
                         ENDIF
                      ENDIF
                   ENDIF
@@ -5674,6 +5768,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
                   ENDIF
                ENDIF
                IF (.NOT.FOUND_IL) I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
+               RAY_DONE = .TRUE.
                EXIT STEP_LOOP
 
             CASE (NULL_BOUNDARY)
@@ -5681,6 +5776,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
 
             CASE DEFAULT
                I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
+               RAY_DONE = .TRUE.
                EXIT STEP_LOOP
 
          END SELECT
@@ -5693,6 +5789,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
             I = I + STEP_X
             IF (I < 1 .OR. I > MM%IBAR) THEN
                I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
+               RAY_DONE = .TRUE.
                EXIT STEP_LOOP
             ENDIF
             IF (STEP_X > 0) THEN
@@ -5704,6 +5801,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
             J = J + STEP_Y
             IF (J < 1 .OR. J > MM%JBAR) THEN
                I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
+               RAY_DONE = .TRUE.
                EXIT STEP_LOOP
             ENDIF
             IF (STEP_Y > 0) THEN
@@ -5715,6 +5813,7 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
             K = K + STEP_Z
             IF (K < 1 .OR. K > MM%KBAR) THEN
                I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
+               RAY_DONE = .TRUE.
                EXIT STEP_LOOP
             ENDIF
             IF (STEP_Z > 0) THEN
@@ -5728,11 +5827,14 @@ RAY_LOOP: DO KRAY = 1, RAY_TRACE_RAYS
       IF (IC > 0) THEN
          IF (MM%CELL(IC)%SOLID) THEN
             I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
+            RAY_DONE = .TRUE.
             EXIT STEP_LOOP
          ENDIF
       ENDIF
 
    ENDDO STEP_LOOP
+
+   IF (.NOT.RAY_DONE) I_RAY(1:NSB) = I_RAY(1:NSB) + TAU(1:NSB)*BBFA(1:NSB)*RPI_SIGMA*TMPA4
 
    I_SUM = I_SUM + SUM(I_RAY(1:NSB))
 
