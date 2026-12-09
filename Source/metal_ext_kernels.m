@@ -1271,6 +1271,341 @@ static const char *kExtPhysicsMSL =
 "    }\n"
 "}\n"
 "\n"
+"struct RaytraceMMParams {\n"
+"    uint ibar, jbar, kbar;\n"
+"    uint nx_g, ny_g, nz_g;\n"
+"    uint n_targets;\n"
+"    uint n_rays;\n"
+"    uint tgt_global_base;\n"
+"    uint max_out_rays;\n"
+"    float rfpi;\n"
+"    float amb_il;\n"
+"};\n"
+"\n"
+"kernel void radi_raytrace_qmc_mm(\n"
+"    device const float *targets     [[buffer(0)]],\n"
+"    device const float *x_nodes     [[buffer(1)]],\n"
+"    device const float *y_nodes     [[buffer(2)]],\n"
+"    device const float *z_nodes     [[buffer(3)]],\n"
+"    device const float *extcoe      [[buffer(4)]],\n"
+"    device const float *rte_src     [[buffer(5)]],\n"
+"    device const int   *cell_index  [[buffer(6)]],\n"
+"    device const uchar *cell_solid  [[buffer(7)]],\n"
+"    device const float *face_il     [[buffer(8)]],\n"
+"    device const uchar *face_btype  [[buffer(9)]],\n"
+"    device const int   *face_nom    [[buffer(10)]],\n"
+"    device float       *q_inc_out   [[buffer(11)]],\n"
+"    device float       *out_pkt_f   [[buffer(12)]], // 9 floats/ray: px,py,pz, dx,dy,dz, t_ray, w_scale, fb_il\n"
+"    device int         *out_pkt_i   [[buffer(13)]], // 2 ints/ray:   dest_mesh, global_tgt\n"
+"    device atomic_uint *out_count   [[buffer(14)]],\n"
+"    constant RaytraceMMParams &p    [[buffer(15)]],\n"
+"    uint lid                        [[thread_position_in_threadgroup]],\n"
+"    uint tgid                       [[threadgroup_position_in_grid]])\n"
+"{\n"
+"    threadgroup float s_acc[256];\n"
+"    if (tgid >= p.n_targets) return;\n"
+"\n"
+"    uint tb = tgid * 8u;\n"
+"    float3 orig = float3(targets[tb + 0u], targets[tb + 1u], targets[tb + 2u]);\n"
+"    float3 nrm  = normalize(float3(targets[tb + 3u], targets[tb + 4u], targets[tb + 5u]));\n"
+"    float mu_min = clamp(targets[tb + 6u], 0.0f, 0.9999f);\n"
+"    float vaf_sc = targets[tb + 7u];\n"
+"    float w_scale = vaf_sc / (float)p.n_rays;\n"
+"    int global_tgt = (int)(p.tgt_global_base + tgid);\n"
+"\n"
+"    float sg = (nrm.z >= 0.0f) ? 1.0f : -1.0f;\n"
+"    float a_onb = -1.0f / (sg + nrm.z);\n"
+"    float b_onb = nrm.x * nrm.y * a_onb;\n"
+"    float3 t1 = float3(1.0f + sg * nrm.x * nrm.x * a_onb, sg * b_onb, -sg * nrm.x);\n"
+"    float3 t2 = float3(b_onb, sg + nrm.y * nrm.y * a_onb, -nrm.y);\n"
+"\n"
+"    int i_start = find_cell_1d(x_nodes, p.ibar, orig.x);\n"
+"    int j_start = find_cell_1d(y_nodes, p.jbar, orig.y);\n"
+"    int k_start = find_cell_1d(z_nodes, p.kbar, orig.z);\n"
+"\n"
+"    uint sJ = p.nx_g, sK = p.nx_g * p.ny_g;\n"
+"    float one_m_mu2 = 1.0f - mu_min * mu_min;\n"
+"    const float alpha1 = 0.7548776662466927f;\n"
+"    const float alpha2 = 0.5698402909980532f;\n"
+"    const float two_pi = 6.2831853071795865f;\n"
+"\n"
+"    float local_sum = 0.0f;\n"
+"    for (uint m = lid; m < p.n_rays; m += 256u) {\n"
+"        float fm = (float)(m + 1u);\n"
+"        float u1 = fract(0.5f + fm * alpha1);\n"
+"        float u2 = fract(0.5f + fm * alpha2);\n"
+"        float cos_th = sqrt(fma(u1, one_m_mu2, mu_min * mu_min));\n"
+"        float sin_th = sqrt(max(0.0f, 1.0f - cos_th * cos_th));\n"
+"        float phi = two_pi * u2;\n"
+"        float3 dir = normalize(sin_th * cos(phi) * t1 + sin_th * sin(phi) * t2 + cos_th * nrm);\n"
+"\n"
+"        int ci = i_start, cj = j_start, ck = k_start;\n"
+"        float3 pos = orig;\n"
+"        float I_ray = 0.0f;\n"
+"        float T_ray = 1.0f;\n"
+"        uint bounces = 0u;\n"
+"        uint max_steps = 4u * (p.ibar + p.jbar + p.kbar) + 32u;\n"
+"\n"
+"        for (uint step_it = 0u; step_it < max_steps; ++step_it) {\n"
+"            float tx = 1.0e30f, ty = 1.0e30f, tz = 1.0e30f;\n"
+"            int sx = 0, sy = 0, sz = 0;\n"
+"            if (dir.x > 1.0e-12f)       { sx =  1; tx = (x_nodes[ci]     - pos.x) / dir.x; }\n"
+"            else if (dir.x < -1.0e-12f) { sx = -1; tx = (x_nodes[ci - 1] - pos.x) / dir.x; }\n"
+"            if (dir.y > 1.0e-12f)       { sy =  1; ty = (y_nodes[cj]     - pos.y) / dir.y; }\n"
+"            else if (dir.y < -1.0e-12f) { sy = -1; ty = (y_nodes[cj - 1] - pos.y) / dir.y; }\n"
+"            if (dir.z > 1.0e-12f)       { sz =  1; tz = (z_nodes[ck]     - pos.z) / dir.z; }\n"
+"            else if (dir.z < -1.0e-12f) { sz = -1; tz = (z_nodes[ck - 1] - pos.z) / dir.z; }\n"
+"\n"
+"            float ds;\n"
+"            uint axis;\n"
+"            int sgn;\n"
+"            if (tx <= ty && tx <= tz)      { ds = max(0.0f, tx); axis = 0u; sgn = sx; }\n"
+"            else if (ty <= tz)             { ds = max(0.0f, ty); axis = 1u; sgn = sy; }\n"
+"            else                           { ds = max(0.0f, tz); axis = 2u; sgn = sz; }\n"
+"\n"
+"            uint gi = (uint)ci + (uint)cj * sJ + (uint)ck * sK;\n"
+"            float kv = max(0.0f, extcoe[gi]);\n"
+"            float sv = max(0.0f, rte_src[gi]) * p.rfpi;\n"
+"            float tau = kv * ds;\n"
+"            float att, emit;\n"
+"            if (tau > 1.0e-4f) {\n"
+"                att  = exp(-tau);\n"
+"                emit = (sv / kv) * (1.0f - att);\n"
+"            } else {\n"
+"                att  = 1.0f - tau + 0.5f * tau * tau;\n"
+"                emit = sv * ds * (1.0f - 0.5f * tau + (1.0f / 6.0f) * tau * tau);\n"
+"            }\n"
+"            I_ray = fma(T_ray, emit, I_ray);\n"
+"            T_ray *= att;\n"
+"            if (T_ray < 1.0e-5f) break;\n"
+"\n"
+"            pos += dir * ds;\n"
+"\n"
+"            int ni = ci + ((axis == 0u) ? sgn : 0);\n"
+"            int nj = cj + ((axis == 1u) ? sgn : 0);\n"
+"            int nk = ck + ((axis == 2u) ? sgn : 0);\n"
+"\n"
+"            bool hit = (ni < 1 || ni > (int)p.ibar || nj < 1 || nj > (int)p.jbar || nk < 1 || nk > (int)p.kbar);\n"
+"            if (!hit) {\n"
+"                uint ngi = (uint)ni + (uint)nj * sJ + (uint)nk * sK;\n"
+"                int nic = cell_index[ngi];\n"
+"                if (nic > 0 && cell_solid[nic] != 0) hit = true;\n"
+"            }\n"
+"            int cic = cell_index[gi];\n"
+"            uint fslot = axis * 2u + ((sgn > 0) ? 1u : 0u);\n"
+"            uint fidx = (cic > 0) ? ((uint)cic * 6u + fslot) : 0u;\n"
+"            uchar bt = (cic > 0) ? face_btype[fidx] : (uchar)0;\n"
+"            if (bt != 0) hit = true;\n"
+"\n"
+"            if (hit) {\n"
+"                if (bt == 2 && bounces < 8u) {\n"
+"                    if (axis == 0u) dir.x = -dir.x;\n"
+"                    else if (axis == 1u) dir.y = -dir.y;\n"
+"                    else dir.z = -dir.z;\n"
+"                    bounces++;\n"
+"                    continue;\n"
+"                }\n"
+"                float wil = (cic > 0 && bt != 0) ? face_il[fidx] : p.amb_il;\n"
+"                if (bt == 3 && cic > 0) {\n"
+"                    int nom = face_nom[fidx];\n"
+"                    if (nom > 0) {\n"
+"                        uint oslot = atomic_fetch_add_explicit(out_count, 1u, memory_order_relaxed);\n"
+"                        if (oslot < p.max_out_rays) {\n"
+"                            uint fb = oslot * 9u;\n"
+"                            out_pkt_f[fb + 0u] = pos.x;\n"
+"                            out_pkt_f[fb + 1u] = pos.y;\n"
+"                            out_pkt_f[fb + 2u] = pos.z;\n"
+"                            out_pkt_f[fb + 3u] = dir.x;\n"
+"                            out_pkt_f[fb + 4u] = dir.y;\n"
+"                            out_pkt_f[fb + 5u] = dir.z;\n"
+"                            out_pkt_f[fb + 6u] = T_ray;\n"
+"                            out_pkt_f[fb + 7u] = w_scale;\n"
+"                            out_pkt_f[fb + 8u] = wil;\n"
+"                            uint ib = oslot * 2u;\n"
+"                            out_pkt_i[ib + 0u] = nom;\n"
+"                            out_pkt_i[ib + 1u] = global_tgt;\n"
+"                            break;\n"
+"                        }\n"
+"                    }\n"
+"                }\n"
+"                I_ray = fma(T_ray, wil, I_ray);\n"
+"                break;\n"
+"            }\n"
+"            ci = ni; cj = nj; ck = nk;\n"
+"        }\n"
+"        local_sum += I_ray;\n"
+"    }\n"
+"\n"
+"    s_acc[lid] = local_sum;\n"
+"    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    for (uint s = 128u; s > 0u; s >>= 1u) {\n"
+"        if (lid < s) s_acc[lid] += s_acc[lid + s];\n"
+"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    }\n"
+"    if (lid == 0u) {\n"
+"        q_inc_out[tgid] = s_acc[0] * w_scale;\n"
+"    }\n"
+"}\n"
+"\n"
+"struct RaytraceContParams {\n"
+"    uint ibar, jbar, kbar;\n"
+"    uint nx_g, ny_g, nz_g;\n"
+"    uint n_in_rays;\n"
+"    uint max_out_rays;\n"
+"    uint is_last_hop;\n"
+"    float rfpi;\n"
+"    float amb_il;\n"
+"};\n"
+"\n"
+"kernel void radi_raytrace_continue(\n"
+"    device const float *in_pkt_f    [[buffer(0)]],\n"
+"    device const int   *in_pkt_i    [[buffer(1)]],\n"
+"    device const float *x_nodes     [[buffer(2)]],\n"
+"    device const float *y_nodes     [[buffer(3)]],\n"
+"    device const float *z_nodes     [[buffer(4)]],\n"
+"    device const float *extcoe      [[buffer(5)]],\n"
+"    device const float *rte_src     [[buffer(6)]],\n"
+"    device const int   *cell_index  [[buffer(7)]],\n"
+"    device const uchar *cell_solid  [[buffer(8)]],\n"
+"    device const float *face_il     [[buffer(9)]],\n"
+"    device const uchar *face_btype  [[buffer(10)]],\n"
+"    device const int   *face_nom    [[buffer(11)]],\n"
+"    device float       *out_contrib [[buffer(12)]],\n"
+"    device float       *out_pkt_f   [[buffer(13)]],\n"
+"    device int         *out_pkt_i   [[buffer(14)]],\n"
+"    device atomic_uint *out_count   [[buffer(15)]],\n"
+"    constant RaytraceContParams &p  [[buffer(16)]],\n"
+"    uint gid                        [[thread_position_in_grid]])\n"
+"{\n"
+"    if (gid >= p.n_in_rays) return;\n"
+"\n"
+"    uint fb0 = gid * 9u;\n"
+"    float3 pos = float3(in_pkt_f[fb0 + 0u], in_pkt_f[fb0 + 1u], in_pkt_f[fb0 + 2u]);\n"
+"    float3 dir = normalize(float3(in_pkt_f[fb0 + 3u], in_pkt_f[fb0 + 4u], in_pkt_f[fb0 + 5u]));\n"
+"    float T_ray   = in_pkt_f[fb0 + 6u];\n"
+"    float w_scale = in_pkt_f[fb0 + 7u];\n"
+"    float fb_il   = in_pkt_f[fb0 + 8u];\n"
+"    int global_tgt = in_pkt_i[gid * 2u + 1u];\n"
+"\n"
+"    float dx_m = (x_nodes[p.ibar] - x_nodes[0]) / (float)p.ibar;\n"
+"    float dy_m = (y_nodes[p.jbar] - y_nodes[0]) / (float)p.jbar;\n"
+"    float dz_m = (z_nodes[p.kbar] - z_nodes[0]) / (float)p.kbar;\n"
+"    float min_h = min(dx_m, min(dy_m, dz_m));\n"
+"    float eps = 1.0e-4f * min_h;\n"
+"    float cpad = 1.0e-6f * min_h;\n"
+"\n"
+"    pos += dir * eps;\n"
+"    pos.x = clamp(pos.x, x_nodes[0] + cpad, x_nodes[p.ibar] - cpad);\n"
+"    pos.y = clamp(pos.y, y_nodes[0] + cpad, y_nodes[p.jbar] - cpad);\n"
+"    pos.z = clamp(pos.z, z_nodes[0] + cpad, z_nodes[p.kbar] - cpad);\n"
+"\n"
+"    int ci = find_cell_1d(x_nodes, p.ibar, pos.x);\n"
+"    int cj = find_cell_1d(y_nodes, p.jbar, pos.y);\n"
+"    int ck = find_cell_1d(z_nodes, p.kbar, pos.z);\n"
+"\n"
+"    uint sJ = p.nx_g, sK = p.nx_g * p.ny_g;\n"
+"    uint gi0 = (uint)ci + (uint)cj * sJ + (uint)ck * sK;\n"
+"    int ic0 = cell_index[gi0];\n"
+"    if (ic0 > 0 && cell_solid[ic0] != 0) {\n"
+"        // Entered a solid obstruction flush with the mesh interface\n"
+"        out_contrib[gid] = (T_ray * fb_il) * w_scale;\n"
+"        return;\n"
+"    }\n"
+"\n"
+"    float I_rem = 0.0f;\n"
+"    uint bounces = 0u;\n"
+"    uint max_steps = 4u * (p.ibar + p.jbar + p.kbar) + 32u;\n"
+"\n"
+"    for (uint step_it = 0u; step_it < max_steps; ++step_it) {\n"
+"        float tx = 1.0e30f, ty = 1.0e30f, tz = 1.0e30f;\n"
+"        int sx = 0, sy = 0, sz = 0;\n"
+"        if (dir.x > 1.0e-12f)       { sx =  1; tx = (x_nodes[ci]     - pos.x) / dir.x; }\n"
+"        else if (dir.x < -1.0e-12f) { sx = -1; tx = (x_nodes[ci - 1] - pos.x) / dir.x; }\n"
+"        if (dir.y > 1.0e-12f)       { sy =  1; ty = (y_nodes[cj]     - pos.y) / dir.y; }\n"
+"        else if (dir.y < -1.0e-12f) { sy = -1; ty = (y_nodes[cj - 1] - pos.y) / dir.y; }\n"
+"        if (dir.z > 1.0e-12f)       { sz =  1; tz = (z_nodes[ck]     - pos.z) / dir.z; }\n"
+"        else if (dir.z < -1.0e-12f) { sz = -1; tz = (z_nodes[ck - 1] - pos.z) / dir.z; }\n"
+"\n"
+"        float ds;\n"
+"        uint axis;\n"
+"        int sgn;\n"
+"        if (tx <= ty && tx <= tz)      { ds = max(0.0f, tx); axis = 0u; sgn = sx; }\n"
+"        else if (ty <= tz)             { ds = max(0.0f, ty); axis = 1u; sgn = sy; }\n"
+"        else                           { ds = max(0.0f, tz); axis = 2u; sgn = sz; }\n"
+"\n"
+"        uint gi = (uint)ci + (uint)cj * sJ + (uint)ck * sK;\n"
+"        float kv = max(0.0f, extcoe[gi]);\n"
+"        float sv = max(0.0f, rte_src[gi]) * p.rfpi;\n"
+"        float tau = kv * ds;\n"
+"        float att, emit;\n"
+"        if (tau > 1.0e-4f) {\n"
+"            att  = exp(-tau);\n"
+"            emit = (sv / kv) * (1.0f - att);\n"
+"        } else {\n"
+"            att  = 1.0f - tau + 0.5f * tau * tau;\n"
+"            emit = sv * ds * (1.0f - 0.5f * tau + (1.0f / 6.0f) * tau * tau);\n"
+"        }\n"
+"        I_rem = fma(T_ray, emit, I_rem);\n"
+"        T_ray *= att;\n"
+"        if (T_ray < 1.0e-5f) break;\n"
+"\n"
+"        pos += dir * ds;\n"
+"\n"
+"        int ni = ci + ((axis == 0u) ? sgn : 0);\n"
+"        int nj = cj + ((axis == 1u) ? sgn : 0);\n"
+"        int nk = ck + ((axis == 2u) ? sgn : 0);\n"
+"\n"
+"        bool hit = (ni < 1 || ni > (int)p.ibar || nj < 1 || nj > (int)p.jbar || nk < 1 || nk > (int)p.kbar);\n"
+"        if (!hit) {\n"
+"            uint ngi = (uint)ni + (uint)nj * sJ + (uint)nk * sK;\n"
+"            int nic = cell_index[ngi];\n"
+"            if (nic > 0 && cell_solid[nic] != 0) hit = true;\n"
+"        }\n"
+"        int cic = cell_index[gi];\n"
+"        uint fslot = axis * 2u + ((sgn > 0) ? 1u : 0u);\n"
+"        uint fidx = (cic > 0) ? ((uint)cic * 6u + fslot) : 0u;\n"
+"        uchar bt = (cic > 0) ? face_btype[fidx] : (uchar)0;\n"
+"        if (bt != 0) hit = true;\n"
+"\n"
+"        if (hit) {\n"
+"            if (bt == 2 && bounces < 8u) {\n"
+"                if (axis == 0u) dir.x = -dir.x;\n"
+"                else if (axis == 1u) dir.y = -dir.y;\n"
+"                else dir.z = -dir.z;\n"
+"                bounces++;\n"
+"                continue;\n"
+"            }\n"
+"            float wil = (cic > 0 && bt != 0) ? face_il[fidx] : p.amb_il;\n"
+"            if (bt == 3 && cic > 0 && p.is_last_hop == 0u) {\n"
+"                int nom = face_nom[fidx];\n"
+"                if (nom > 0) {\n"
+"                    uint oslot = atomic_fetch_add_explicit(out_count, 1u, memory_order_relaxed);\n"
+"                    if (oslot < p.max_out_rays) {\n"
+"                        uint fb = oslot * 9u;\n"
+"                        out_pkt_f[fb + 0u] = pos.x;\n"
+"                        out_pkt_f[fb + 1u] = pos.y;\n"
+"                        out_pkt_f[fb + 2u] = pos.z;\n"
+"                        out_pkt_f[fb + 3u] = dir.x;\n"
+"                        out_pkt_f[fb + 4u] = dir.y;\n"
+"                        out_pkt_f[fb + 5u] = dir.z;\n"
+"                        out_pkt_f[fb + 6u] = T_ray;\n"
+"                        out_pkt_f[fb + 7u] = w_scale;\n"
+"                        out_pkt_f[fb + 8u] = wil;\n"
+"                        uint ib = oslot * 2u;\n"
+"                        out_pkt_i[ib + 0u] = nom;\n"
+"                        out_pkt_i[ib + 1u] = global_tgt;\n"
+"                        break;\n"
+"                    }\n"
+"                }\n"
+"            }\n"
+"            I_rem = fma(T_ray, wil, I_rem);\n"
+"            break;\n"
+"        }\n"
+"        ci = ni; cj = nj; ck = nk;\n"
+"    }\n"
+"    out_contrib[gid] = I_rem * w_scale;\n"
+"}\n"
+"\n"
 "// ------------------------------------------------------------------------\n"
 "// 5. Resident-Step VELOCITY_PREDICTOR, VELOCITY_CORRECTOR, and KRES\n"
 "// ------------------------------------------------------------------------\n"
@@ -1398,6 +1733,8 @@ static id<MTLComputePipelineState> g_pso_ds_csd2 = nil;
 static id<MTLComputePipelineState> g_pso_ht3d_cn = nil;
 static id<MTLComputePipelineState> g_pso_ht3d_exch = nil;
 static id<MTLComputePipelineState> g_pso_raytrace = nil;
+static id<MTLComputePipelineState> g_pso_raytrace_mm = nil;
+static id<MTLComputePipelineState> g_pso_raytrace_cont = nil;
 static id<MTLComputePipelineState> g_pso_velo_pred = nil;
 static id<MTLComputePipelineState> g_pso_velo_corr = nil;
 static id<MTLComputePipelineState> g_pso_velo_kres = nil;
@@ -1442,7 +1779,9 @@ static int ensure_ext_pipelines(void) {
                     MKPSO(g_pso_ds_csd2,     "dynsmag_csd2");
                     MKPSO(g_pso_ht3d_cn,     "ht3d_crank_nicolson");
                     MKPSO(g_pso_ht3d_exch,   "ht3d_exchange_csr");
-                    MKPSO(g_pso_raytrace,    "radi_raytrace_qmc");
+                    MKPSO(g_pso_raytrace,      "radi_raytrace_qmc");
+                    MKPSO(g_pso_raytrace_mm,   "radi_raytrace_qmc_mm");
+                    MKPSO(g_pso_raytrace_cont, "radi_raytrace_continue");
                     MKPSO(g_pso_velo_pred,   "velo_step_pred");
                     MKPSO(g_pso_velo_corr,   "velo_step_corr");
                     MKPSO(g_pso_velo_kres,   "velo_kres_only");
@@ -2608,13 +2947,58 @@ typedef struct {
     uint8_t *cell_solid; id<MTLBuffer> buf_cell_solid;
     float   *face_il;    id<MTLBuffer> buf_face_il;
     uint8_t *face_btype; id<MTLBuffer> buf_face_btype;
+    int     *face_nom;   id<MTLBuffer> buf_face_nom;
     float   *targets;    id<MTLBuffer> buf_targets;
     float   *q_inc_out;  id<MTLBuffer> buf_q_inc;
+    float    rfpi, amb_il;
 } RaytraceMeshCache;
 
 static RaytraceMeshCache **g_rt_cache = NULL;
 static int g_rt_cap = 0;
 static pthread_mutex_t g_rt_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+    size_t cap_in;
+    size_t cap_out;
+    float    *in_f;    id<MTLBuffer> buf_in_f;
+    int      *in_i;    id<MTLBuffer> buf_in_i;
+    float    *contrib; id<MTLBuffer> buf_contrib;
+    float    *out_f;   id<MTLBuffer> buf_out_f;
+    int      *out_i;   id<MTLBuffer> buf_out_i;
+    uint32_t *out_cnt; id<MTLBuffer> buf_out_cnt;
+} RaytracePktScratch;
+
+static RaytracePktScratch g_rt_pkt = {0};
+
+static void ensure_rt_pkt_scratch(size_t need_in, size_t need_out) {
+    if (need_in < 1024UL) need_in = 1024UL;
+    if (need_out < 1024UL) need_out = 1024UL;
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        if (need_in > g_rt_pkt.cap_in) {
+            FREE_SH(g_rt_pkt.in_f, g_rt_pkt.buf_in_f);
+            FREE_SH(g_rt_pkt.in_i, g_rt_pkt.buf_in_i);
+            FREE_SH(g_rt_pkt.contrib, g_rt_pkt.buf_contrib);
+            size_t nc = (need_in > g_rt_pkt.cap_in * 2UL) ? need_in : (g_rt_pkt.cap_in * 2UL);
+            g_rt_pkt.cap_in = nc;
+            ALLOC_SH(g_rt_pkt.in_f,    g_rt_pkt.buf_in_f,    float, nc * 9UL);
+            ALLOC_SH(g_rt_pkt.in_i,    g_rt_pkt.buf_in_i,    int,   nc * 2UL);
+            ALLOC_SH(g_rt_pkt.contrib, g_rt_pkt.buf_contrib, float, nc);
+        }
+        if (need_out > g_rt_pkt.cap_out) {
+            FREE_SH(g_rt_pkt.out_f, g_rt_pkt.buf_out_f);
+            FREE_SH(g_rt_pkt.out_i, g_rt_pkt.buf_out_i);
+            size_t nc = (need_out > g_rt_pkt.cap_out * 2UL) ? need_out : (g_rt_pkt.cap_out * 2UL);
+            g_rt_pkt.cap_out = nc;
+            ALLOC_SH(g_rt_pkt.out_f, g_rt_pkt.buf_out_f, float, nc * 9UL);
+            ALLOC_SH(g_rt_pkt.out_i, g_rt_pkt.buf_out_i, int,   nc * 2UL);
+        }
+        if (!g_rt_pkt.out_cnt) {
+            ALLOC_SH(g_rt_pkt.out_cnt, g_rt_pkt.buf_out_cnt, uint32_t, 4UL);
+        }
+    }
+    fesetenv(&saved);
+}
 
 static void free_rt_cache(RaytraceMeshCache *c) {
     if (!c) return;
@@ -2622,15 +3006,16 @@ static void free_rt_cache(RaytraceMeshCache *c) {
     FREE_SH(c->extcoe, c->buf_extcoe); FREE_SH(c->rte_src, c->buf_rte_src);
     FREE_SH(c->cell_index, c->buf_cell_index); FREE_SH(c->cell_solid, c->buf_cell_solid);
     FREE_SH(c->face_il, c->buf_face_il); FREE_SH(c->face_btype, c->buf_face_btype);
+    FREE_SH(c->face_nom, c->buf_face_nom);
     FREE_SH(c->targets, c->buf_targets); FREE_SH(c->q_inc_out, c->buf_q_inc);
     c->ready = 0;
 }
 
-static RaytraceMeshCache *get_rt_cache(int nm, int ibar, int jbar, int kbar, int n_cells_ic, int n_targets) {
-    if (nm < 0) return NULL;
+static RaytraceMeshCache *get_rt_cache(int slot, int ibar, int jbar, int kbar, int n_cells_ic, int n_targets) {
+    if (slot < 0) return NULL;
     pthread_mutex_lock(&g_rt_lock);
-    if (nm >= g_rt_cap) {
-        int nc = (nm + 8 > g_rt_cap * 2) ? (nm + 8) : (g_rt_cap * 2);
+    if (slot >= g_rt_cap) {
+        int nc = (slot + 16 > g_rt_cap * 2) ? (slot + 16) : (g_rt_cap * 2);
         RaytraceMeshCache **arr = (RaytraceMeshCache **)calloc((size_t)nc, sizeof(RaytraceMeshCache *));
         if (g_rt_cache) {
             memcpy(arr, g_rt_cache, (size_t)g_rt_cap * sizeof(RaytraceMeshCache *));
@@ -2639,8 +3024,8 @@ static RaytraceMeshCache *get_rt_cache(int nm, int ibar, int jbar, int kbar, int
         g_rt_cache = arr;
         g_rt_cap = nc;
     }
-    if (!g_rt_cache[nm]) g_rt_cache[nm] = (RaytraceMeshCache *)calloc(1, sizeof(RaytraceMeshCache));
-    RaytraceMeshCache *c = g_rt_cache[nm];
+    if (!g_rt_cache[slot]) g_rt_cache[slot] = (RaytraceMeshCache *)calloc(1, sizeof(RaytraceMeshCache));
+    RaytraceMeshCache *c = g_rt_cache[slot];
 
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
@@ -2659,6 +3044,7 @@ static RaytraceMeshCache *get_rt_cache(int nm, int ibar, int jbar, int kbar, int
             ALLOC_SH(c->cell_solid, c->buf_cell_solid, uint8_t, (size_t)(n_cells_ic + 1));
             ALLOC_SH(c->face_il,    c->buf_face_il,    float,   (size_t)(n_cells_ic + 1) * 6UL);
             ALLOC_SH(c->face_btype, c->buf_face_btype, uint8_t, (size_t)(n_cells_ic + 1) * 6UL);
+            ALLOC_SH(c->face_nom,   c->buf_face_nom,   int,     (size_t)(n_cells_ic + 1) * 6UL);
             ALLOC_SH(c->targets,    c->buf_targets,    float,   (size_t)c->max_targets * 8UL);
             ALLOC_SH(c->q_inc_out,  c->buf_q_inc,      float,   (size_t)c->max_targets);
             c->ready = 1;
@@ -2734,6 +3120,172 @@ int fds_apple_radi_raytrace_band(
     fesetenv(&saved);
 
     for (int t = 0; t < n_targets; ++t) q_inc_out64[t] = (double)c->q_inc_out[t];
+    return 1;
+}
+
+int fds_apple_radi_raytrace_stage_band(
+    int slot, int ibar, int jbar, int kbar, int n_cells_ic,
+    double rfpi, double amb_il,
+    const double *x64, const double *y64, const double *z64,
+    const double *extcoe64, const double *rte_src64,
+    const int *cell_index_in, const uint8_t *cell_solid_in,
+    const float *face_il_in, const uint8_t *face_btype_in, const int *face_nom_in)
+{
+    if (!ensure_ext_pipelines()) return 0;
+    RaytraceMeshCache *c = get_rt_cache(slot, ibar, jbar, kbar, n_cells_ic, 64);
+    if (!c || !c->ready) return 0;
+
+    c->rfpi = (float)rfpi;
+    c->amb_il = (float)amb_il;
+    for (int i = 0; i <= ibar; ++i) c->x_nodes[i] = (float)x64[i];
+    for (int j = 0; j <= jbar; ++j) c->y_nodes[j] = (float)y64[j];
+    for (int k = 0; k <= kbar; ++k) c->z_nodes[k] = (float)z64[k];
+    fds_metal_fast_f64_to_f32(extcoe64,  c->extcoe,  c->n_reg);
+    fds_metal_fast_f64_to_f32(rte_src64, c->rte_src, c->n_reg);
+    memcpy(c->cell_index, cell_index_in, c->n_reg * sizeof(int));
+    memcpy(c->cell_solid, cell_solid_in, (size_t)(n_cells_ic + 1) * sizeof(uint8_t));
+    memcpy(c->face_il,    face_il_in,    (size_t)(n_cells_ic + 1) * 6UL * sizeof(float));
+    memcpy(c->face_btype, face_btype_in, (size_t)(n_cells_ic + 1) * 6UL * sizeof(uint8_t));
+    memcpy(c->face_nom,   face_nom_in,   (size_t)(n_cells_ic + 1) * 6UL * sizeof(int));
+    return 1;
+}
+
+int fds_apple_radi_raytrace_mm_init(
+    int slot, int n_targets, int n_rays, int tgt_global_base, int max_out_rays,
+    const float *targets_in, double *q_inc_out64,
+    float *out_pkt_f_host, int *out_pkt_i_host, int *n_out_rays)
+{
+    *n_out_rays = 0;
+    if (!ensure_ext_pipelines() || n_targets <= 0 || slot < 0 || slot >= g_rt_cap) return 0;
+    RaytraceMeshCache *c = g_rt_cache[slot];
+    if (!c || !c->ready) return 0;
+    if (n_targets > c->max_targets) {
+        c = get_rt_cache(slot, c->ibar, c->jbar, c->kbar, c->n_cells_ic, n_targets);
+        if (!c || !c->ready) return 0;
+    }
+    ensure_rt_pkt_scratch(1024UL, (size_t)max_out_rays);
+    memcpy(c->targets, targets_in, (size_t)n_targets * 8UL * sizeof(float));
+    g_rt_pkt.out_cnt[0] = 0u;
+
+    struct {
+        uint32_t ibar, jbar, kbar, nx_g, ny_g, nz_g, n_targets, n_rays, tgt_global_base, max_out_rays;
+        float rfpi, amb_il;
+    } rp = {
+        (uint32_t)c->ibar, (uint32_t)c->jbar, (uint32_t)c->kbar,
+        (uint32_t)(c->ibar + 2), (uint32_t)(c->jbar + 2), (uint32_t)(c->kbar + 2),
+        (uint32_t)n_targets, (uint32_t)n_rays, (uint32_t)tgt_global_base, (uint32_t)max_out_rays,
+        c->rfpi, c->amb_il
+    };
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [fds_metal_get_queue() commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_raytrace_mm];
+        [enc setBuffer:c->buf_targets        offset:0 atIndex:0];
+        [enc setBuffer:c->buf_x              offset:0 atIndex:1];
+        [enc setBuffer:c->buf_y              offset:0 atIndex:2];
+        [enc setBuffer:c->buf_z              offset:0 atIndex:3];
+        [enc setBuffer:c->buf_extcoe         offset:0 atIndex:4];
+        [enc setBuffer:c->buf_rte_src        offset:0 atIndex:5];
+        [enc setBuffer:c->buf_cell_index     offset:0 atIndex:6];
+        [enc setBuffer:c->buf_cell_solid     offset:0 atIndex:7];
+        [enc setBuffer:c->buf_face_il        offset:0 atIndex:8];
+        [enc setBuffer:c->buf_face_btype     offset:0 atIndex:9];
+        [enc setBuffer:c->buf_face_nom       offset:0 atIndex:10];
+        [enc setBuffer:c->buf_q_inc          offset:0 atIndex:11];
+        [enc setBuffer:g_rt_pkt.buf_out_f    offset:0 atIndex:12];
+        [enc setBuffer:g_rt_pkt.buf_out_i    offset:0 atIndex:13];
+        [enc setBuffer:g_rt_pkt.buf_out_cnt  offset:0 atIndex:14];
+        [enc setBytes:&rp length:sizeof(rp) atIndex:15];
+        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)n_targets, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    for (int t = 0; t < n_targets; ++t) q_inc_out64[t] = (double)c->q_inc_out[t];
+    uint32_t raw_cnt = g_rt_pkt.out_cnt[0];
+    int n_out = (raw_cnt > (uint32_t)max_out_rays) ? max_out_rays : (int)raw_cnt;
+    if (n_out > 0) {
+        memcpy(out_pkt_f_host, g_rt_pkt.out_f, (size_t)n_out * 9UL * sizeof(float));
+        memcpy(out_pkt_i_host, g_rt_pkt.out_i, (size_t)n_out * 2UL * sizeof(int));
+    }
+    *n_out_rays = n_out;
+    return 1;
+}
+
+int fds_apple_radi_raytrace_mm_continue(
+    int slot, int n_in_rays, int max_out_rays, int is_last_hop, int n_global_tgts,
+    const float *in_pkt_f_host, const int *in_pkt_i_host,
+    double *global_q_add64,
+    float *out_pkt_f_host, int *out_pkt_i_host, int *n_out_rays)
+{
+    *n_out_rays = 0;
+    if (!ensure_ext_pipelines() || n_in_rays <= 0 || slot < 0 || slot >= g_rt_cap) return 0;
+    RaytraceMeshCache *c = g_rt_cache[slot];
+    if (!c || !c->ready) return 0;
+
+    ensure_rt_pkt_scratch((size_t)n_in_rays, (size_t)max_out_rays);
+    memcpy(g_rt_pkt.in_f, in_pkt_f_host, (size_t)n_in_rays * 9UL * sizeof(float));
+    memcpy(g_rt_pkt.in_i, in_pkt_i_host, (size_t)n_in_rays * 2UL * sizeof(int));
+    g_rt_pkt.out_cnt[0] = 0u;
+
+    struct {
+        uint32_t ibar, jbar, kbar, nx_g, ny_g, nz_g, n_in_rays, max_out_rays, is_last_hop;
+        float rfpi, amb_il;
+    } cp = {
+        (uint32_t)c->ibar, (uint32_t)c->jbar, (uint32_t)c->kbar,
+        (uint32_t)(c->ibar + 2), (uint32_t)(c->jbar + 2), (uint32_t)(c->kbar + 2),
+        (uint32_t)n_in_rays, (uint32_t)max_out_rays, (uint32_t)(is_last_hop ? 1u : 0u),
+        c->rfpi, c->amb_il
+    };
+
+    fenv_t saved; feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [fds_metal_get_queue() commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_raytrace_cont];
+        [enc setBuffer:g_rt_pkt.buf_in_f    offset:0 atIndex:0];
+        [enc setBuffer:g_rt_pkt.buf_in_i    offset:0 atIndex:1];
+        [enc setBuffer:c->buf_x             offset:0 atIndex:2];
+        [enc setBuffer:c->buf_y             offset:0 atIndex:3];
+        [enc setBuffer:c->buf_z             offset:0 atIndex:4];
+        [enc setBuffer:c->buf_extcoe        offset:0 atIndex:5];
+        [enc setBuffer:c->buf_rte_src       offset:0 atIndex:6];
+        [enc setBuffer:c->buf_cell_index    offset:0 atIndex:7];
+        [enc setBuffer:c->buf_cell_solid    offset:0 atIndex:8];
+        [enc setBuffer:c->buf_face_il       offset:0 atIndex:9];
+        [enc setBuffer:c->buf_face_btype    offset:0 atIndex:10];
+        [enc setBuffer:c->buf_face_nom      offset:0 atIndex:11];
+        [enc setBuffer:g_rt_pkt.buf_contrib offset:0 atIndex:12];
+        [enc setBuffer:g_rt_pkt.buf_out_f   offset:0 atIndex:13];
+        [enc setBuffer:g_rt_pkt.buf_out_i   offset:0 atIndex:14];
+        [enc setBuffer:g_rt_pkt.buf_out_cnt offset:0 atIndex:15];
+        [enc setBytes:&cp length:sizeof(cp) atIndex:16];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_in_rays, 1, 1)
+       threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+    fesetenv(&saved);
+
+    for (int r = 0; r < n_in_rays; ++r) {
+        int gt = in_pkt_i_host[r * 2 + 1];
+        if (gt >= 0 && gt < n_global_tgts) {
+            global_q_add64[gt] += (double)g_rt_pkt.contrib[r];
+        }
+    }
+    uint32_t raw_cnt = g_rt_pkt.out_cnt[0];
+    int n_out = (raw_cnt > (uint32_t)max_out_rays) ? max_out_rays : (int)raw_cnt;
+    if (n_out > 0) {
+        memcpy(out_pkt_f_host, g_rt_pkt.out_f, (size_t)n_out * 9UL * sizeof(float));
+        memcpy(out_pkt_i_host, g_rt_pkt.out_i, (size_t)n_out * 2UL * sizeof(int));
+    }
+    *n_out_rays = n_out;
     return 1;
 }
 
