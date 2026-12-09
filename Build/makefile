@@ -426,8 +426,8 @@ ompi_gnu_osx_arm64 : LFLAGS = -static-libgfortran $(QUADMATH_OSX) -framework Acc
 ompi_gnu_osx_arm64 : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_arm64 : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_arm64 : obj = fds_ompi_gnu_osx_arm64
-ompi_gnu_osx_arm64 : setup metal_solver.o metal_geom_pres.o $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) metal_solver.o metal_geom_pres.o $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_arm64 : setup metal_solver.o metal_geom_pres.o metal_ext_kernels.o $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) metal_solver.o metal_geom_pres.o metal_ext_kernels.o $(LFLAGSMKL) $(LFLAGS)
 
 ompi_gnu_osx_arm64_db : FFLAGS = -O0 -std=f2018 -ggdb -finit-real=snan -finit-integer=-999999 -Wall -Werror -Wunused-parameter -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics -fbounds-check -DWITH_APPLE_SILICON $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
 ompi_gnu_osx_arm64_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
@@ -435,8 +435,8 @@ ompi_gnu_osx_arm64_db : LFLAGS = -static-libgfortran $(QUADMATH_OSX) -framework 
 ompi_gnu_osx_arm64_db : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_arm64_db : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_arm64_db : obj = fds_ompi_gnu_osx_arm64_db
-ompi_gnu_osx_arm64_db : setup metal_solver.o metal_geom_pres.o $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) metal_solver.o metal_geom_pres.o $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_arm64_db : setup metal_solver.o metal_geom_pres.o metal_ext_kernels.o $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) metal_solver.o metal_geom_pres.o metal_ext_kernels.o $(LFLAGSMKL) $(LFLAGS)
 
 
 
@@ -454,10 +454,10 @@ data.o : prec.o func.o cons.o prop.o
 rcal.o : func.o prec.o cons.o
 mesh.o : prec.o type.o
 func.o : prec.o prop.o cons.o type.o mesh.o devc.o
-m_apple_gpu.o : prec.o cons.o type.o mesh.o func.o
+m_apple_gpu.o : prec.o cons.o type.o mesh.o func.o devc.o
 gsmv.o : prec.o func.o cons.o mesh.o
 smvv.o : geom.o prec.o func.o cons.o data.o
-turb.o : prec.o func.o cons.o mesh.o
+turb.o : prec.o func.o cons.o mesh.o m_apple_gpu.o
 soot.o : prec.o mesh.o cons.o func.o turb.o
 pois.o : prec.o cons.o
 geom.o : gsmv.o func.o prec.o cons.o type.o mesh.o turb.o imkl.o data.o
@@ -490,10 +490,10 @@ data.obj : prec.obj func.obj cons.obj prop.obj
 rcal.obj : func.obj prec.obj cons.obj
 mesh.obj : prec.obj type.obj
 func.obj : prec.obj prop.obj cons.obj type.obj mesh.obj devc.obj
-m_apple_gpu.obj : prec.obj cons.obj type.obj mesh.obj func.obj
+m_apple_gpu.obj : prec.obj cons.obj type.obj mesh.obj func.obj devc.obj
 gsmv.obj : prec.obj func.obj cons.obj mesh.obj
 smvv.obj : geom.obj prec.obj func.obj cons.obj data.obj
-turb.obj : prec.obj func.obj cons.obj mesh.obj
+turb.obj : prec.obj func.obj cons.obj mesh.obj m_apple_gpu.obj
 soot.obj : prec.obj mesh.obj cons.obj func.obj turb.obj
 pois.obj : prec.obj cons.obj
 geom.obj : gsmv.obj func.obj prec.obj cons.obj type.obj mesh.obj turb.obj imkl.obj data.obj

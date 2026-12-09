@@ -7987,6 +7987,42 @@ void *fds_metal_shared_alloc(size_t nbytes, size_t *out_aligned_bytes) {
     return aligned_shared_alloc(nbytes, out_aligned_bytes);
 }
 
+id<MTLBuffer> fds_metal_wrap_shared_buf(void *ptr, size_t aligned_bytes) {
+    return wrap_shared_buf(ptr, aligned_bytes);
+}
+
+void fds_metal_fast_f64_to_f32(const double *src, float *dst, size_t n) {
+    fast_f64_to_f32(src, dst, n);
+}
+
+void fds_metal_fast_f32_to_f64(const float *src, double *dst, size_t n) {
+    fast_f32_to_f64(src, dst, n);
+}
+
+int fds_metal_get_thermo_mu_bufs(
+    id<MTLBuffer> *out_mursqmw, id<MTLBuffer> *out_rsq_mw,
+    int *out_i_max_temp, int *out_n_tracked)
+{
+    if (!g_thermo.ready) return 0;
+    if (out_mursqmw)    *out_mursqmw    = g_thermo.buf_mursqmw_tab;
+    if (out_rsq_mw)     *out_rsq_mw     = g_thermo.buf_rsq_mw;
+    if (out_i_max_temp) *out_i_max_temp = g_thermo.i_max_temp;
+    if (out_n_tracked)  *out_n_tracked  = g_thermo.n_tracked_species;
+    return 1;
+}
+
+int fds_metal_get_ht1d_matl_bufs(
+    id<MTLBuffer> *out_mat_k_s, id<MTLBuffer> *out_mat_c_s,
+    int *out_i_max_temp, int *out_n_matl)
+{
+    if (!g_ht1d_matl.ready) return 0;
+    if (out_mat_k_s)    *out_mat_k_s    = g_ht1d_matl.buf_mat_k_s;
+    if (out_mat_c_s)    *out_mat_c_s    = g_ht1d_matl.buf_mat_c_s;
+    if (out_i_max_temp) *out_i_max_temp = g_ht1d_matl.i_max_temp;
+    if (out_n_matl)     *out_n_matl     = g_ht1d_matl.n_matl;
+    return 1;
+}
+
 int fds_metal_spectral_pois3d(
     int slot_id,
     int L, int M, int N,
