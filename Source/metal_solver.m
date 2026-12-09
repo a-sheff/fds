@@ -4738,8 +4738,11 @@ int fds_apple_pois3d_solve(
     int force_metal_pois = 0;
     const char *fmp = getenv("FDS_METAL_POIS_FORCE");
     if (fmp && atoi(fmp) != 0) force_metal_pois = 1;
+    size_t min_metal_cells = 1000000UL;
+    const char *fmc = getenv("FDS_METAL_POIS_MIN_CELLS");
+    if (fmc && atol(fmc) > 0) min_metal_cells = (size_t)atol(fmc);
 
-    if (g_backend_mode == FDS_BACKEND_METAL && c->metal_ready && (LMN >= 1000000UL || force_metal_pois)) {
+    if (g_backend_mode == FDS_BACKEND_METAL && c->metal_ready && (LMN >= min_metal_cells || force_metal_pois)) {
         // Save rhs_bc in res64 for FP64 defect-correction pass
         double max_b = 0.0;
         for (size_t idx = 0; idx < LMN; ++idx) {
@@ -7960,6 +7963,97 @@ int fds_apple_part_evap_solve(
     }
     fesetenv(&saved);
     return 1;
+}
+
+// ============================================================================
+// Shared Metal Accessors & Spectral Preconditioner Bridge (metal_solver_shared.h)
+// ============================================================================
+
+int fds_metal_ensure_ready(void) {
+    resolve_env_backend_once();
+    if (g_backend_mode != FDS_BACKEND_METAL) return 0;
+    return ensure_metal_initialized();
+}
+
+id<MTLDevice> fds_metal_get_device(void) {
+    return g_device;
+}
+
+id<MTLCommandQueue> fds_metal_get_queue(void) {
+    return g_queue;
+}
+
+void *fds_metal_shared_alloc(size_t nbytes, size_t *out_aligned_bytes) {
+    return aligned_shared_alloc(nbytes, out_aligned_bytes);
+}
+
+int fds_metal_spectral_pois3d(
+    int slot_id,
+    int L, int M, int N,
+    int lbc, int mbc, int nbc,
+    double dx, double dy, double dz,
+    double *rhs_inout)
+{
+    if (L < 3 || M < 3 || N < 3 || !rhs_inout) return 0;
+    double save_f[16];
+    memset(save_f, 0, sizeof(save_f));
+    save_f[1 + 3]  = 0.0;
+    save_f[2 + 3]  = dx;
+    save_f[3 + 3]  = (double)L;
+    save_f[4 + 3]  = (double)(lbc + 1);
+    save_f[5 + 3]  = dy;
+    save_f[6 + 3]  = (double)M;
+    save_f[7 + 3]  = (double)(mbc + 1);
+    save_f[8 + 3]  = dz;
+    save_f[9 + 3]  = (double)N;
+    save_f[10 + 3] = (double)(nbc + 1);
+    save_f[11 + 3] = 0.0;
+
+    double *hx_f = (double *)malloc((size_t)(L + 2) * sizeof(double));
+    if (!hx_f) return 0;
+    for (int i = 0; i < L + 2; ++i) hx_f[i] = 1.0;
+
+    int cache_nm = 2000 + slot_id;
+    PoisMeshCache *c = get_pois_cache(cache_nm, L, M, N, L, save_f, hx_f);
+    free(hx_f);
+    if (!c) return 0;
+
+    size_t LMN = (size_t)L * (size_t)M * (size_t)N;
+    int singular = ((lbc == 0 || lbc == 3) && (mbc == 0 || mbc == 3) && (nbc == 0 || nbc == 3));
+    if (singular) subtract_hx_weighted_mean(c, rhs_inout);
+
+    size_t min_metal_cells = 1000000UL;
+    const char *fmc = getenv("FDS_METAL_POIS_MIN_CELLS");
+    if (fmc && atol(fmc) > 0) min_metal_cells = (size_t)atol(fmc);
+    int force_metal = 0;
+    const char *fmp = getenv("FDS_METAL_POIS_FORCE");
+    if (fmp && atoi(fmp) != 0) force_metal = 1;
+
+    // For a preconditioner pass, single-pass FP32 Metal (when >= threshold) or FP64 Accelerate AMX is ideal
+    if (g_backend_mode == FDS_BACKEND_METAL && c->metal_ready && (LMN >= min_metal_cells || force_metal)) {
+        double max_b = 0.0;
+        for (size_t idx = 0; idx < LMN; ++idx) {
+            double av = fabs(rhs_inout[idx]);
+            if (av > max_b) max_b = av;
+        }
+        if (max_b > 0.0) {
+            double inv_b = 1.0 / max_b;
+            for (size_t idx = 0; idx < LMN; ++idx) c->rhs_f32[idx] = (float)(rhs_inout[idx] * inv_b);
+            run_metal_pois_pass(c);
+            for (size_t idx = 0; idx < LMN; ++idx) rhs_inout[idx] = (double)c->rhs_f32[idx] * max_b;
+        } else {
+            memset(rhs_inout, 0, LMN * sizeof(double));
+        }
+    } else {
+        run_accel_pois_fp64(c, rhs_inout);
+    }
+
+    if (singular) subtract_hx_weighted_mean(c, rhs_inout);
+    return 1;
+}
+
+void fds_metal_spectral_pois3d_free(int slot_id) {
+    (void)slot_id; // Cache reused safely across zones/solves
 }
 
 #endif // WITH_APPLE_SILICON
