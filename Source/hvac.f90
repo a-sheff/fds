@@ -1604,7 +1604,7 @@ SUBROUTINE HVAC_UPDATE(DT)
 USE PHYSICAL_FUNCTIONS, ONLY: GET_SPECIFIC_GAS_CONSTANT,GET_ENTHALPY,GET_TEMPERATURE
 USE GLOBAL_CONSTANTS, ONLY: N_DUCTS,N_DUCTNODES,N_DUCTRUNS,N_TRACKED_SPECIES,HVAC_MASS_TRANSPORT,I_MAX_TEMP,CPBAR_Z,P_INF,NEW
 REAL(EB),INTENT(IN) :: DT
-REAL(EB) :: CPTSUM,DU_DX,ETOT,MFLOW,MSUM,MTOT,TGUESS,VFLOW,ZZ_GET(1:N_TRACKED_SPECIES),&
+REAL(EB) :: CPTSUM,DU_DX,DX_ADV,DX_SUM,ETOT,MSUM,MTOT,TGUESS,VFLOW,ZZ_GET(1:N_TRACKED_SPECIES),&
             ZZSUM(1:N_TRACKED_SPECIES),ZZTOT(1:N_TRACKED_SPECIES),HGAS,ESUM_FILTER(1:N_TRACKED_SPECIES),&
             FILTER_RATE(1:N_TRACKED_SPECIES),FILTER_RATE_D(1:N_TRACKED_SPECIES)
 INTEGER :: NN,ND,NC,NR,NSS,ITMP,N_SUBSTEPS
@@ -1714,18 +1714,20 @@ HMT_IF: IF (HVAC_MASS_TRANSPORT) THEN
                   IF (DU%VEL(NEW)*DN%DIR(ND) <= 0._EB) CYCLE
                   IF (.NOT. D_UPDATED(DN%DUCT_INDEX(ND)) .AND. ABS(DU%VEL(NEW)) >= 1.E-5_EB) CYCLE NODE_LOOP_1
 
-                  ! Duct is discretized: we need to find the end of the lump of mass advected within a (sub)step
-                  MFLOW = ABS(DU%VEL(NEW)*DU%RHO_D)*DT_MT ! Duct mass flow corrected for any substepping
-                  MSUM = 0
-                  ZZSUM = 0
-                  CPTSUM = 0
+                  ! Duct is discretized: integrate exact cell-density mass, species and energy advected out in DT_MT
+                  DX_ADV = MIN(DU%LENGTH,ABS(DU%VEL(NEW))*DT_MT)
+                  DX_SUM = 0._EB
+                  MSUM = 0._EB
+                  ZZSUM = 0._EB
+                  CPTSUM = 0._EB
                   ESUM_FILTER = 0._EB
                   DU_DX = DU%LENGTH/REAL(DU%N_CELLS,EB)
-                  ! Sums cumulative mass, species and energy from the final cell, to locate end of advected lump of mass
+                  ! Sums cumulative mass, species and energy from the outlet cell over distance DX_ADV
                   IF (DU%VEL(NEW) > 0._EB) THEN
                      DO NC = DU%N_CELLS,1,-1
-                        IF (MSUM + DU%RHO_C(NC)*DU_DX > MFLOW) THEN
-                           DU_DX = MAX(0._EB,(MFLOW - MSUM)/DU%RHO_C(NC))
+                        IF (DX_SUM + DU_DX > DX_ADV) THEN
+                           DU_DX = MAX(0._EB,DX_ADV - DX_SUM)
+                           MSUM = MSUM + DU%RHO_C(NC)*DU_DX
                            ZZSUM(:) = ZZSUM(:) + DU%RHO_C(NC)*DU%ZZ_C(NC,:)*DU_DX
                            CPTSUM = CPTSUM + DU%RHO_C(NC)*DU%TMP_C(NC)*DU%CP_C(NC)*DU_DX
                            IF (DN%FILTER_INDEX>0) THEN
@@ -1734,6 +1736,7 @@ HMT_IF: IF (HVAC_MASS_TRANSPORT) THEN
                            ENDIF
                            EXIT
                         ELSE
+                           DX_SUM = DX_SUM + DU_DX
                            MSUM = MSUM + DU%RHO_C(NC)*DU_DX
                            ZZSUM(:) = ZZSUM(:) + DU%RHO_C(NC)*DU%ZZ_C(NC,:)*DU_DX
                            CPTSUM = CPTSUM + DU%RHO_C(NC)*DU%TMP_C(NC)*DU%CP_C(NC)*DU_DX
@@ -1745,8 +1748,9 @@ HMT_IF: IF (HVAC_MASS_TRANSPORT) THEN
                      ENDDO
                   ELSE
                      DO NC = 1,DU%N_CELLS
-                        IF (MSUM + DU%RHO_C(NC)*DU_DX > MFLOW) THEN
-                           DU_DX = MAX(0._EB,(MFLOW - MSUM)/DU%RHO_C(NC))
+                        IF (DX_SUM + DU_DX > DX_ADV) THEN
+                           DU_DX = MAX(0._EB,DX_ADV - DX_SUM)
+                           MSUM = MSUM + DU%RHO_C(NC)*DU_DX
                            ZZSUM(:) = ZZSUM(:) + DU%RHO_C(NC)*DU%ZZ_C(NC,:)*DU_DX
                            CPTSUM = CPTSUM + DU%RHO_C(NC)*DU%TMP_C(NC)*DU%CP_C(NC)*DU_DX
                            IF (DN%FILTER_INDEX>0) THEN
@@ -1755,6 +1759,7 @@ HMT_IF: IF (HVAC_MASS_TRANSPORT) THEN
                            ENDIF
                            EXIT
                         ELSE
+                           DX_SUM = DX_SUM + DU_DX
                            MSUM = MSUM + DU%RHO_C(NC)*DU_DX
                            ZZSUM(:) = ZZSUM(:) + DU%RHO_C(NC)*DU%ZZ_C(NC,:)*DU_DX
                            CPTSUM = CPTSUM + DU%RHO_C(NC)*DU%TMP_C(NC)*DU%CP_C(NC)*DU_DX
@@ -1768,9 +1773,9 @@ HMT_IF: IF (HVAC_MASS_TRANSPORT) THEN
 
                   ! Cumulative sums of energy, mass, species passing through duct node from ducts
                   ETOT = ETOT + CPTSUM * DU%AREA / DT_MT + DU%COIL_Q
-                  MTOT = MTOT + MFLOW * DU%AREA / DT_MT
+                  MTOT = MTOT + MSUM * DU%AREA / DT_MT
                   ZZTOT = ZZTOT + ZZSUM * DU%AREA / DT_MT
-                  TGUESS = TGUESS + MFLOW * DU%AREA / DT_MT * DU%TMP_D
+                  TGUESS = TGUESS + MSUM * DU%AREA / DT_MT * DU%TMP_D
 
                   IF (DN%FILTER_INDEX > 0) THEN
                      FILTER_RATE_D = ZZSUM * DU%AREA / DT_MT * FILTER(DN%FILTER_INDEX)%EFFICIENCY
@@ -1818,7 +1823,7 @@ HMT_IF: IF (HVAC_MASS_TRANSPORT) THEN
          IF (.NOT. (DN%VENT .OR. DN%GEOM)) CYCLE
          DU => DUCT(DN%DUCT_INDEX(1))
          IF (DN%DIR(1)*DU%VEL(NEW) <= 0._EB .OR. DU%AREA <= TWENTY_EPSILON_EB) CYCLE
-         MTOT = ABS(DU%VEL(NEW))*DU%AREA*DU%RHO_D*DT
+         MTOT = SUM(DN%ZZ_SUM(1:N_TRACKED_SPECIES))
          IF (MTOT <= TWENTY_EPSILON_EB) CYCLE
          NODE_ZZ_EX(DR%NODE_INDEX(NN),1:N_TRACKED_SPECIES) = DN%ZZ_SUM(1:N_TRACKED_SPECIES)/MTOT
          ZZ_GET(1:N_TRACKED_SPECIES) = NODE_ZZ_EX(DR%NODE_INDEX(NN),1:N_TRACKED_SPECIES)
@@ -3553,12 +3558,12 @@ END SUBROUTINE COIL_UPDATE
 SUBROUTINE CALC_COIL_Q(AC_INDEX,COIL_Q,TSI,VEL_D,TMP_D,ZZ_D,RHO_D,CP_D,AREA_D)
 
 USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
-USE PHYSICAL_FUNCTIONS, ONLY: GET_SPECIFIC_HEAT, GET_AVERAGE_SPECIFIC_HEAT, GET_ENTHALPY
+USE PHYSICAL_FUNCTIONS, ONLY: GET_SPECIFIC_HEAT, GET_SPECIFIC_HEAT_INTERP, GET_ENTHALPY
 USE GLOBAL_CONSTANTS, ONLY: N_TRACKED_SPECIES,I_MAX_TEMP
 INTEGER, INTENT(IN) :: AC_INDEX
 REAL(EB), INTENT(IN) :: TSI,VEL_D,TMP_D,ZZ_D(1:N_TRACKED_SPECIES),RHO_D,CP_D,AREA_D
 REAL(EB), INTENT(INOUT) :: COIL_Q
-REAL(EB) :: TMP_OUT,TMP_GUESS,MDOT_DU,E_IN,MCP_C,CP1,CP2,DCPDT,HGAS
+REAL(EB) :: TMP_OUT,TMP_GUESS,MDOT_DU,E_IN,MCP_C,CP1,HGAS
 INTEGER :: ITER
 TYPE(AIRCOIL_TYPE),POINTER:: AC
 
@@ -3585,22 +3590,12 @@ ELSE
    IF (MDOT_DU < TWENTY_EPSILON_EB) RETURN
    MCP_C =  AC%COOLANT_MASS_FLOW*AC%COOLANT_SPECIFIC_HEAT
    E_IN = MDOT_DU*TMP_D*CP_D + MCP_C*AC%COOLANT_TEMPERATURE
-   DO WHILE (ITER <= 10)
+   DO WHILE (ITER <= 15)
       CALL GET_ENTHALPY(ZZ_D,HGAS,TMP_GUESS)
-      CALL GET_AVERAGE_SPECIFIC_HEAT(ZZ_D,CP1,TMP_GUESS)
-      IF (TMP_GUESS > 1._EB) THEN
-         CALL GET_AVERAGE_SPECIFIC_HEAT(ZZ_D,CP2,TMP_GUESS-1._EB)
-         DCPDT = CP1-CP2
-      ELSE
-         CALL GET_AVERAGE_SPECIFIC_HEAT(ZZ_D,CP2,TMP_GUESS+1._EB)
-         DCPDT = CP2-CP1
-      ENDIF
-      CP1 = HGAS / TMP_GUESS
-      TMP_OUT = TMP_GUESS + (E_IN - MDOT_DU*HGAS - MCP_C * TMP_GUESS) / &
-                              (MDOT_DU * (DCPDT * TMP_GUESS + CP1) + MCP_C)
-      IF (ABS(TMP_OUT-TMP_GUESS) < TWENTY_EPSILON_EB) EXIT
-      IF (ABS(TMP_OUT-TMP_GUESS)/TMP_GUESS < 0.0005) EXIT
-      TMP_GUESS = TMP_OUT
+      CALL GET_SPECIFIC_HEAT_INTERP(ZZ_D,CP1,TMP_GUESS)
+      TMP_OUT = TMP_GUESS + (E_IN - MDOT_DU*HGAS - MCP_C * TMP_GUESS) / MAX(MDOT_DU * CP1 + MCP_C, TINY_EB)
+      IF (ABS(TMP_OUT-TMP_GUESS) <= 1.E-8_EB*MAX(1._EB,ABS(TMP_OUT))) EXIT
+      TMP_GUESS = MAX(1._EB,TMP_OUT)
       ITER = ITER + 1
    ENDDO
 
@@ -3656,14 +3651,14 @@ REAL(EB), INTENT(IN) :: DT
 INTEGER, INTENT(IN) :: NR
 INTEGER :: N_SUBSTEPS,ND,NS,NC,MAX_CELLS
 TYPE(DUCT_TYPE),POINTER :: DU
-REAL(EB) :: DT_CFL,DT_DUCT,MASS_FLUX,ZZ_GET(N_TRACKED_SPECIES),HGAS
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: CPT_C,CPT_F,RHOCPT_C
-REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RHOZZ_C,ZZ_F
+REAL(EB) :: DT_CFL,DT_DUCT,VEL_D,ZZ_GET(N_TRACKED_SPECIES),HGAS,RHO_UP
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: CPT_C,RHOCPT_F,RHOCPT_C
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RHOZZ_C,RHOZZ_F
 
 MAX_CELLS = MAXVAL(DUCT(:)%N_CELLS)
 
-ALLOCATE(ZZ_F(0:MAX_CELLS,N_TRACKED_SPECIES))
-ALLOCATE(CPT_F(0:MAX_CELLS))
+ALLOCATE(RHOZZ_F(0:MAX_CELLS,N_TRACKED_SPECIES))
+ALLOCATE(RHOCPT_F(0:MAX_CELLS))
 ALLOCATE(CPT_C(MAX_CELLS))
 ALLOCATE(RHOCPT_C(MAX_CELLS))
 ALLOCATE(RHOZZ_C(MAX_CELLS,N_TRACKED_SPECIES))
@@ -3674,46 +3669,48 @@ DUCT_LOOP: DO ND = 1,DUCTRUN(NR)%N_DUCTS
    ! Check for zero flow and zero area
    IF (ABS(DU%VEL(NEW))<=TWENTY_EPSILON_EB .OR. DU%AREA<=TWENTY_EPSILON_EB) CYCLE DUCT_LOOP
 
-   MASS_FLUX = DU%RHO_D * DU%VEL(NEW)
+   VEL_D = DU%VEL(NEW)
 
-   ! Set up of CFL and sub time step (include density ratio for stability across hot/cold fronts)
-   DT_CFL = ABS(DU%DX/(2._EB*DU%VEL(NEW))) * MIN(1._EB,MINVAL(DU%RHO_C(1:DU%N_CELLS))/MAX(DU%RHO_D,TINY_EB))
+   ! CFL for cell-density Godunov upwinding (positivity guaranteed for CFL <= 1; use 0.5)
+   DT_CFL = ABS(DU%DX/(2._EB*VEL_D))
    N_SUBSTEPS = MAX(1,CEILING(DT/DT_CFL))
    DT_DUCT = DT/REAL(N_SUBSTEPS,EB)
 
-   ! Set upwind face indices and allocate flux arrays
+   ! Set upwind face indices and advance cell-density conservative fluxes
 
    SUBSTEP_LOOP: DO NS = 1,N_SUBSTEPS
 
-      ! Populates upwind face variables, accounting for direction of flow (i.e. includes relevant node value as first/last face)
-      IF (DU%VEL(NEW)>0._EB) THEN
-         ZZ_F(0,:) = DUCTNODE(DU%NODE_INDEX(1))%ZZ(:)
-         CPT_F(0) = DUCTNODE(DU%NODE_INDEX(1))%CP*DUCTNODE(DU%NODE_INDEX(1))%TMP
+      ! Populates upwind face volumetric fluxes (rho*Z and rho*cp*T), using cell-local density
+      IF (VEL_D>0._EB) THEN
+         RHO_UP = DUCTNODE(DU%NODE_INDEX(1))%RHO
+         RHOZZ_F(0,:) = RHO_UP*DUCTNODE(DU%NODE_INDEX(1))%ZZ(:)
+         RHOCPT_F(0)  = RHO_UP*DUCTNODE(DU%NODE_INDEX(1))%CP*DUCTNODE(DU%NODE_INDEX(1))%TMP
          DO NC = 1,DU%N_CELLS
-            ZZ_F(NC,:) = DU%ZZ_C(NC,:) ! Godunov upwinding
-            CPT_F(NC) = DU%TMP_C(NC)*DU%CP_C(NC) ! Godunov upwinding
+            RHOZZ_F(NC,:) = DU%RHO_C(NC)*DU%ZZ_C(NC,:)
+            RHOCPT_F(NC)  = DU%RHO_C(NC)*DU%TMP_C(NC)*DU%CP_C(NC)
          ENDDO
       ELSE
-         ZZ_F(DU%N_CELLS,:) = DUCTNODE(DU%NODE_INDEX(2))%ZZ(:)
-         CPT_F(DU%N_CELLS) = DUCTNODE(DU%NODE_INDEX(2))%TMP*DUCTNODE(DU%NODE_INDEX(2))%CP
+         RHO_UP = DUCTNODE(DU%NODE_INDEX(2))%RHO
+         RHOZZ_F(DU%N_CELLS,:) = RHO_UP*DUCTNODE(DU%NODE_INDEX(2))%ZZ(:)
+         RHOCPT_F(DU%N_CELLS)  = RHO_UP*DUCTNODE(DU%NODE_INDEX(2))%TMP*DUCTNODE(DU%NODE_INDEX(2))%CP
          DO NC = 0,DU%N_CELLS-1
-            ZZ_F(NC,:) = DU%ZZ_C(NC+1,:)
-            CPT_F(NC) = DU%TMP_C(NC+1)*DU%CP_C(NC+1)
+            RHOZZ_F(NC,:) = DU%RHO_C(NC+1)*DU%ZZ_C(NC+1,:)
+            RHOCPT_F(NC)  = DU%RHO_C(NC+1)*DU%TMP_C(NC+1)*DU%CP_C(NC+1)
          ENDDO
       ENDIF
 
-      ! Compute discretized conservation equations using explicit Euler method with Godunov upwinding profile
+      ! Compute discretized conservation equations using explicit Euler with cell-density Godunov upwinding
       DO NC = 1,DU%N_CELLS
-         RHOZZ_C(NC,:) = DU%RHO_C(NC)*DU%ZZ_C(NC,:)           - DT_DUCT / DU%DX * MASS_FLUX * ( ZZ_F(NC,:) - ZZ_F(NC-1,:) )
-         RHOCPT_C(NC) =  DU%RHO_C(NC)*DU%TMP_C(NC)*DU%CP_C(NC) - DT_DUCT / DU%DX * MASS_FLUX * ( CPT_F(NC) - CPT_F(NC-1) )
+         RHOZZ_C(NC,:) = DU%RHO_C(NC)*DU%ZZ_C(NC,:)           - (DT_DUCT / DU%DX) * VEL_D * ( RHOZZ_F(NC,:) - RHOZZ_F(NC-1,:) )
+         RHOCPT_C(NC)  = DU%RHO_C(NC)*DU%TMP_C(NC)*DU%CP_C(NC) - (DT_DUCT / DU%DX) * VEL_D * ( RHOCPT_F(NC)  - RHOCPT_F(NC-1)  )
       ENDDO
 
       ! Update cell centre variables
       DU_UPDATE_LOOP: DO NC = 1,DU%N_CELLS
-         DU%RHO_C(NC) = SUM(RHOZZ_C(NC,1:N_TRACKED_SPECIES))
+         DU%RHO_C(NC) = MAX(TINY_EB,SUM(RHOZZ_C(NC,1:N_TRACKED_SPECIES)))
          DU%ZZ_C(NC,:) = RHOZZ_C(NC,:)/DU%RHO_C(NC)
          CPT_C(NC) = RHOCPT_C(NC)/DU%RHO_C(NC)
-         ZZ_GET = DU%ZZ_C(NC,:) ! Single dimension to be used with GET_AVERAGE_...
+         ZZ_GET = DU%ZZ_C(NC,:) ! Single dimension to be used with GET_TEMPERATURE
          CALL GET_TEMPERATURE(DU%TMP_C(NC),CPT_C(NC),ZZ_GET)
          CALL GET_ENTHALPY(ZZ_GET,HGAS,DU%TMP_C(NC))
          DU%CP_C(NC) = HGAS / DU%TMP_C(NC)
@@ -3724,8 +3721,8 @@ DUCT_LOOP: DO ND = 1,DUCTRUN(NR)%N_DUCTS
 ENDDO DUCT_LOOP
 
 DEALLOCATE(RHOZZ_C)
-DEALLOCATE(ZZ_F)
-DEALLOCATE(CPT_F)
+DEALLOCATE(RHOZZ_F)
+DEALLOCATE(RHOCPT_F)
 DEALLOCATE(CPT_C)
 DEALLOCATE(RHOCPT_C)
 
