@@ -142,10 +142,20 @@ DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
    ENDIF
 ENDDO
 
-Z_LS(1:IBAR,   0) = 2._EB*Z_LS(1:IBAR,   1) - Z_LS(1:IBAR,   2)
-Z_LS(1:IBAR,JBP1) = 2._EB*Z_LS(1:IBAR,JBAR) - Z_LS(1:IBAR,JBM1)
-Z_LS(   0,1:JBAR) = 2._EB*Z_LS(   1,1:JBAR) - Z_LS(   2,1:JBAR)
-Z_LS(IBP1,1:JBAR) = 2._EB*Z_LS(IBAR,1:JBAR) - Z_LS(IBM1,1:JBAR)
+IF (JBAR > 1) THEN
+   Z_LS(1:IBAR,   0) = 2._EB*Z_LS(1:IBAR,   1) - Z_LS(1:IBAR,   2)
+   Z_LS(1:IBAR,JBP1) = 2._EB*Z_LS(1:IBAR,JBAR) - Z_LS(1:IBAR,JBM1)
+ELSE
+   Z_LS(1:IBAR,   0) = Z_LS(1:IBAR,   1)
+   Z_LS(1:IBAR,JBP1) = Z_LS(1:IBAR,JBAR)
+ENDIF
+IF (IBAR > 1) THEN
+   Z_LS(   0,1:JBAR) = 2._EB*Z_LS(   1,1:JBAR) - Z_LS(   2,1:JBAR)
+   Z_LS(IBP1,1:JBAR) = 2._EB*Z_LS(IBAR,1:JBAR) - Z_LS(IBM1,1:JBAR)
+ELSE
+   Z_LS(   0,1:JBAR) = Z_LS(   1,1:JBAR)
+   Z_LS(IBP1,1:JBAR) = Z_LS(IBAR,1:JBAR)
+ENDIF
 
 Z_LS(   0,   0) = Z_LS(   1,   1)
 Z_LS(IBP1,   0) = Z_LS(IBAR,   1)
@@ -336,53 +346,45 @@ DO JJG=1,JBAR
       ! If not set, use Behave/Andrews approach
       IF (SF%VEG_LSET_WIND_HEIGHT<0._EB) REF_WIND_HEIGHT = 6.1_EB
 
-      IF_CFD_COUPLED: IF (LEVEL_SET_COUPLED_WIND .AND. .NOT. LEVEL_SET_MODE==5) THEN  ! The wind speed is derived from the CFD
+      IF_CFD_COUPLED: IF (LEVEL_SET_COUPLED_WIND .AND. LEVEL_SET_MODE/=5) THEN  ! The wind speed is derived from the CFD
 
-         U_LS(IIG,JJG) = 0.5_EB*(U(IIG-1,JJG,K_LS(IIG,JJG))+U(IIG,JJG,K_LS(IIG,JJG)))
-         V_LS(IIG,JJG) = 0.5_EB*(V(IIG,JJG-1,K_LS(IIG,JJG))+V(IIG,JJG,K_LS(IIG,JJG)))
-
-      ELSE IF_CFD_COUPLED  ! The wind velocity is specified by the user
-
-         CALL GET_WIND_AT_HEIGHT(T,REF_WIND_HEIGHT,U_LS(IIG,JJG),V_LS(IIG,JJG),WW)
-
-      ENDIF IF_CFD_COUPLED
-
-      ! Use assumed elliptical shape of fireline as in Farsite
-
-      ! Find wind at ~6.1 m height for Farsite
-
-      IF (LEVEL_SET_COUPLED_WIND) THEN
-
+         ! Find wind at REF_WIND_HEIGHT (~6.1 m) AGL for Farsite
          ! Check if the sample height above the local terrain is in the mesh
          IF (ZC(KBAR)-Z_LS(IIG,JJG)<REF_WIND_HEIGHT) THEN
             U_LS(IIG,JJG) = 0.5_EB*(U(IIG-1,JJG,KBAR)+U(IIG,JJG,KBAR))
             V_LS(IIG,JJG) = 0.5_EB*(V(IIG,JJG-1,KBAR)+V(IIG,JJG,KBAR))
          ELSE
 
-            KWIND = 0
-            DO KDUM = K_LS(IIG,JJG),KBAR
+            KWIND = KBAR
+            DO KDUM = MAX(1,K_LS(IIG,JJG)),KBAR
                IF ((ZC(KDUM)-Z_LS(IIG,JJG))>=REF_WIND_HEIGHT) THEN
                   KWIND = KDUM
-                  ZWIND(1) = ZC(KWIND-1)-Z_LS(IIG,JJG)
-                  ZWIND(2) = ZC(KWIND)-Z_LS(IIG,JJG)
                   EXIT
                ENDIF
             ENDDO
 
-            U_Z(1) = 0.5_EB*(U(IIG-1,JJG,KWIND-1)+U(IIG,JJG,KWIND-1))
             U_Z(2) = 0.5_EB*(U(IIG-1,JJG,KWIND)+U(IIG,JJG,KWIND))
-            V_Z(1) = 0.5_EB*(V(IIG,JJG-1,KWIND-1)+V(IIG,JJG,KWIND-1))
             V_Z(2) = 0.5_EB*(V(IIG,JJG-1,KWIND)+V(IIG,JJG,KWIND))
-            ! If wind comes from first grid cell assume plug flow near ground level
-            IF (KWIND==1) THEN
-               U_Z(1) = U_Z(2); V_Z(1) = V_Z(2); ZWIND(1) = Z_LS(IIG,JJG)
+            ! If wind comes from first fluid cell above terrain assume plug flow near ground level
+            IF (KWIND<=MAX(1,K_LS(IIG,JJG))) THEN
+               U_LS(IIG,JJG) = U_Z(2)
+               V_LS(IIG,JJG) = V_Z(2)
+            ELSE
+               ZWIND(1) = ZC(KWIND-1)-Z_LS(IIG,JJG)
+               ZWIND(2) = ZC(KWIND)-Z_LS(IIG,JJG)
+               U_Z(1) = 0.5_EB*(U(IIG-1,JJG,KWIND-1)+U(IIG,JJG,KWIND-1))
+               V_Z(1) = 0.5_EB*(V(IIG,JJG-1,KWIND-1)+V(IIG,JJG,KWIND-1))
+               U_LS(IIG,JJG) = U_Z(1) + (REF_WIND_HEIGHT-ZWIND(1))/MAX(ZWIND(2)-ZWIND(1),TINY_EB)*(U_Z(2)-U_Z(1))
+               V_LS(IIG,JJG) = V_Z(1) + (REF_WIND_HEIGHT-ZWIND(1))/MAX(ZWIND(2)-ZWIND(1),TINY_EB)*(V_Z(2)-V_Z(1))
             ENDIF
-            U_LS(IIG,JJG) = U_Z(1) + (REF_WIND_HEIGHT-ZWIND(1))/(ZWIND(2)-ZWIND(1))*(U_Z(2)-U_Z(1))
-            V_LS(IIG,JJG) = V_Z(1) + (REF_WIND_HEIGHT-ZWIND(1))/(ZWIND(2)-ZWIND(1))*(V_Z(2)-V_Z(1))
 
          ENDIF
 
-      ENDIF
+      ELSE IF_CFD_COUPLED  ! The wind velocity is specified by the user
+
+         CALL GET_WIND_AT_HEIGHT(T,REF_WIND_HEIGHT,U_LS(IIG,JJG),V_LS(IIG,JJG),WW)
+
+      ENDIF IF_CFD_COUPLED
 
       UMF_TMP = 1._EB
 
@@ -427,6 +429,7 @@ IF (.NOT.PREDICTOR) THEN
                   IF (K_LS(IIG,JJG)<1) CYCLE
                   IC = CELL_INDEX(IIG,JJG,K_LS(IIG,JJG))
                   IW = CELL(IC)%WALL_INDEX(-3)
+                  IF (IW<1) CYCLE
                   WC => WALL(IW)
                   B1 => BOUNDARY_PROP1(WC%B1_INDEX)
                   OUTPUT_INDEX = IW
@@ -455,6 +458,7 @@ IF (.NOT.PREDICTOR) THEN
             IF (K_LS(IIG,JJG)<1) CYCLE
             IC = CELL_INDEX(IIG,JJG,K_LS(IIG,JJG))
             IW = CELL(IC)%WALL_INDEX(-3)
+            IF (IW<1) CYCLE
             WC => WALL(IW)
             B1 => BOUNDARY_PROP1(WC%B1_INDEX)
             OUTPUT_INDEX = IW
@@ -573,10 +577,30 @@ EWC=>EXTERNAL_WALL(IW)
 NOM = EWC%NOM
 IF (NOM==0) THEN  ! there is no other mesh adjacent to the boundary
    SELECT CASE(IOR)
-      CASE(-1) ; Z_LS(II,JJ) = 2._EB*Z_LS(II+1,JJ) - Z_LS(II+2,JJ)
-      CASE( 1) ; Z_LS(II,JJ) = 2._EB*Z_LS(II-1,JJ) - Z_LS(II-2,JJ)
-      CASE(-2) ; Z_LS(II,JJ) = 2._EB*Z_LS(II,JJ+1) - Z_LS(II,JJ+2)
-      CASE( 2) ; Z_LS(II,JJ) = 2._EB*Z_LS(II,JJ-1) - Z_LS(II,JJ-2)
+      CASE(-1)
+         IF (IBAR>1) THEN
+            Z_LS(II,JJ) = 2._EB*Z_LS(II+1,JJ) - Z_LS(II+2,JJ)
+         ELSE
+            Z_LS(II,JJ) = Z_LS(II+1,JJ)
+         ENDIF
+      CASE( 1)
+         IF (IBAR>1) THEN
+            Z_LS(II,JJ) = 2._EB*Z_LS(II-1,JJ) - Z_LS(II-2,JJ)
+         ELSE
+            Z_LS(II,JJ) = Z_LS(II-1,JJ)
+         ENDIF
+      CASE(-2)
+         IF (JBAR>1) THEN
+            Z_LS(II,JJ) = 2._EB*Z_LS(II,JJ+1) - Z_LS(II,JJ+2)
+         ELSE
+            Z_LS(II,JJ) = Z_LS(II,JJ+1)
+         ENDIF
+      CASE( 2)
+         IF (JBAR>1) THEN
+            Z_LS(II,JJ) = 2._EB*Z_LS(II,JJ-1) - Z_LS(II,JJ-2)
+         ELSE
+            Z_LS(II,JJ) = Z_LS(II,JJ-1)
+         ENDIF
    END SELECT
    RETURN
 ENDIF

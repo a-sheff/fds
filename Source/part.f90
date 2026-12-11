@@ -134,7 +134,7 @@ REAL(EB) :: PHI_RN,FLOW_RATE,THETA_RN,SPHI,CPHI,MASS_SUM,D_PRES_FACTOR, &
             VXMIN,VXMAX,VYMIN,VYMAX,VZMIN,VZMAX,VDX,VDY,VDZ
 REAL(EB), PARAMETER :: VENT_OFFSET=0.5
 INTEGER :: IP,KS,II,JJ,KK,IC,IL,IU,ILPC,DROP_SUM,IIG,JJG,KKG,IW,IOR,STRATUM,INIT_INDEX,ICF,ITS,ITERATIONS
-INTEGER :: N,N_INSERT,ILAT,NEW_LP_INDEX,III,IOS,LU_VEG_IN,NVOX,VXI
+INTEGER :: N,N_INSERT,ILAT,NEW_LP_INDEX,III,IOS,LU_VEG_IN,NVOX,VXI,K_LU
 INTEGER, ALLOCATABLE, DIMENSION(:) :: LP_INDEX_LOOKUP
 LOGICAL :: INSERT_ANOTHER_BATCH
 TYPE (PROPERTY_TYPE), POINTER :: PY
@@ -193,6 +193,7 @@ OVERALL_INSERT_LOOP: DO
                READ(LU_VEG_IN) VXMIN,VXMAX,VYMIN,VYMAX,VZMIN,VZMAX
                ! Skip if volume containing vegetation is entirely outside the current mesh
                IF (VXMIN>XF .OR. VXMAX<XS .OR. VYMIN>YF .OR. VYMAX<YS .OR. VZMIN>ZF .OR. VZMAX<ZS) THEN
+                  CLOSE(LU_VEG_IN)
                   IN%ALREADY_INSERTED(NM)=.TRUE.
                   CYCLE
                ENDIF
@@ -373,11 +374,12 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
    ! Direction initialization stuff
 
    OI = DV%ORIENTATION_INDEX
-   TRIGT1 = ACOS(-ORIENTATION_VECTOR(3,OI))
+   TRIGT1 = ACOS(MAX(-1._EB,MIN(1._EB,-ORIENTATION_VECTOR(3,OI))))
    IF (ABS(ORIENTATION_VECTOR(2,OI))<=TWENTY_EPSILON_EB) THEN
       TRIGT2 = ACOS(1._EB)
    ELSE
-      TRIGT2 = ACOS(ABS(ORIENTATION_VECTOR(1,OI))/SQRT(ORIENTATION_VECTOR(1,OI)**2+ORIENTATION_VECTOR(2,OI)**2))
+      TRIGT2 = ACOS(MAX(-1._EB,MIN(1._EB, &
+         ABS(ORIENTATION_VECTOR(1,OI))/SQRT(ORIENTATION_VECTOR(1,OI)**2+ORIENTATION_VECTOR(2,OI)**2))))
    ENDIF
 
    ! PARTICLE insertion loop
@@ -394,7 +396,14 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
 
       IF (NLP+1>MAXIMUM_PARTICLES) THEN
          CALL REMOVE_OLDEST_PARTICLE(NM,PY%PART_INDEX,NLP,NEW_LP_INDEX)
-         IF (I>1) LP_INDEX_LOOKUP(I-1) = NEW_LP_INDEX
+         IF (NEW_LP_INDEX<=0) EXIT PARTICLE_INSERT_LOOP
+         DO K_LU=1,I-1
+            IF (LP_INDEX_LOOKUP(K_LU)==NEW_LP_INDEX) THEN
+               LP_INDEX_LOOKUP(K_LU) = 0
+            ELSEIF (LP_INDEX_LOOKUP(K_LU)==NLP) THEN
+               LP_INDEX_LOOKUP(K_LU) = NEW_LP_INDEX
+            ENDIF
+         ENDDO
       ELSE
          NLP = NLP+1
       ENDIF
@@ -430,7 +439,7 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
             ETA_MAX=0.5_EB*(COS(TA%TABLE_DATA(II,1))+1._EB)
             ETA_MIN=0.5_EB*(COS(TA%TABLE_DATA(II,2))+1._EB)
             ETA=ETA_MIN+(ETA_MAX-ETA_MIN)*REAL(RN,EB)
-            THETA_RN=ACOS(2._EB*ETA-1._EB)
+            THETA_RN=ACOS(MAX(-1._EB,MIN(1._EB,2._EB*ETA-1._EB)))
             CALL RANDOM_NUMBER(RN)
             PHI_RN = TA%TABLE_DATA(II,3) + REAL(RN,EB)*(TA%TABLE_DATA(II,4)-TA%TABLE_DATA(II,3))
 
@@ -465,7 +474,11 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
          ! First rotate about y-axis away from x-axis
 
          VLEN   = SQRT(XTMP**2+ZTMP**2)
-         SHIFT1 = ACOS(ABS(XTMP)/VLEN)
+         IF (VLEN > TWENTY_EPSILON_EB) THEN
+            SHIFT1 = ACOS(MIN(1._EB,ABS(XTMP)/VLEN))
+         ELSE
+            SHIFT1 = 0._EB
+         ENDIF
             SELECT CASE(INT(SIGN(1._EB,ZTMP)))
             CASE (-1)
                IF (XTMP<0) SHIFT1 = PI-SHIFT1
@@ -485,7 +498,11 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
          ! Second rotate about z-axis away from x-axis
 
          VLEN   = SQRT(XTMP**2+YTMP**2)
-         SHIFT1 = ACOS(ABS(XTMP)/VLEN)
+         IF (VLEN > TWENTY_EPSILON_EB) THEN
+            SHIFT1 = ACOS(MIN(1._EB,ABS(XTMP)/VLEN))
+         ELSE
+            SHIFT1 = 0._EB
+         ENDIF
          SELECT CASE(INT(SIGN(1._EB,YTMP)))
             CASE ( 1)
                IF (XTMP<0) SHIFT1 = PI-SHIFT1
@@ -579,6 +596,7 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
       ENDIF
       DO I=1,N_INSERT
          N = LP_INDEX_LOOKUP(I)
+         IF (N<=0) CYCLE
          LAGRANGIAN_PARTICLE(N)%PWT = LAGRANGIAN_PARTICLE(N)%PWT * PWT0
       ENDDO
    ENDIF
@@ -763,7 +781,14 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
 
          IF (NLP+1>MAXIMUM_PARTICLES) THEN
             CALL REMOVE_OLDEST_PARTICLE(NM,LPC_INDEX,NLP,NEW_LP_INDEX)
-            IF (I>1) LP_INDEX_LOOKUP(I-1)=NEW_LP_INDEX
+            IF (NEW_LP_INDEX<=0) EXIT PARTICLE_INSERT_LOOP
+            DO K_LU=1,I-1
+               IF (LP_INDEX_LOOKUP(K_LU)==NEW_LP_INDEX) THEN
+                  LP_INDEX_LOOKUP(K_LU) = 0
+               ELSEIF (LP_INDEX_LOOKUP(K_LU)==NLP) THEN
+                  LP_INDEX_LOOKUP(K_LU) = NEW_LP_INDEX
+               ENDIF
+            ENDDO
          ELSE
             NLP = NLP+1
          ENDIF
@@ -897,7 +922,9 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
                MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F = TMP_PART
                MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_B = TMP_PART
             ELSEIF (LPC%LIQUID_DROPLET) THEN
-               MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F = TMP_PART
+               MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F = &
+                  MIN(SPECIES(LPC%Y_INDEX)%TMP_V,MAX(SPECIES(LPC%Y_INDEX)%TMP_MELT,TMP_PART))
+               MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_B = MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F
             ENDIF
          ENDIF
 
@@ -913,11 +940,13 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
                IF (MASS_SUM > 0._EB) THEN
                   IF (SF%PARTICLE_MASS_FLUX > 0._EB .OR. SF%EMBER_YIELD>0._EB) THEN
                      DO I=1,NPPC
+                        IF (LP_INDEX_LOOKUP(I)<=0) CYCLE
                         LP => LAGRANGIAN_PARTICLE(LP_INDEX_LOOKUP(I))
                         LP%PWT = LP%PWT * FLOW_RATE*B1%AREA_ADJUST*B1%AREA*SF%DT_INSERT/MASS_SUM
                      ENDDO
                   ELSEIF (SF%PARTICLE_SURFACE_DENSITY > 0._EB) THEN
                      DO I=1,NPPC
+                        IF (LP_INDEX_LOOKUP(I)<=0) CYCLE
                         LP => LAGRANGIAN_PARTICLE(LP_INDEX_LOOKUP(I))
                         LP%PWT = LP%PWT * SF%PARTICLE_SURFACE_DENSITY*B1%AREA_ADJUST*B1%AREA/MASS_SUM
                      ENDDO
@@ -927,9 +956,10 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
             CASE (2) ! PART_ID on MATL
                IF (MASS_SUM > 0._EB) THEN
                   DO I=1,NPPC
+                     IF (LP_INDEX_LOOKUP(I)<=0) CYCLE
                      LP => LAGRANGIAN_PARTICLE(LP_INDEX_LOOKUP(I))
                      LP%PWT = LP%PWT * ONE_D%PART_MASS(N_LPC)*B1%AREA_ADJUST*B1%AREA* &
-                              MIN(1._EB,SF%DT_INSERT/B1%T_MATL_PART)/MASS_SUM
+                              MIN(1._EB,SF%DT_INSERT/(B1%T_MATL_PART+TINY_EB))/MASS_SUM
                   ENDDO
                ENDIF
 
@@ -1270,7 +1300,17 @@ TOTAL_OR_PER_CELL: IF (IN%N_PARTICLES > 0) THEN
 
       IF (NLP+1>MAXIMUM_PARTICLES) THEN
          CALL REMOVE_OLDEST_PARTICLE(NM,ILPC,NLP,NEW_LP_INDEX)
-         IF (N_INSERT>1) LP_INDEX_LOOKUP(N_INSERT-1) = NEW_LP_INDEX
+         IF (NEW_LP_INDEX<=0) THEN
+            N_INSERT = N_INSERT - 1
+            EXIT INSERT_PARTICLE_LOOP
+         ENDIF
+         DO K_LU=1,N_INSERT-1
+            IF (LP_INDEX_LOOKUP(K_LU)==NEW_LP_INDEX) THEN
+               LP_INDEX_LOOKUP(K_LU) = 0
+            ELSEIF (LP_INDEX_LOOKUP(K_LU)==NLP) THEN
+               LP_INDEX_LOOKUP(K_LU) = NEW_LP_INDEX
+            ENDIF
+         ENDDO
       ELSE
          NLP = NLP+1
       ENDIF
@@ -1378,7 +1418,17 @@ ELSEIF (IN%N_PARTICLES_PER_CELL > 0) THEN TOTAL_OR_PER_CELL
 
                IF (NLP+1>MAXIMUM_PARTICLES) THEN
                   CALL REMOVE_OLDEST_PARTICLE(NM,ILPC,NLP,NEW_LP_INDEX)
-                  IF (N_INSERT>1) LP_INDEX_LOOKUP(N_INSERT-1) = NEW_LP_INDEX
+                  IF (NEW_LP_INDEX<=0) THEN
+                     N_INSERT = N_INSERT - 1
+                     EXIT INSERT_PARTICLE_LOOP_2
+                  ENDIF
+                  DO K_LU=1,N_INSERT-1
+                     IF (LP_INDEX_LOOKUP(K_LU)==NEW_LP_INDEX) THEN
+                        LP_INDEX_LOOKUP(K_LU) = 0
+                     ELSEIF (LP_INDEX_LOOKUP(K_LU)==NLP) THEN
+                        LP_INDEX_LOOKUP(K_LU) = NEW_LP_INDEX
+                     ENDIF
+                  ENDDO
                ELSE
                   NLP = NLP+1
                ENDIF
@@ -1488,6 +1538,7 @@ IF (N_INSERT>0) THEN
 
    DO IIP=1,MIN(MAXIMUM_PARTICLES,N_INSERT)
       IP = LP_INDEX_LOOKUP(IIP)
+      IF (IP<=0) CYCLE
       LP => LAGRANGIAN_PARTICLE(IP)
       ! Scale particles according to contribution to total FILLED_VOLUME (e.g. stretched grid or cut cells).
       ! N_INSERT/N_PARTICLES_PER_CELL is the number of cells that a full complement of particles would fill.
@@ -1720,7 +1771,7 @@ IF (LPC%SOLID_PARTICLE) THEN
                LP%LENGTH = LP_VOLUME/(PI*LP%RADIUS**2)
                IF (LP_SF%THERMAL_BC_INDEX==THERMALLY_THICK) LP%MASS = LPC%INITIAL_MASS*PI*LP%LENGTH
             CASE (SURF_SPHERICAL)
-               B1%AREA = 4._EB*PI*LP%RADIUS**2._EB
+               B1%AREA = 4._EB*PI*LP%RADIUS**2
                LP%PWT = 3._EB*LP_VOLUME/(LP%RADIUS*B1%AREA)
                IF (LP_SF%THERMAL_BC_INDEX==THERMALLY_THICK) LP%MASS = LPC%INITIAL_MASS
          END SELECT
@@ -1740,11 +1791,11 @@ IF (LPC%SOLID_PARTICLE) THEN
             CASE (SURF_CARTESIAN)
                B1%AREA = 2._EB*LP_SF%LENGTH*LP_SF%WIDTH
             CASE (SURF_CYLINDRICAL)
-               B1%AREA = 2._EB*PI*LP%RADIUS*LP_SF%LENGTH*SCALE_FACTOR
-               SCALE_FACTOR=SCALE_FACTOR**2._EB
+               B1%AREA = 2._EB*PI*LP%RADIUS*LP_SF%LENGTH
+               SCALE_FACTOR = SCALE_FACTOR**2
             CASE (SURF_SPHERICAL)
-               B1%AREA = 4._EB*PI*LP%RADIUS**2._EB*SCALE_FACTOR**2._EB
-               SCALE_FACTOR=SCALE_FACTOR**3._EB
+               B1%AREA = 4._EB*PI*LP%RADIUS**2
+               SCALE_FACTOR = SCALE_FACTOR**3
          END SELECT
 
          IF (LP_SF%THERMAL_BC_INDEX==THERMALLY_THICK) LP%MASS = LPC%INITIAL_MASS*SCALE_FACTOR
@@ -1772,9 +1823,9 @@ IF (LP%OD_INDEX>0) THEN
          DO N=1,LP_SF%N_CELLS_INI
             LP_ONE_D%TMP(N) = EVALUATE_RAMP(LP_ONE_D%X(N),LP_SF%RAMP_T_I_INDEX)
          ENDDO
-         B1%TMP_B = EVALUATE_RAMP(SUM(SF%LAYER_THICKNESS),LP_SF%RAMP_T_I_INDEX)
-         LP_ONE_D%TMP(0) = 2._EB*B1%TMP_F - LP_ONE_D%TMP(0)
-         LP_ONE_D%TMP(LP_SF%N_CELLS_INI+1) = 2._EB*B1%TMP_F - LP_ONE_D%TMP(LP_SF%N_CELLS_INI)
+         B1%TMP_B = EVALUATE_RAMP(SUM(LP_SF%LAYER_THICKNESS),LP_SF%RAMP_T_I_INDEX)
+         LP_ONE_D%TMP(0) = 2._EB*B1%TMP_F - LP_ONE_D%TMP(1)
+         LP_ONE_D%TMP(LP_SF%N_CELLS_INI+1) = 2._EB*B1%TMP_B - LP_ONE_D%TMP(LP_SF%N_CELLS_INI)
       ELSE
          IF(LP_SF%TMP_INNER>0._EB) THEN
             LP_ONE_D%TMP = LP_SF%TMP_INNER
@@ -1874,7 +1925,7 @@ TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC,CFA_OLD_BC,CFA_NEW_BC
 REAL(EB), PARAMETER :: ONTHHALF=0.5_EB**ONTH, B_1=1.7321_EB
 LOGICAL :: TEST_POS, BOUNCE_CF, IN_CFACE, SLIDE_CF, EXT_CFACE
-INTEGER :: DIND, MADD(3,3)
+INTEGER :: DIND, MADD(3,3), II_CC, JJ_CC, KK_CC
 INTEGER, PARAMETER :: EYE3(1:3,1:3)=RESHAPE( (/1,0,0, 0,1,0, 0,0,1 /), (/3,3/) )
 
 ! Zero out max particle velocity if CFL number is to be bound by particle speed.
@@ -2046,10 +2097,16 @@ PARTICLE_LOOP: DO IP=1,NLP
                ELSE
                   ! Search for cut-cell in the direction of -GVEC:
                   DIND = MAXLOC(ABS(GVEC(1:3)),DIM=1); MADD(1:3,1:3) = -INT(SIGN(1._EB,GVEC(DIND)))*EYE3
-                  INDCF = CCVAR(BC%IIG+MADD(1,DIND),BC%JJG+MADD(2,DIND),BC%KKG+MADD(3,DIND),CC_IDCF) ! One cell up
+                  II_CC = MAX(0,MIN(IBP1,BC%IIG+MADD(1,DIND)))
+                  JJ_CC = MAX(0,MIN(JBP1,BC%JJG+MADD(2,DIND)))
+                  KK_CC = MAX(0,MIN(KBP1,BC%KKG+MADD(3,DIND)))
+                  INDCF = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF) ! One cell up
                   IF(INDCF<1) THEN ! Two cells up
                      MADD(1:3,1:3) = -2*INT(SIGN(1._EB,GVEC(DIND)))*EYE3
-                     INDCF = CCVAR(BC%IIG+MADD(1,DIND),BC%JJG+MADD(2,DIND),BC%KKG+MADD(3,DIND),CC_IDCF)
+                     II_CC = MAX(0,MIN(IBP1,BC%IIG+MADD(1,DIND)))
+                     JJ_CC = MAX(0,MIN(JBP1,BC%JJG+MADD(2,DIND)))
+                     KK_CC = MAX(0,MIN(KBP1,BC%KKG+MADD(3,DIND)))
+                     INDCF = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF)
                   ENDIF
                ENDIF
             ELSEIF(CCVAR(BC%IIG,BC%JJG,BC%KKG,CC_CGSC)==CC_CUTCFE .AND. ICF_OLD/=0) THEN PARTICLE_POSITION_IF
@@ -2061,17 +2118,25 @@ PARTICLE_LOOP: DO IP=1,NLP
                IF(DOT_NVECOLD_GVEC<-0.99_EB) THEN ! ICF_OLD looking up, search for side walls in the max GVEC component direction.
                   ! Assume Particle has fallen of a side. Search for cut-cell in the direction of GVEC:
                   DIND = MAXLOC(ABS(GVEC(1:3)),DIM=1); MADD(1:3,1:3) = INT(SIGN(1._EB,GVEC(DIND)))*EYE3
-                  INDCF = CCVAR(BC%IIG+MADD(1,DIND),BC%JJG+MADD(2,DIND),BC%KKG+MADD(3,DIND),CC_IDCF)
+                  II_CC = MAX(0,MIN(IBP1,BC%IIG+MADD(1,DIND)))
+                  JJ_CC = MAX(0,MIN(JBP1,BC%JJG+MADD(2,DIND)))
+                  KK_CC = MAX(0,MIN(KBP1,BC%KKG+MADD(3,DIND)))
+                  INDCF = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF)
                   IF(INDCF<1) THEN
                      MADD(1:3,1:3) = 2*INT(SIGN(1._EB,GVEC(DIND)))*EYE3
-                     INDCF = CCVAR(BC%IIG+MADD(1,DIND),BC%JJG+MADD(2,DIND),BC%KKG+MADD(3,DIND),CC_IDCF)
+                     II_CC = MAX(0,MIN(IBP1,BC%IIG+MADD(1,DIND)))
+                     JJ_CC = MAX(0,MIN(JBP1,BC%JJG+MADD(2,DIND)))
+                     KK_CC = MAX(0,MIN(KBP1,BC%KKG+MADD(3,DIND)))
+                     INDCF = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF)
                   ENDIF
                ELSEIF(ABS(DOT_NVECOLD_GVEC)<0.01_EB) THEN ! ICF_OLD lookinf sideways, search in the X-Y directions for plane walls:
                   ! Search for cut-cell in the direction of max X-Y
                   LOOP_X : DO I_COORD=-1,1
                      DO J_COORD=-1,1
                         MADD(3,3)=ABS(I_COORD)+ABS(J_COORD); IF(ANY(MADD(3,3)==(/0,2/))) CYCLE
-                        INDCF = CCVAR(BC%IIG+I_COORD,BC%JJG+J_COORD,BC%KKG,CC_IDCF)
+                        II_CC = MAX(0,MIN(IBP1,BC%IIG+I_COORD))
+                        JJ_CC = MAX(0,MIN(JBP1,BC%JJG+J_COORD))
+                        INDCF = CCVAR(II_CC,JJ_CC,BC%KKG,CC_IDCF)
                         IF(INDCF>0) THEN
                            DO IFACE=1,CUT_FACE(INDCF)%NFACE  ! Loop through CFACEs and find the one closest to the particle
                               ICF_NEW = CUT_FACE(INDCF)%CFACE_INDEX(IFACE)
@@ -2257,9 +2322,9 @@ PARTICLE_LOOP: DO IP=1,NLP
                               VEL_VECTOR_2 = VEL_VECTOR_2/NORM2(VEL_VECTOR_2)
                               CALL CROSS_PRODUCT(VEL_VECTOR_1,VEL_VECTOR_2,CFA_NEW_BC%NVEC)
                               ! The surface is tilted; particles go down slope:
-                              LP%U = (VEL_VECTOR_1(1)*COS(THETA_RN)+VEL_VECTOR_1(2)*SIN(THETA_RN))*LPC%HORIZONTAL_VELOCITY
-                              LP%V = (VEL_VECTOR_2(1)*COS(THETA_RN)+VEL_VECTOR_2(2)*SIN(THETA_RN))*LPC%HORIZONTAL_VELOCITY
-                              LP%W = (CFA_NEW_BC%NVEC(1)*COS(THETA_RN)+CFA_NEW_BC%NVEC(2)*SIN(THETA_RN))*LPC%VERTICAL_VELOCITY
+                              LP%U = (VEL_VECTOR_1(1)*COS(THETA_RN)+VEL_VECTOR_2(1)*SIN(THETA_RN))*LPC%HORIZONTAL_VELOCITY
+                              LP%V = (VEL_VECTOR_1(2)*COS(THETA_RN)+VEL_VECTOR_2(2)*SIN(THETA_RN))*LPC%HORIZONTAL_VELOCITY
+                              LP%W = (VEL_VECTOR_1(3)*COS(THETA_RN)+VEL_VECTOR_2(3)*SIN(THETA_RN))*LPC%VERTICAL_VELOCITY
                               LP%CFACE_INDEX = ICF_NEW
                               BC%IOR = 1
                               HIT_SOLID = .TRUE.
@@ -2308,7 +2373,7 @@ PARTICLE_LOOP: DO IP=1,NLP
                      CALL CROSS_PRODUCT(VEL_VECTOR_2,VEL_VECTOR_1,CFA_NEW_BC%NVEC)
                      CFACE_SLOPE : IF (NORM2(VEL_VECTOR_2) > TWENTY_EPSILON_EB .AND. ABS(LP%W) > TWENTY_EPSILON_EB) THEN
                         ! The surface is tilted; particles go down slope:
-                        THETA_RN = ACOS(DOT_NVECNEW_GVEC)
+                        THETA_RN = ACOS(MAX(-1._EB,MIN(1._EB,DOT_NVECNEW_GVEC)))
                         DIST_MIN= ABS(LPC%HORIZONTAL_VELOCITY*COS(THETA_RN)**2+LPC%VERTICAL_VELOCITY*SIN(THETA_RN)**2)
                         VEL_VECTOR_1 = VEL_VECTOR_2/NORM2(VEL_VECTOR_2)
                         LP%U = VEL_VECTOR_1(1)*DIST_MIN
@@ -2352,7 +2417,7 @@ PARTICLE_LOOP: DO IP=1,NLP
 
                   PVEC_L = NORM2(P_VECTOR)
                   IF (PVEC_L>TWENTY_EPSILON_EB) THEN
-                     THETA = ACOS(DOT_PRODUCT(CFA_NEW_BC%NVEC,P_VECTOR/PVEC_L))
+                     THETA = ACOS(MAX(-1._EB,MIN(1._EB,DOT_PRODUCT(CFA_NEW_BC%NVEC,P_VECTOR/PVEC_L))))
                      IF (THETA>PIO2) THEN
                         DELTA = PVEC_L*SIN(THETA-0.5_EB*PI)+TWENTY_EPSILON_EB
                         BC%X = BC%X + DELTA*CFA_NEW_BC%NVEC(1)
@@ -3562,7 +3627,6 @@ REAL(EB) :: Q_CON_WALL !< Convective heat transfer between the particle and a su
 REAL(EB) :: Q_DOT_RAD ! Radiant heat transfer rate to particle (J/s)
 REAL(EB) :: Q_FRAC !< Heat transfer adjustment factor when particle reaches boiling temperature during a sub time step
 REAL(EB) :: Q_RAD !< Net radiation heat transfer to the particle (J)
-REAL(EB) :: Q_RAD_SUM !< Sum of radiant heat transfer to the particle over subtimesteps (J)
 REAL(EB) :: Q_TOT !< Total heat transfer from convection and radiation to the particle (J)
 REAL(EB) :: RHO_FILM !< Density of the film (kg/m3) at the film temperature
 REAL(EB) :: RHO_G !< Current gas density (kg/m3)
@@ -3572,7 +3636,6 @@ REAL(EB) :: SC_FILM !< Schmidt number of the film
 REAL(EB) :: SHERWOOD !< Particle Sherwood number
 REAL(EB) :: SH_FAC_GAS !< Sherwood number of a particle in the gas
 REAL(EB) :: M_VAP !< Mass evaporated (kg) from the particle in the current sub time step
-REAL(EB) :: M_VAP_MAX !< Maximum allowable evaporation (kg)
 REAL(EB) :: Y_ALL(1:N_SPECIES) !< Mass fraction of all primitive species
 REAL(EB) :: X_DROP !< Equilibirum vapor mole fraction at the particle temperature
 REAL(EB) :: Y_DROP !< Equilibrium vapor mass fraction at the particle temperature
@@ -3844,7 +3907,8 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
       WGT    = LP%PWT
       LP_B1%M_DOT_G_PP_ACTUAL = 0._EB
       Q_CON_SUM = 0._EB
-      Q_RAD_SUM = 0._EB
+      TMP_DROP = LP_B1%TMP_F
+      TMP_DROP_NEW = LP_B1%TMP_F
 
       Y_COND = 0._EB
 
@@ -3881,10 +3945,12 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                RETURN
             ENDIF
 
+            ITMP = MAX(0,MIN(I_MAX_TEMP-1,INT(TMP_DROP)))
+            ITMP2 = MAX(1,MIN(I_MAX_TEMP,INT(T_BOIL_EFF)))
             IF (INT(TMP_DROP) < INT(T_BOIL_EFF)) THEN
-               DH_V_A_DT = 0.5_EB*(SS%H_V(INT(TMP_DROP)+1) - SS%H_V(INT(TMP_DROP)))
+               DH_V_A_DT = 0.5_EB*(SS%H_V(ITMP+1) - SS%H_V(ITMP))
             ELSE
-               DH_V_A_DT = 0.5_EB*(SS%H_V(INT(T_BOIL_EFF)) - SS%H_V(INT(T_BOIL_EFF)-1))
+               DH_V_A_DT = 0.5_EB*(SS%H_V(ITMP2) - SS%H_V(ITMP2-1))
             ENDIF
 
             M_GAS  = RHO_G/LP%RVC
@@ -3897,7 +3963,6 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
             CP_BAR= H_G_OLD / TMP_G
             H_G_OLD = H_G_OLD * M_GAS
             H_S_G_OLD = CP * TMP_G * M_GAS
-            M_VAP_MAX = (0.33_EB * M_GAS - MVAP_TOT(II,JJ,KK)) / WGT ! limit to avoid diveregence errors
             U2 = 0.5_EB*(U(II,JJ,KK)+U(II-1,JJ,KK))
             V2 = 0.5_EB*(V(II,JJ,KK)+V(II,JJ-1,KK))
             W2 = 0.5_EB*(W(II,JJ,KK)+W(II,JJ,KK-1))
@@ -3968,6 +4033,19 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                MVAP_TOT(II,JJ,KK) = MVAP_TOT(II,JJ,KK) + WGT*M_VAP
 
+               ! Update interim gas state for subsequent droplets in the same cell
+
+               M_GAS_NEW = M_GAS + WGT*M_VAP
+               ZZ_GET2 = (M_GAS/M_GAS_NEW)*ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES)
+               ZZ_GET2(Z_INDEX) = ZZ_GET2(Z_INDEX) + WGT*M_VAP/M_GAS_NEW
+               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP,H_L)
+               H_NEW = H_G_OLD + (H_L*TMP_DROP*M_VAP + Q_RAD*LPC%ADJUST_EVAPORATION)*WGT
+               TMP_G_NEW = TMP_G
+               CALL GET_TEMPERATURE(TMP_G_NEW,H_NEW/M_GAS_NEW,ZZ_GET2)
+               RHO_INTERIM(II,JJ,KK) = M_GAS_NEW*LP%RVC
+               ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES) = ZZ_GET2(1:N_TRACKED_SPECIES)
+               TMP_INTERIM(II,JJ,KK) = MAX(TMPMIN,TMP_G_NEW)
+
                ! Force removal of droplet
 
                LP%RADIUS = 0._EB
@@ -4006,7 +4084,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                   IF (SF%THERMAL_BC_INDEX==THERMALLY_THICK) THEN
                      RHOCBAR = 0._EB
-                     ITMP = MIN(I_MAX_TEMP,NINT(TMP_WALL))
+                     ITMP = MAX(0,MIN(I_MAX_TEMP,NINT(TMP_WALL)))
                      DO NMAT=1,SF%N_MATL
                         IF (ONE_D%MATL_COMP(NMAT)%RHO(1)<=TWENTY_EPSILON_EB) CYCLE
                         RHOCBAR = RHOCBAR + ONE_D%MATL_COMP(NMAT)%RHO(1)*MATERIAL(SF%MATL_INDEX(NMAT))%C_S(ITMP)
@@ -4093,9 +4171,9 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                ! Build and solve implicit arrays for updating particle, gas, and wall temperatures
 
-               ITMP = INT(TMP_DROP)
+               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DROP)))
                H1 = H_SENS_Z(ITMP,Z_INDEX)+(TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z(ITMP+1,Z_INDEX)-H_SENS_Z(ITMP,Z_INDEX))
-               ITMP = INT(TMP_G)
+               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_G)))
                H2 = H_SENS_Z(ITMP,Z_INDEX)+(TMP_G-REAL(ITMP,EB))*(H_SENS_Z(ITMP+1,Z_INDEX)-H_SENS_Z(ITMP,Z_INDEX))
 
                AGHRHO = A_DROP*H_MASS*RHO_FILM/(1._EB+0.5_EB*LP%RVC*DT_SUBSTEP*A_DROP*WGT*H_MASS*RHO_FILM*(1._EB-Y_GAS)/RHO_G)
@@ -4172,7 +4250,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                EVAP_ALL: IF (M_VAP < M_DROP) THEN
                   TMP_DROP_NEW = TMP_DROP + (Q_TOT - M_VAP * H_V)/(C_DROP * (M_DROP - M_VAP))
-                  ITMP = NINT(TMP_DROP)
+                  ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
                   ITMP2 = MIN(I_BOIL,MAX(I_MELT,NINT(TMP_DROP_NEW)))
                   IF (ITMP/=ITMP2) THEN
                      C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,ITMP2):MAX(ITMP,ITMP2)))/REAL(ABS(ITMP2-ITMP)+1,EB)
@@ -4184,11 +4262,11 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      TMP_DROP_NEW = TMP_MELT
                   ELSEIF (TMP_DROP_NEW>T_BOIL_EFF) THEN
                      ! If the PARTICLE temperature reaches boiling, use only enough energy from gas to vaporize liquid
-                     ITMP = NINT(TMP_DROP)
-                     C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,I_BOIL):MAX(ITMP,ITMP2)))/REAL(ABS(I_BOIL-ITMP)+1,EB)
+                     ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
+                     C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,I_BOIL):MAX(ITMP,I_BOIL)))/REAL(ABS(I_BOIL-ITMP)+1,EB)
                      M_VAP  = MAX(0._EB,MIN(M_DROP,(Q_TOT-M_DROP*C_DROP2*(T_BOIL_EFF-TMP_DROP))/ &
-                              (H_V-C_DROP2*(T_BOIL_EFF-TMP_DROP))))
-                     IF (M_VAP == M_DROP) THEN
+                              MAX(TWENTY_EPSILON_EB,H_V-C_DROP2*(T_BOIL_EFF-TMP_DROP))))
+                     IF (M_VAP == M_DROP .AND. Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
                         Q_FRAC = M_VAP*H_V/Q_TOT
                         Q_RAD = Q_RAD*Q_FRAC
                         Q_CON_GAS = Q_CON_GAS*Q_FRAC
@@ -4197,15 +4275,17 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      TMP_DROP_NEW = T_BOIL_EFF
                   ENDIF
                ELSE EVAP_ALL
-                  Q_FRAC = M_VAP*H_V/Q_TOT
-                  Q_RAD = Q_RAD*Q_FRAC
-                  Q_CON_GAS = Q_CON_GAS*Q_FRAC
-                  Q_CON_WALL = Q_CON_WALL*Q_FRAC
+                  IF (Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
+                     Q_FRAC = M_VAP*H_V/Q_TOT
+                     Q_RAD = Q_RAD*Q_FRAC
+                     Q_CON_GAS = Q_CON_GAS*Q_FRAC
+                     Q_CON_WALL = Q_CON_WALL*Q_FRAC
+                  ENDIF
                   TMP_DROP_NEW = T_BOIL_EFF
                ENDIF EVAP_ALL
 
-               IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) &
-                  TMP_WALL_NEW=TMP_WALL-Q_CON_WALL/MCBAR
+               IF (ARRAY_CASE==3 .AND. MCBAR > TWENTY_EPSILON_EB) &
+                  TMP_WALL_NEW=TMP_WALL-WGT*Q_CON_WALL/MCBAR
                M_DROP = M_DROP - M_VAP
 
                ! Add fuel evaporation rate to running counter and adjust mass of evaporated fuel to account for different
@@ -4219,7 +4299,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                ZZ_GET2(Z_INDEX) = ZZ_GET2(Z_INDEX) + WGT*M_VAP/M_GAS_NEW
 
                T_BOIL_EFF = SS%TMP_V
-               CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V2,H_V_A,T_BOIL_EFF,X_EQUIL,SS%H_V)
+               CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP_NEW,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V2,H_V_A,T_BOIL_EFF,X_EQUIL,SS%H_V)
                Y_EQUIL  = X_EQUIL/(MW_RATIO + (1._EB-MW_RATIO)*X_EQUIL)
 
                ! Limit drop temperature decrease
@@ -4292,9 +4372,6 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                   ENDIF
                ENDIF
 
-               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP_NEW,H_L)
-               H_NEW= H_NEW + M_DROP*WGT*TMP_DROP_NEW*H_L
-
                IF (TMP_G_NEW < 0.9999_EB*TMP_G .AND. TMP_G_NEW < TMP_DROP_NEW) THEN
                   DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
                   IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
@@ -4350,19 +4427,18 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                LP_B1%TMP_F  = TMP_DROP_NEW
                LP%MASS      = M_DROP
 
-               ! Sum convection and radiation for surfaces
+               ! Sum convection for surfaces
                IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
                   Q_CON_SUM = Q_CON_SUM + Q_CON_WALL
-                  Q_RAD_SUM = Q_RAD_SUM + Q_DOT_RAD*DT_SUBSTEP
                ENDIF
 
             ENDIF BOIL_ALL
 
          ENDIF KILL_RADIUS_CHECK
 
-         ! Get out of the loop if the PARTICLE has evaporated completely
+         ! Get out of the sub-timestep loop if the PARTICLE has evaporated completely (still deposit Q_CON_SUM to surface)
 
-         IF (LP%RADIUS<=LPC%KILL_RADIUS) CYCLE PARTICLE_LOOP
+         IF (LP%RADIUS<=LPC%KILL_RADIUS) EXIT TIME_ITERATION_LOOP
 
          DT_SUM = DT_SUM + DT_SUBSTEP
          DT_SUBSTEP = MIN(DT-DT_SUM,DT_SUBSTEP * 1.5_EB)
@@ -4372,11 +4448,13 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
       ! Compute surface cooling
 
       IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
-         R_DROP = LP%RADIUS
-         A_DROP = WGT*PI*R_DROP**2
-         B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX) + A_DROP*0.5_EB*(TMP_DROP+TMP_DROP_NEW)
+         IF (LP%RADIUS>LPC%KILL_RADIUS) THEN
+            R_DROP = LP%RADIUS
+            A_DROP = WGT*PI*R_DROP**2
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX) + A_DROP*0.5_EB*(TMP_DROP+TMP_DROP_NEW)
+         ENDIF
          B2%LP_CPUA(LPC%ARRAY_INDEX) = B2%LP_CPUA(LPC%ARRAY_INDEX) + &
-                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*WGT*Q_CON_WALL/(B1%AREA*DT)
+                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*WGT*Q_CON_SUM/(B1%AREA*DT)
       ENDIF
 
    ENDDO PARTICLE_LOOP
@@ -4823,19 +4901,26 @@ PARTICLE_LOOP: DO IP=1,NLP
 
       IF (LPC%DUCT_PARTICLE) CYCLE PARTICLE_LOOP
 
+      ! Remove particles explicitly marked dead/extracted (+/-1e6 sentinel) before periodic wrap or MPI transfer
+
+      IF (ABS(BC%X)>0.5E6_EB .OR. ABS(BC%Y)>0.5E6_EB .OR. ABS(BC%Z)>0.5E6_EB) THEN
+         CALL ADD_TO_PARTICLE_SEND_BUFFER(.TRUE.)
+         CYCLE WEED_LOOP
+      ENDIF
+
       ! Remove particles that are too small
 
       IF (LPC%SOLID_PARTICLE .AND. SF%THERMAL_BC_INDEX==THERMALLY_THICK) THEN
          B1 => M%BOUNDARY_PROP1(LP%B1_INDEX)
          IF (B1%BURNAWAY) THEN
-            CALL ADD_TO_PARTICLE_SEND_BUFFER
+            CALL ADD_TO_PARTICLE_SEND_BUFFER(.TRUE.)
             CYCLE WEED_LOOP
          ENDIF
       ENDIF
 
       IF (LPC%LIQUID_DROPLET) THEN
          IF (LP%RADIUS<=LPC%KILL_RADIUS) THEN
-            CALL ADD_TO_PARTICLE_SEND_BUFFER
+            CALL ADD_TO_PARTICLE_SEND_BUFFER(.TRUE.)
             CYCLE WEED_LOOP
          ENDIF
       ENDIF
@@ -4843,7 +4928,7 @@ PARTICLE_LOOP: DO IP=1,NLP
       ! Remove particles that are too old
 
       IF (T-LP%T_INSERT > LPC%LIFETIME) THEN
-         CALL ADD_TO_PARTICLE_SEND_BUFFER
+         CALL ADD_TO_PARTICLE_SEND_BUFFER(.TRUE.)
          CYCLE WEED_LOOP
       ENDIF
 
@@ -4855,7 +4940,7 @@ PARTICLE_LOOP: DO IP=1,NLP
 
       ! Replace all other particles
 
-      CALL ADD_TO_PARTICLE_SEND_BUFFER
+      CALL ADD_TO_PARTICLE_SEND_BUFFER(.FALSE.)
 
    ENDDO WEED_LOOP
 
@@ -4868,81 +4953,88 @@ CONTAINS
 
 !> \brief Determine if the given particle is now in another mesh, and if so, pack it into the SEND_BUFFER
 
-SUBROUTINE ADD_TO_PARTICLE_SEND_BUFFER
+SUBROUTINE ADD_TO_PARTICLE_SEND_BUFFER(DELETE_ONLY)
 
 USE MEMORY_FUNCTIONS, ONLY: REALLOCATE_STORAGE_ARRAYS,NULLIFY_PARTICLE,PACK_PARTICLE
+LOGICAL, INTENT(IN) :: DELETE_ONLY
 INTEGER :: MM,NOM
 
-! Check to see if the particle has entered another mesh (NOM)
+! Skip periodic wrapping and MPI transfer for dead/evaporated/expired/extracted particles
 
-NOM = 0
+IF (.NOT. DELETE_ONLY) THEN
 
-SEARCH_LOOP: DO MM=1,N_NEIGHBORING_MESHES
-   M2=>MESHES(NEIGHBORING_MESH(MM))
-   IF (BC%X>=M2%XS .AND. BC%X<=M2%XF .AND.  &
-       BC%Y>=M2%YS .AND. BC%Y<=M2%YF .AND.  &
-       BC%Z>=M2%ZS .AND. BC%Z<=M2%ZF) THEN
-      NOM = NEIGHBORING_MESH(MM)
-      EXIT SEARCH_LOOP
-   ENDIF
-ENDDO SEARCH_LOOP
+   ! Check to see if the particle has entered another mesh (NOM)
 
-! Don't remove particles that just cycle in a periodic domain
+   NOM = 0
 
-IF (PERIODIC_DOMAIN_X) THEN
-   IF (BC%X>=XF_MAX) THEN
-      BC%X = BC%X - (XF_MAX- XS_MIN)
-      RETURN
-   ENDIF
-   IF (BC%X<=XS_MIN) THEN
-      BC%X = BC%X + (XF_MAX- XS_MIN)
-      RETURN
-   ENDIF
-ENDIF
+   SEARCH_LOOP: DO MM=1,N_NEIGHBORING_MESHES
+      M2=>MESHES(NEIGHBORING_MESH(MM))
+      IF (BC%X>=M2%XS .AND. BC%X<=M2%XF .AND.  &
+          BC%Y>=M2%YS .AND. BC%Y<=M2%YF .AND.  &
+          BC%Z>=M2%ZS .AND. BC%Z<=M2%ZF) THEN
+         NOM = NEIGHBORING_MESH(MM)
+         EXIT SEARCH_LOOP
+      ENDIF
+   ENDDO SEARCH_LOOP
 
-IF (PERIODIC_DOMAIN_Y) THEN
-   IF (BC%Y>=YF_MAX) THEN
-      BC%Y = BC%Y - (YF_MAX- YS_MIN)
-      RETURN
-   ENDIF
-   IF (BC%Y<=YS_MIN) THEN
-      BC%Y = BC%Y + (YF_MAX- YS_MIN)
-      RETURN
-   ENDIF
-ENDIF
+   ! Don't remove particles that just cycle in a periodic domain
 
-IF (PERIODIC_DOMAIN_Z) THEN
-   IF (BC%Z>=ZF_MAX) THEN
-      BC%Z = BC%Z - (ZF_MAX- ZS_MIN)
-      RETURN
-   ENDIF
-   IF (BC%Z<=ZS_MIN) THEN
-      BC%Z = BC%Z + (ZF_MAX- ZS_MIN)
-      RETURN
-   ENDIF
-ENDIF
-
-! For particles that have entered another mesh (NOM), add them to the "orphanage"
-
-IF (NOM/=0 .AND. NOM/=NM) THEN
-
-   OS => OMESH(NOM)%PARTICLE_SEND_BUFFER
-   IF (OS%N_REALS+LPC%N_REALS>OS%N_REALS_DIM) THEN
-      CALL REALLOCATE_STORAGE_ARRAYS(OS,N_REALS=OS%N_REALS_DIM,N_REALS_NEW=OS%N_REALS_DIM+10*LPC%N_REALS)
-      OS%N_REALS_DIM = OS%N_REALS_DIM + 10*LPC%N_REALS
-   ENDIF
-   IF (OS%N_INTEGERS+LPC%N_INTEGERS>OS%N_INTEGERS_DIM) THEN
-      CALL REALLOCATE_STORAGE_ARRAYS(OS,N_INTEGERS=OS%N_INTEGERS_DIM,N_INTEGERS_NEW=OS%N_INTEGERS_DIM+10*LPC%N_INTEGERS)
-      OS%N_INTEGERS_DIM = OS%N_INTEGERS_DIM + 10*LPC%N_INTEGERS
-   ENDIF
-   IF (OS%N_LOGICALS+LPC%N_LOGICALS>OS%N_LOGICALS_DIM) THEN
-      CALL REALLOCATE_STORAGE_ARRAYS(OS,N_LOGICALS=OS%N_LOGICALS_DIM,N_LOGICALS_NEW=OS%N_LOGICALS_DIM+10*LPC%N_LOGICALS)
-      OS%N_LOGICALS_DIM = OS%N_LOGICALS_DIM + 10*LPC%N_LOGICALS
+   IF (PERIODIC_DOMAIN_X) THEN
+      IF (BC%X>=XF_MAX) THEN
+         BC%X = BC%X - (XF_MAX- XS_MIN)
+         RETURN
+      ENDIF
+      IF (BC%X<=XS_MIN) THEN
+         BC%X = BC%X + (XF_MAX- XS_MIN)
+         RETURN
+      ENDIF
    ENDIF
 
-   OS%N_ITEMS = OS%N_ITEMS + 1
-   CALL PACK_PARTICLE(NM,OS,LP,LP%CLASS_INDEX,OS%N_REALS,OS%N_INTEGERS,OS%N_LOGICALS,UNPACK_IT=.FALSE.,COUNT_ONLY=.FALSE.,&
-                      CHECK_BOUNDS=.FALSE.)
+   IF (PERIODIC_DOMAIN_Y) THEN
+      IF (BC%Y>=YF_MAX) THEN
+         BC%Y = BC%Y - (YF_MAX- YS_MIN)
+         RETURN
+      ENDIF
+      IF (BC%Y<=YS_MIN) THEN
+         BC%Y = BC%Y + (YF_MAX- YS_MIN)
+         RETURN
+      ENDIF
+   ENDIF
+
+   IF (PERIODIC_DOMAIN_Z) THEN
+      IF (BC%Z>=ZF_MAX) THEN
+         BC%Z = BC%Z - (ZF_MAX- ZS_MIN)
+         RETURN
+      ENDIF
+      IF (BC%Z<=ZS_MIN) THEN
+         BC%Z = BC%Z + (ZF_MAX- ZS_MIN)
+         RETURN
+      ENDIF
+   ENDIF
+
+   ! For particles that have entered another mesh (NOM), add them to the "orphanage"
+
+   IF (NOM/=0 .AND. NOM/=NM) THEN
+
+      OS => OMESH(NOM)%PARTICLE_SEND_BUFFER
+      IF (OS%N_REALS+LPC%N_REALS>OS%N_REALS_DIM) THEN
+         CALL REALLOCATE_STORAGE_ARRAYS(OS,N_REALS=OS%N_REALS_DIM,N_REALS_NEW=OS%N_REALS_DIM+10*LPC%N_REALS)
+         OS%N_REALS_DIM = OS%N_REALS_DIM + 10*LPC%N_REALS
+      ENDIF
+      IF (OS%N_INTEGERS+LPC%N_INTEGERS>OS%N_INTEGERS_DIM) THEN
+         CALL REALLOCATE_STORAGE_ARRAYS(OS,N_INTEGERS=OS%N_INTEGERS_DIM,N_INTEGERS_NEW=OS%N_INTEGERS_DIM+10*LPC%N_INTEGERS)
+         OS%N_INTEGERS_DIM = OS%N_INTEGERS_DIM + 10*LPC%N_INTEGERS
+      ENDIF
+      IF (OS%N_LOGICALS+LPC%N_LOGICALS>OS%N_LOGICALS_DIM) THEN
+         CALL REALLOCATE_STORAGE_ARRAYS(OS,N_LOGICALS=OS%N_LOGICALS_DIM,N_LOGICALS_NEW=OS%N_LOGICALS_DIM+10*LPC%N_LOGICALS)
+         OS%N_LOGICALS_DIM = OS%N_LOGICALS_DIM + 10*LPC%N_LOGICALS
+      ENDIF
+
+      OS%N_ITEMS = OS%N_ITEMS + 1
+      CALL PACK_PARTICLE(NM,OS,LP,LP%CLASS_INDEX,OS%N_REALS,OS%N_INTEGERS,OS%N_LOGICALS,UNPACK_IT=.FALSE.,COUNT_ONLY=.FALSE.,&
+                         CHECK_BOUNDS=.FALSE.)
+
+   ENDIF
 
 ENDIF
 
@@ -4976,12 +5068,14 @@ SUBROUTINE REMOVE_OLDEST_PARTICLE(NM,LPC_INDEX,NLP,LP_INDEX)
 USE MEMORY_FUNCTIONS, ONLY: NULLIFY_PARTICLE
 INTEGER, INTENT(IN) :: NM,LPC_INDEX,NLP
 INTEGER, INTENT(OUT) :: LP_INDEX
-INTEGER :: IP,TAG_MIN
+INTEGER :: IP,TAG_MIN,EVICT_CLASS
 TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 
 ! Look for the oldest particle of this class
 
+LP_INDEX = 0
 TAG_MIN = HUGE(NLP)
+EVICT_CLASS = LPC_INDEX
 
 DO IP=1,MESHES(NM)%NLP
    LP => MESHES(NM)%LAGRANGIAN_PARTICLE(IP)
@@ -4993,12 +5087,29 @@ DO IP=1,MESHES(NM)%NLP
    ENDIF
 ENDDO
 
+! Fallback: if no particles of LPC_INDEX exist in this mesh, evict the globally oldest non-duct particle
+
+IF (LP_INDEX==0) THEN
+   TAG_MIN = HUGE(NLP)
+   DO IP=1,MESHES(NM)%NLP
+      LP => MESHES(NM)%LAGRANGIAN_PARTICLE(IP)
+      IF (LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)%DUCT_PARTICLE) CYCLE
+      IF (LP%TAG>0 .AND. LP%TAG<TAG_MIN) THEN
+         TAG_MIN = LP%TAG
+         LP_INDEX = IP
+         EVICT_CLASS = LP%CLASS_INDEX
+      ENDIF
+   ENDDO
+ENDIF
+
+IF (LP_INDEX==0) RETURN
+
 ! Move the last LAGRANGIAN_PARTICLE into the slot left open after removing the oldest LAGRANGIAN_PARTICLE
 
 CALL NULLIFY_PARTICLE(NM,LP_INDEX)
 
-MESHES(NM)%LAGRANGIAN_PARTICLE(LP_INDEX) = MESHES(NM)%LAGRANGIAN_PARTICLE(NLP)
-MESHES(NM)%PARTICLE_LAST(LPC_INDEX) = TAG_MIN + NMESHES
+IF (LP_INDEX/=NLP) MESHES(NM)%LAGRANGIAN_PARTICLE(LP_INDEX) = MESHES(NM)%LAGRANGIAN_PARTICLE(NLP)
+MESHES(NM)%PARTICLE_LAST(EVICT_CLASS) = TAG_MIN + NMESHES
 
 LAGRANGIAN_PARTICLE(NLP)%BC_INDEX = 0
 LAGRANGIAN_PARTICLE(NLP)%OD_INDEX = 0
