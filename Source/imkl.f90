@@ -228,6 +228,20 @@ MODULE HYPRE_INTERFACE
    INTEGER, PARAMETER :: HYPRE_PRECOND_NUMSWEEPS = 1         ! Number of sweeps on each level of preconditioner
    REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_TOL = 0.D0       ! Preconditioner convergence tolerance
    INTEGER, PARAMETER :: HYPRE_PRECOND_MAXITER = 1           ! Max number of iterations for preconditioner
+   REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_STRONG_THRES_3D = 0.5D0  ! 3D Poisson strong threshold (HYPRE default 0.25 is 2D)
+   REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_STRONG_THRES_2D = 0.25D0 ! 2D Poisson strong threshold
+   REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_TRUNC_FACTOR    = 0.3D0  ! Interpolation truncation factor
+   INTEGER, PARAMETER :: HYPRE_PRECOND_PMAXELMTS            = 4      ! Max interpolation elements per row
+   INTEGER, PARAMETER :: HYPRE_PRECOND_AGG_MIN_UNKH         = 10000  ! Min unknowns to enable 1-level aggressive coarsening
+#ifdef WITH_HYPRE_GPU
+   INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE_ACTIVE = 8     ! PMIS coarsening (GPU-friendly)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE_ACTIVE   = 18    ! L1-Jacobi smoother (GPU-friendly)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_INTERPTYPE            = 18    ! Extended+i MM interpolation (GPU-friendly)
+#else
+   INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE_ACTIVE = HYPRE_PRECOND_COARSENINGTYPE ! HMIS coarsening (10)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE_ACTIVE   = HYPRE_PRECOND_SETRELAXTYPE   ! L1-hybrid-SGS (8)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_INTERPTYPE            = 6     ! Extended+i interpolation
+#endif
 
 
    TYPE HYPRE_ZM_TYPE
@@ -439,6 +453,46 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_BOOMERAMGSETMAXITER
 
+      SUBROUTINE HYPRE_BOOMERAMGSETSTRONGTHRSHLD(PRECOND, VAL, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         REAL(KIND=8),    INTENT(IN)  :: VAL
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETSTRONGTHRSHLD
+
+      SUBROUTINE HYPRE_BOOMERAMGSETAGGNUMLEVELS(PRECOND, N, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         INTEGER,         INTENT(IN)  :: N
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETAGGNUMLEVELS
+
+      SUBROUTINE HYPRE_BOOMERAMGSETINTERPTYPE(PRECOND, IFLAG, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         INTEGER,         INTENT(IN)  :: IFLAG
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETINTERPTYPE
+
+      SUBROUTINE HYPRE_BOOMERAMGSETPMAXELMTS(PRECOND, N, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         INTEGER,         INTENT(IN)  :: N
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETPMAXELMTS
+
+      SUBROUTINE HYPRE_BOOMERAMGSETTRUNCFACTOR(PRECOND, VAL, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         REAL(KIND=8),    INTENT(IN)  :: VAL
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETTRUNCFACTOR
+
+      SUBROUTINE HYPRE_SETMEMORYLOCATION(MEMLOC, IERR)
+         INTEGER,         INTENT(IN)  :: MEMLOC
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_SETMEMORYLOCATION
+
+      SUBROUTINE HYPRE_SETEXECUTIONPOLICY(EXECPOL, IERR)
+         INTEGER,         INTENT(IN)  :: EXECPOL
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_SETEXECUTIONPOLICY
+
       SUBROUTINE HYPRE_PARCSRPCGSETPRECOND(SOLVER, PRECOND_ID, PRECOND, IERR)
          INTEGER(KIND=8), INTENT(IN)  :: SOLVER
          INTEGER,         INTENT(IN)  :: PRECOND_ID
@@ -507,6 +561,14 @@ MODULE HYPRE_INTERFACE
              HYPRE_PRECOND_SETPRINTLEVEL,         &  ! introduced by FDS interface
              HYPRE_PRECOND_COARSENINGTYPE,        &  ! introduced by FDS interface
              HYPRE_PRECOND_SETRELAXTYPE,          &  ! introduced by FDS interface
+             HYPRE_PRECOND_COARSENINGTYPE_ACTIVE, &  ! introduced by FDS interface
+             HYPRE_PRECOND_SETRELAXTYPE_ACTIVE,   &  ! introduced by FDS interface
+             HYPRE_PRECOND_INTERPTYPE,            &  ! introduced by FDS interface
+             HYPRE_PRECOND_STRONG_THRES_3D,       &  ! introduced by FDS interface
+             HYPRE_PRECOND_STRONG_THRES_2D,       &  ! introduced by FDS interface
+             HYPRE_PRECOND_TRUNC_FACTOR,          &  ! introduced by FDS interface
+             HYPRE_PRECOND_PMAXELMTS,             &  ! introduced by FDS interface
+             HYPRE_PRECOND_AGG_MIN_UNKH,          &  ! introduced by FDS interface
              HYPRE_PRECOND_NUMSWEEPS,             &  ! introduced by FDS interface
              HYPRE_PRECOND_TOL,                   &  ! introduced by FDS interface
              HYPRE_PRECOND_MAXITER,               &  ! introduced by FDS interface
@@ -557,6 +619,13 @@ MODULE HYPRE_INTERFACE
              HYPRE_BOOMERAMGSETNUMSWEEPS,         &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETTOL,               &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETMAXITER,           &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETSTRONGTHRSHLD,     &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETAGGNUMLEVELS,      &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETINTERPTYPE,        &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETPMAXELMTS,         &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETTRUNCFACTOR,       &  ! subroutine in HYPRE library
+             HYPRE_SETMEMORYLOCATION,             &  ! subroutine in HYPRE library
+             HYPRE_SETEXECUTIONPOLICY,            &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETPRECOND,           &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETUP,                &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSOLVE,                &  ! subroutine in HYPRE library

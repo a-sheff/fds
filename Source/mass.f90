@@ -23,11 +23,17 @@ USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
 USE PHYSICAL_FUNCTIONS, ONLY: GET_MOLECULAR_WEIGHT
 
 INTEGER, INTENT(IN) :: NM
-REAL(EB) :: TNOW,MW_F,MW_G,ZZ_GET(1:N_TRACKED_SPECIES)
+INTEGER, PARAMETER :: N_STK = 512
+REAL(EB) :: TNOW,MW_F,ZZ_GET(1:N_TRACKED_SPECIES),VAL,MWR_M
+REAL(EB) :: ROW_SUM_STK(0:N_STK),ROW_MAX_STK(0:N_STK)
+INTEGER :: IDX_MAX_STK(0:N_STK)
+REAL(EB), ALLOCATABLE :: ROW_SUM_HEAP(:),ROW_MAX_HEAP(:)
+INTEGER, ALLOCATABLE :: IDX_MAX_HEAP(:)
+LOGICAL :: USE_HEAP
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP,FX_P,FY_P,FZ_P
-INTEGER  :: I,J,K,N,IOR,IW,IIG,JJG,KKG,II,JJ,KK,IC
+INTEGER  :: I,J,K,N,M,IOR,IW,IIG,JJG,KKG,II,JJ,KK,IC
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW,RHOP
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHO_Z_P,RHO_RMW
@@ -65,7 +71,7 @@ SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
 
    RHO_Z_P=>WORK_PAD
 
-   !$OMP PARALLEL DO
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
    DO K=-1,KBP1+1
       DO J=-1,JBP1+1
          DO I=-1,IBP1+1
@@ -196,13 +202,23 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
 
    RHO_RMW=>WORK_PAD
 
-   !$OMP PARALLEL DO PRIVATE(ZZ_GET,MW_G) SCHEDULE(STATIC)
+   !$OMP PARALLEL DO PRIVATE(I,J,K,N) SCHEDULE(STATIC) IF(IBAR*JBAR*KBAR>=16384)
    DO K=-1,KBP1+1
       DO J=-1,JBP1+1
          DO I=-1,IBP1+1
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_MOLECULAR_WEIGHT(ZZ_GET,MW_G)
-            RHO_RMW(I,J,K) = RHOP(I,J,K)/MW_G
+            RHO_RMW(I,J,K) = MWR_Z(1)*ZZP(I,J,K,1)
+         ENDDO
+      ENDDO
+      DO N=2,N_TRACKED_SPECIES
+         DO J=-1,JBP1+1
+            DO I=-1,IBP1+1
+               RHO_RMW(I,J,K) = RHO_RMW(I,J,K) + MWR_Z(N)*ZZP(I,J,K,N)
+            ENDDO
+         ENDDO
+      ENDDO
+      DO J=-1,JBP1+1
+         DO I=-1,IBP1+1
+            RHO_RMW(I,J,K) = RHOP(I,J,K)*RHO_RMW(I,J,K)
          ENDDO
       ENDDO
    ENDDO
@@ -321,33 +337,192 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
    !$OMP END PARALLEL
 
    ! Now correct the max face value of (RHO*ZZ) such that SUM(RHO*ZZ/MW)_FACE = RHO_FACE/MW_FACE
-   ! (necessary condition to preserve isothermal flow)
+   ! (necessary condition to preserve isothermal flow). Row-strip blocked with M outer, I inner
+   ! for contiguous stride-1 memory access and zero heap allocations for IBAR<=N_STK.
 
-   !$OMP PARALLEL DO PRIVATE(N,MW_G) SCHEDULE(STATIC)
-   DO K=0,KBAR
-      DO J=0,JBAR
-         DO I=0,IBAR
-            N=MAXLOC(FX(I,J,K,1:N_TRACKED_SPECIES),1)
-            MW_G = SPECIES_MIXTURE(N)%MW
-            FX(I,J,K,N) = MW_G*MAX( 0._EB, FX(I,J,K,0) &
-                                           - SUM(FX(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                           - SUM(FX(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+   USE_HEAP = (IBAR > N_STK)
 
-            N=MAXLOC(FY(I,J,K,1:N_TRACKED_SPECIES),1)
-            MW_G = SPECIES_MIXTURE(N)%MW
-            FY(I,J,K,N) = MW_G*MAX( 0._EB, FY(I,J,K,0) &
-                                           - SUM(FY(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                           - SUM(FY(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+   !$OMP PARALLEL PRIVATE(I,J,K,M,N,VAL,MWR_M,ROW_SUM_STK,ROW_MAX_STK,IDX_MAX_STK, &
+   !$OMP& ROW_SUM_HEAP,ROW_MAX_HEAP,IDX_MAX_HEAP) IF(IBAR*JBAR*KBAR>=16384)
+   IF (USE_HEAP) ALLOCATE(ROW_SUM_HEAP(0:IBAR),ROW_MAX_HEAP(0:IBAR),IDX_MAX_HEAP(0:IBAR))
 
-            N=MAXLOC(FZ(I,J,K,1:N_TRACKED_SPECIES),1)
-            MW_G = SPECIES_MIXTURE(N)%MW
-            FZ(I,J,K,N) = MW_G*MAX( 0._EB, FZ(I,J,K,0) &
-                                           - SUM(FZ(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                           - SUM(FZ(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+   IF (.NOT.USE_HEAP) THEN
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FX(I,J,K,1)
+               ROW_MAX_STK(I) = VAL
+               IDX_MAX_STK(I) = 1
+               ROW_SUM_STK(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FX(I,J,K,M)
+                  ROW_SUM_STK(I) = ROW_SUM_STK(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_STK(I)) THEN
+                     ROW_MAX_STK(I) = VAL
+                     IDX_MAX_STK(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_STK(I)
+               FX(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FX(I,J,K,0) - ROW_SUM_STK(I)) + ROW_MAX_STK(I)*MWR_Z(N) )
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END PARALLEL DO
+      !$OMP END DO NOWAIT
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FY(I,J,K,1)
+               ROW_MAX_STK(I) = VAL
+               IDX_MAX_STK(I) = 1
+               ROW_SUM_STK(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FY(I,J,K,M)
+                  ROW_SUM_STK(I) = ROW_SUM_STK(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_STK(I)) THEN
+                     ROW_MAX_STK(I) = VAL
+                     IDX_MAX_STK(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_STK(I)
+               FY(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FY(I,J,K,0) - ROW_SUM_STK(I)) + ROW_MAX_STK(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FZ(I,J,K,1)
+               ROW_MAX_STK(I) = VAL
+               IDX_MAX_STK(I) = 1
+               ROW_SUM_STK(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FZ(I,J,K,M)
+                  ROW_SUM_STK(I) = ROW_SUM_STK(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_STK(I)) THEN
+                     ROW_MAX_STK(I) = VAL
+                     IDX_MAX_STK(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_STK(I)
+               FZ(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FZ(I,J,K,0) - ROW_SUM_STK(I)) + ROW_MAX_STK(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+   ELSE
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FX(I,J,K,1)
+               ROW_MAX_HEAP(I) = VAL
+               IDX_MAX_HEAP(I) = 1
+               ROW_SUM_HEAP(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FX(I,J,K,M)
+                  ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_HEAP(I)) THEN
+                     ROW_MAX_HEAP(I) = VAL
+                     IDX_MAX_HEAP(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_HEAP(I)
+               FX(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FX(I,J,K,0) - ROW_SUM_HEAP(I)) + ROW_MAX_HEAP(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FY(I,J,K,1)
+               ROW_MAX_HEAP(I) = VAL
+               IDX_MAX_HEAP(I) = 1
+               ROW_SUM_HEAP(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FY(I,J,K,M)
+                  ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_HEAP(I)) THEN
+                     ROW_MAX_HEAP(I) = VAL
+                     IDX_MAX_HEAP(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_HEAP(I)
+               FY(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FY(I,J,K,0) - ROW_SUM_HEAP(I)) + ROW_MAX_HEAP(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FZ(I,J,K,1)
+               ROW_MAX_HEAP(I) = VAL
+               IDX_MAX_HEAP(I) = 1
+               ROW_SUM_HEAP(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FZ(I,J,K,M)
+                  ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_HEAP(I)) THEN
+                     ROW_MAX_HEAP(I) = VAL
+                     IDX_MAX_HEAP(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_HEAP(I)
+               FZ(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FZ(I,J,K,0) - ROW_SUM_HEAP(I)) + ROW_MAX_HEAP(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+      DEALLOCATE(ROW_SUM_HEAP,ROW_MAX_HEAP,IDX_MAX_HEAP)
+   ENDIF
+   !$OMP END PARALLEL
 
 ENDIF FACE_CORRECTION_IF
 
@@ -363,16 +538,14 @@ END SUBROUTINE MASS_FINITE_DIFFERENCES
 
 SUBROUTINE DENSITY(T,DT,NM)
 
-!$ USE OMP_LIB, ONLY: OMP_GET_THREAD_NUM
-USE PHYSICAL_FUNCTIONS, ONLY : GET_SPECIFIC_GAS_CONSTANT
 USE MANUFACTURED_SOLUTIONS, ONLY: VD2D_MMS_Z_OF_RHO,VD2D_MMS_Z_SRC,UF_MMS,WF_MMS,VD2D_MMS_RHO_OF_Z,VD2D_MMS_Z_SRC
 USE SOOT_ROUTINES, ONLY: SETTLING_VELOCITY
 USE CC_SCALARS, ONLY : ROTATED_CUBE_RHS_ZZ
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
-REAL(EB) :: TNOW,RHS,Q_Z,XHAT,ZHAT
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
+REAL(EB) :: TNOW,RHS,Q_Z,XHAT,ZHAT,RSUM_LOC,RRHO,RHOP_LOC,ZZ_VAL
+LOGICAL :: NEED_CLIP
 INTEGER :: I,J,K,N,IW
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: DEL_RHO_D_DEL_Z__0
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW
@@ -418,7 +591,7 @@ CASE(.TRUE.) PREDICTOR_STEP
    VV=V
    WW=W
 
-   !$OMP PARALLEL
+   !$OMP PARALLEL IF(IBAR*JBAR*KBAR>=16384)
 
    !$OMP DO PRIVATE(IW,WC,BC)
    WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
@@ -438,7 +611,7 @@ CASE(.TRUE.) PREDICTOR_STEP
 
    ! Predictor step for mass density
 
-   !$OMP DO PRIVATE(N,I,J,K,RHS)
+   !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
    DO N=1,N_TOTAL_SCALARS
       DO K=1,KBAR
          DO J=1,JBAR
@@ -496,87 +669,74 @@ CASE(.TRUE.) PREDICTOR_STEP
       CALL ROTATED_CUBE_RHS_ZZ(T,DT,NM)
    ENDIF
 
-   !$OMP PARALLEL PRIVATE(ZZ_GET)
+   NEED_CLIP = .FALSE.
 
-   ! Get rho = sum(rho*Y_alpha)
+   !$OMP PARALLEL IF(IBAR*JBAR*KBAR>=16384)
 
-   !$OMP DO
+   ! Get rho = sum(rho*Y_alpha) and track whether any non-solid cell requires mass/species clipping
+
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RHOP_LOC,ZZ_VAL) REDUCTION(.OR.:NEED_CLIP)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            RHOS(I,J,K) = SUM(ZZS(I,J,K,1:N_TRACKED_SPECIES))
+            RHOP_LOC = 0._EB
+            DO N=1,N_TRACKED_SPECIES
+               RHOP_LOC = RHOP_LOC + ZZS(I,J,K,N)
+            ENDDO
+            RHOS(I,J,K) = RHOP_LOC
+            IF (.NOT.(RHOP_LOC>=RHOMIN .AND. RHOP_LOC<=RHOMAX)) THEN
+               NEED_CLIP = .TRUE.
+            ELSEIF (N_TRACKED_SPECIES>1) THEN
+               DO N=1,N_TRACKED_SPECIES
+                  ZZ_VAL = ZZS(I,J,K,N)
+                  IF (.NOT.(ZZ_VAL>=0._EB .AND. ZZ_VAL<=RHOP_LOC)) NEED_CLIP = .TRUE.
+               ENDDO
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
    !$OMP END DO
 
-   ! Check mass density for positivity
+   ! Check mass density for positivity (skipped in O(1) when all cells are in bounds) and predict PBAR_S
 
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
-   CALL CHECK_MASS_DENSITY
-   !$ ENDIF
-   !$OMP BARRIER
-
-   ALLOCATE(ZZ_GET(1:N_TOTAL_SCALARS))
-
-   ! Extract mass fraction from RHO * ZZ
-
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZS(I,J,K,1:N_TOTAL_SCALARS) = ZZS(I,J,K,1:N_TOTAL_SCALARS)/RHOS(I,J,K)
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-
-   ! Passive scalars
-
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
-   CALL CLIP_PASSIVE_SCALARS
-   !$ ENDIF
-   !$OMP BARRIER
-
-   ! Predict background pressure at next time step
-
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
+   !$OMP SINGLE
+   IF (NEED_CLIP) THEN
+      CALL CHECK_MASS_DENSITY
+   ELSE
+      CLIP_RHOMIN = .FALSE.
+      CLIP_RHOMAX = .FALSE.
+   ENDIF
    DO I=1,N_ZONE
       PBAR_S(:,I) = PBAR(:,I) + D_PBAR_DT(I)*DT
    ENDDO
-   !$ ENDIF
-   !$OMP BARRIER
+   !$OMP END SINGLE
 
-   ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i)
+   ! Fused pass: extract Y_n = (rho*Y_n)/rho (with hoisted 1/rho), clip passive scalars,
+   ! compute molecular weight term RSUM=R0*SUM(Y_i/W_i), and predicted temperature from EOS.
 
-   !$OMP DO
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RRHO,ZZ_VAL,RSUM_LOC)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZS(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM(I,J,K))
+            RRHO = 1._EB/RHOS(I,J,K)
+            RSUM_LOC = 0._EB
+            DO N=1,N_TRACKED_SPECIES
+               ZZ_VAL = ZZS(I,J,K,N)*RRHO
+               ZZS(I,J,K,N) = ZZ_VAL
+               RSUM_LOC = RSUM_LOC + MWR_Z(N)*ZZ_VAL
+            ENDDO
+            DO N=N_TRACKED_SPECIES+1,N_TOTAL_SCALARS
+               ZZS(I,J,K,N) = ZZS(I,J,K,N)*RRHO
+            ENDDO
+            IF (N_PASSIVE_SCALARS>0) ZZS(I,J,K,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZS(I,J,K,ZETA_INDEX)))
+            RSUM(I,J,K) = R0*RSUM_LOC
+            TMP(I,J,K)  = PBAR_S(K,PRESSURE_ZONE(I,J,K))*RRHO/RSUM(I,J,K)
          ENDDO
       ENDDO
    ENDDO
    !$OMP END DO
-
-   ! Extract predicted temperature at next time step from Equation of State
-
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            TMP(I,J,K) = PBAR_S(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHOS(I,J,K))
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-
-   DEALLOCATE(ZZ_GET)
 
    !$OMP END PARALLEL
 
@@ -588,7 +748,7 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    VV=VS
    WW=WS
 
-   !$OMP PARALLEL
+   !$OMP PARALLEL IF(IBAR*JBAR*KBAR>=16384)
 
    !$OMP DO PRIVATE(IW,WC,EWC,BC)
    WALL_LOOP_2: DO IW=1,N_EXTERNAL_WALL_CELLS
@@ -607,14 +767,13 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    ENDDO WALL_LOOP_2
    !$OMP END DO
 
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
+   !$OMP SINGLE
    IF (ANY(SPECIES_MIXTURE%DEPOSITING) .AND. (GRAVITATIONAL_SETTLING .OR. THERMOPHORETIC_SETTLING)) CALL SETTLING_VELOCITY(NM)
-   !$ ENDIF
-   !$OMP BARRIER
+   !$OMP END SINGLE
 
    ! Compute species mass density at the next time step
 
-   !$OMP DO PRIVATE(N,I,J,K,RHS)
+   !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
    DO N=1,N_TOTAL_SCALARS
       DO K=1,KBAR
          DO J=1,JBAR
@@ -677,87 +836,74 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
       CALL ROTATED_CUBE_RHS_ZZ(T,DT,NM)
    ENDIF
 
-   ! Get rho = sum(rho*Y_alpha)
+   ! Get rho = sum(rho*Y_alpha) and track whether any non-solid cell requires mass/species clipping
 
-   !$OMP PARALLEL PRIVATE(ZZ_GET)
+   NEED_CLIP = .FALSE.
 
-   !$OMP DO
+   !$OMP PARALLEL IF(IBAR*JBAR*KBAR>=16384)
+
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RHOP_LOC,ZZ_VAL) REDUCTION(.OR.:NEED_CLIP)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            RHO(I,J,K) = SUM(ZZ(I,J,K,1:N_TRACKED_SPECIES))
+            RHOP_LOC = 0._EB
+            DO N=1,N_TRACKED_SPECIES
+               RHOP_LOC = RHOP_LOC + ZZ(I,J,K,N)
+            ENDDO
+            RHO(I,J,K) = RHOP_LOC
+            IF (.NOT.(RHOP_LOC>=RHOMIN .AND. RHOP_LOC<=RHOMAX)) THEN
+               NEED_CLIP = .TRUE.
+            ELSEIF (N_TRACKED_SPECIES>1) THEN
+               DO N=1,N_TRACKED_SPECIES
+                  ZZ_VAL = ZZ(I,J,K,N)
+                  IF (.NOT.(ZZ_VAL>=0._EB .AND. ZZ_VAL<=RHOP_LOC)) NEED_CLIP = .TRUE.
+               ENDDO
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
    !$OMP END DO
 
-   ! Check mass density for positivity
+   ! Check mass density for positivity (skipped in O(1) when all cells are in bounds) and correct PBAR
 
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
-   CALL CHECK_MASS_DENSITY
-   !$ ENDIF
-   !$OMP BARRIER
-
-   ALLOCATE(ZZ_GET(1:N_TOTAL_SCALARS))
-
-   ! Extract Y_n from rho*Y_n
-
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ(I,J,K,1:N_TOTAL_SCALARS) = ZZ(I,J,K,1:N_TOTAL_SCALARS)/RHO(I,J,K)
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-
-   ! Passive scalars
-
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
-   CALL CLIP_PASSIVE_SCALARS
-   !$ ENDIF
-   !$OMP BARRIER
-
-   ! Correct background pressure
-
-   !$ IF (OMP_GET_THREAD_NUM()==0) THEN
+   !$OMP SINGLE
+   IF (NEED_CLIP) THEN
+      CALL CHECK_MASS_DENSITY
+   ELSE
+      CLIP_RHOMIN = .FALSE.
+      CLIP_RHOMAX = .FALSE.
+   ENDIF
    DO I=1,N_ZONE
       PBAR(:,I) = 0.5_EB*(PBAR(:,I) + PBAR_S(:,I) + D_PBAR_DT_S(I)*DT)
    ENDDO
-   !$ ENDIF
-   !$OMP BARRIER
+   !$OMP END SINGLE
 
-   ! Compute molecular weight term RSUM=R0*SUM(Y_i/W_i)
+   ! Fused pass: extract Y_n = (rho*Y_n)/rho (with hoisted 1/rho), clip passive scalars,
+   ! compute molecular weight term RSUM=R0*SUM(Y_i/W_i), and temperature from EOS.
 
-   !$OMP DO
+   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RRHO,ZZ_VAL,RSUM_LOC)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM(I,J,K))
+            RRHO = 1._EB/RHO(I,J,K)
+            RSUM_LOC = 0._EB
+            DO N=1,N_TRACKED_SPECIES
+               ZZ_VAL = ZZ(I,J,K,N)*RRHO
+               ZZ(I,J,K,N) = ZZ_VAL
+               RSUM_LOC = RSUM_LOC + MWR_Z(N)*ZZ_VAL
+            ENDDO
+            DO N=N_TRACKED_SPECIES+1,N_TOTAL_SCALARS
+               ZZ(I,J,K,N) = ZZ(I,J,K,N)*RRHO
+            ENDDO
+            IF (N_PASSIVE_SCALARS>0) ZZ(I,J,K,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZ(I,J,K,ZETA_INDEX)))
+            RSUM(I,J,K) = R0*RSUM_LOC
+            TMP(I,J,K)  = PBAR(K,PRESSURE_ZONE(I,J,K))*RRHO/RSUM(I,J,K)
          ENDDO
       ENDDO
    ENDDO
    !$OMP END DO
-
-   ! Extract predicted temperature at next time step from Equation of State
-
-   !$OMP DO
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            TMP(I,J,K) = PBAR(K,PRESSURE_ZONE(I,J,K))/(RSUM(I,J,K)*RHO(I,J,K))
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-
-   DEALLOCATE(ZZ_GET)
 
    !$OMP END PARALLEL
 
@@ -1002,32 +1148,6 @@ DO K=1,KBAR
 ENDDO
 
 END SUBROUTINE CHECK_MASS_DENSITY
-
-
-SUBROUTINE CLIP_PASSIVE_SCALARS
-
-! Currently only set up for unmixed fraction, zeta
-
-REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
-
-IF (N_PASSIVE_SCALARS==0) RETURN
-
-IF (PREDICTOR) THEN
-   ZZP=>ZZS
-ELSE
-   ZZP=>ZZ
-ENDIF
-
-DO K=1,KBAR
-   DO J=1,JBAR
-      DO I=1,IBAR
-         IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-         ZZP(I,J,K,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZP(I,J,K,ZETA_INDEX)))
-      ENDDO
-   ENDDO
-ENDDO
-
-END SUBROUTINE CLIP_PASSIVE_SCALARS
 
 END SUBROUTINE DENSITY
 

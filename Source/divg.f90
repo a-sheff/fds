@@ -35,12 +35,19 @@ INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
 REAL(EB), POINTER, DIMENSION(:,:,:) :: KDTDX,KDTDY,KDTDZ,DP,KP,CP, &
           RHO_D,H_RHO_D_DZDX,H_RHO_D_DZDY,H_RHO_D_DZDZ,RTRM, &
-          U_DOT_DEL_RHO_H_S,U_DOT_DEL_RHO_Z,RHO_D_TURB,R_H_G
+          U_DOT_DEL_RHO_Z,RHO_D_TURB,R_H_G
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: RHO_D_DZDX,RHO_D_DZDY,RHO_D_DZDZ
 REAL(EB), POINTER, DIMENSION(:,:) :: PBAR_P
 REAL(EB) :: DELKDELT,VC,VC1,DTDX,DTDY,DTDZ,TNOW,DZDX,DZDY,DZDZ,TMP_G,DIV_DIFF_HEAT_FLUX,H_S,XHAT,ZHAT,TT,Q_Z,&
-            D_Z_TEMP,D_Z_N(0:I_MAX_TEMP),RHO_D_DZDN_GET(1:N_TRACKED_SPECIES),UN_P,TMP_F_GAS,R_PFCT,RHO_D_DZDN
-INTEGER :: IW,N,I,J,K,IPZ,N_ZZ_MAX,ICF
+            D_Z_TEMP,D_Z_N(0:I_MAX_TEMP),RHO_D_DZDN_GET(1:N_TRACKED_SPECIES),UN_P,TMP_F_GAS,R_PFCT,RHO_D_DZDN, &
+            SCALE_TURB,RHO_D_LOC,VAL
+INTEGER, PARAMETER :: N_STK = 512, N_SPEC_STK = 64
+REAL(EB) :: ROW_SUM_STK(0:N_STK),ROW_MAX_STK(0:N_STK),ZZ_STK(N_SPEC_STK)
+INTEGER :: IDX_MAX_STK(0:N_STK)
+REAL(EB), ALLOCATABLE :: ROW_SUM_HEAP(:),ROW_MAX_HEAP(:)
+INTEGER, ALLOCATABLE :: IDX_MAX_HEAP(:)
+LOGICAL :: USE_HEAP,USE_ZZ_HEAP
+INTEGER :: IW,N,M,I,J,K,IPZ,N_ZZ_MAX,ICF
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 TYPE(SPECIES_MIXTURE_TYPE), POINTER :: SM
 TYPE(WALL_TYPE), POINTER :: WC
@@ -122,47 +129,51 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
          RHO_D_TURB = MAX(0._EB,MU-MU_DNS)*RSC_T
       ELSE
          RHO_D = MAX(0._EB,MU)*RSC_T
+         IF (PERIODIC_TEST==7) RHO_D = DIFF_MMS
+         IF (CHECK_VN) THEN
+            !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+            DO K=0,KBP1
+               DO J=0,JBP1
+                  DO I=0,IBP1
+                     D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),RHO_D(I,J,K)/(RHOP(I,J,K)+TWENTY_EPSILON_EB))
+                  ENDDO
+               ENDDO
+            ENDDO
+            !$OMP END PARALLEL DO
+         ENDIF
       ENDIF
    ENDIF
 
    DIFFUSIVE_FLUX_LOOP: DO N=1,N_TOTAL_SCALARS
 
       IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
-         RHO_D = 0._EB
          D_Z_N = D_Z(:,N)
-         DO K=0,KBP1
-            DO J=0,JBP1
-               DO I=0,IBP1
-                  CALL INTERPOLATE1D_UNIFORM(LBOUND(D_Z_N,1),D_Z_N,TMP(I,J,K),D_Z_TEMP)
-                  RHO_D(I,J,K) = RHOP(I,J,K)*D_Z_TEMP
-               ENDDO
-            ENDDO
-         ENDDO
-      ENDIF
-
-      IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
-         SM=>SPECIES_MIXTURE(N)
-         IF (SM%SC_T_USER>TWENTY_EPSILON_EB) THEN
-            RHO_D = RHO_D + RHO_D_TURB*SC_T/SM%SC_T_USER
-         ELSE
-            RHO_D = RHO_D + RHO_D_TURB
+         SCALE_TURB = 0._EB
+         IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+            SM=>SPECIES_MIXTURE(N)
+            IF (SM%SC_T_USER>TWENTY_EPSILON_EB) THEN
+               SCALE_TURB = SC_T/SM%SC_T_USER
+            ELSE
+               SCALE_TURB = 1._EB
+            ENDIF
          ENDIF
-      ENDIF
-
-      ! Manufactured solution
-
-      IF (PERIODIC_TEST==7) RHO_D = DIFF_MMS
-
-      ! Store max diffusivity for stability check
-
-      IF (CHECK_VN) THEN
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,D_Z_TEMP,RHO_D_LOC) IF(IBAR*JBAR*KBAR>=16384)
          DO K=0,KBP1
             DO J=0,JBP1
                DO I=0,IBP1
-                  D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),RHO_D(I,J,K)/(RHOP(I,J,K)+TWENTY_EPSILON_EB))
+                  IF (PERIODIC_TEST==7) THEN
+                     RHO_D_LOC = DIFF_MMS
+                  ELSE
+                     CALL INTERPOLATE1D_UNIFORM(LBOUND(D_Z_N,1),D_Z_N,TMP(I,J,K),D_Z_TEMP)
+                     RHO_D_LOC = RHOP(I,J,K)*D_Z_TEMP
+                     IF (SCALE_TURB>0._EB) RHO_D_LOC = RHO_D_LOC + RHO_D_TURB(I,J,K)*SCALE_TURB
+                  ENDIF
+                  RHO_D(I,J,K) = RHO_D_LOC
+                  IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),RHO_D_LOC/(RHOP(I,J,K)+TWENTY_EPSILON_EB))
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END PARALLEL DO
       ENDIF
 
       ! Compute rho*D del Z
@@ -239,24 +250,174 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
    IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE .OR. TENSOR_DIFFUSIVITY) THEN
       ! for VLES and SVLES modes, the diffusivity is the same for all species
       ! so, as long as ZZP is realizable, the sum of diffusive fluxes will be zero
-      ! and the flux corrections below are not required
+      ! and the flux corrections below are not required.
+      ! Row-strip blocked with M outer, I inner for contiguous stride-1 memory access.
 
-      !$OMP PARALLEL DO PRIVATE(N) SCHEDULE(STATIC)
-      DO K=0,KBAR
-         DO J=0,JBAR
-            DO I=0,IBAR
-               N=MAXLOC(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I+1,J,K,1:N_TRACKED_SPECIES),1)
-               RHO_D_DZDX(I,J,K,N) = -(SUM(RHO_D_DZDX(I,J,K,1:N_TRACKED_SPECIES))-RHO_D_DZDX(I,J,K,N))
+      USE_HEAP = (IBAR > N_STK)
 
-               N=MAXLOC(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I,J+1,K,1:N_TRACKED_SPECIES),1)
-               RHO_D_DZDY(I,J,K,N) = -(SUM(RHO_D_DZDY(I,J,K,1:N_TRACKED_SPECIES))-RHO_D_DZDY(I,J,K,N))
+      !$OMP PARALLEL PRIVATE(I,J,K,M,N,VAL,ROW_SUM_STK,ROW_MAX_STK,IDX_MAX_STK, &
+      !$OMP& ROW_SUM_HEAP,ROW_MAX_HEAP,IDX_MAX_HEAP) IF(IBAR*JBAR*KBAR>=16384)
+      IF (USE_HEAP) ALLOCATE(ROW_SUM_HEAP(0:IBAR),ROW_MAX_HEAP(0:IBAR),IDX_MAX_HEAP(0:IBAR))
 
-               N=MAXLOC(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I,J,K+1,1:N_TRACKED_SPECIES),1)
-               RHO_D_DZDZ(I,J,K,N) = -(SUM(RHO_D_DZDZ(I,J,K,1:N_TRACKED_SPECIES))-RHO_D_DZDZ(I,J,K,N))
+      IF (.NOT.USE_HEAP) THEN
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=0,KBAR
+            DO J=0,JBAR
+               DO I=0,IBAR
+                  ROW_MAX_STK(I) = ZZP(I,J,K,1) + ZZP(I+1,J,K,1)
+                  IDX_MAX_STK(I) = 1
+                  ROW_SUM_STK(I) = RHO_D_DZDX(I,J,K,1)
+               ENDDO
+               DO M=2,N_TRACKED_SPECIES
+                  DO I=0,IBAR
+                     VAL = ZZP(I,J,K,M) + ZZP(I+1,J,K,M)
+                     ROW_SUM_STK(I) = ROW_SUM_STK(I) + RHO_D_DZDX(I,J,K,M)
+                     IF (VAL>ROW_MAX_STK(I)) THEN
+                        ROW_MAX_STK(I) = VAL
+                        IDX_MAX_STK(I) = M
+                     ENDIF
+                  ENDDO
+               ENDDO
+               DO I=0,IBAR
+                  N = IDX_MAX_STK(I)
+                  RHO_D_DZDX(I,J,K,N) = -(ROW_SUM_STK(I) - RHO_D_DZDX(I,J,K,N))
+               ENDDO
             ENDDO
          ENDDO
-      ENDDO
-      !$OMP END PARALLEL DO
+         !$OMP END DO NOWAIT
+
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=0,KBAR
+            DO J=0,JBAR
+               DO I=0,IBAR
+                  ROW_MAX_STK(I) = ZZP(I,J,K,1) + ZZP(I,J+1,K,1)
+                  IDX_MAX_STK(I) = 1
+                  ROW_SUM_STK(I) = RHO_D_DZDY(I,J,K,1)
+               ENDDO
+               DO M=2,N_TRACKED_SPECIES
+                  DO I=0,IBAR
+                     VAL = ZZP(I,J,K,M) + ZZP(I,J+1,K,M)
+                     ROW_SUM_STK(I) = ROW_SUM_STK(I) + RHO_D_DZDY(I,J,K,M)
+                     IF (VAL>ROW_MAX_STK(I)) THEN
+                        ROW_MAX_STK(I) = VAL
+                        IDX_MAX_STK(I) = M
+                     ENDIF
+                  ENDDO
+               ENDDO
+               DO I=0,IBAR
+                  N = IDX_MAX_STK(I)
+                  RHO_D_DZDY(I,J,K,N) = -(ROW_SUM_STK(I) - RHO_D_DZDY(I,J,K,N))
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO NOWAIT
+
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=0,KBAR
+            DO J=0,JBAR
+               DO I=0,IBAR
+                  ROW_MAX_STK(I) = ZZP(I,J,K,1) + ZZP(I,J,K+1,1)
+                  IDX_MAX_STK(I) = 1
+                  ROW_SUM_STK(I) = RHO_D_DZDZ(I,J,K,1)
+               ENDDO
+               DO M=2,N_TRACKED_SPECIES
+                  DO I=0,IBAR
+                     VAL = ZZP(I,J,K,M) + ZZP(I,J,K+1,M)
+                     ROW_SUM_STK(I) = ROW_SUM_STK(I) + RHO_D_DZDZ(I,J,K,M)
+                     IF (VAL>ROW_MAX_STK(I)) THEN
+                        ROW_MAX_STK(I) = VAL
+                        IDX_MAX_STK(I) = M
+                     ENDIF
+                  ENDDO
+               ENDDO
+               DO I=0,IBAR
+                  N = IDX_MAX_STK(I)
+                  RHO_D_DZDZ(I,J,K,N) = -(ROW_SUM_STK(I) - RHO_D_DZDZ(I,J,K,N))
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO NOWAIT
+      ELSE
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=0,KBAR
+            DO J=0,JBAR
+               DO I=0,IBAR
+                  ROW_MAX_HEAP(I) = ZZP(I,J,K,1) + ZZP(I+1,J,K,1)
+                  IDX_MAX_HEAP(I) = 1
+                  ROW_SUM_HEAP(I) = RHO_D_DZDX(I,J,K,1)
+               ENDDO
+               DO M=2,N_TRACKED_SPECIES
+                  DO I=0,IBAR
+                     VAL = ZZP(I,J,K,M) + ZZP(I+1,J,K,M)
+                     ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + RHO_D_DZDX(I,J,K,M)
+                     IF (VAL>ROW_MAX_HEAP(I)) THEN
+                        ROW_MAX_HEAP(I) = VAL
+                        IDX_MAX_HEAP(I) = M
+                     ENDIF
+                  ENDDO
+               ENDDO
+               DO I=0,IBAR
+                  N = IDX_MAX_HEAP(I)
+                  RHO_D_DZDX(I,J,K,N) = -(ROW_SUM_HEAP(I) - RHO_D_DZDX(I,J,K,N))
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO NOWAIT
+
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=0,KBAR
+            DO J=0,JBAR
+               DO I=0,IBAR
+                  ROW_MAX_HEAP(I) = ZZP(I,J,K,1) + ZZP(I,J+1,K,1)
+                  IDX_MAX_HEAP(I) = 1
+                  ROW_SUM_HEAP(I) = RHO_D_DZDY(I,J,K,1)
+               ENDDO
+               DO M=2,N_TRACKED_SPECIES
+                  DO I=0,IBAR
+                     VAL = ZZP(I,J,K,M) + ZZP(I,J+1,K,M)
+                     ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + RHO_D_DZDY(I,J,K,M)
+                     IF (VAL>ROW_MAX_HEAP(I)) THEN
+                        ROW_MAX_HEAP(I) = VAL
+                        IDX_MAX_HEAP(I) = M
+                     ENDIF
+                  ENDDO
+               ENDDO
+               DO I=0,IBAR
+                  N = IDX_MAX_HEAP(I)
+                  RHO_D_DZDY(I,J,K,N) = -(ROW_SUM_HEAP(I) - RHO_D_DZDY(I,J,K,N))
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO NOWAIT
+
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=0,KBAR
+            DO J=0,JBAR
+               DO I=0,IBAR
+                  ROW_MAX_HEAP(I) = ZZP(I,J,K,1) + ZZP(I,J,K+1,1)
+                  IDX_MAX_HEAP(I) = 1
+                  ROW_SUM_HEAP(I) = RHO_D_DZDZ(I,J,K,1)
+               ENDDO
+               DO M=2,N_TRACKED_SPECIES
+                  DO I=0,IBAR
+                     VAL = ZZP(I,J,K,M) + ZZP(I,J,K+1,M)
+                     ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + RHO_D_DZDZ(I,J,K,M)
+                     IF (VAL>ROW_MAX_HEAP(I)) THEN
+                        ROW_MAX_HEAP(I) = VAL
+                        IDX_MAX_HEAP(I) = M
+                     ENDIF
+                  ENDDO
+               ENDDO
+               DO I=0,IBAR
+                  N = IDX_MAX_HEAP(I)
+                  RHO_D_DZDZ(I,J,K,N) = -(ROW_SUM_HEAP(I) - RHO_D_DZDZ(I,J,K,N))
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO NOWAIT
+         DEALLOCATE(ROW_SUM_HEAP,ROW_MAX_HEAP,IDX_MAX_HEAP)
+      ENDIF
+      !$OMP END PARALLEL
 
    ENDIF
 
@@ -493,102 +654,165 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
 
 ENDIF SPECIES_GT_1_IF
 
-! Get the specific heat
-
-IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
-
-   CP => WORK5
-   R_H_G => WORK9
-
-   !$OMP PARALLEL PRIVATE(ZZ_GET)
-   ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
-   !$OMP DO SCHEDULE(STATIC)
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_SPECIFIC_HEAT(ZZ_GET,CP(I,J,K),TMP(I,J,K))
-            R_H_G(I,J,K) = 1._EB/(CP(I,J,K)*TMP(I,J,K))
-         ENDDO
-      ENDDO
-   ENDDO
-   !$OMP END DO
-   DEALLOCATE(ZZ_GET)
-   !$OMP END PARALLEL
-
-ENDIF
-
-! Compute del dot k del T
+! Compute specific heat CP, R_H_G=1/(CP*T), thermal conductivity KP (including turbulent KP),
+! and thermal Von Neumann diffusivity D_Z_MAX in a single fused OpenMP pass with stack fast-path.
 
 KDTDX => WORK1
 KDTDY => WORK2
 KDTDZ => WORK3
 KP    => WORK4
-
-! Compute thermal conductivity k (KP)
+IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+   CP => WORK5
+   R_H_G => WORK9
+ENDIF
+USE_ZZ_HEAP = (N_TRACKED_SPECIES > N_SPEC_STK)
 
 K_DNS_OR_LES: IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
 
-   ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
-   KP = 0._EB
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_CONDUCTIVITY(ZZ_GET,KP(I,J,K),TMP(I,J,K))
+   !$OMP PARALLEL PRIVATE(I,J,K,ZZ_STK,ZZ_GET) IF(IBAR*JBAR*KBAR>=16384)
+   IF (USE_ZZ_HEAP) ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+   IF (.NOT.USE_ZZ_HEAP) THEN
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               ZZ_STK(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
+               IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+                  CALL GET_SPECIFIC_HEAT(ZZ_STK(1:N_TRACKED_SPECIES),CP(I,J,K),TMP(I,J,K))
+                  R_H_G(I,J,K) = 1._EB/(CP(I,J,K)*TMP(I,J,K))
+               ENDIF
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+                  KP(I,J,K) = 0._EB
+               ELSE
+                  CALL GET_CONDUCTIVITY(ZZ_STK(1:N_TRACKED_SPECIES),KP(I,J,K),TMP(I,J,K))
+               ENDIF
+               IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+                  IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+                     KP(I,J,K) = KP(I,J,K) + MAX(0._EB,(MU(I,J,K)-MU_DNS(I,J,K)))*CP(I,J,K)*RPR_T
+                  ELSE
+                     KP(I,J,K) = KP(I,J,K) + MAX(0._EB,(MU(I,J,K)-MU_DNS(I,J,K)))*CPOPR
+                  ENDIF
+               ENDIF
+               IF (CHECK_VN .AND. .NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+                  D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KP(I,J,K)/(CP(I,J,K)*RHOP(I,J,K)))
+               ENDIF
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-
-   ! Conductivity of the gas of the neighboring mesh in the ghost cells at mesh interfaces
-
-   DO IW=1,N_EXTERNAL_WALL_CELLS
-      WC => WALL(IW)
-      IF (WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
-      BC => BOUNDARY_COORD(WC%BC_INDEX)
-      ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(BC%II,BC%JJ,BC%KK,1:N_TRACKED_SPECIES)
-      CALL GET_CONDUCTIVITY(ZZ_GET,KP(BC%II,BC%JJ,BC%KK),TMP(BC%II,BC%JJ,BC%KK))
-      IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) CALL GET_SPECIFIC_HEAT(ZZ_GET,CP(BC%II,BC%JJ,BC%KK),TMP(BC%II,BC%JJ,BC%KK))
-   ENDDO
-   DEALLOCATE(ZZ_GET)
-
-   IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
-      IF(.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
-         KP = KP + MAX(0._EB,(MU-MU_DNS))*CP*RPR_T
-      ELSE
-         KP = KP + MAX(0._EB,(MU-MU_DNS))*CPOPR
-      ENDIF
+      !$OMP END DO
+   ELSE
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
+               IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+                  CALL GET_SPECIFIC_HEAT(ZZ_GET,CP(I,J,K),TMP(I,J,K))
+                  R_H_G(I,J,K) = 1._EB/(CP(I,J,K)*TMP(I,J,K))
+               ENDIF
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+                  KP(I,J,K) = 0._EB
+               ELSE
+                  CALL GET_CONDUCTIVITY(ZZ_GET,KP(I,J,K),TMP(I,J,K))
+               ENDIF
+               IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+                  IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+                     KP(I,J,K) = KP(I,J,K) + MAX(0._EB,(MU(I,J,K)-MU_DNS(I,J,K)))*CP(I,J,K)*RPR_T
+                  ELSE
+                     KP(I,J,K) = KP(I,J,K) + MAX(0._EB,(MU(I,J,K)-MU_DNS(I,J,K)))*CPOPR
+                  ENDIF
+               ENDIF
+               IF (CHECK_VN .AND. .NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+                  D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KP(I,J,K)/(CP(I,J,K)*RHOP(I,J,K)))
+               ENDIF
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
+      DEALLOCATE(ZZ_GET)
    ENDIF
+   !$OMP END PARALLEL
 
+   ! Conductivity and specific heat in external boundary ghost cells
+
+   IF (USE_ZZ_HEAP) ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
    BOUNDARY_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
-      WC=>WALL(IW)
-      IF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE BOUNDARY_LOOP
+      WC => WALL(IW)
       BC => BOUNDARY_COORD(WC%BC_INDEX)
-      KP(BC%II,BC%JJ,BC%KK) = KP(BC%IIG,BC%JJG,BC%KKG)
-      IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) CP(BC%II,BC%JJ,BC%KK) = CP(BC%IIG,BC%JJG,BC%KKG)
+      IF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
+         IF (.NOT.USE_ZZ_HEAP) THEN
+            ZZ_STK(1:N_TRACKED_SPECIES) = ZZP(BC%II,BC%JJ,BC%KK,1:N_TRACKED_SPECIES)
+            CALL GET_CONDUCTIVITY(ZZ_STK(1:N_TRACKED_SPECIES),KP(BC%II,BC%JJ,BC%KK),TMP(BC%II,BC%JJ,BC%KK))
+            IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) &
+               CALL GET_SPECIFIC_HEAT(ZZ_STK(1:N_TRACKED_SPECIES),CP(BC%II,BC%JJ,BC%KK),TMP(BC%II,BC%JJ,BC%KK))
+         ELSE
+            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(BC%II,BC%JJ,BC%KK,1:N_TRACKED_SPECIES)
+            CALL GET_CONDUCTIVITY(ZZ_GET,KP(BC%II,BC%JJ,BC%KK),TMP(BC%II,BC%JJ,BC%KK))
+            IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) CALL GET_SPECIFIC_HEAT(ZZ_GET,CP(BC%II,BC%JJ,BC%KK),TMP(BC%II,BC%JJ,BC%KK))
+         ENDIF
+         IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+            IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+               KP(BC%II,BC%JJ,BC%KK) = KP(BC%II,BC%JJ,BC%KK) + &
+                  MAX(0._EB,(MU(BC%II,BC%JJ,BC%KK)-MU_DNS(BC%II,BC%JJ,BC%KK)))*CP(BC%II,BC%JJ,BC%KK)*RPR_T
+            ELSE
+               KP(BC%II,BC%JJ,BC%KK) = KP(BC%II,BC%JJ,BC%KK) + &
+                  MAX(0._EB,(MU(BC%II,BC%JJ,BC%KK)-MU_DNS(BC%II,BC%JJ,BC%KK)))*CPOPR
+            ENDIF
+         ENDIF
+      ELSE
+         KP(BC%II,BC%JJ,BC%KK) = KP(BC%IIG,BC%JJG,BC%KKG)
+         IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) CP(BC%II,BC%JJ,BC%KK) = CP(BC%IIG,BC%JJG,BC%KKG)
+      ENDIF
    ENDDO BOUNDARY_LOOP
+   IF (USE_ZZ_HEAP) DEALLOCATE(ZZ_GET)
 
 ELSE K_DNS_OR_LES
 
-   ! normal VLES mode
-   KP = MU*CPOPR
-
-ENDIF K_DNS_OR_LES
-
-! Store max diffusivity for stability check
-
-IF (CHECK_VN .AND. .NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
-   !$OMP PARALLEL DO SCHEDULE(STATIC)
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KP(I,J,K)/(CP(I,J,K)*RHOP(I,J,K)))
+   ! normal VLES/SVLES mode
+   !$OMP PARALLEL PRIVATE(I,J,K,ZZ_STK,ZZ_GET) IF(IBAR*JBAR*KBAR>=16384)
+   IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO .AND. USE_ZZ_HEAP) ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=0,KBP1
+      DO J=0,JBP1
+         DO I=0,IBP1
+            KP(I,J,K) = MU(I,J,K)*CPOPR
          ENDDO
       ENDDO
    ENDDO
-   !$OMP END PARALLEL DO
-ENDIF
+   !$OMP END DO
+   IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+      IF (.NOT.USE_ZZ_HEAP) THEN
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  ZZ_STK(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
+                  CALL GET_SPECIFIC_HEAT(ZZ_STK(1:N_TRACKED_SPECIES),CP(I,J,K),TMP(I,J,K))
+                  R_H_G(I,J,K) = 1._EB/(CP(I,J,K)*TMP(I,J,K))
+                  IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KP(I,J,K)/(CP(I,J,K)*RHOP(I,J,K)))
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO
+      ELSE
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
+                  CALL GET_SPECIFIC_HEAT(ZZ_GET,CP(I,J,K),TMP(I,J,K))
+                  R_H_G(I,J,K) = 1._EB/(CP(I,J,K)*TMP(I,J,K))
+                  IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KP(I,J,K)/(CP(I,J,K)*RHOP(I,J,K)))
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO
+         DEALLOCATE(ZZ_GET)
+      ENDIF
+   ENDIF
+   !$OMP END PARALLEL
+
+ENDIF K_DNS_OR_LES
 
 ! Compute k*dT/dx, etc
 
@@ -671,15 +895,7 @@ END SELECT CYLINDER3
 
 CONST_GAMMA_IF_1: IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO .OR. STRATIFICATION) THEN
 
-   CALL ENTHALPY_ADVECTION_NEW(U_DOT_DEL_RHO_H_S) ! Compute u dot grad rho h_s
-
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            DP(I,J,K) = DP(I,J,K) - U_DOT_DEL_RHO_H_S(I,J,K)
-         ENDDO
-      ENDDO
-   ENDDO
+   CALL ENTHALPY_ADVECTION_NEW(DP) ! Compute u dot grad rho h_s and subtract directly from DP
 
 ENDIF CONST_GAMMA_IF_1
 
@@ -721,24 +937,19 @@ CONST_GAMMA_IF_2: IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
 
    CALL SPECIES_ADVECTION_PART_1_NEW ! Compute and store face values of (rho Z_n)
 
-   DO N=1,N_TRACKED_SPECIES
-
-      CALL SPECIES_ADVECTION_PART_2(N,U_DOT_DEL_RHO_Z) ! Compute u dot grad rho Z_n
-
-      SM  => SPECIES_MIXTURE(N)
-      !$OMP PARALLEL DO PRIVATE(H_S) SCHEDULE(guided)
-      DO K=1,KBAR
-         DO J=1,JBAR
-            DO I=1,IBAR
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-               CALL GET_SENSIBLE_ENTHALPY_Z(N,TMP(I,J,K),H_S)
-               DP(I,J,K) = DP(I,J,K) + (SM%RCON/RSUM(I,J,K) - H_S*R_H_G(I,J,K))* &
-                    ( DEL_RHO_D_DEL_Z(I,J,K,N) - U_DOT_DEL_RHO_Z(I,J,K) )/RHOP(I,J,K)
-            ENDDO
+   U_DOT_DEL_RHO_Z => WORK7
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
          ENDDO
       ENDDO
-      !$OMP END PARALLEL DO
+   ENDDO
+   !$OMP END PARALLEL DO
 
+   DO N=1,N_TRACKED_SPECIES
+      CALL SPECIES_ADVECTION_PART_2(N,DP,R_H_G,U_DOT_DEL_RHO_Z) ! Fused u dot grad rho Z_n + DP update
    ENDDO
 
 ENDIF CONST_GAMMA_IF_2
@@ -747,6 +958,7 @@ ENDIF CONST_GAMMA_IF_2
 
 IF (N_REACTIONS > 0 .OR. N_LP_ARRAY_INDICES>0 .OR. ANY(SPECIES_MIXTURE%DEPOSITING) .OR. &
     ANY(SPECIES_MIXTURE%CONDENSATION_SMIX_INDEX>0)) THEN
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -754,6 +966,7 @@ IF (N_REACTIONS > 0 .OR. N_LP_ARRAY_INDICES>0 .OR. ANY(SPECIES_MIXTURE%DEPOSITIN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 ENDIF
 
 ! Atmospheric stratification term
@@ -867,13 +1080,15 @@ T_USED(2)=T_USED(2)+CURRENT_TIME()-TNOW
 END SUBROUTINE DIVERGENCE_PART_1
 
 
-SUBROUTINE ENTHALPY_ADVECTION_NEW(U_DOT_DEL_RHO_H_S)
+SUBROUTINE ENTHALPY_ADVECTION_NEW(DP)
 
 USE PHYSICAL_FUNCTIONS, ONLY: GET_SENSIBLE_ENTHALPY
 USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
-REAL(EB), POINTER, DIMENSION(:,:,:) :: FX_H_S,FY_H_S,FZ_H_S,RHO_H_S_P,U_DOT_DEL_RHO_H_S
-REAL(EB) :: UN,UN_P,TMP_F_GAS,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,H_S,RHO_H_S_F
+REAL(EB), POINTER, DIMENSION(:,:,:) :: DP,FX_H_S,FY_H_S,FZ_H_S,RHO_H_S_P,U_DOT_DEL_RHO_H_S
+INTEGER, PARAMETER :: N_SPEC_STK = 64
+REAL(EB) :: UN,UN_P,TMP_F_GAS,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,H_S,RHO_H_S_F,ZZ_STK(N_SPEC_STK)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
+LOGICAL :: USE_ZZ_HEAP
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP
@@ -882,28 +1097,52 @@ TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 
-RHO_H_S_P=>WORK_PAD ; RHO_H_S_P = 0._EB
-FX_H_S=>WORK2    ; FX_H_S = 0._EB
-FY_H_S=>WORK3    ; FY_H_S = 0._EB
-FZ_H_S=>WORK4    ; FZ_H_S = 0._EB
-U_DOT_DEL_RHO_H_S=>WORK6 ; U_DOT_DEL_RHO_H_S=0._EB
+RHO_H_S_P=>WORK_PAD
+FX_H_S=>WORK2
+FY_H_S=>WORK3
+FZ_H_S=>WORK4
+U_DOT_DEL_RHO_H_S=>WORK6
+USE_ZZ_HEAP = (N_TRACKED_SPECIES > N_SPEC_STK)
 
-! Compute and store rho*h_s
+! Compute and store rho*h_s and zero interior boundary-accumulation buffer in parallel
 
-!$OMP PARALLEL PRIVATE(ZZ_GET, H_S)
-ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
-!$OMP DO SCHEDULE(static)
-DO K=-1,KBP1+1
-   DO J=-1,JBP1+1
-      DO I=-1,IBP1+1
-         ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
-         CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S,TMP(I,J,K))
-         RHO_H_S_P(I,J,K) = RHOP(I,J,K)*H_S
+!$OMP PARALLEL PRIVATE(I,J,K,ZZ_STK,ZZ_GET,H_S) IF(IBAR*JBAR*KBAR>=16384)
+IF (USE_ZZ_HEAP) ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+IF (.NOT.USE_ZZ_HEAP) THEN
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=-1,KBP1+1
+      DO J=-1,JBP1+1
+         DO I=-1,IBP1+1
+            ZZ_STK(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
+            CALL GET_SENSIBLE_ENTHALPY(ZZ_STK(1:N_TRACKED_SPECIES),H_S,TMP(I,J,K))
+            RHO_H_S_P(I,J,K) = RHOP(I,J,K)*H_S
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO NOWAIT
+ELSE
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=-1,KBP1+1
+      DO J=-1,JBP1+1
+         DO I=-1,IBP1+1
+            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
+            CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S,TMP(I,J,K))
+            RHO_H_S_P(I,J,K) = RHOP(I,J,K)*H_S
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO NOWAIT
+   DEALLOCATE(ZZ_GET)
+ENDIF
+!$OMP DO SCHEDULE(STATIC)
+DO K=1,KBAR
+   DO J=1,JBAR
+      DO I=1,IBAR
+         U_DOT_DEL_RHO_H_S(I,J,K) = 0._EB
       ENDDO
    ENDDO
 ENDDO
-!$OMP END DO
-DEALLOCATE(ZZ_GET)
+!$OMP END DO NOWAIT
 !$OMP END PARALLEL
 
 ! Compute scalar face values
@@ -912,7 +1151,7 @@ CALL GET_SCALAR_FACE_VALUE(UU,RHO_H_S_P,FX_H_S,0,IBAR,1,JBAR,1,KBAR,1,I_FLUX_LIM
 CALL GET_SCALAR_FACE_VALUE(VV,RHO_H_S_P,FY_H_S,1,IBAR,0,JBAR,1,KBAR,2,I_FLUX_LIMITER)
 CALL GET_SCALAR_FACE_VALUE(WW,RHO_H_S_P,FZ_H_S,1,IBAR,1,JBAR,0,KBAR,3,I_FLUX_LIMITER)
 
-ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+IF (USE_ZZ_HEAP) ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
 
 WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
 
@@ -952,8 +1191,13 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
       TMP_F_GAS = B1%TMP_F
    ENDIF
 
-   ZZ_GET(1:N_TRACKED_SPECIES) = B1%ZZ_F(1:N_TRACKED_SPECIES)
-   CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S,TMP_F_GAS)
+   IF (.NOT.USE_ZZ_HEAP) THEN
+      ZZ_STK(1:N_TRACKED_SPECIES) = B1%ZZ_F(1:N_TRACKED_SPECIES)
+      CALL GET_SENSIBLE_ENTHALPY(ZZ_STK(1:N_TRACKED_SPECIES),H_S,TMP_F_GAS)
+   ELSE
+      ZZ_GET(1:N_TRACKED_SPECIES) = B1%ZZ_F(1:N_TRACKED_SPECIES)
+      CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S,TMP_F_GAS)
+   ENDIF
 
    ! overwrite first off-wall advective flux if flow is away from the wall and if the face is not also a wall cell
 
@@ -1035,11 +1279,11 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
 
 ENDDO WALL_LOOP
 
-DEALLOCATE(ZZ_GET)
+IF (USE_ZZ_HEAP) DEALLOCATE(ZZ_GET)
 
-! FDS Tech Guide (B.12-B.14)
+! FDS Tech Guide (B.12-B.14) — fused subtraction into DP
 
-!$OMP PARALLEL DO PRIVATE(IC,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,IC,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M) IF(IBAR*JBAR*KBAR>=16384)
 DO K=1,KBAR
    DO J=1,JBAR
       DO I=1,IBAR
@@ -1057,7 +1301,7 @@ DO K=1,KBAR
          IF (CELL(IC)%WALL_INDEX(-2)==0) DV_M = (FY_H_S(I,J-1,K) - RHO_H_S_P(I,J,K))*VV(I,J-1,K)
          IF (CELL(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_H_S(I,J,K)   - RHO_H_S_P(I,J,K))*WW(I,J,K)
          IF (CELL(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_H_S(I,J,K-1) - RHO_H_S_P(I,J,K))*WW(I,J,K-1)
-         U_DOT_DEL_RHO_H_S(I,J,K) = U_DOT_DEL_RHO_H_S(I,J,K) + (DU_P-DU_M)*RDX(I) + (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K)
+         DP(I,J,K) = DP(I,J,K) - (U_DOT_DEL_RHO_H_S(I,J,K) + (DU_P-DU_M)*RDX(I) + (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K))
       ENDDO
    ENDDO
 ENDDO
@@ -1069,15 +1313,19 @@ END SUBROUTINE ENTHALPY_ADVECTION_NEW
 SUBROUTINE SPECIES_ADVECTION_PART_1_NEW
 
 USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
-USE PHYSICAL_FUNCTIONS, ONLY: GET_MOLECULAR_WEIGHT
 ! INTEGER, INTENT(IN) :: N
+INTEGER, PARAMETER :: N_STK = 512
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHO_Z_P,RHO_RMW,FX_P,FY_P,FZ_P
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: FX_ZZ,FY_ZZ,FZ_ZZ
-REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES),MW_G
+REAL(EB) :: VAL,MWR_M,ROW_SUM_STK(0:N_STK),ROW_MAX_STK(0:N_STK)
+INTEGER :: IDX_MAX_STK(0:N_STK)
+REAL(EB), ALLOCATABLE :: ROW_SUM_HEAP(:),ROW_MAX_HEAP(:)
+INTEGER, ALLOCATABLE :: IDX_MAX_HEAP(:)
+LOGICAL :: USE_HEAP
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP
-INTEGER :: I,J,K,IW,N !,II,JJ,KK,IOR,IC,IIG,JJG,KKG
+INTEGER :: I,J,K,IW,N,M !,II,JJ,KK,IOR,IC,IIG,JJG,KKG
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
@@ -1190,13 +1438,23 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
 
    RHO_RMW=>WORK_PAD
 
-   !$OMP PARALLEL DO PRIVATE(ZZ_GET,MW_G) SCHEDULE(STATIC)
+   !$OMP PARALLEL DO PRIVATE(I,J,K,N) SCHEDULE(STATIC) IF(IBAR*JBAR*KBAR>=16384)
    DO K=-1,KBP1+1
       DO J=-1,JBP1+1
          DO I=-1,IBP1+1
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_MOLECULAR_WEIGHT(ZZ_GET,MW_G)
-            RHO_RMW(I,J,K) = RHOP(I,J,K)/MW_G
+            RHO_RMW(I,J,K) = MWR_Z(1)*ZZP(I,J,K,1)
+         ENDDO
+      ENDDO
+      DO N=2,N_TRACKED_SPECIES
+         DO J=-1,JBP1+1
+            DO I=-1,IBP1+1
+               RHO_RMW(I,J,K) = RHO_RMW(I,J,K) + MWR_Z(N)*ZZP(I,J,K,N)
+            ENDDO
+         ENDDO
+      ENDDO
+      DO J=-1,JBP1+1
+         DO I=-1,IBP1+1
+            RHO_RMW(I,J,K) = RHOP(I,J,K)*RHO_RMW(I,J,K)
          ENDDO
       ENDDO
    ENDDO
@@ -1209,7 +1467,7 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
    CALL GET_SCALAR_FACE_VALUE(VV,RHO_RMW,FY_P,1,IBAR,0,JBAR,1,KBAR,2,I_FLUX_LIMITER)
    CALL GET_SCALAR_FACE_VALUE(WW,RHO_RMW,FZ_P,1,IBAR,1,JBAR,0,KBAR,3,I_FLUX_LIMITER)
 
-   !$OMP PARALLEL PRIVATE(IW,WC,BC,B1,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK,ZZ_GET)
+   !$OMP PARALLEL PRIVATE(IW,WC,BC,B1,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK)
    U_TEMP => U_WORK
    F_TEMP => F_WORK
    Z_TEMP => Z_WORK
@@ -1282,46 +1540,206 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
    !$OMP END PARALLEL
 
    ! Now correct the max face value of (RHO*ZZ) such that SUM(RHO*ZZ/MW)_FACE = RHO_FACE/MW_FACE
-   ! (necessary condition to preserve isothermal flow)
+   ! (necessary condition to preserve isothermal flow). Row-strip blocked with M outer, I inner.
 
-   !$OMP PARALLEL DO PRIVATE(N,MW_G) SCHEDULE(STATIC)
-   DO K=0,KBAR
-      DO J=0,JBAR
-         DO I=0,IBAR
-            N=MAXLOC(FX_ZZ(I,J,K,1:N_TRACKED_SPECIES),1)
-            MW_G = SPECIES_MIXTURE(N)%MW
-            FX_ZZ(I,J,K,N) = MW_G*MAX( 0._EB, FX_ZZ(I,J,K,0) &
-                                      - SUM(FX_ZZ(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                      - SUM(FX_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+   USE_HEAP = (IBAR > N_STK)
 
-            N=MAXLOC(FY_ZZ(I,J,K,1:N_TRACKED_SPECIES),1)
-            MW_G = SPECIES_MIXTURE(N)%MW
-            FY_ZZ(I,J,K,N) = MW_G*MAX( 0._EB, FY_ZZ(I,J,K,0) &
-                                      - SUM(FY_ZZ(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                      - SUM(FY_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+   !$OMP PARALLEL PRIVATE(I,J,K,M,N,VAL,MWR_M,ROW_SUM_STK,ROW_MAX_STK,IDX_MAX_STK, &
+   !$OMP& ROW_SUM_HEAP,ROW_MAX_HEAP,IDX_MAX_HEAP) IF(IBAR*JBAR*KBAR>=16384)
+   IF (USE_HEAP) ALLOCATE(ROW_SUM_HEAP(0:IBAR),ROW_MAX_HEAP(0:IBAR),IDX_MAX_HEAP(0:IBAR))
 
-            N=MAXLOC(FZ_ZZ(I,J,K,1:N_TRACKED_SPECIES),1)
-            MW_G = SPECIES_MIXTURE(N)%MW
-            FZ_ZZ(I,J,K,N) = MW_G*MAX( 0._EB, FZ_ZZ(I,J,K,0) &
-                                      - SUM(FZ_ZZ(I,J,K,1:(N-1))/SPECIES_MIXTURE(1:(N-1))%MW) &
-                                      - SUM(FZ_ZZ(I,J,K,(N+1):N_TRACKED_SPECIES)/SPECIES_MIXTURE((N+1):N_TRACKED_SPECIES)%MW) )
+   IF (.NOT.USE_HEAP) THEN
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FX_ZZ(I,J,K,1)
+               ROW_MAX_STK(I) = VAL
+               IDX_MAX_STK(I) = 1
+               ROW_SUM_STK(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FX_ZZ(I,J,K,M)
+                  ROW_SUM_STK(I) = ROW_SUM_STK(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_STK(I)) THEN
+                     ROW_MAX_STK(I) = VAL
+                     IDX_MAX_STK(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_STK(I)
+               FX_ZZ(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FX_ZZ(I,J,K,0) - ROW_SUM_STK(I)) + ROW_MAX_STK(I)*MWR_Z(N) )
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END PARALLEL DO
+      !$OMP END DO NOWAIT
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FY_ZZ(I,J,K,1)
+               ROW_MAX_STK(I) = VAL
+               IDX_MAX_STK(I) = 1
+               ROW_SUM_STK(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FY_ZZ(I,J,K,M)
+                  ROW_SUM_STK(I) = ROW_SUM_STK(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_STK(I)) THEN
+                     ROW_MAX_STK(I) = VAL
+                     IDX_MAX_STK(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_STK(I)
+               FY_ZZ(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FY_ZZ(I,J,K,0) - ROW_SUM_STK(I)) + ROW_MAX_STK(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FZ_ZZ(I,J,K,1)
+               ROW_MAX_STK(I) = VAL
+               IDX_MAX_STK(I) = 1
+               ROW_SUM_STK(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FZ_ZZ(I,J,K,M)
+                  ROW_SUM_STK(I) = ROW_SUM_STK(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_STK(I)) THEN
+                     ROW_MAX_STK(I) = VAL
+                     IDX_MAX_STK(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_STK(I)
+               FZ_ZZ(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FZ_ZZ(I,J,K,0) - ROW_SUM_STK(I)) + ROW_MAX_STK(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+   ELSE
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FX_ZZ(I,J,K,1)
+               ROW_MAX_HEAP(I) = VAL
+               IDX_MAX_HEAP(I) = 1
+               ROW_SUM_HEAP(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FX_ZZ(I,J,K,M)
+                  ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_HEAP(I)) THEN
+                     ROW_MAX_HEAP(I) = VAL
+                     IDX_MAX_HEAP(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_HEAP(I)
+               FX_ZZ(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FX_ZZ(I,J,K,0) - ROW_SUM_HEAP(I)) + ROW_MAX_HEAP(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FY_ZZ(I,J,K,1)
+               ROW_MAX_HEAP(I) = VAL
+               IDX_MAX_HEAP(I) = 1
+               ROW_SUM_HEAP(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FY_ZZ(I,J,K,M)
+                  ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_HEAP(I)) THEN
+                     ROW_MAX_HEAP(I) = VAL
+                     IDX_MAX_HEAP(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_HEAP(I)
+               FY_ZZ(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FY_ZZ(I,J,K,0) - ROW_SUM_HEAP(I)) + ROW_MAX_HEAP(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBAR
+         DO J=0,JBAR
+            MWR_M = MWR_Z(1)
+            DO I=0,IBAR
+               VAL = FZ_ZZ(I,J,K,1)
+               ROW_MAX_HEAP(I) = VAL
+               IDX_MAX_HEAP(I) = 1
+               ROW_SUM_HEAP(I) = VAL*MWR_M
+            ENDDO
+            DO M=2,N_TRACKED_SPECIES
+               MWR_M = MWR_Z(M)
+               DO I=0,IBAR
+                  VAL = FZ_ZZ(I,J,K,M)
+                  ROW_SUM_HEAP(I) = ROW_SUM_HEAP(I) + VAL*MWR_M
+                  IF (VAL>ROW_MAX_HEAP(I)) THEN
+                     ROW_MAX_HEAP(I) = VAL
+                     IDX_MAX_HEAP(I) = M
+                  ENDIF
+               ENDDO
+            ENDDO
+            DO I=0,IBAR
+               N = IDX_MAX_HEAP(I)
+               FZ_ZZ(I,J,K,N) = SPECIES_MIXTURE(N)%MW*MAX( 0._EB, (FZ_ZZ(I,J,K,0) - ROW_SUM_HEAP(I)) + ROW_MAX_HEAP(I)*MWR_Z(N) )
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+      DEALLOCATE(ROW_SUM_HEAP,ROW_MAX_HEAP,IDX_MAX_HEAP)
+   ENDIF
+   !$OMP END PARALLEL
 
 ENDIF FACE_CORRECTION_IF
 
 END SUBROUTINE SPECIES_ADVECTION_PART_1_NEW
 
 
-SUBROUTINE SPECIES_ADVECTION_PART_2(N,U_DOT_DEL_RHO_Z)
+SUBROUTINE SPECIES_ADVECTION_PART_2(N,DP,R_H_G,U_DOT_DEL_RHO_Z)
 
+USE PHYSICAL_FUNCTIONS, ONLY: GET_SENSIBLE_ENTHALPY_Z
 INTEGER, INTENT(IN) :: N
-REAL(EB), POINTER, DIMENSION(:,:,:) :: U_DOT_DEL_RHO_Z
+REAL(EB), POINTER, DIMENSION(:,:,:) :: DP,R_H_G,U_DOT_DEL_RHO_Z
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: FX_ZZ,FY_ZZ,FZ_ZZ
-REAL(EB) :: UN,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,RHO_Z_F
+REAL(EB) :: UN,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,RHO_Z_F,U_DEL_Z,H_S,RHO_Z_C
 INTEGER :: IC,I,J,K,IW
+TYPE(SPECIES_MIXTURE_TYPE), POINTER :: SM
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
@@ -1329,7 +1747,7 @@ TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 FX_ZZ=>SWORK1
 FY_ZZ=>SWORK2
 FZ_ZZ=>SWORK3
-U_DOT_DEL_RHO_Z=>WORK7 ; U_DOT_DEL_RHO_Z = 0._EB
+SM   =>SPECIES_MIXTURE(N)
 
 WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
 
@@ -1372,25 +1790,33 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
 
 ENDDO WALL_LOOP
 
-!$OMP PARALLEL DO PRIVATE(IC,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,IC,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,RHO_Z_C,U_DEL_Z,H_S) IF(IBAR*JBAR*KBAR>=16384)
 DO K=1,KBAR
    DO J=1,JBAR
       DO I=1,IBAR
          IC = CELL_INDEX(I,J,K)
-         IF (CELL(IC)%SOLID) CYCLE
+         IF (CELL(IC)%SOLID) THEN
+            IF (U_DOT_DEL_RHO_Z(I,J,K)/=0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
+            CYCLE
+         ENDIF
+         RHO_Z_C = RHOP(I,J,K)*ZZP(I,J,K,N)
          DU_P = 0._EB
          DU_M = 0._EB
          DV_P = 0._EB
          DV_M = 0._EB
          DW_P = 0._EB
          DW_M = 0._EB
-         IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_ZZ(I,J,K,N)   - RHOP(I,J,K)*ZZP(I,J,K,N))*UU(I,J,K)
-         IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_ZZ(I-1,J,K,N) - RHOP(I,J,K)*ZZP(I,J,K,N))*UU(I-1,J,K)
-         IF (CELL(IC)%WALL_INDEX( 2)==0) DV_P = (FY_ZZ(I,J,K,N)   - RHOP(I,J,K)*ZZP(I,J,K,N))*VV(I,J,K)
-         IF (CELL(IC)%WALL_INDEX(-2)==0) DV_M = (FY_ZZ(I,J-1,K,N) - RHOP(I,J,K)*ZZP(I,J,K,N))*VV(I,J-1,K)
-         IF (CELL(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_ZZ(I,J,K,N)   - RHOP(I,J,K)*ZZP(I,J,K,N))*WW(I,J,K)
-         IF (CELL(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_ZZ(I,J,K-1,N) - RHOP(I,J,K)*ZZP(I,J,K,N))*WW(I,J,K-1)
-         U_DOT_DEL_RHO_Z(I,J,K) = U_DOT_DEL_RHO_Z(I,J,K) + (DU_P-DU_M)*RDX(I) + (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K)
+         IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_ZZ(I,J,K,N)   - RHO_Z_C)*UU(I,J,K)
+         IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_ZZ(I-1,J,K,N) - RHO_Z_C)*UU(I-1,J,K)
+         IF (CELL(IC)%WALL_INDEX( 2)==0) DV_P = (FY_ZZ(I,J,K,N)   - RHO_Z_C)*VV(I,J,K)
+         IF (CELL(IC)%WALL_INDEX(-2)==0) DV_M = (FY_ZZ(I,J-1,K,N) - RHO_Z_C)*VV(I,J-1,K)
+         IF (CELL(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_ZZ(I,J,K,N)   - RHO_Z_C)*WW(I,J,K)
+         IF (CELL(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_ZZ(I,J,K-1,N) - RHO_Z_C)*WW(I,J,K-1)
+         U_DEL_Z = U_DOT_DEL_RHO_Z(I,J,K) + (DU_P-DU_M)*RDX(I) + (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K)
+         IF (U_DOT_DEL_RHO_Z(I,J,K)/=0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
+         CALL GET_SENSIBLE_ENTHALPY_Z(N,TMP(I,J,K),H_S)
+         DP(I,J,K) = DP(I,J,K) + (SM%RCON/RSUM(I,J,K) - H_S*R_H_G(I,J,K))* &
+                     ( DEL_RHO_D_DEL_Z(I,J,K,N) - U_DEL_Z )/RHOP(I,J,K)
       ENDDO
    ENDDO
 ENDDO
@@ -1543,8 +1969,8 @@ USE CC_SCALARS, ONLY : ADD_CUTCELL_D_PBAR_DT, ADD_LINKEDCELL_D_PBAR_DT, GET_CUTC
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: DT
-REAL(EB), POINTER, DIMENSION(:,:,:) :: DP,RTRM,DIV
-REAL(EB) :: USUM_ADD(N_ZONE),UN_P
+REAL(EB), POINTER, DIMENSION(:,:,:) :: DP,RTRM
+REAL(EB) :: USUM_ADD(N_ZONE),UN_P,DIV_LOC
 REAL(EB) :: RDT,TNOW,P_EQ,SUM_P_PSUM,SUM_USUM,SUM_DSUM,SUM_PSUM
 LOGICAL :: OPEN_ZONE
 REAL(EB), POINTER, DIMENSION(:) :: D_PBAR_DT_P
@@ -1712,30 +2138,32 @@ ENDDO BC_LOOP
 
 ! Compute time derivative of the divergence, dD/dt
 
-DIV=>WORK1
-
 IF (PREDICTOR) THEN
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,DIV_LOC) IF(IBAR*JBAR*KBAR>=16384)
    DO K = 1,KBAR
       DO J = 1,JBAR
          DO I = 1,IBAR
-            DIV(I,J,K) = (R(I)*U(I,J,K)-R(I-1)*U(I-1,J,K))*RDX(I)*RRN(I) + (V(I,J,K)-V(I,J-1,K))*RDY(J) + &
-                         (W(I,J,K)-W(I,J,K-1))*RDZ(K)
+            DIV_LOC = (R(I)*U(I,J,K)-R(I-1)*U(I-1,J,K))*RDX(I)*RRN(I) + (V(I,J,K)-V(I,J-1,K))*RDY(J) + &
+                      (W(I,J,K)-W(I,J,K-1))*RDZ(K)
+            DDDT(I,J,K) = (DP(I,J,K)-DIV_LOC)*RDT
          ENDDO
       ENDDO
    ENDDO
-   DDDT = (DP-DIV)*RDT
+   !$OMP END PARALLEL DO
 ELSEIF (CORRECTOR) THEN
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,DIV_LOC) IF(IBAR*JBAR*KBAR>=16384)
    DO K = 1,KBAR
       DO J = 1,JBAR
          DO I = 1,IBAR
-            DIV(I,J,K) = (R(I)*U(I,J,K) -R(I-1)*U(I-1,J,K)) *RDX(I)*RRN(I) + (V(I,J,K)- V(I,J-1,K)) *RDY(J) + &
-                         (W(I,J,K) -W(I,J,K-1)) *RDZ(K) &
-                       + (R(I)*US(I,J,K)-R(I-1)*US(I-1,J,K))*RDX(I)*RRN(I) + (VS(I,J,K)-VS(I,J-1,K))*RDY(J) + &
-                         (WS(I,J,K)-WS(I,J,K-1))*RDZ(K)
+            DIV_LOC = (R(I)*U(I,J,K) -R(I-1)*U(I-1,J,K)) *RDX(I)*RRN(I) + (V(I,J,K)- V(I,J-1,K)) *RDY(J) + &
+                      (W(I,J,K) -W(I,J,K-1)) *RDZ(K) &
+                    + (R(I)*US(I,J,K)-R(I-1)*US(I-1,J,K))*RDX(I)*RRN(I) + (VS(I,J,K)-VS(I,J-1,K))*RDY(J) + &
+                      (WS(I,J,K)-WS(I,J,K-1))*RDZ(K)
+            DDDT(I,J,K) = (2._EB*DP(I,J,K)-DIV_LOC)*RDT
          ENDDO
       ENDDO
    ENDDO
-   DDDT = (2._EB*DP-DIV)*RDT
+   !$OMP END PARALLEL DO
 ENDIF
 
 T_USED(2)=T_USED(2)+CURRENT_TIME()-TNOW
@@ -1751,8 +2179,8 @@ SUBROUTINE CHECK_DIVERGENCE(NM)
 
 USE COMP_FUNCTIONS, ONLY: CURRENT_TIME
 INTEGER, INTENT(IN) :: NM
-INTEGER  :: I,J,K
-REAL(EB) :: DIV,RES,TNOW
+INTEGER  :: I,J,K,IRM_LOC,JRM_LOC,KRM_LOC,IMX_LOC,JMX_LOC,KMX_LOC,IMN_LOC,JMN_LOC,KMN_LOC
+REAL(EB) :: DIV,RES,TNOW,RESMAX_LOC,DIVMX_LOC,DIVMN_LOC
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW,DP
 
 TNOW=CURRENT_TIME()
@@ -1779,6 +2207,17 @@ IMX    = 0
 JMX    = 0
 KMX    = 0
 
+!$OMP PARALLEL PRIVATE(I,J,K,DIV,RES,RESMAX_LOC,DIVMX_LOC,DIVMN_LOC, &
+!$OMP& IRM_LOC,JRM_LOC,KRM_LOC,IMX_LOC,JMX_LOC,KMX_LOC,IMN_LOC,JMN_LOC,KMN_LOC) &
+!$OMP& SHARED(RESMAX,DIVMX,DIVMN,IRM,JRM,KRM,IMX,JMX,KMX,IMN,JMN,KMN) IF(IBAR*JBAR*KBAR>=16384)
+RESMAX_LOC = -1._EB
+DIVMX_LOC  = -10000._EB
+DIVMN_LOC  =  10000._EB
+IRM_LOC = 0; JRM_LOC = 0; KRM_LOC = 0
+IMX_LOC = 0; JMX_LOC = 0; KMX_LOC = 0
+IMN_LOC = 0; JMN_LOC = 0; KMN_LOC = 0
+
+!$OMP DO SCHEDULE(STATIC)
 DO K=1,KBAR
    DO J=1,JBAR
       LOOP1: DO I=1,IBAR
@@ -1794,28 +2233,44 @@ DO K=1,KBAR
          END SELECT
          IF(STORE_CARTESIAN_DIVERGENCE) CARTVELDIV(I,J,K) = DIV
          RES = ABS(DIV-DP(I,J,K))
-         IF (ABS(RES)>=RESMAX) THEN
-            RESMAX = ABS(RES)
-            IRM=I
-            JRM=J
-            KRM=K
+         IF (RES>=RESMAX_LOC) THEN
+            RESMAX_LOC = RES
+            IRM_LOC=I
+            JRM_LOC=J
+            KRM_LOC=K
          ENDIF
-         RESMAX = MAX(RES,RESMAX)
-         IF (DIV>=DIVMX) THEN
-            DIVMX = DIV
-            IMX=I
-            JMX=J
-            KMX=K
+         IF (DIV>=DIVMX_LOC) THEN
+            DIVMX_LOC = DIV
+            IMX_LOC=I
+            JMX_LOC=J
+            KMX_LOC=K
          ENDIF
-         IF (DIV<DIVMN) THEN
-            DIVMN = DIV
-            IMN=I
-            JMN=J
-            KMN=K
+         IF (DIV<DIVMN_LOC) THEN
+            DIVMN_LOC = DIV
+            IMN_LOC=I
+            JMN_LOC=J
+            KMN_LOC=K
          ENDIF
       ENDDO LOOP1
    ENDDO
 ENDDO
+!$OMP END DO
+
+!$OMP CRITICAL
+IF (RESMAX_LOC>=RESMAX .AND. IRM_LOC>0) THEN
+   RESMAX = RESMAX_LOC
+   IRM = IRM_LOC; JRM = JRM_LOC; KRM = KRM_LOC
+ENDIF
+IF (DIVMX_LOC>=DIVMX .AND. IMX_LOC>0) THEN
+   DIVMX = DIVMX_LOC
+   IMX = IMX_LOC; JMX = JMX_LOC; KMX = KMX_LOC
+ENDIF
+IF (DIVMN_LOC<DIVMN .AND. IMN_LOC>0) THEN
+   DIVMN = DIVMN_LOC
+   IMN = IMN_LOC; JMN = JMN_LOC; KMN = KMN_LOC
+ENDIF
+!$OMP END CRITICAL
+!$OMP END PARALLEL
 
 T_USED(2)=T_USED(2)+CURRENT_TIME()-TNOW
 END SUBROUTINE CHECK_DIVERGENCE
