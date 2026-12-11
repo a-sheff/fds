@@ -7,6 +7,7 @@ USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
 USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
 USE COMPLEX_GEOMETRY, ONLY: CC_IDCC,CC_IDCF,CC_CGSC,CC_SOLID
+!$ USE OMP_LIB, ONLY: OMP_GET_MAX_THREADS
 
 IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
@@ -16,6 +17,8 @@ PUBLIC INSERT_ALL_PARTICLES,MOVE_PARTICLES,PARTICLE_MASS_ENERGY_TRANSFER,REMOVE_
 
 ! Persistent per-cell bucket scratch for lock-free OpenMP PARTICLE_MASS_ENERGY_TRANSFER (B-07)
 INTEGER, ALLOCATABLE, SAVE :: PMET_CELL_HEAD(:), PMET_PART_NEXT(:), PMET_ACTIVE_CELLS(:)
+! Active OpenMP region flag so single-threaded MOVE_PARTICLES pays zero atomic/critical overhead
+LOGICAL :: PART_OMP_ACTIVE = .FALSE.
 
 CONTAINS
 
@@ -1919,7 +1922,7 @@ REAL(EB) :: XI,YJ,ZK,R_D,R_D_0,X_OLD,Y_OLD,Z_OLD,X_CHK,Y_CHK,Z_CHK,X_TRY,Y_TRY,Z
             DT_CFL,DT_P,STEP_FRACTION_PREVIOUS,DELTA,PVEC_L,PART_UVWMAX_LOC,MU_CACHE
 LOGICAL :: HIT_SOLID,CC_CC_GASPHASE,EXTRACT_PARTICLE,SKIP_SPLAT
 INTEGER :: IP,IC_NEW,IIG_OLD,JJG_OLD,KKG_OLD,IIG_MU,JJG_MU,KKG_MU,IIG_TRY,JJG_TRY,KKG_TRY,IW,IC_OLD,IOR_HIT,&
-           N_ITER,ITER,I_COORD,J_COORD,IC_TRY,IOR_ORIGINAL
+           N_ITER,ITER,I_COORD,J_COORD,IC_TRY,IOR_ORIGINAL,N_THREADS_PART
 TYPE (LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE (SURFACE_TYPE), POINTER :: SF
@@ -1950,9 +1953,13 @@ IF (CC_IBM) CALL CUTFACE_VELOCITIES(NM,U,V,W,CUTFACES=.TRUE.)
 
 PART_UVWMAX_LOC = 0._EB
 
+N_THREADS_PART = 1
+!$ N_THREADS_PART = OMP_GET_MAX_THREADS()
+PART_OMP_ACTIVE = (NLP >= 256 .AND. .NOT. CC_IBM .AND. N_THREADS_PART > 1)
+
 ! Loop through all Lagrangian particles and move them one time step
 
-!$OMP PARALLEL DO SCHEDULE(DYNAMIC,64) IF(NLP>=256 .AND. .NOT. CC_IBM) &
+!$OMP PARALLEL DO SCHEDULE(DYNAMIC,64) IF(PART_OMP_ACTIVE) &
 !$OMP DEFAULT(SHARED) REDUCTION(MAX:PART_UVWMAX_LOC) &
 !$OMP PRIVATE(IP,IFACE,ICF_OLD,ICF_NEW,INDCF,ICF_MIN,IND1,IND2,DIST,DIST_MIN,VEL_VECTOR_1,VEL_VECTOR_2,P_VECTOR, &
 !$OMP         DOT_NVECNEW_GVEC,DOT_NVECOLD_GVEC,DOT_NVECOLD_NEW,RN,XI,YJ,ZK,R_D,R_D_0,X_OLD,Y_OLD,Z_OLD, &
@@ -2575,9 +2582,13 @@ PARTICLE_LOOP: DO IP=1,NLP
                      LP%W = -LPC%VERTICAL_VELOCITY
                      BC%IOR = 0
                   ELSE
-                     !$OMP CRITICAL(PART_RNG_CRIT)
-                     CALL RANDOM_NUMBER(RN)
-                     !$OMP END CRITICAL(PART_RNG_CRIT)
+                     IF (PART_OMP_ACTIVE) THEN
+                        !$OMP CRITICAL(PART_RNG_CRIT)
+                        CALL RANDOM_NUMBER(RN)
+                        !$OMP END CRITICAL(PART_RNG_CRIT)
+                     ELSE
+                        CALL RANDOM_NUMBER(RN)
+                     ENDIF
                      THETA_RN = TWOPI*REAL(RN,EB)
                      LP%U = LPC%HORIZONTAL_VELOCITY*COS(THETA_RN)
                      LP%V = LPC%HORIZONTAL_VELOCITY*SIN(THETA_RN)
@@ -2585,9 +2596,13 @@ PARTICLE_LOOP: DO IP=1,NLP
                   ENDIF
                CASE (3) DIRECTION
                   IF (LPC%ADHERE_TO_SOLID) THEN
-                     !$OMP CRITICAL(PART_RNG_CRIT)
-                     CALL RANDOM_NUMBER(RN)
-                     !$OMP END CRITICAL(PART_RNG_CRIT)
+                     IF (PART_OMP_ACTIVE) THEN
+                        !$OMP CRITICAL(PART_RNG_CRIT)
+                        CALL RANDOM_NUMBER(RN)
+                        !$OMP END CRITICAL(PART_RNG_CRIT)
+                     ELSE
+                        CALL RANDOM_NUMBER(RN)
+                     ENDIF
                      THETA_RN = TWOPI*REAL(RN,EB)
                      LP%U = LPC%HORIZONTAL_VELOCITY*COS(THETA_RN)
                      LP%V = LPC%HORIZONTAL_VELOCITY*SIN(THETA_RN)
@@ -2595,9 +2610,13 @@ PARTICLE_LOOP: DO IP=1,NLP
                      LP%U = 0._EB
                      LP%V = 0._EB
                      IF (LEVEL_SET_MODE>0 .AND. LP%EMBER) THEN
-                        !$OMP CRITICAL(EMBER_IGN_CRIT)
-                        CALL EMBER_IGNITION_MODEL(NM,IP)
-                        !$OMP END CRITICAL(EMBER_IGN_CRIT)
+                        IF (PART_OMP_ACTIVE) THEN
+                           !$OMP CRITICAL(EMBER_IGN_CRIT)
+                           CALL EMBER_IGNITION_MODEL(NM,IP)
+                           !$OMP END CRITICAL(EMBER_IGN_CRIT)
+                        ELSE
+                           CALL EMBER_IGNITION_MODEL(NM,IP)
+                        ENDIF
                      ENDIF
                   ENDIF
                   LP%W = 0._EB
@@ -2606,9 +2625,13 @@ PARTICLE_LOOP: DO IP=1,NLP
          ELSEIF (HIT_SOLID .AND. ICF_NEW>0) THEN
 
             IF (LEVEL_SET_MODE>0 .AND. LP%EMBER) THEN
-               !$OMP CRITICAL(EMBER_IGN_CRIT)
-               CALL EMBER_IGNITION_MODEL(NM,IP)
-               !$OMP END CRITICAL(EMBER_IGN_CRIT)
+               IF (PART_OMP_ACTIVE) THEN
+                  !$OMP CRITICAL(EMBER_IGN_CRIT)
+                  CALL EMBER_IGNITION_MODEL(NM,IP)
+                  !$OMP END CRITICAL(EMBER_IGN_CRIT)
+               ELSE
+                  CALL EMBER_IGNITION_MODEL(NM,IP)
+               ENDIF
             ENDIF
 
          ENDIF IF_HIT_SOLID
@@ -2706,6 +2729,7 @@ PARTICLE_LOOP: DO IP=1,NLP
 
 ENDDO PARTICLE_LOOP
 !$OMP END PARALLEL DO
+PART_OMP_ACTIVE = .FALSE.
 
 PART_UVWMAX = MAX(PART_UVWMAX, PART_UVWMAX_LOC)
 
@@ -2909,9 +2933,13 @@ IF (LPC%EMBER_PARTICLE) THEN
       ENDDO LPC2_LOOP
       LOCAL_PACKING_RATIO = LOCAL_PACKING_RATIO - EMBER_PACKING_RATIO
       LOCAL_PACKING_RATIO = MAX(MIN(1._EB, LOCAL_PACKING_RATIO),0._EB)
-      !$OMP CRITICAL(PART_RNG_CRIT)
-      CALL RANDOM_NUMBER(RN)
-      !$OMP END CRITICAL(PART_RNG_CRIT)
+      IF (PART_OMP_ACTIVE) THEN
+         !$OMP CRITICAL(PART_RNG_CRIT)
+         CALL RANDOM_NUMBER(RN)
+         !$OMP END CRITICAL(PART_RNG_CRIT)
+      ELSE
+         CALL RANDOM_NUMBER(RN)
+      ENDIF
       IF (LOCAL_PACKING_RATIO>TWENTY_EPSILON_EB .AND. &
          RN<(LOCAL_PACKING_RATIO*EMBER_PACKING_RATIO)**LPC%EMBER_SNAG_FACTOR) THEN
          STUCK=.TRUE.
@@ -3003,11 +3031,17 @@ DRAG_LAW_SELECT: SELECT CASE (LPC%DRAG_LAW)
                   R_D = ONTHHALF*R_D
                ELSE
                   BREAKUP_RADIUS = LPC%BREAKUP_RATIO*R_D_0*LPC%BREAKUP_R_CNF(:)
-                  !$OMP CRITICAL(PART_RNG_CRIT)
-                  DO WHILE (R_D >= R_D_0)
-                     CALL RANDOM_CHOICE(LPC%BREAKUP_CNF(:),BREAKUP_RADIUS,NDC,R_D)
-                  END DO
-                  !$OMP END CRITICAL(PART_RNG_CRIT)
+                  IF (PART_OMP_ACTIVE) THEN
+                     !$OMP CRITICAL(PART_RNG_CRIT)
+                     DO WHILE (R_D >= R_D_0)
+                        CALL RANDOM_CHOICE(LPC%BREAKUP_CNF(:),BREAKUP_RADIUS,NDC,R_D)
+                     END DO
+                     !$OMP END CRITICAL(PART_RNG_CRIT)
+                  ELSE
+                     DO WHILE (R_D >= R_D_0)
+                        CALL RANDOM_CHOICE(LPC%BREAKUP_CNF(:),BREAKUP_RADIUS,NDC,R_D)
+                     END DO
+                  ENDIF
                   R_D = MAX(R_D,1.1_EB*LPC%MINIMUM_DIAMETER/2._EB)
                ENDIF
                LP%RE    = RHO_G*QREL*2._EB*R_D/MU_FILM
@@ -3120,9 +3154,13 @@ PARTICLE_NON_STATIC_IF: IF (.NOT.LPC%STATIC .OR. (LP%EMBER .AND. .NOT.STUCK)) TH
    BC%Z = Z_OLD + DT_P*(WBAR + WREL*PHI1_DRAG + G_LOC(KAXIS)*DT_P*PHI2_DRAG)
 
    IF (AEROSOL_SCRUBBING) THEN
-      !$OMP CRITICAL(PART_SCRUB_CRIT)
-      CALL DROPLET_SCRUBBING(IP,NM,DT,DT_P)
-      !$OMP END CRITICAL(PART_SCRUB_CRIT)
+      IF (PART_OMP_ACTIVE) THEN
+         !$OMP CRITICAL(PART_SCRUB_CRIT)
+         CALL DROPLET_SCRUBBING(IP,NM,DT,DT_P)
+         !$OMP END CRITICAL(PART_SCRUB_CRIT)
+      ELSE
+         CALL DROPLET_SCRUBBING(IP,NM,DT,DT_P)
+      ENDIF
    ENDIF
 
    IF (TWO_D) THEN
@@ -3225,38 +3263,49 @@ DO AXIS=IAXIS,KAXIS
    CALL GET_FACE_VOLUMES(AXIS,IL,JL,KL,FACE_VOLS)
    VOL_WGT = FACE_VOLS*WGT(:,:,:,AXIS)
    IF (ANY(VOL_WGT>TWENTY_EPSILON_EB)) VOL_WGT=WGT(:,:,:,AXIS)/SUM(VOL_WGT)
-   SELECT CASE(AXIS)
-      CASE(IAXIS)
-         DO K_F=1,2
-            DO J_F=1,2
-               DO I_F=1,2
-                  DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
-                  !$OMP ATOMIC UPDATE
-                  FVX_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVX_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+   IF (PART_OMP_ACTIVE) THEN
+      SELECT CASE(AXIS)
+         CASE(IAXIS)
+            DO K_F=1,2
+               DO J_F=1,2
+                  DO I_F=1,2
+                     DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
+                     !$OMP ATOMIC UPDATE
+                     FVX_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVX_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+                  ENDDO
                ENDDO
             ENDDO
-         ENDDO
-      CASE(JAXIS)
-         DO K_F=1,2
-            DO J_F=1,2
-               DO I_F=1,2
-                  DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
-                  !$OMP ATOMIC UPDATE
-                  FVY_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVY_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+         CASE(JAXIS)
+            DO K_F=1,2
+               DO J_F=1,2
+                  DO I_F=1,2
+                     DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
+                     !$OMP ATOMIC UPDATE
+                     FVY_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVY_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+                  ENDDO
                ENDDO
             ENDDO
-         ENDDO
-      CASE(KAXIS)
-         DO K_F=1,2
-            DO J_F=1,2
-               DO I_F=1,2
-                  DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
-                  !$OMP ATOMIC UPDATE
-                  FVZ_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVZ_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+         CASE(KAXIS)
+            DO K_F=1,2
+               DO J_F=1,2
+                  DO I_F=1,2
+                     DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
+                     !$OMP ATOMIC UPDATE
+                     FVZ_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVZ_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+                  ENDDO
                ENDDO
             ENDDO
-         ENDDO
-   END SELECT
+      END SELECT
+   ELSE
+      SELECT CASE(AXIS)
+         CASE(IAXIS)
+            FVX_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVX_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+         CASE(JAXIS)
+            FVY_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVY_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+         CASE(KAXIS)
+            FVZ_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVZ_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+      END SELECT
+   ENDIF
 ENDDO
 
 ! store C_DRAG for output
@@ -3317,8 +3366,12 @@ ENDIF
 
 IF (ACCUMULATE_WATER .AND. .NOT.LP%SPLAT .AND. LPC%ADHERE_TO_SOLID) THEN
    DMPUA = LP%PWT*LPC%FTPR*R_D**3/B1%AREA
-   !$OMP ATOMIC UPDATE
-   B2%A_LP_MPUA(LPC%ARRAY_INDEX) = B2%A_LP_MPUA(LPC%ARRAY_INDEX) + DMPUA
+   IF (PART_OMP_ACTIVE) THEN
+      !$OMP ATOMIC UPDATE
+      B2%A_LP_MPUA(LPC%ARRAY_INDEX) = B2%A_LP_MPUA(LPC%ARRAY_INDEX) + DMPUA
+   ELSE
+      B2%A_LP_MPUA(LPC%ARRAY_INDEX) = B2%A_LP_MPUA(LPC%ARRAY_INDEX) + DMPUA
+   ENDIF
    LP%SPLAT = .TRUE.
 ENDIF
 
@@ -3705,11 +3758,7 @@ END SUBROUTINE GET_FACE_VOLUMES
 
 SUBROUTINE PARTICLE_MASS_ENERGY_TRANSFER(T,DT,NM)
 
-USE PHYSICAL_FUNCTIONS, ONLY : GET_FILM_PROPERTIES, GET_MASS_FRACTION,GET_AVERAGE_SPECIFIC_HEAT,&
-                               GET_MOLECULAR_WEIGHT,GET_SPECIFIC_HEAT,GET_MASS_FRACTION_ALL,&
-                               GET_MW_RATIO, GET_EQUIL_DATA,DROPLET_H_MASS_H_HEAT_GAS,GET_ENTHALPY,GET_TEMPERATURE,&
-                               FORCED_CONVECTION_MODEL, H_SENS_Z_T, ENSURE_THERMO_TABLES_T
-USE MATH_FUNCTIONS, ONLY: INTERPOLATE1D_UNIFORM,F_B
+USE PHYSICAL_FUNCTIONS, ONLY : ENSURE_THERMO_TABLES_T
 USE COMP_FUNCTIONS, ONLY: SHUTDOWN
 USE OUTPUT_DATA, ONLY: M_DOT,Q_DOT
 
@@ -3724,123 +3773,16 @@ REAL(EB), POINTER, DIMENSION(:,:,:) :: TMP_INTERIM
 !< Current gas temperature (K)
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZ_INTERIM
 !< Current gas species mass fractions
-REAL(EB) :: C_DROP2 !< Specific heat of particle (J/kg/K)
-REAL(EB) :: CP !< Specific heat (J/kg/K)
-REAL(EB) :: CP_BAR !< Average specific heat (J/kg/K)
-REAL(EB) :: CP_FILM !< Specific heat of the film (J/kg/K) at the film temperature
-REAL(EB) :: D_FILM !< Diffusivity into air of the droplet species (m2/s) at the film temperature
-REAL(EB) :: DELTA_H_G !< H_S_B - H_S (J)
-REAL(EB) :: DH_V_A_DT !< Temperature derivative of H_VA (J/kg/K)
-REAL(EB) :: H1 !< Sensible enthalpy (J/kg/K)
-REAL(EB) :: H2 !< Sensible enthalpy (J/kg/K)
-REAL(EB) :: H_D_OLD !< Particle enthalpy (J) at the start of a sub time step
-REAL(EB) :: H_G_OLD !< Gas enthalpy (J) at the start of a sub time step
-REAL(EB) :: H_HEAT !< Convection heat transfer coefficient between the particle and the gas (W/m2/K)
-REAL(EB) :: H_L !< Enthalpy of the particle (J)
-REAL(EB) :: H_MASS !< Mass transfer coefficient (m/s)
-REAL(EB) :: H_NEW  !< Total gas and particle enthalpy (J) at the end of a sub time step
-REAL(EB) :: H_S !< Sensible enthalpy of the vapor (J) at the gas temperature
-REAL(EB) :: H_S_B !< Sensible enthalpy of the vapor (J) at the particle temperature
-REAL(EB) :: H_S_G_OLD !< Sensible enthalpy of the gas (J) at the start of a sub time step
-REAL(EB) :: H_V !< Heat of vaporization at the particle temperature (J/kg)
-REAL(EB) :: H_V2 !< Heat of vaporization at the particle temperature (J/kg)
-REAL(EB) :: H_V_A !< Effective heat of vaporization for use in the Clasius-Clapeyron relation (J/kg)
-REAL(EB) :: H_V_REF !< Heat of vaporization at the species heat of vaporization reference temperature (J/kg)
-REAL(EB) :: H_WALL !< Convection heat transfer coefficient between the particle and a surface (W/m2/K)
-REAL(EB) :: K_FILM !< Conducitvity of the film (W/m/K) at the film temperature
-REAL(EB) :: M_GAS !< Mass of the gas (kg) in the grid cell
-REAL(EB) :: M_GAS_NEW !< Mass of gas (kg) in the grid cell at the end of a sub time step
-REAL(EB) :: M_GAS_OLD !< Mass of gas (kg) in a grid cell at the start of a sub time step
-REAL(EB) :: MU_FILM !< Viscosity of the film (kg/m/s) at the film temperature
-REAL(EB) :: MW_GAS !< Molecular weight (kg/kmol) of the gas
-REAL(EB) :: MW_RATIO !< Ratio of average gas molecular weigth to particle species molecular weight
-REAL(EB) :: NU_FAC_GAS !< Nusselt number of a particle in the gas
-REAL(EB) :: NUSSELT !< Nusselt number
-REAL(EB) :: NUSSELT_LIQUID !< Nusselt number for liquid/solid convective heat transfer
-REAL(EB) :: VEL_LIQUID !< Droplet/liquid velocity to be used in convective heat transfer coefficient
-REAL(EB) :: RE_LIQUID !< Reynolds number used in convective heat transfer coefficient
-REAL(EB) :: PR_FILM !< Prandtl number of the film
-REAL(EB) :: Q_CON_GAS !< Convective heat transfer between the particle and the gas (J)
-REAL(EB) :: Q_CON_SUM !< Sum of convective heat transfer between the particle and the surface over subtimesteps (J)
-REAL(EB) :: Q_CON_WALL !< Convective heat transfer between the particle and a surface (J)
-REAL(EB) :: Q_DOT_RAD ! Radiant heat transfer rate to particle (J/s)
-REAL(EB) :: Q_FRAC !< Heat transfer adjustment factor when particle reaches boiling temperature during a sub time step
-REAL(EB) :: Q_RAD !< Net radiation heat transfer to the particle (J)
-REAL(EB) :: Q_TOT !< Total heat transfer from convection and radiation to the particle (J)
-REAL(EB) :: RHO_FILM !< Density of the film (kg/m3) at the film temperature
-REAL(EB) :: RHO_G !< Current gas density (kg/m3)
-REAL(EB) :: LENGTH !< Length scale used in computing SH and NU
-REAL(EB) :: RE_L !< Particle Reynolds number
-REAL(EB) :: SC_FILM !< Schmidt number of the film
-REAL(EB) :: SHERWOOD !< Particle Sherwood number
-REAL(EB) :: SH_FAC_GAS !< Sherwood number of a particle in the gas
-REAL(EB) :: M_VAP !< Mass evaporated (kg) from the particle in the current sub time step
-REAL(EB) :: Y_ALL(1:N_SPECIES) !< Mass fraction of all primitive species
-REAL(EB) :: X_DROP !< Equilibirum vapor mole fraction at the particle temperature
-REAL(EB) :: Y_DROP !< Equilibrium vapor mass fraction at the particle temperature
-REAL(EB) :: Y_DROP_A(1) !< Equilibrium vapor mass fraction, array needed for GET_FILM_PROPERTIES
-REAL(EB) :: Y_COND !< Fraction of mass associated with any condensed vapor of the particle species
-REAL(EB) :: Y_GAS !< Vapor fraction of the particle species
-REAL(EB) :: Y_GAS_A(1) !< Vapor fraction of the particle species, array needed for GET_FILM_PROPERTIES
-REAL(EB) :: Y_GAS_NEW !< End of sub time step vapor fraction of the particle species
-REAL(EB) :: X_EQUIL !< Equilibrium vapor mole fraction
-REAL(EB) :: Y_EQUIL !< Equilibrium vapor mass fraction
-REAL(EB) :: U2 !< Relative u-velocity (m/s)
-REAL(EB) :: V2 !< Relative v-velocity (m/s)
-REAL(EB) :: W2 !< Relative w-velocity (m/s)
-REAL(EB) :: VEL !< Relative velocity (m/s)
-REAL(EB) :: WGT !< LAGRANGIAN_PARTICLE%PWT
-REAL(EB) :: A_DROP !< Particle surface area (m2)
-REAL(EB) :: C_DROP !< Specific heat of the particle (J/kg/K) at the current temperature
-REAL(EB) :: DHOR !< Heat of vaporization divided by the gas constant (K).
-REAL(EB) :: FTPR !< 4/3 * PI * Particle density
-REAL(EB) :: M_DROP !< Mass of the  particle (kg)
-REAL(EB) :: R_DROP !< Particle radius (m)
-REAL(EB) :: MW_DROP !< Particle molecular weight (kg/kmol)
-REAL(EB) :: T_BOIL_EFF !< Effective boiling temperature (K) of the particle at the current pressuer
-REAL(EB) :: TMP_G_OLD !< Gas temperature (K) at the start of sub time step
-REAL(EB) :: TMP_G !< Current gas temperature (K)
-REAL(EB) :: TMP_G_I !< Gas temperature during search loop (K)
-REAL(EB) :: TMP_G_NEW !< Gas temperature (K) at the end of a sub time step
-REAL(EB) :: TMP_DROP !< Current particle temperature (K)
-REAL(EB) :: TMP_DROP_NEW !< End of sub time step particle temperature (K)
-REAL(EB) :: TMP_FILM !< Film temperature (K)
-REAL(EB) :: TMP_MELT !< Melting temperaturte of the particle species (K)
-REAL(EB) :: TMP_WALL !< Wall surface temperature (K)
-REAL(EB) :: TMP_WALL_NEW !< New surface temperature (K)
-REAL(EB) :: DT_SUBSTEP !< Current sub time step size (s)
-REAL(EB) :: DT_SUM !< Running sum of completed sub time steps (s)
-REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES)
-REAL(EB) :: ZZ_GET2(1:N_TRACKED_SPECIES)
-REAL(EB) :: RHOCBAR ! Density of solid surface times specific heat the solid surface (J/m3/K)
-REAL(EB) :: MCBAR !< Particle mass time particle specific heat (J/K)
-REAL(EB) :: AGHRHO !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTGOG !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTGOP !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTWOW !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTWOP !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTOG !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTOP !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DAHVHLDY !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DADYHV !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DADYDTHVHL !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DADYDTHV !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DYDT !< Temperature derivative of the equilbirum vapor fraciton (1/K)
-REAL(EB) :: A_COL(3) !< Gas temperature terms in LHS of solution
-REAL(EB) :: B_COL(3) !< Particle temperatre terms in LHS of solution
-REAL(EB) :: C_COL(3) !< Wall temperature terms in LHS of solution
-REAL(EB) :: D_VEC(3) !< RHS of solution
-REAL(EB) :: DROP_AREA_SUM, Q_DOT_3, Q_DOT_4, Q_DOT_5, Q_DOT_8, M_DOT_Z, PART_UVWMAX_LOC
-INTEGER :: IP,II,JJ,KK,IW,ICF,N_LPC,ITMP,ITMP2,Y_INDEX,Z_INDEX,Z_INDEX_A(1),I_BOIL,I_MELT,NMAT
-INTEGER :: NCELLS_MESH, N_ACTIVE, IA, CID
-INTEGER :: ARRAY_CASE !< Heat transfer conditions 1=gas only, 2=isothermal wall present, 3=1D wall present
+REAL(EB) :: A_DROP,FTPR,M_DROP,MW_DROP,R_DROP,TMP_MELT
+REAL(EB) :: Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC
+INTEGER :: IP,II,JJ,KK,IW,ICF,N_LPC,Y_INDEX,Z_INDEX,Z_INDEX_A(1),I_MELT
+INTEGER :: NCELLS_MESH,N_ACTIVE,IA,CID,N_THREADS_PART,ICHUNK,N_CHUNKS,IA1,IA2
+INTEGER, PARAMETER :: PMET_CHUNK_SZ = 32
 INTEGER(1), ALLOCATABLE, DIMENSION(:) :: PART_WARNING !< Tracks WARNING messages
-!< 1 = Particle in gas only, 2 = Particle on constant temperature surface, 3 = Particle on thermally thick surface
 CHARACTER(MESSAGE_LENGTH) :: MESSAGE
-LOGICAL :: SF_FIXED,SURFACE_DROPLETS,FATAL_HV_ERR
+LOGICAL :: SURFACE_DROPLETS,FATAL_HV_ERR,USE_PMET_BUCKETS
 TYPE (LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
-TYPE(BOUNDARY_ONE_D_TYPE), POINTER :: ONE_D
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: LP_B1,B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -3944,7 +3886,6 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
    SS => SPECIES(Y_INDEX)
    TMP_MELT = SS%TMP_MELT
    MW_DROP  = SS%MW
-   CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_V,1),SS%H_V,SS%H_V_REFERENCE_TEMPERATURE,H_V_REF)
    I_MELT   = INT(TMP_MELT)
 
    DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
@@ -4005,681 +3946,91 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
       ENDDO
    ENDIF
 
-   ! Bucket active droplets of this species by gas cell (II,JJ,KK) in ascending IP order for
-   ! race-free, per-cell deterministic OpenMP parallelization (B-07).
-
-   NCELLS_MESH = IBAR*JBAR*KBAR
-   IF (.NOT. ALLOCATED(PMET_CELL_HEAD)) THEN
-      ALLOCATE(PMET_CELL_HEAD(0:NCELLS_MESH))
-      PMET_CELL_HEAD = 0
-   ELSEIF (UBOUND(PMET_CELL_HEAD,1) < NCELLS_MESH) THEN
-      DEALLOCATE(PMET_CELL_HEAD)
-      ALLOCATE(PMET_CELL_HEAD(0:NCELLS_MESH))
-      PMET_CELL_HEAD = 0
-   ENDIF
-   IF (.NOT. ALLOCATED(PMET_PART_NEXT)) THEN
-      ALLOCATE(PMET_PART_NEXT(MAX(1,NLP)))
-   ELSEIF (SIZE(PMET_PART_NEXT) < NLP) THEN
-      DEALLOCATE(PMET_PART_NEXT)
-      ALLOCATE(PMET_PART_NEXT(NLP))
-   ENDIF
-   IF (.NOT. ALLOCATED(PMET_ACTIVE_CELLS)) THEN
-      ALLOCATE(PMET_ACTIVE_CELLS(MAX(1,MIN(NLP,NCELLS_MESH+1))))
-   ELSEIF (SIZE(PMET_ACTIVE_CELLS) < MIN(NLP,NCELLS_MESH+1)) THEN
-      DEALLOCATE(PMET_ACTIVE_CELLS)
-      ALLOCATE(PMET_ACTIVE_CELLS(MIN(NLP,NCELLS_MESH+1)))
-   ENDIF
-
-   N_ACTIVE = 0
-   DO IP=NLP,1,-1
-      LP  => LAGRANGIAN_PARTICLE(IP)
-      LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
-      IF (LPC%Z_INDEX/=Z_INDEX .OR. .NOT.LPC%LIQUID_DROPLET) CYCLE
-      BC => BOUNDARY_COORD(LP%BC_INDEX)
-      II = BC%IIG ; JJ = BC%JJG ; KK = BC%KKG
-      IF (II>=1 .AND. II<=IBAR .AND. JJ>=1 .AND. JJ<=JBAR .AND. KK>=1 .AND. KK<=KBAR) THEN
-         CID = ((KK-1)*JBAR + (JJ-1))*IBAR + II
-      ELSE
-         CID = 0
-      ENDIF
-      IF (PMET_CELL_HEAD(CID)==0) THEN
-         N_ACTIVE = N_ACTIVE + 1
-         PMET_ACTIVE_CELLS(N_ACTIVE) = CID
-      ENDIF
-      PMET_PART_NEXT(IP) = PMET_CELL_HEAD(CID)
-      PMET_CELL_HEAD(CID) = IP
-   ENDDO
-
    Q_DOT_3 = 0._EB ; Q_DOT_4 = 0._EB ; Q_DOT_5 = 0._EB ; Q_DOT_8 = 0._EB
    M_DOT_Z = 0._EB ; PART_UVWMAX_LOC = 0._EB
    FATAL_HV_ERR = .FALSE.
 
-   ! Loop through active gas cells in parallel and walk each cell's droplet bucket sequentially
+   N_THREADS_PART = 1
+   !$ N_THREADS_PART = OMP_GET_MAX_THREADS()
+   USE_PMET_BUCKETS = (NLP >= 256 .AND. .NOT. CC_IBM .AND. N_THREADS_PART > 1)
+   N_ACTIVE = 0
 
-   !$OMP PARALLEL DO SCHEDULE(DYNAMIC,16) IF(N_ACTIVE>=32 .AND. .NOT. CC_IBM) &
-   !$OMP DEFAULT(SHARED) &
-   !$OMP REDUCTION(+:Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z) &
-   !$OMP REDUCTION(MAX:PART_UVWMAX_LOC) &
-   !$OMP PRIVATE(IA,CID,IP,II,JJ,KK,ITMP,ITMP2,I_BOIL,NMAT,ARRAY_CASE,SF_FIXED,LP,LPC,ONE_D,LP_B1,B1,B2,BC,SF,WC,CFA, &
-   !$OMP         C_DROP2,CP,CP_BAR,CP_FILM,D_FILM,DELTA_H_G,DH_V_A_DT,H1,H2,H_D_OLD,H_G_OLD,H_HEAT,H_L,H_MASS,H_NEW, &
-   !$OMP         H_S,H_S_B,H_S_G_OLD,H_V,H_V2,H_V_A,H_WALL,K_FILM,M_GAS,M_GAS_NEW,M_GAS_OLD,MU_FILM,MW_GAS,MW_RATIO, &
-   !$OMP         NU_FAC_GAS,NUSSELT,NUSSELT_LIQUID,VEL_LIQUID,RE_LIQUID,PR_FILM,Q_CON_GAS,Q_CON_SUM,Q_CON_WALL, &
-   !$OMP         Q_DOT_RAD,Q_FRAC,Q_RAD,Q_TOT,RHO_FILM,RHO_G,LENGTH,RE_L,SC_FILM,SHERWOOD,SH_FAC_GAS,M_VAP,Y_ALL, &
-   !$OMP         X_DROP,Y_DROP,Y_DROP_A,Y_COND,Y_GAS,Y_GAS_A,Y_GAS_NEW,X_EQUIL,Y_EQUIL,U2,V2,W2,VEL,WGT,A_DROP, &
-   !$OMP         C_DROP,DHOR,FTPR,M_DROP,R_DROP,T_BOIL_EFF,TMP_G_OLD,TMP_G,TMP_G_I,TMP_G_NEW,TMP_DROP,TMP_DROP_NEW, &
-   !$OMP         TMP_FILM,TMP_WALL,TMP_WALL_NEW,DT_SUBSTEP,DT_SUM,ZZ_GET,ZZ_GET2,RHOCBAR,MCBAR,AGHRHO,DTGOG,DTGOP, &
-   !$OMP         DTWOW,DTWOP,DTOG,DTOP,DAHVHLDY,DADYHV,DADYDTHVHL,DADYDTHV,DYDT,A_COL,B_COL,C_COL,D_VEC,DROP_AREA_SUM)
-   ACTIVE_CELL_LOOP: DO IA=1,N_ACTIVE
-      CID = PMET_ACTIVE_CELLS(IA)
-      IP  = PMET_CELL_HEAD(CID)
-      PARTICLE_LOOP: DO WHILE (IP > 0)
+   IF (USE_PMET_BUCKETS) THEN
+      ! Bucket active droplets of this species by gas cell (II,JJ,KK) in ascending IP order for
+      ! race-free, per-cell deterministic OpenMP parallelization (B-07).
 
-      LP  => LAGRANGIAN_PARTICLE(IP)
-      LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
-      BC  => BOUNDARY_COORD(LP%BC_INDEX)
-      LP_B1  => BOUNDARY_PROP1(LP%B1_INDEX)
-
-      SF_FIXED = .FALSE.
-
-      IF (LP%WALL_INDEX>0) THEN
-         WC => WALL(LP%WALL_INDEX)
-         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
-         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
-         SF => SURFACE(WC%SURF_INDEX)
-         IF (WC%OD_INDEX>0) ONE_D => BOUNDARY_ONE_D(WC%OD_INDEX)
-         IF (SF%THERMAL_BC_INDEX == CONVECTIVE_FLUX_BC .OR. SF%THERMAL_BC_INDEX == NET_FLUX_BC) SF_FIXED=.TRUE.
-      ELSEIF (LP%CFACE_INDEX>0) THEN
-         CFA => CFACE(LP%CFACE_INDEX)
-         B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
-         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
-         SF => SURFACE(CFA%SURF_INDEX)
-         IF (CFA%OD_INDEX>0) ONE_D => BOUNDARY_ONE_D(CFA%OD_INDEX)
-         IF (SF%THERMAL_BC_INDEX == CONVECTIVE_FLUX_BC .OR. SF%THERMAL_BC_INDEX == NET_FLUX_BC) SF_FIXED=.TRUE.
+      NCELLS_MESH = IBAR*JBAR*KBAR
+      IF (.NOT. ALLOCATED(PMET_CELL_HEAD)) THEN
+         ALLOCATE(PMET_CELL_HEAD(0:NCELLS_MESH))
+         PMET_CELL_HEAD = 0
+      ELSEIF (UBOUND(PMET_CELL_HEAD,1) < NCELLS_MESH) THEN
+         DEALLOCATE(PMET_CELL_HEAD)
+         ALLOCATE(PMET_CELL_HEAD(0:NCELLS_MESH))
+         PMET_CELL_HEAD = 0
+      ENDIF
+      IF (.NOT. ALLOCATED(PMET_PART_NEXT)) THEN
+         ALLOCATE(PMET_PART_NEXT(MAX(1,NLP)))
+      ELSEIF (SIZE(PMET_PART_NEXT) < NLP) THEN
+         DEALLOCATE(PMET_PART_NEXT)
+         ALLOCATE(PMET_PART_NEXT(NLP))
+      ENDIF
+      IF (.NOT. ALLOCATED(PMET_ACTIVE_CELLS)) THEN
+         ALLOCATE(PMET_ACTIVE_CELLS(MAX(1,MIN(NLP,NCELLS_MESH+1))))
+      ELSEIF (SIZE(PMET_ACTIVE_CELLS) < MIN(NLP,NCELLS_MESH+1)) THEN
+         DEALLOCATE(PMET_ACTIVE_CELLS)
+         ALLOCATE(PMET_ACTIVE_CELLS(MIN(NLP,NCELLS_MESH+1)))
       ENDIF
 
-      ! Determine the current coordinates of the particle
-
-      II = BC%IIG
-      JJ = BC%JJG
-      KK = BC%KKG
-
-      ! Determine how many sub-time step iterations are needed and then iterate over the time step.
-
-      DT_SUBSTEP = DT
-      DT_SUM = 0._EB
-      WGT    = LP%PWT
-      LP_B1%M_DOT_G_PP_ACTUAL = 0._EB
-      Q_CON_SUM = 0._EB
-      TMP_DROP = LP_B1%TMP_F
-      TMP_DROP_NEW = LP_B1%TMP_F
-
-      Y_COND = 0._EB
-
-      TIME_ITERATION_LOOP: DO WHILE (DT_SUM < DT)
-
-         KILL_RADIUS_CHECK: IF (LP%RADIUS>LPC%KILL_RADIUS) THEN
-
-            ! Gas conditions
-
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES)
-            CALL GET_MASS_FRACTION_ALL(ZZ_GET,Y_ALL)
-            Y_GAS = Y_ALL(Y_INDEX)
-            IF (SPECIES_MIXTURE(Z_INDEX)%CONDENSATION_SMIX_INDEX > 0) &
-               Y_COND = ZZ_GET(SPECIES_MIXTURE(Z_INDEX)%CONDENSATION_SMIX_INDEX)
-            Y_GAS = Y_GAS - Y_COND
-            TMP_G  = MAX(TMPMIN,TMP_INTERIM(II,JJ,KK))
-            RHO_G  = RHO_INTERIM(II,JJ,KK)
-
-            ! Initialize PARTICLE thermophysical data
-
-            R_DROP   = LP%RADIUS
-            FTPR     = FOTHPI * LPC%DENSITY
-            M_DROP   = FTPR*R_DROP**3
-            TMP_DROP = LP_B1%TMP_F
-            T_BOIL_EFF = SS%TMP_V
-            CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V,H_V_A,T_BOIL_EFF,X_DROP,SS%H_V)
-            I_BOIL   = INT(T_BOIL_EFF)
-
-            IF (H_V < 0._EB) THEN
-               !$OMP CRITICAL(PART_ERR_CRIT)
-               IF (.NOT. FATAL_HV_ERR) THEN
-                  FATAL_HV_ERR = .TRUE.
-                  WRITE(MESSAGE,'(A,A,A,I0,A,I0,A,I0)') 'Numerical instability in particle energy transport, H_V for ', &
-                     TRIM(SS%ID),'. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
-               ENDIF
-               !$OMP END CRITICAL(PART_ERR_CRIT)
-               EXIT TIME_ITERATION_LOOP
-            ENDIF
-
-            ITMP = MAX(0,MIN(I_MAX_TEMP-1,INT(TMP_DROP)))
-            ITMP2 = MAX(1,MIN(I_MAX_TEMP,INT(T_BOIL_EFF)))
-            IF (INT(TMP_DROP) < INT(T_BOIL_EFF)) THEN
-               DH_V_A_DT = 0.5_EB*(SS%H_V(ITMP+1) - SS%H_V(ITMP))
-            ELSE
-               DH_V_A_DT = 0.5_EB*(SS%H_V(ITMP2) - SS%H_V(ITMP2-1))
-            ENDIF
-
-            M_GAS  = RHO_G/LP%RVC
-            IF (DT_SUM <= TWENTY_EPSILON_EB) THEN
-               TMP_G_OLD = TMP_G
-               M_GAS_OLD = M_GAS
-            ENDIF
-            CALL GET_SPECIFIC_HEAT(ZZ_GET,CP,TMP_G)
-            CALL GET_ENTHALPY(ZZ_GET,H_G_OLD,TMP_G)
-            CP_BAR= H_G_OLD / TMP_G
-            H_G_OLD = H_G_OLD * M_GAS
-            H_S_G_OLD = CP * TMP_G * M_GAS
-            U2 = 0.5_EB*(U(II,JJ,KK)+U(II-1,JJ,KK))
-            V2 = 0.5_EB*(V(II,JJ,KK)+V(II,JJ-1,KK))
-            W2 = 0.5_EB*(W(II,JJ,KK)+W(II,JJ,KK-1))
-
-            SOLID_OR_GAS_PHASE_1: IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
-               SELECT CASE(ABS(BC%IOR))
-                  CASE(1)
-                     VEL = SQRT(V2**2+W2**2)
-                  CASE(2)
-                     VEL = SQRT(U2**2+W2**2)
-                  CASE(3)
-                     VEL = SQRT(U2**2+V2**2)
-               END SELECT
-               IF (B2%WORK2>0._EB) THEN
-                  A_DROP = M_DROP/(B2%WORK2*LPC%DENSITY)  ! WORK2 is the computed liquid film layer depth
-               ELSE
-                  A_DROP = PI*(CR2*LP%RADIUS)**2          ! If no assumed film layer, use the droplet/surface contact area directly
-               ENDIF
-               Q_DOT_RAD = MIN(A_DROP,B1%AREA/WGT)*B1%Q_RAD_IN
-               B2%WORK3 = B2%WORK3 + Q_DOT_RAD*WGT
-               TMP_WALL = MAX(TMPMIN,B2%WORK1)
-            ELSE SOLID_OR_GAS_PHASE_1
-               VEL = SQRT((U2-LP%U)**2+(V2-LP%V)**2+(W2-LP%W)**2)
-               A_DROP   = 4._EB*PI*R_DROP**2
-               DROP_AREA_SUM = SUM(AVG_DROP_AREA(II,JJ,KK,:))
-               IF (DROP_AREA_SUM>0._EB) THEN
-                  Q_DOT_RAD = (QR_W(II,JJ,KK)/DROP_AREA_SUM)*(A_DROP/4._EB)
-               ELSE
-                  Q_DOT_RAD = 0._EB
-               ENDIF
-            ENDIF SOLID_OR_GAS_PHASE_1
-
-            ! Determine the ratio of molecular weights between the gas and droplet vapor
-
-            CALL GET_MW_RATIO(Y_INDEX,MW_RATIO,Y_IN=Y_ALL)
-
-            ! Get actual MW of current gas for D_SOURCE
-
-            CALL GET_MOLECULAR_WEIGHT(ZZ_GET,MW_GAS)
-
-            ! Decide whether to evporate the entire droplet or only part of it
-
-            BOIL_ALL: IF (Q_DOT_RAD*DT_SUBSTEP > M_DROP*H_V) THEN  ! boil it all
-
-               M_VAP = M_DROP
-               Q_RAD = M_VAP*H_V
-               M_VAP = LPC%ADJUST_EVAPORATION*M_VAP
-
-               ! Compute contribution to the divergence
-
-               ITMP  = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DROP)))
-               H_S_B = H_SENS_Z_T(Z_INDEX,ITMP) + (TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
-               ITMP  = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_G)))
-               H_S   = H_SENS_Z_T(Z_INDEX,ITMP) + (TMP_G-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
-               DELTA_H_G = H_S_B - H_S
-               D_SOURCE(II,JJ,KK) = D_SOURCE(II,JJ,KK) + (MW_GAS/MW_DROP*M_VAP/M_GAS + (M_VAP*DELTA_H_G)/H_S_G_OLD) * WGT / DT
-               M_DOT_PPP(II,JJ,KK,Z_INDEX) = M_DOT_PPP(II,JJ,KK,Z_INDEX) + M_VAP*LP%RVC*WGT/DT
-               LP_B1%M_DOT_G_PP_ACTUAL(Z_INDEX) = LP_B1%M_DOT_G_PP_ACTUAL(Z_INDEX) + M_VAP/(A_DROP*DT)
-
-               ! Add energy losses and gains to overall energy budget array
-
-               Q_DOT_8 = Q_DOT_8 - Q_RAD*WGT/DT  ! Q_PART
-               Q_DOT_4 = Q_DOT_4 + M_VAP*H_S_B*WGT/DT                       ! Q_CONV
-               Q_DOT_3 = Q_DOT_3 + Q_RAD*WGT/DT                             ! Q_RADI
-
-               IF (LPC%Z_INDEX>0) M_DOT_Z = M_DOT_Z + WGT*M_VAP/DT/LPC%ADJUST_EVAPORATION
-
-               ! Keep track of total mass evaporated in cell
-
-               MVAP_TOT(II,JJ,KK) = MVAP_TOT(II,JJ,KK) + WGT*M_VAP
-
-               ! Update interim gas state for subsequent droplets in the same cell
-
-               M_GAS_NEW = M_GAS + WGT*M_VAP
-               ZZ_GET2 = (M_GAS/M_GAS_NEW)*ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES)
-               ZZ_GET2(Z_INDEX) = ZZ_GET2(Z_INDEX) + WGT*M_VAP/M_GAS_NEW
-               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP,H_L)
-               H_NEW = H_G_OLD + (H_L*TMP_DROP*M_VAP + Q_RAD*LPC%ADJUST_EVAPORATION)*WGT
-               TMP_G_NEW = TMP_G
-               CALL GET_TEMPERATURE(TMP_G_NEW,H_NEW/M_GAS_NEW,ZZ_GET2)
-               RHO_INTERIM(II,JJ,KK) = M_GAS_NEW*LP%RVC
-               ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES) = ZZ_GET2(1:N_TRACKED_SPECIES)
-               TMP_INTERIM(II,JJ,KK) = MAX(TMPMIN,TMP_G_NEW)
-
-               ! Force removal of droplet
-
-               LP%RADIUS = 0._EB
-
-            ELSE BOIL_ALL  ! boil only some of the liquid
-
-               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L,1),SS%C_P_L,TMP_DROP,C_DROP)
-               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP,H_L)
-               H_L = H_L*TMP_DROP
-               H_D_OLD  = H_L*M_DROP
-               ZZ_GET(1:N_TRACKED_SPECIES) = ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES)
-
-               ! Compute equilibrium PARTICLE vapor mass fraction, Y_DROP, and its derivative w.r.t. PARTICLE temperature
-
-               Y_DROP  = X_DROP/(MW_RATIO + (1._EB-MW_RATIO)*X_DROP)
-               IF (Y_DROP > Y_GAS) LP_B1%B_NUMBER = (Y_DROP - Y_GAS) / MAX(DY_MIN_BLOWING,1._EB-Y_DROP)
-
-               ! Compute temperature deriviative of the vapor mass fraction
-
-               DHOR     = H_V_A*MW_DROP/R0
-               DYDT = (MW_RATIO/(X_DROP*(1._EB-MW_RATIO)+MW_RATIO)**2) * &
-                      (DHOR*X_DROP/TMP_DROP**2+(1._EB/T_BOIL_EFF-1._EB/TMP_DROP)*DH_V_A_DT*MW_DROP/R0)
-
-               ! Set variables for heat transfer on solid
-
-               Y_GAS_A = Y_GAS
-               Y_DROP_A = Y_DROP
-
-               SOLID_OR_GAS_PHASE_2: IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
-
-                  CALL GET_FILM_PROPERTIES(1,PLATE_FILM_FACTOR,Y_DROP_A,Y_GAS_A,Z_INDEX_A,TMP_DROP,TMP_G,ZZ_GET, &
-                                           PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),TMP_FILM,MU_FILM,&
-                                           K_FILM,CP_FILM,D_FILM,RHO_FILM,PR_FILM,SC_FILM)
-
-                  ! Compute mcbar = rho_w a_w cp_w dx_w for first wall cell for limiting convective heat transfer
-
-                  IF (SF%THERMAL_BC_INDEX==THERMALLY_THICK) THEN
-                     RHOCBAR = 0._EB
-                     ITMP = MAX(0,MIN(I_MAX_TEMP,NINT(TMP_WALL)))
-                     DO NMAT=1,SF%N_MATL
-                        IF (ONE_D%MATL_COMP(NMAT)%RHO(1)<=TWENTY_EPSILON_EB) CYCLE
-                        RHOCBAR = RHOCBAR + ONE_D%MATL_COMP(NMAT)%RHO(1)*MATERIAL(SF%MATL_INDEX(NMAT))%C_S(ITMP)
-                     ENDDO
-                     MCBAR = RHOCBAR*B1%AREA*(ONE_D%X(1)-ONE_D%X(0))
-                     ARRAY_CASE = 3
-                     IF (MCBAR <= TWENTY_EPSILON_EB) THEN
-                        MCBAR = -1._EB
-                        ARRAY_CASE = 2
-                     ENDIF
-                  ELSEIF (SF%THERMAL_BC_INDEX==CONVECTIVE_FLUX_BC .OR. SF%THERMAL_BC_INDEX==NET_FLUX_BC) THEN
-                     ARRAY_CASE = 1
-                  ELSE
-                     MCBAR = -1._EB
-                     ARRAY_CASE = 2
-                  ENDIF
-
-                  ! Compute heat transfer coefficient between liquid film and solid wall, H_WALL
-
-                  IF (LPC%HEAT_TRANSFER_COEFFICIENT_SOLID<0._EB .AND. ARRAY_CASE>1) THEN
-                     LENGTH = 1._EB
-                     SELECT CASE(ABS(BC%IOR))
-                        CASE(0:2) ;  VEL_LIQUID = LPC%VERTICAL_VELOCITY
-                        CASE(3)   ;  VEL_LIQUID = LPC%HORIZONTAL_VELOCITY
-                     END SELECT
-                     RE_LIQUID = SS%DENSITY_LIQUID*VEL_LIQUID*LENGTH/SS%MU_LIQUID
-                     CALL FORCED_CONVECTION_MODEL(NUSSELT_LIQUID,RE_LIQUID,SS%PR_LIQUID**ONTH,SURF_CARTESIAN)
-                     H_WALL = MAX(100._EB,NUSSELT_LIQUID*SS%K_LIQUID/LENGTH)
-                  ELSEIF (ARRAY_CASE>1) THEN
-                     H_WALL = LPC%HEAT_TRANSFER_COEFFICIENT_SOLID
-                  ELSE
-                     H_WALL = 0._EB
-                  ENDIF
-
-                  ! Convective heat transfer coefficient between droplet/film and gas, H_HEAT
-                  ! Incropera and Dewitt, Fundamentals of Heat and Mass Transfer, 7th Edition
-
-                  LENGTH   = 1._EB
-                  RE_L     = RHO_G*VEL*LENGTH/MU_FILM
-                  CALL FORCED_CONVECTION_MODEL(NUSSELT,RE_L,PR_FILM**ONTH,SURF_CARTESIAN)
-                  H_HEAT   = NUSSELT*K_FILM/LENGTH
-
-                  ! Compute mass transfer coefficient
-
-                  IF (Y_DROP<=Y_GAS) THEN
-                     H_MASS = 0._EB
-                  ELSE
-                     CALL FORCED_CONVECTION_MODEL(SHERWOOD,RE_L,SC_FILM**ONTH,SURF_CARTESIAN)
-                     !M# expressions taken from Sazhin, Prog in Energy and Comb Sci 32 (2006) 162-214
-                     SELECT CASE(LPC%EVAP_MODEL)
-                        CASE(RM_NO_B)
-                           H_MASS   = SHERWOOD*D_FILM/LENGTH
-                        CASE(RM_B,RM_LEWIS_B) !Sazhin M0 - M1
-                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/LP_B1%B_NUMBER
-                        CASE(RM_FL_LEWIS_B) !Sazhin M2
-                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/ &
-                                     (LP_B1%B_NUMBER*F_B(LP_B1%B_NUMBER))
-                     END SELECT
-                  ENDIF
-
-               ELSE SOLID_OR_GAS_PHASE_2
-
-                  CALL GET_FILM_PROPERTIES(1,SPHERE_FILM_FACTOR,Y_DROP_A,Y_GAS_A,Z_INDEX_A,TMP_DROP,TMP_G,ZZ_GET,&
-                                           PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),TMP_FILM,MU_FILM,&
-                                           K_FILM,CP_FILM,D_FILM,RHO_FILM,PR_FILM,SC_FILM)
-
-                  SH_FAC_GAS = 0.6_EB*SC_FILM**ONTH
-                  NU_FAC_GAS = 0.6_EB*PR_FILM**ONTH
-                  LENGTH = 2._EB*R_DROP
-                  RE_L = RHO_FILM*VEL*LENGTH/MU_FILM
-                  CALL DROPLET_H_MASS_H_HEAT_GAS(H_MASS,H_HEAT,D_FILM,K_FILM,CP_FILM,RHO_FILM,LENGTH,Y_DROP,Y_GAS,&
-                                                 LP_B1%B_NUMBER,NU_FAC_GAS,SH_FAC_GAS,RE_L,TMP_FILM,ZZ_GET,Z_INDEX,&
-                                                 LPC%EVAP_MODEL)
-                  H_WALL   = 0._EB
-                  TMP_WALL = TMPA
-                  ARRAY_CASE = 1
-
-               ENDIF SOLID_OR_GAS_PHASE_2
-
-               ! User-specified heat and mass transfer coefficients over-ride computed ones
-
-               IF (LPC%HEAT_TRANSFER_COEFFICIENT_GAS>=0._EB) H_HEAT=LPC%HEAT_TRANSFER_COEFFICIENT_GAS
-               IF (LPC%MASS_TRANSFER_COEFFICIENT>=0._EB)     H_MASS=LPC%MASS_TRANSFER_COEFFICIENT
-
-               ! Build and solve implicit arrays for updating particle, gas, and wall temperatures
-
-               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DROP)))
-               H1 = H_SENS_Z_T(Z_INDEX,ITMP)+(TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
-               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_G)))
-               H2 = H_SENS_Z_T(Z_INDEX,ITMP)+(TMP_G-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
-
-               AGHRHO = A_DROP*H_MASS*RHO_FILM/(1._EB+0.5_EB*LP%RVC*DT_SUBSTEP*A_DROP*WGT*H_MASS*RHO_FILM*(1._EB-Y_GAS)/RHO_G)
-
-               DTOG = DT_SUBSTEP*WGT/(M_GAS*CP)
-               DTGOG = 0.5_EB*DTOG*A_DROP*H_HEAT
-
-               DAHVHLDY = DTOG*AGHRHO*(H1-H2)*(Y_DROP-Y_GAS)
-               DADYDTHVHL=0.5_EB*DTOG*AGHRHO*(H1-H2)*DYDT
-
-               DTOP = DT_SUBSTEP/(M_DROP*C_DROP)
-               DTGOP = 0.5_EB*DTOP*A_DROP*H_HEAT
-
-               DADYHV = DTOP*AGHRHO*H_V*(Y_DROP-Y_GAS)
-               DADYDTHV=0.5_EB*DTOP*AGHRHO*DYDT*H_V
-
-               SELECT CASE (ARRAY_CASE)
-                  CASE(1) ! Gas Only
-                     A_COL(1) = 1._EB+DTGOG
-                     B_COL(1) = -(DTGOG+DADYDTHVHL)
-                     A_COL(2) = -DTGOP
-                     B_COL(2) = 1._EB+DTGOP+DADYDTHV
-                     D_VEC(1) = (1._EB-DTGOG)*TMP_G+(DTGOG-DADYDTHVHL)*TMP_DROP+DAHVHLDY
-                     D_VEC(2) = DTGOP*TMP_G+(1-DTGOP+DADYDTHV)*TMP_DROP-DADYHV+DTOP*Q_DOT_RAD
-                     TMP_DROP_NEW = -(A_COL(2)*D_VEC(1)-A_COL(1)*D_VEC(2))/(A_COL(1)*B_COL(2)-B_COL(1)*A_COL(2))
-                     TMP_G_NEW = (D_VEC(1)-B_COL(1)*TMP_DROP_NEW)/A_COL(1)
-                     TMP_WALL_NEW = TMP_WALL
-                  CASE(2) ! Const Temp Wall
-
-                     DTWOP = 0.5_EB*DTOP*A_DROP*H_WALL
-
-                     A_COL(1) = 1._EB+DTGOG
-                     B_COL(1) = -(DTGOG+DADYDTHVHL)
-                     A_COL(2) = -DTGOP
-                     B_COL(2) = 1._EB+DTGOP+DTWOP+DADYDTHV
-                     D_VEC(1) = (1._EB-DTGOG)*TMP_G+(DTGOG-DADYDTHVHL)*TMP_DROP+DAHVHLDY
-                     D_VEC(2) = DTGOP*TMP_G+(1-DTGOP-DTWOP+DADYDTHV)*TMP_DROP+2._EB*DTWOP*TMP_WALL-DADYHV+DTOP*Q_DOT_RAD
-                     TMP_DROP_NEW = -(A_COL(2)*D_VEC(1)-A_COL(1)*D_VEC(2))/(A_COL(1)*B_COL(2)-B_COL(1)*A_COL(2))
-                     TMP_G_NEW = (D_VEC(1)-B_COL(1)*TMP_DROP_NEW)/A_COL(1)
-                     TMP_WALL_NEW = TMP_WALL
-                  CASE(3) ! 1D Wall
-
-                     DTWOP = 0.5_EB*DTOP*A_DROP*H_WALL
-                     DTWOW = DT_SUBSTEP*A_DROP*WGT*H_WALL/(2._EB*MCBAR)
-
-                     A_COL(1) = 1._EB+DTGOG
-                     B_COL(1) = -(DTGOG+DADYDTHVHL)
-                     C_COL(1) = 0._EB
-                     A_COL(2) = 0._EB
-                     B_COL(2) = -DTWOW
-                     C_COL(2) = 1._EB+DTWOW
-                     A_COL(3) = -DTGOP
-                     B_COL(3) = 1._EB+DTGOP+DTWOP+DADYDTHV
-                     C_COL(3) = -DTWOP
-                     D_VEC(1) = (1._EB-DTGOG)*TMP_G+(DTGOG-DADYDTHVHL)*TMP_DROP+DAHVHLDY
-                     D_VEC(2) = DTWOW*TMP_DROP+(1._EB-DTWOW)*TMP_WALL
-                     D_VEC(3) = DTGOP*TMP_G+(1-DTGOP-DTWOP+DADYDTHV)*TMP_DROP+DTWOP*TMP_WALL-DADYHV+DTOP*Q_DOT_RAD
-                     TMP_DROP_NEW = (A_COL(1)*(D_VEC(2)*C_COL(3)-C_COL(2)*D_VEC(3))+D_VEC(1)*C_COL(2)*A_COL(3))/&
-                                    (A_COL(1)*(B_COL(2)*C_COL(3)-C_COL(2)*B_COL(3))+B_COL(1)*C_COL(2)*A_COL(3))
-                     TMP_WALL_NEW = (D_VEC(2)-B_COL(2)*TMP_DROP_NEW)/C_COL(2)
-                     TMP_G_NEW = (D_VEC(1)-B_COL(1)*TMP_DROP_NEW)/A_COL(1)
-               END SELECT
-               M_VAP = MAX(0._EB,MIN(M_DROP, DT_SUBSTEP * AGHRHO * (Y_DROP-Y_GAS+0.5_EB*DYDT*(TMP_DROP_NEW-TMP_DROP))))
-
-               ! Compute the total amount of heat extracted from the gas, wall and radiative fields
-
-               Q_RAD      = DT_SUBSTEP*Q_DOT_RAD
-               Q_CON_GAS  = DT_SUBSTEP*A_DROP*H_HEAT*0.5_EB*(TMP_G   +TMP_G_NEW   -TMP_DROP-TMP_DROP_NEW)
-               Q_CON_WALL = DT_SUBSTEP*A_DROP*H_WALL*0.5_EB*(TMP_WALL+TMP_WALL_NEW-TMP_DROP-TMP_DROP_NEW)
-               Q_TOT = Q_RAD+Q_CON_GAS+Q_CON_WALL
-               IF (Q_TOT >= M_DROP*H_V) M_VAP = M_DROP
-
-               ! Adjust drop temperature for variable liquid CP
-
-               EVAP_ALL: IF (M_VAP < M_DROP) THEN
-                  TMP_DROP_NEW = TMP_DROP + (Q_TOT - M_VAP * H_V)/(C_DROP * (M_DROP - M_VAP))
-                  ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
-                  ITMP2 = MIN(I_BOIL,MAX(I_MELT,NINT(TMP_DROP_NEW)))
-                  IF (ITMP/=ITMP2) THEN
-                     C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,ITMP2):MAX(ITMP,ITMP2)))/REAL(ABS(ITMP2-ITMP)+1,EB)
-                     TMP_DROP_NEW = TMP_DROP + (Q_TOT - M_VAP * H_V)/(C_DROP2 * (M_DROP - M_VAP))
-                  ENDIF
-
-                  IF (TMP_DROP_NEW<TMP_MELT) THEN
-                     ! If the PARTICLE temperature drops below its freezing point, just reset it
-                     TMP_DROP_NEW = TMP_MELT
-                  ELSEIF (TMP_DROP_NEW>T_BOIL_EFF) THEN
-                     ! If the PARTICLE temperature reaches boiling, use only enough energy from gas to vaporize liquid
-                     ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
-                     C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,I_BOIL):MAX(ITMP,I_BOIL)))/REAL(ABS(I_BOIL-ITMP)+1,EB)
-                     M_VAP  = MAX(0._EB,MIN(M_DROP,(Q_TOT-M_DROP*C_DROP2*(T_BOIL_EFF-TMP_DROP))/ &
-                              MAX(TWENTY_EPSILON_EB,H_V-C_DROP2*(T_BOIL_EFF-TMP_DROP))))
-                     IF (M_VAP == M_DROP .AND. Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
-                        Q_FRAC = M_VAP*H_V/Q_TOT
-                        Q_RAD = Q_RAD*Q_FRAC
-                        Q_CON_GAS = Q_CON_GAS*Q_FRAC
-                        Q_CON_WALL = Q_CON_WALL*Q_FRAC
-                     ENDIF
-                     TMP_DROP_NEW = T_BOIL_EFF
-                  ENDIF
-               ELSE EVAP_ALL
-                  IF (Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
-                     Q_FRAC = M_VAP*H_V/Q_TOT
-                     Q_RAD = Q_RAD*Q_FRAC
-                     Q_CON_GAS = Q_CON_GAS*Q_FRAC
-                     Q_CON_WALL = Q_CON_WALL*Q_FRAC
-                  ENDIF
-                  TMP_DROP_NEW = T_BOIL_EFF
-               ENDIF EVAP_ALL
-
-               IF (ARRAY_CASE==3 .AND. MCBAR > TWENTY_EPSILON_EB) &
-                  TMP_WALL_NEW=TMP_WALL-WGT*Q_CON_WALL/MCBAR
-               M_DROP = M_DROP - M_VAP
-
-               ! Add fuel evaporation rate to running counter and adjust mass of evaporated fuel to account for different
-               ! Heat of Combustion between fuel PARTICLE and gas
-
-               M_VAP = LPC%ADJUST_EVAPORATION*M_VAP
-
-               M_GAS_NEW = M_GAS + WGT*M_VAP
-               Y_GAS_NEW = (Y_GAS*M_GAS+WGT*M_VAP)/M_GAS_NEW
-               ZZ_GET2 = M_GAS/M_GAS_NEW*ZZ_GET
-               ZZ_GET2(Z_INDEX) = ZZ_GET2(Z_INDEX) + WGT*M_VAP/M_GAS_NEW
-
-               T_BOIL_EFF = SS%TMP_V
-               CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP_NEW,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V2,H_V_A,T_BOIL_EFF,X_EQUIL,SS%H_V)
-               Y_EQUIL  = X_EQUIL/(MW_RATIO + (1._EB-MW_RATIO)*X_EQUIL)
-
-               ! Limit drop temperature decrease
-
-               IF (TMP_DROP_NEW < 0.9999_EB*TMP_DROP .AND. 1.05_EB*Y_EQUIL < Y_GAS_NEW .AND. M_VAP > 0._EB) THEN
-                  IF (Y_GAS_NEW - Y_GAS > 1.E-7_EB) THEN
-                     DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
-                     IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
-                        DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
-                        IF (.NOT. BTEST(PART_WARNING(IP),1)) THEN
-                           !$OMP CRITICAL(PART_WARN_CRIT)
-                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_EQ < Y_G_N. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
-                           !$OMP END CRITICAL(PART_WARN_CRIT)
-                           PART_WARNING(IP) = IBSET(PART_WARNING(IP),1)
-                        ENDIF
-                     ELSE
-                        CYCLE TIME_ITERATION_LOOP
-                     ENDIF
-                  ENDIF
-               ENDIF
-
-               ! Limit supersaturation
-
-               IF (Y_GAS < Y_EQUIL .AND. M_VAP > 0._EB) THEN
-                  IF (Y_GAS_NEW/Y_EQUIL > 1.01_EB) THEN
-                     DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
-                     IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
-                        DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
-                        IF (.NOT. BTEST(PART_WARNING(IP),2)) THEN
-                           !$OMP CRITICAL(PART_WARN_CRIT)
-                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_G_N > Y_EQ. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
-                           !$OMP END CRITICAL(PART_WARN_CRIT)
-                           PART_WARNING(IP) = IBSET(PART_WARNING(IP),2)
-                        ENDIF
-                     ELSE
-                     CYCLE TIME_ITERATION_LOOP
-                     ENDIF
-                  ENDIF
-               ENDIF
-
-               ! Update gas temperature
-
-               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP_NEW,H_L)
-               H_NEW = H_G_OLD + (H_D_OLD - M_DROP*TMP_DROP_NEW*H_L + Q_CON_WALL + Q_RAD)*WGT
-               TMP_G_I = TMP_G
-               TMP_G_NEW = TMP_G
-               CALL GET_TEMPERATURE(TMP_G_NEW,H_NEW/M_GAS_NEW,ZZ_GET2)
-               IF (TMP_G_NEW < 0._EB) THEN
-                  DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
-                  IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
-                     DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
-                     TMP_G_NEW = 1._EB
-                     IF (.NOT. BTEST(PART_WARNING(IP),3)) THEN
-                        !$OMP CRITICAL(PART_WARN_CRIT)
-                        WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < 0. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
-                        !$OMP END CRITICAL(PART_WARN_CRIT)
-                        PART_WARNING(IP) = IBSET(PART_WARNING(IP),3)
-                     ENDIF
-                  ELSE
-                     CYCLE TIME_ITERATION_LOOP
-                  ENDIF
-               ENDIF
-
-               ! Limit gas temperature change
-
-               IF (ABS(TMP_G_NEW/TMP_G - 1._EB) > 0.05_EB) THEN
-                  DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
-                  IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
-                     DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
-                     IF (.NOT. BTEST(PART_WARNING(IP),4)) THEN
-                        !$OMP CRITICAL(PART_WARN_CRIT)
-                        WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Delta TMP_G. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
-                        !$OMP END CRITICAL(PART_WARN_CRIT)
-                        PART_WARNING(IP) = IBSET(PART_WARNING(IP),4)
-                     ENDIF
-                  ELSE
-                     CYCLE TIME_ITERATION_LOOP
-                  ENDIF
-               ENDIF
-
-               IF (TMP_G_NEW < 0.9999_EB*TMP_G .AND. TMP_G_NEW < TMP_DROP_NEW) THEN
-                  DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
-                  IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
-                     DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
-                     IF (.NOT. BTEST(PART_WARNING(IP),5)) THEN
-                        !$OMP CRITICAL(PART_WARN_CRIT)
-                        WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < TMP_D_N. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
-                        !$OMP END CRITICAL(PART_WARN_CRIT)
-                        PART_WARNING(IP) = IBSET(PART_WARNING(IP),5)
-                     ENDIF
-                  ELSE
-                     CYCLE TIME_ITERATION_LOOP
-                  ENDIF
-               ENDIF
-
-               ! Update gas cell density, temperature, and mass fractions
-
-               RHO_INTERIM(II,JJ,KK) = M_GAS_NEW*LP%RVC
-               ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES) = ZZ_GET2(1:N_TRACKED_SPECIES)
-               TMP_INTERIM(II,JJ,KK) = TMP_G_NEW
-               IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) B2%WORK1 = TMP_WALL_NEW
-
-               ! Compute contribution to the divergence (reuse H1/H2 exact sensible enthalpy of Z_INDEX)
-
-               H_S_B = H1
-               H_S   = H2
-               DELTA_H_G = H_S_B - H_S
-               D_SOURCE(II,JJ,KK) = D_SOURCE(II,JJ,KK) + &
-                                    (MW_GAS/MW_DROP*M_VAP/M_GAS + (M_VAP*DELTA_H_G - Q_CON_GAS)/H_S_G_OLD) * WGT / DT
-               M_DOT_PPP(II,JJ,KK,Z_INDEX) = M_DOT_PPP(II,JJ,KK,Z_INDEX) + M_VAP*LP%RVC*WGT/DT
-               LP_B1%M_DOT_G_PP_ACTUAL(Z_INDEX) = LP_B1%M_DOT_G_PP_ACTUAL(Z_INDEX) + M_VAP/(A_DROP*DT)
-
-               ! Add stability checks
-
-               IF (PARTICLE_CFL) PART_UVWMAX_LOC = MAX(PART_UVWMAX_LOC,H_MASS,H_HEAT/(RHO_G*CP))
-
-               ! Add energy losses and gains to overall energy budget array
-
-               Q_DOT_8 = Q_DOT_8 - (Q_CON_GAS + Q_CON_WALL + Q_RAD)*WGT/DT  ! Q_PART
-               Q_DOT_4 = Q_DOT_4 + M_VAP*H_S_B*WGT/DT                       ! Q_CONV
-               Q_DOT_3 = Q_DOT_3 + Q_RAD*WGT/DT                             ! Q_RADI
-               Q_DOT_5 = Q_DOT_5 + Q_CON_WALL*WGT/DT                        ! Q_COND
-
-               IF (LPC%Z_INDEX>0) M_DOT_Z = M_DOT_Z + WGT*M_VAP/DT/LPC%ADJUST_EVAPORATION
-
-               ! Keep track of total mass evaporated in cell
-
-               MVAP_TOT(II,JJ,KK) = MVAP_TOT(II,JJ,KK) + WGT*M_VAP
-
-               ! Update PARTICLE quantities
-
-               LP%RADIUS    = (M_DROP/FTPR)**ONTH
-               LP_B1%TMP_F  = TMP_DROP_NEW
-               LP%MASS      = M_DROP
-
-               ! Sum convection for surfaces
-               IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
-                  Q_CON_SUM = Q_CON_SUM + Q_CON_WALL
-               ENDIF
-
-            ENDIF BOIL_ALL
-
-         ENDIF KILL_RADIUS_CHECK
-
-         ! Get out of the sub-timestep loop if the PARTICLE has evaporated completely (still deposit Q_CON_SUM to surface)
-
-         IF (LP%RADIUS<=LPC%KILL_RADIUS) EXIT TIME_ITERATION_LOOP
-
-         DT_SUM = DT_SUM + DT_SUBSTEP
-         DT_SUBSTEP = MIN(DT-DT_SUM,DT_SUBSTEP * 1.5_EB)
-
-      ENDDO TIME_ITERATION_LOOP
-
-      ! Compute surface cooling
-
-      IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
-         IF (LP%RADIUS>LPC%KILL_RADIUS) THEN
-            R_DROP = LP%RADIUS
-            A_DROP = WGT*PI*R_DROP**2
-            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX) + A_DROP*0.5_EB*(TMP_DROP+TMP_DROP_NEW)
+      DO IP=NLP,1,-1
+         LP  => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF (LPC%Z_INDEX/=Z_INDEX .OR. .NOT.LPC%LIQUID_DROPLET) CYCLE
+         BC => BOUNDARY_COORD(LP%BC_INDEX)
+         II = BC%IIG ; JJ = BC%JJG ; KK = BC%KKG
+         IF (II>=1 .AND. II<=IBAR .AND. JJ>=1 .AND. JJ<=JBAR .AND. KK>=1 .AND. KK<=KBAR) THEN
+            CID = ((KK-1)*JBAR + (JJ-1))*IBAR + II
+         ELSE
+            CID = 0
          ENDIF
-         B2%LP_CPUA(LPC%ARRAY_INDEX) = B2%LP_CPUA(LPC%ARRAY_INDEX) + &
-                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*WGT*Q_CON_SUM/(B1%AREA*DT)
+         IF (PMET_CELL_HEAD(CID)==0) THEN
+            N_ACTIVE = N_ACTIVE + 1
+            PMET_ACTIVE_CELLS(N_ACTIVE) = CID
+         ENDIF
+         PMET_PART_NEXT(IP) = PMET_CELL_HEAD(CID)
+         PMET_CELL_HEAD(CID) = IP
+      ENDDO
+
+      IF (N_ACTIVE >= 32) THEN
+         N_CHUNKS = (N_ACTIVE + PMET_CHUNK_SZ - 1) / PMET_CHUNK_SZ
+         !$OMP PARALLEL DO SCHEDULE(DYNAMIC,1) DEFAULT(SHARED) &
+         !$OMP REDUCTION(+:Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z) &
+         !$OMP REDUCTION(MAX:PART_UVWMAX_LOC) PRIVATE(ICHUNK,IA1,IA2)
+         DO ICHUNK=1,N_CHUNKS
+            IA1 = (ICHUNK-1)*PMET_CHUNK_SZ + 1
+            IA2 = MIN(N_ACTIVE, ICHUNK*PMET_CHUNK_SZ)
+            CALL PMET_PROCESS_RANGE(NM,IA1,IA2,.TRUE.,.TRUE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                                    IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                                    RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                                    PART_WARNING,FATAL_HV_ERR,MESSAGE,Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC)
+         ENDDO
+         !$OMP END PARALLEL DO
+      ELSEIF (N_ACTIVE > 0) THEN
+         CALL PMET_PROCESS_RANGE(NM,1,N_ACTIVE,.TRUE.,.FALSE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                                 IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                                 RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                                 PART_WARNING,FATAL_HV_ERR,MESSAGE,Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC)
       ENDIF
 
-      IP = PMET_PART_NEXT(IP)
-      ENDDO PARTICLE_LOOP
-   ENDDO ACTIVE_CELL_LOOP
-   !$OMP END PARALLEL DO
-
-   DO IA=1,N_ACTIVE
-      PMET_CELL_HEAD(PMET_ACTIVE_CELLS(IA)) = 0
-   ENDDO
+      DO IA=1,N_ACTIVE
+         PMET_CELL_HEAD(PMET_ACTIVE_CELLS(IA)) = 0
+      ENDDO
+   ELSEIF (NLP > 0) THEN
+      ! Single-threaded linear traversal: 1 call, zero bucketing, zero pointer chasing, zero OpenMP outlining
+      CALL PMET_PROCESS_RANGE(NM,1,NLP,.FALSE.,.FALSE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                              IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                              RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                              PART_WARNING,FATAL_HV_ERR,MESSAGE,Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC)
+   ENDIF
 
    IF (FATAL_HV_ERR) THEN
       CALL SHUTDOWN(MESSAGE,PROCESS_0_ONLY=.FALSE.)
@@ -4903,6 +4254,699 @@ ENDDO PART_CLASS_SUM_LOOP
 END SUBROUTINE PARTICLE_RUNNING_AVERAGES
 
 END SUBROUTINE PARTICLE_MASS_ENERGY_TRANSFER
+
+
+!> \brief Process a chunk of droplets (linear IP range on 1T or bucketed cell range on MT) without OpenMP outlining
+
+SUBROUTINE PMET_PROCESS_RANGE(NM,IA_START,IA_END,USE_BUCKETS,DO_OMP,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                              IBP1_L,JBP1_L,KBP1_L,LB4_L,UB4_L,RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                              PART_WARNING,FATAL_HV_ERR,MESSAGE,Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC)
+
+USE PHYSICAL_FUNCTIONS, ONLY : GET_FILM_PROPERTIES, GET_MASS_FRACTION,GET_AVERAGE_SPECIFIC_HEAT,&
+                               GET_MOLECULAR_WEIGHT,GET_SPECIFIC_HEAT,GET_MASS_FRACTION_ALL,&
+                               GET_MW_RATIO, GET_EQUIL_DATA,DROPLET_H_MASS_H_HEAT_GAS,GET_ENTHALPY,GET_TEMPERATURE,&
+                               FORCED_CONVECTION_MODEL, H_SENS_Z_T
+USE MATH_FUNCTIONS, ONLY: INTERPOLATE1D_UNIFORM,F_B
+
+INTEGER, INTENT(IN) :: NM,IA_START,IA_END,Z_INDEX,Z_INDEX_A(1),Y_INDEX,I_MELT,IBP1_L,JBP1_L,KBP1_L,LB4_L,UB4_L
+LOGICAL, INTENT(IN) :: USE_BUCKETS,DO_OMP
+REAL(EB), INTENT(IN) :: DT,MW_DROP,TMP_MELT
+TYPE(SPECIES_TYPE), POINTER, INTENT(IN) :: SS
+REAL(EB), INTENT(INOUT) :: RHO_INTERIM(0:IBP1_L,0:JBP1_L,0:KBP1_L),TMP_INTERIM(0:IBP1_L,0:JBP1_L,0:KBP1_L), &
+                           MVAP_TOT(0:IBP1_L,0:JBP1_L,0:KBP1_L),ZZ_INTERIM(0:IBP1_L,0:JBP1_L,0:KBP1_L,LB4_L:UB4_L)
+INTEGER(1), INTENT(INOUT) :: PART_WARNING(:)
+LOGICAL, INTENT(INOUT) :: FATAL_HV_ERR
+CHARACTER(MESSAGE_LENGTH), INTENT(INOUT) :: MESSAGE
+REAL(EB), INTENT(INOUT) :: Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC
+REAL(EB) :: C_DROP2,CP,CP_BAR,CP_FILM,D_FILM,DELTA_H_G,DH_V_A_DT,H1,H2,H_D_OLD,H_G_OLD,H_HEAT,H_L,H_MASS,H_NEW, &
+            H_S,H_S_B,H_S_G_OLD,H_V,H_V2,H_V_A,H_WALL,K_FILM,M_GAS,M_GAS_NEW,M_GAS_OLD,MU_FILM,MW_GAS,MW_RATIO, &
+            NU_FAC_GAS,NUSSELT,NUSSELT_LIQUID,VEL_LIQUID,RE_LIQUID,PR_FILM,Q_CON_GAS,Q_CON_SUM,Q_CON_WALL, &
+            Q_DOT_RAD,Q_FRAC,Q_RAD,Q_TOT,RHO_FILM,RHO_G,LENGTH,RE_L,SC_FILM,SHERWOOD,SH_FAC_GAS,M_VAP, &
+            Y_ALL(1:N_SPECIES),X_DROP,Y_DROP,Y_DROP_A(1),Y_COND,Y_GAS,Y_GAS_A(1),Y_GAS_NEW,X_EQUIL,Y_EQUIL, &
+            U2,V2,W2,VEL,WGT,A_DROP,C_DROP,DHOR,FTPR,M_DROP,R_DROP,T_BOIL_EFF,TMP_G_OLD,TMP_G,TMP_G_I,TMP_G_NEW, &
+            TMP_DROP,TMP_DROP_NEW,TMP_FILM,TMP_WALL,TMP_WALL_NEW,DT_SUBSTEP,DT_SUM,ZZ_GET(1:N_TRACKED_SPECIES), &
+            ZZ_GET2(1:N_TRACKED_SPECIES),RHOCBAR,MCBAR,AGHRHO,DTGOG,DTGOP,DTWOW,DTWOP,DTOG,DTOP, &
+            DAHVHLDY,DADYHV,DADYDTHVHL,DADYDTHV,DYDT,A_COL(3),B_COL(3),C_COL(3),D_VEC(3),DROP_AREA_SUM
+INTEGER :: IA,CID,IP,II,JJ,KK,ITMP,ITMP2,I_BOIL,NMAT,ARRAY_CASE
+LOGICAL :: SF_FIXED
+TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
+TYPE(BOUNDARY_ONE_D_TYPE), POINTER :: ONE_D
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: LP_B1,B1
+TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(SURFACE_TYPE), POINTER :: SF
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(CFACE_TYPE), POINTER :: CFA
+
+OUTER_LOOP: DO IA=IA_START,IA_END
+   IF (USE_BUCKETS) THEN
+      CID = PMET_ACTIVE_CELLS(IA)
+      IP  = PMET_CELL_HEAD(CID)
+   ELSE
+      IP  = IA
+   ENDIF
+   PARTICLE_LOOP: DO WHILE (IP > 0)
+      LP  => LAGRANGIAN_PARTICLE(IP)
+      LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+      IF (.NOT. USE_BUCKETS) THEN
+         IF (LPC%Z_INDEX/=Z_INDEX .OR. .NOT.LPC%LIQUID_DROPLET) EXIT PARTICLE_LOOP
+      ENDIF
+      BC  => BOUNDARY_COORD(LP%BC_INDEX)
+      LP_B1  => BOUNDARY_PROP1(LP%B1_INDEX)
+
+      SF_FIXED = .FALSE.
+
+      IF (LP%WALL_INDEX>0) THEN
+         WC => WALL(LP%WALL_INDEX)
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+         SF => SURFACE(WC%SURF_INDEX)
+         IF (WC%OD_INDEX>0) ONE_D => BOUNDARY_ONE_D(WC%OD_INDEX)
+         IF (SF%THERMAL_BC_INDEX == CONVECTIVE_FLUX_BC .OR. SF%THERMAL_BC_INDEX == NET_FLUX_BC) SF_FIXED=.TRUE.
+      ELSEIF (LP%CFACE_INDEX>0) THEN
+         CFA => CFACE(LP%CFACE_INDEX)
+         B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+         SF => SURFACE(CFA%SURF_INDEX)
+         IF (CFA%OD_INDEX>0) ONE_D => BOUNDARY_ONE_D(CFA%OD_INDEX)
+         IF (SF%THERMAL_BC_INDEX == CONVECTIVE_FLUX_BC .OR. SF%THERMAL_BC_INDEX == NET_FLUX_BC) SF_FIXED=.TRUE.
+      ENDIF
+
+      ! Determine the current coordinates of the particle
+
+      II = BC%IIG
+      JJ = BC%JJG
+      KK = BC%KKG
+
+      ! Determine how many sub-time step iterations are needed and then iterate over the time step.
+
+      DT_SUBSTEP = DT
+      DT_SUM = 0._EB
+      WGT    = LP%PWT
+      LP_B1%M_DOT_G_PP_ACTUAL = 0._EB
+      Q_CON_SUM = 0._EB
+      TMP_DROP = LP_B1%TMP_F
+      TMP_DROP_NEW = LP_B1%TMP_F
+
+      Y_COND = 0._EB
+
+      TIME_ITERATION_LOOP: DO WHILE (DT_SUM < DT)
+
+         KILL_RADIUS_CHECK: IF (LP%RADIUS>LPC%KILL_RADIUS) THEN
+
+            ! Gas conditions
+
+            ZZ_GET(1:N_TRACKED_SPECIES) = ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES)
+            CALL GET_MASS_FRACTION_ALL(ZZ_GET,Y_ALL)
+            Y_GAS = Y_ALL(Y_INDEX)
+            IF (SPECIES_MIXTURE(Z_INDEX)%CONDENSATION_SMIX_INDEX > 0) &
+               Y_COND = ZZ_GET(SPECIES_MIXTURE(Z_INDEX)%CONDENSATION_SMIX_INDEX)
+            Y_GAS = Y_GAS - Y_COND
+            TMP_G  = MAX(TMPMIN,TMP_INTERIM(II,JJ,KK))
+            RHO_G  = RHO_INTERIM(II,JJ,KK)
+
+            ! Initialize PARTICLE thermophysical data
+
+            R_DROP   = LP%RADIUS
+            FTPR     = FOTHPI * LPC%DENSITY
+            M_DROP   = FTPR*R_DROP**3
+            TMP_DROP = LP_B1%TMP_F
+            T_BOIL_EFF = SS%TMP_V
+            CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V,H_V_A,T_BOIL_EFF,X_DROP,SS%H_V)
+            I_BOIL   = INT(T_BOIL_EFF)
+
+            IF (H_V < 0._EB) THEN
+               IF (DO_OMP) THEN
+                  !$OMP CRITICAL(PART_ERR_CRIT)
+                  IF (.NOT. FATAL_HV_ERR) THEN
+                     FATAL_HV_ERR = .TRUE.
+                     WRITE(MESSAGE,'(A,A,A,I0,A,I0,A,I0)') 'Numerical instability in particle energy transport, H_V for ', &
+                        TRIM(SS%ID),'. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+                  ENDIF
+                  !$OMP END CRITICAL(PART_ERR_CRIT)
+               ELSEIF (.NOT. FATAL_HV_ERR) THEN
+                  FATAL_HV_ERR = .TRUE.
+                  WRITE(MESSAGE,'(A,A,A,I0,A,I0,A,I0)') 'Numerical instability in particle energy transport, H_V for ', &
+                     TRIM(SS%ID),'. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+               ENDIF
+               EXIT TIME_ITERATION_LOOP
+            ENDIF
+
+            ITMP = MAX(0,MIN(I_MAX_TEMP-1,INT(TMP_DROP)))
+            ITMP2 = MAX(1,MIN(I_MAX_TEMP,INT(T_BOIL_EFF)))
+            IF (INT(TMP_DROP) < INT(T_BOIL_EFF)) THEN
+               DH_V_A_DT = 0.5_EB*(SS%H_V(ITMP+1) - SS%H_V(ITMP))
+            ELSE
+               DH_V_A_DT = 0.5_EB*(SS%H_V(ITMP2) - SS%H_V(ITMP2-1))
+            ENDIF
+
+            M_GAS  = RHO_G/LP%RVC
+            IF (DT_SUM <= TWENTY_EPSILON_EB) THEN
+               TMP_G_OLD = TMP_G
+               M_GAS_OLD = M_GAS
+            ENDIF
+            CALL GET_SPECIFIC_HEAT(ZZ_GET,CP,TMP_G)
+            CALL GET_ENTHALPY(ZZ_GET,H_G_OLD,TMP_G)
+            CP_BAR= H_G_OLD / TMP_G
+            H_G_OLD = H_G_OLD * M_GAS
+            H_S_G_OLD = CP * TMP_G * M_GAS
+            U2 = 0.5_EB*(U(II,JJ,KK)+U(II-1,JJ,KK))
+            V2 = 0.5_EB*(V(II,JJ,KK)+V(II,JJ-1,KK))
+            W2 = 0.5_EB*(W(II,JJ,KK)+W(II,JJ,KK-1))
+
+            SOLID_OR_GAS_PHASE_1: IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
+               SELECT CASE(ABS(BC%IOR))
+                  CASE(1)
+                     VEL = SQRT(V2**2+W2**2)
+                  CASE(2)
+                     VEL = SQRT(U2**2+W2**2)
+                  CASE(3)
+                     VEL = SQRT(U2**2+V2**2)
+               END SELECT
+               IF (B2%WORK2>0._EB) THEN
+                  A_DROP = M_DROP/(B2%WORK2*LPC%DENSITY)  ! WORK2 is the computed liquid film layer depth
+               ELSE
+                  A_DROP = PI*(CR2*LP%RADIUS)**2          ! If no assumed film layer, use the droplet/surface contact area directly
+               ENDIF
+               Q_DOT_RAD = MIN(A_DROP,B1%AREA/WGT)*B1%Q_RAD_IN
+               B2%WORK3 = B2%WORK3 + Q_DOT_RAD*WGT
+               TMP_WALL = MAX(TMPMIN,B2%WORK1)
+            ELSE SOLID_OR_GAS_PHASE_1
+               VEL = SQRT((U2-LP%U)**2+(V2-LP%V)**2+(W2-LP%W)**2)
+               A_DROP   = 4._EB*PI*R_DROP**2
+               DROP_AREA_SUM = SUM(AVG_DROP_AREA(II,JJ,KK,:))
+               IF (DROP_AREA_SUM>0._EB) THEN
+                  Q_DOT_RAD = (QR_W(II,JJ,KK)/DROP_AREA_SUM)*(A_DROP/4._EB)
+               ELSE
+                  Q_DOT_RAD = 0._EB
+               ENDIF
+            ENDIF SOLID_OR_GAS_PHASE_1
+
+            ! Determine the ratio of molecular weights between the gas and droplet vapor
+
+            CALL GET_MW_RATIO(Y_INDEX,MW_RATIO,Y_IN=Y_ALL)
+
+            ! Get actual MW of current gas for D_SOURCE
+
+            CALL GET_MOLECULAR_WEIGHT(ZZ_GET,MW_GAS)
+
+            ! Decide whether to evporate the entire droplet or only part of it
+
+            BOIL_ALL: IF (Q_DOT_RAD*DT_SUBSTEP > M_DROP*H_V) THEN  ! boil it all
+
+               M_VAP = M_DROP
+               Q_RAD = M_VAP*H_V
+               M_VAP = LPC%ADJUST_EVAPORATION*M_VAP
+
+               ! Compute contribution to the divergence
+
+               ITMP  = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DROP)))
+               H_S_B = H_SENS_Z_T(Z_INDEX,ITMP) + (TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
+               ITMP  = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_G)))
+               H_S   = H_SENS_Z_T(Z_INDEX,ITMP) + (TMP_G-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
+               DELTA_H_G = H_S_B - H_S
+               D_SOURCE(II,JJ,KK) = D_SOURCE(II,JJ,KK) + (MW_GAS/MW_DROP*M_VAP/M_GAS + (M_VAP*DELTA_H_G)/H_S_G_OLD) * WGT / DT
+               M_DOT_PPP(II,JJ,KK,Z_INDEX) = M_DOT_PPP(II,JJ,KK,Z_INDEX) + M_VAP*LP%RVC*WGT/DT
+               LP_B1%M_DOT_G_PP_ACTUAL(Z_INDEX) = LP_B1%M_DOT_G_PP_ACTUAL(Z_INDEX) + M_VAP/(A_DROP*DT)
+
+               ! Add energy losses and gains to overall energy budget array
+
+               Q_DOT_8 = Q_DOT_8 - Q_RAD*WGT/DT  ! Q_PART
+               Q_DOT_4 = Q_DOT_4 + M_VAP*H_S_B*WGT/DT                       ! Q_CONV
+               Q_DOT_3 = Q_DOT_3 + Q_RAD*WGT/DT                             ! Q_RADI
+
+               IF (LPC%Z_INDEX>0) M_DOT_Z = M_DOT_Z + WGT*M_VAP/DT/LPC%ADJUST_EVAPORATION
+
+               ! Keep track of total mass evaporated in cell
+
+               MVAP_TOT(II,JJ,KK) = MVAP_TOT(II,JJ,KK) + WGT*M_VAP
+
+               ! Update interim gas state for subsequent droplets in the same cell
+
+               M_GAS_NEW = M_GAS + WGT*M_VAP
+               ZZ_GET2 = (M_GAS/M_GAS_NEW)*ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES)
+               ZZ_GET2(Z_INDEX) = ZZ_GET2(Z_INDEX) + WGT*M_VAP/M_GAS_NEW
+               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP,H_L)
+               H_NEW = H_G_OLD + (H_L*TMP_DROP*M_VAP + Q_RAD*LPC%ADJUST_EVAPORATION)*WGT
+               TMP_G_NEW = TMP_G
+               CALL GET_TEMPERATURE(TMP_G_NEW,H_NEW/M_GAS_NEW,ZZ_GET2)
+               RHO_INTERIM(II,JJ,KK) = M_GAS_NEW*LP%RVC
+               ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES) = ZZ_GET2(1:N_TRACKED_SPECIES)
+               TMP_INTERIM(II,JJ,KK) = MAX(TMPMIN,TMP_G_NEW)
+
+               ! Force removal of droplet
+
+               LP%RADIUS = 0._EB
+
+            ELSE BOIL_ALL  ! boil only some of the liquid
+
+               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L,1),SS%C_P_L,TMP_DROP,C_DROP)
+               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP,H_L)
+               H_L = H_L*TMP_DROP
+               H_D_OLD  = H_L*M_DROP
+               ZZ_GET(1:N_TRACKED_SPECIES) = ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES)
+
+               ! Compute equilibrium PARTICLE vapor mass fraction, Y_DROP, and its derivative w.r.t. PARTICLE temperature
+
+               Y_DROP  = X_DROP/(MW_RATIO + (1._EB-MW_RATIO)*X_DROP)
+               IF (Y_DROP > Y_GAS) LP_B1%B_NUMBER = (Y_DROP - Y_GAS) / MAX(DY_MIN_BLOWING,1._EB-Y_DROP)
+
+               ! Compute temperature deriviative of the vapor mass fraction
+
+               DHOR     = H_V_A*MW_DROP/R0
+               DYDT = (MW_RATIO/(X_DROP*(1._EB-MW_RATIO)+MW_RATIO)**2) * &
+                      (DHOR*X_DROP/TMP_DROP**2+(1._EB/T_BOIL_EFF-1._EB/TMP_DROP)*DH_V_A_DT*MW_DROP/R0)
+
+               ! Set variables for heat transfer on solid
+
+               Y_GAS_A = Y_GAS
+               Y_DROP_A = Y_DROP
+
+               SOLID_OR_GAS_PHASE_2: IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
+
+                  CALL GET_FILM_PROPERTIES(1,PLATE_FILM_FACTOR,Y_DROP_A,Y_GAS_A,Z_INDEX_A,TMP_DROP,TMP_G,ZZ_GET, &
+                                           PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),TMP_FILM,MU_FILM,&
+                                           K_FILM,CP_FILM,D_FILM,RHO_FILM,PR_FILM,SC_FILM)
+
+                  ! Compute mcbar = rho_w a_w cp_w dx_w for first wall cell for limiting convective heat transfer
+
+                  IF (SF%THERMAL_BC_INDEX==THERMALLY_THICK) THEN
+                     RHOCBAR = 0._EB
+                     ITMP = MAX(0,MIN(I_MAX_TEMP,NINT(TMP_WALL)))
+                     DO NMAT=1,SF%N_MATL
+                        IF (ONE_D%MATL_COMP(NMAT)%RHO(1)<=TWENTY_EPSILON_EB) CYCLE
+                        RHOCBAR = RHOCBAR + ONE_D%MATL_COMP(NMAT)%RHO(1)*MATERIAL(SF%MATL_INDEX(NMAT))%C_S(ITMP)
+                     ENDDO
+                     MCBAR = RHOCBAR*B1%AREA*(ONE_D%X(1)-ONE_D%X(0))
+                     ARRAY_CASE = 3
+                     IF (MCBAR <= TWENTY_EPSILON_EB) THEN
+                        MCBAR = -1._EB
+                        ARRAY_CASE = 2
+                     ENDIF
+                  ELSEIF (SF%THERMAL_BC_INDEX==CONVECTIVE_FLUX_BC .OR. SF%THERMAL_BC_INDEX==NET_FLUX_BC) THEN
+                     MCBAR = -1._EB
+                     ARRAY_CASE = 1
+                  ELSE
+                     MCBAR = -1._EB
+                     ARRAY_CASE = 2
+                  ENDIF
+
+                  ! Compute heat transfer coefficient between liquid film and solid wall, H_WALL
+
+                  IF (LPC%HEAT_TRANSFER_COEFFICIENT_SOLID<0._EB .AND. ARRAY_CASE>1) THEN
+                     LENGTH = 1._EB
+                     SELECT CASE(ABS(BC%IOR))
+                        CASE(0:2) ;  VEL_LIQUID = LPC%VERTICAL_VELOCITY
+                        CASE(3)   ;  VEL_LIQUID = LPC%HORIZONTAL_VELOCITY
+                     END SELECT
+                     RE_LIQUID = SS%DENSITY_LIQUID*VEL_LIQUID*LENGTH/SS%MU_LIQUID
+                     CALL FORCED_CONVECTION_MODEL(NUSSELT_LIQUID,RE_LIQUID,SS%PR_LIQUID**ONTH,SURF_CARTESIAN)
+                     H_WALL = MAX(100._EB,NUSSELT_LIQUID*SS%K_LIQUID/LENGTH)
+                  ELSEIF (ARRAY_CASE>1) THEN
+                     H_WALL = LPC%HEAT_TRANSFER_COEFFICIENT_SOLID
+                  ELSE
+                     H_WALL = 0._EB
+                  ENDIF
+
+                  ! Convective heat transfer coefficient between droplet/film and gas, H_HEAT
+                  ! Incropera and Dewitt, Fundamentals of Heat and Mass Transfer, 7th Edition
+
+                  LENGTH   = 1._EB
+                  RE_L     = RHO_G*VEL*LENGTH/MU_FILM
+                  CALL FORCED_CONVECTION_MODEL(NUSSELT,RE_L,PR_FILM**ONTH,SURF_CARTESIAN)
+                  H_HEAT   = NUSSELT*K_FILM/LENGTH
+
+                  ! Compute mass transfer coefficient
+
+                  IF (Y_DROP<=Y_GAS) THEN
+                     H_MASS = 0._EB
+                  ELSE
+                     CALL FORCED_CONVECTION_MODEL(SHERWOOD,RE_L,SC_FILM**ONTH,SURF_CARTESIAN)
+                     !M# expressions taken from Sazhin, Prog in Energy and Comb Sci 32 (2006) 162-214
+                     SELECT CASE(LPC%EVAP_MODEL)
+                        CASE(RM_NO_B)
+                           H_MASS   = SHERWOOD*D_FILM/LENGTH
+                        CASE(RM_B,RM_LEWIS_B) !Sazhin M0 - M1
+                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/LP_B1%B_NUMBER
+                        CASE(RM_FL_LEWIS_B) !Sazhin M2
+                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/ &
+                                     (LP_B1%B_NUMBER*F_B(LP_B1%B_NUMBER))
+                     END SELECT
+                  ENDIF
+
+               ELSE SOLID_OR_GAS_PHASE_2
+
+                  CALL GET_FILM_PROPERTIES(1,SPHERE_FILM_FACTOR,Y_DROP_A,Y_GAS_A,Z_INDEX_A,TMP_DROP,TMP_G,ZZ_GET,&
+                                           PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),TMP_FILM,MU_FILM,&
+                                           K_FILM,CP_FILM,D_FILM,RHO_FILM,PR_FILM,SC_FILM)
+
+                  SH_FAC_GAS = 0.6_EB*SC_FILM**ONTH
+                  NU_FAC_GAS = 0.6_EB*PR_FILM**ONTH
+                  LENGTH = 2._EB*R_DROP
+                  RE_L = RHO_FILM*VEL*LENGTH/MU_FILM
+                  CALL DROPLET_H_MASS_H_HEAT_GAS(H_MASS,H_HEAT,D_FILM,K_FILM,CP_FILM,RHO_FILM,LENGTH,Y_DROP,Y_GAS,&
+                                                 LP_B1%B_NUMBER,NU_FAC_GAS,SH_FAC_GAS,RE_L,TMP_FILM,ZZ_GET,Z_INDEX,&
+                                                 LPC%EVAP_MODEL)
+                  H_WALL   = 0._EB
+                  TMP_WALL = TMPA
+                  MCBAR    = -1._EB
+                  ARRAY_CASE = 1
+
+               ENDIF SOLID_OR_GAS_PHASE_2
+
+               ! User-specified heat and mass transfer coefficients over-ride computed ones
+
+               IF (LPC%HEAT_TRANSFER_COEFFICIENT_GAS>=0._EB) H_HEAT=LPC%HEAT_TRANSFER_COEFFICIENT_GAS
+               IF (LPC%MASS_TRANSFER_COEFFICIENT>=0._EB)     H_MASS=LPC%MASS_TRANSFER_COEFFICIENT
+
+               ! Build and solve implicit arrays for updating particle, gas, and wall temperatures
+
+               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DROP)))
+               H1 = H_SENS_Z_T(Z_INDEX,ITMP)+(TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
+               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_G)))
+               H2 = H_SENS_Z_T(Z_INDEX,ITMP)+(TMP_G-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
+
+               AGHRHO = A_DROP*H_MASS*RHO_FILM/(1._EB+0.5_EB*LP%RVC*DT_SUBSTEP*A_DROP*WGT*H_MASS*RHO_FILM*(1._EB-Y_GAS)/RHO_G)
+
+               DTOG = DT_SUBSTEP*WGT/(M_GAS*CP)
+               DTGOG = 0.5_EB*DTOG*A_DROP*H_HEAT
+
+               DAHVHLDY = DTOG*AGHRHO*(H1-H2)*(Y_DROP-Y_GAS)
+               DADYDTHVHL=0.5_EB*DTOG*AGHRHO*(H1-H2)*DYDT
+
+               DTOP = DT_SUBSTEP/(M_DROP*C_DROP)
+               DTGOP = 0.5_EB*DTOP*A_DROP*H_HEAT
+
+               DADYHV = DTOP*AGHRHO*H_V*(Y_DROP-Y_GAS)
+               DADYDTHV=0.5_EB*DTOP*AGHRHO*DYDT*H_V
+
+               SELECT CASE (ARRAY_CASE)
+                  CASE(1) ! Gas Only
+                     A_COL(1) = 1._EB+DTGOG
+                     B_COL(1) = -(DTGOG+DADYDTHVHL)
+                     A_COL(2) = -DTGOP
+                     B_COL(2) = 1._EB+DTGOP+DADYDTHV
+                     D_VEC(1) = (1._EB-DTGOG)*TMP_G+(DTGOG-DADYDTHVHL)*TMP_DROP+DAHVHLDY
+                     D_VEC(2) = DTGOP*TMP_G+(1-DTGOP+DADYDTHV)*TMP_DROP-DADYHV+DTOP*Q_DOT_RAD
+                     TMP_DROP_NEW = -(A_COL(2)*D_VEC(1)-A_COL(1)*D_VEC(2))/(A_COL(1)*B_COL(2)-B_COL(1)*A_COL(2))
+                     TMP_G_NEW = (D_VEC(1)-B_COL(1)*TMP_DROP_NEW)/A_COL(1)
+                     TMP_WALL_NEW = TMP_WALL
+                  CASE(2) ! Const Temp Wall
+
+                     DTWOP = 0.5_EB*DTOP*A_DROP*H_WALL
+
+                     A_COL(1) = 1._EB+DTGOG
+                     B_COL(1) = -(DTGOG+DADYDTHVHL)
+                     A_COL(2) = -DTGOP
+                     B_COL(2) = 1._EB+DTGOP+DTWOP+DADYDTHV
+                     D_VEC(1) = (1._EB-DTGOG)*TMP_G+(DTGOG-DADYDTHVHL)*TMP_DROP+DAHVHLDY
+                     D_VEC(2) = DTGOP*TMP_G+(1-DTGOP-DTWOP+DADYDTHV)*TMP_DROP+2._EB*DTWOP*TMP_WALL-DADYHV+DTOP*Q_DOT_RAD
+                     TMP_DROP_NEW = -(A_COL(2)*D_VEC(1)-A_COL(1)*D_VEC(2))/(A_COL(1)*B_COL(2)-B_COL(1)*A_COL(2))
+                     TMP_G_NEW = (D_VEC(1)-B_COL(1)*TMP_DROP_NEW)/A_COL(1)
+                     TMP_WALL_NEW = TMP_WALL
+                  CASE(3) ! 1D Wall
+
+                     DTWOP = 0.5_EB*DTOP*A_DROP*H_WALL
+                     DTWOW = DT_SUBSTEP*A_DROP*WGT*H_WALL/(2._EB*MCBAR)
+
+                     A_COL(1) = 1._EB+DTGOG
+                     B_COL(1) = -(DTGOG+DADYDTHVHL)
+                     C_COL(1) = 0._EB
+                     A_COL(2) = 0._EB
+                     B_COL(2) = -DTWOW
+                     C_COL(2) = 1._EB+DTWOW
+                     A_COL(3) = -DTGOP
+                     B_COL(3) = 1._EB+DTGOP+DTWOP+DADYDTHV
+                     C_COL(3) = -DTWOP
+                     D_VEC(1) = (1._EB-DTGOG)*TMP_G+(DTGOG-DADYDTHVHL)*TMP_DROP+DAHVHLDY
+                     D_VEC(2) = DTWOW*TMP_DROP+(1._EB-DTWOW)*TMP_WALL
+                     D_VEC(3) = DTGOP*TMP_G+(1-DTGOP-DTWOP+DADYDTHV)*TMP_DROP+DTWOP*TMP_WALL-DADYHV+DTOP*Q_DOT_RAD
+                     TMP_DROP_NEW = (A_COL(1)*(D_VEC(2)*C_COL(3)-C_COL(2)*D_VEC(3))+D_VEC(1)*C_COL(2)*A_COL(3))/&
+                                    (A_COL(1)*(B_COL(2)*C_COL(3)-C_COL(2)*B_COL(3))+B_COL(1)*C_COL(2)*A_COL(3))
+                     TMP_WALL_NEW = (D_VEC(2)-B_COL(2)*TMP_DROP_NEW)/C_COL(2)
+                     TMP_G_NEW = (D_VEC(1)-B_COL(1)*TMP_DROP_NEW)/A_COL(1)
+               END SELECT
+               M_VAP = MAX(0._EB,MIN(M_DROP, DT_SUBSTEP * AGHRHO * (Y_DROP-Y_GAS+0.5_EB*DYDT*(TMP_DROP_NEW-TMP_DROP))))
+
+               ! Compute the total amount of heat extracted from the gas, wall and radiative fields
+
+               Q_RAD      = DT_SUBSTEP*Q_DOT_RAD
+               Q_CON_GAS  = DT_SUBSTEP*A_DROP*H_HEAT*0.5_EB*(TMP_G   +TMP_G_NEW   -TMP_DROP-TMP_DROP_NEW)
+               Q_CON_WALL = DT_SUBSTEP*A_DROP*H_WALL*0.5_EB*(TMP_WALL+TMP_WALL_NEW-TMP_DROP-TMP_DROP_NEW)
+               Q_TOT = Q_RAD+Q_CON_GAS+Q_CON_WALL
+               IF (Q_TOT >= M_DROP*H_V) M_VAP = M_DROP
+
+               ! Adjust drop temperature for variable liquid CP
+
+               EVAP_ALL: IF (M_VAP < M_DROP) THEN
+                  TMP_DROP_NEW = TMP_DROP + (Q_TOT - M_VAP * H_V)/(C_DROP * (M_DROP - M_VAP))
+                  ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
+                  ITMP2 = MIN(I_BOIL,MAX(I_MELT,NINT(TMP_DROP_NEW)))
+                  IF (ITMP/=ITMP2) THEN
+                     C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,ITMP2):MAX(ITMP,ITMP2)))/REAL(ABS(ITMP2-ITMP)+1,EB)
+                     TMP_DROP_NEW = TMP_DROP + (Q_TOT - M_VAP * H_V)/(C_DROP2 * (M_DROP - M_VAP))
+                  ENDIF
+
+                  IF (TMP_DROP_NEW<TMP_MELT) THEN
+                     ! If the PARTICLE temperature drops below its freezing point, just reset it
+                     TMP_DROP_NEW = TMP_MELT
+                  ELSEIF (TMP_DROP_NEW>T_BOIL_EFF) THEN
+                     ! If the PARTICLE temperature reaches boiling, use only enough energy from gas to vaporize liquid
+                     ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
+                     C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,I_BOIL):MAX(ITMP,I_BOIL)))/REAL(ABS(I_BOIL-ITMP)+1,EB)
+                     M_VAP  = MAX(0._EB,MIN(M_DROP,(Q_TOT-M_DROP*C_DROP2*(T_BOIL_EFF-TMP_DROP))/ &
+                              MAX(TWENTY_EPSILON_EB,H_V-C_DROP2*(T_BOIL_EFF-TMP_DROP))))
+                     IF (M_VAP == M_DROP .AND. Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
+                        Q_FRAC = M_VAP*H_V/Q_TOT
+                        Q_RAD = Q_RAD*Q_FRAC
+                        Q_CON_GAS = Q_CON_GAS*Q_FRAC
+                        Q_CON_WALL = Q_CON_WALL*Q_FRAC
+                     ENDIF
+                     TMP_DROP_NEW = T_BOIL_EFF
+                  ENDIF
+               ELSE EVAP_ALL
+                  IF (Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
+                     Q_FRAC = M_VAP*H_V/Q_TOT
+                     Q_RAD = Q_RAD*Q_FRAC
+                     Q_CON_GAS = Q_CON_GAS*Q_FRAC
+                     Q_CON_WALL = Q_CON_WALL*Q_FRAC
+                  ENDIF
+                  TMP_DROP_NEW = T_BOIL_EFF
+               ENDIF EVAP_ALL
+
+               IF (ARRAY_CASE==3) THEN
+                  IF (MCBAR > TWENTY_EPSILON_EB) TMP_WALL_NEW=TMP_WALL-WGT*Q_CON_WALL/MCBAR
+               ENDIF
+               M_DROP = M_DROP - M_VAP
+
+               ! Add fuel evaporation rate to running counter and adjust mass of evaporated fuel to account for different
+               ! Heat of Combustion between fuel PARTICLE and gas
+
+               M_VAP = LPC%ADJUST_EVAPORATION*M_VAP
+
+               M_GAS_NEW = M_GAS + WGT*M_VAP
+               Y_GAS_NEW = (Y_GAS*M_GAS+WGT*M_VAP)/M_GAS_NEW
+               ZZ_GET2 = M_GAS/M_GAS_NEW*ZZ_GET
+               ZZ_GET2(Z_INDEX) = ZZ_GET2(Z_INDEX) + WGT*M_VAP/M_GAS_NEW
+
+               T_BOIL_EFF = SS%TMP_V
+               CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP_NEW,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V2,H_V_A,T_BOIL_EFF,X_EQUIL,SS%H_V)
+               Y_EQUIL  = X_EQUIL/(MW_RATIO + (1._EB-MW_RATIO)*X_EQUIL)
+
+               ! Limit drop temperature decrease
+
+               IF (TMP_DROP_NEW < 0.9999_EB*TMP_DROP .AND. 1.05_EB*Y_EQUIL < Y_GAS_NEW .AND. M_VAP > 0._EB) THEN
+                  IF (Y_GAS_NEW - Y_GAS > 1.E-7_EB) THEN
+                     DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
+                     IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
+                        DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
+                        IF (.NOT. BTEST(PART_WARNING(IP),1)) THEN
+                           IF (DO_OMP) THEN
+                              !$OMP CRITICAL(PART_WARN_CRIT)
+                              WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_EQ < Y_G_N. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+                              !$OMP END CRITICAL(PART_WARN_CRIT)
+                           ELSE
+                              WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_EQ < Y_G_N. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+                           ENDIF
+                           PART_WARNING(IP) = IBSET(PART_WARNING(IP),1)
+                        ENDIF
+                     ELSE
+                        CYCLE TIME_ITERATION_LOOP
+                     ENDIF
+                  ENDIF
+               ENDIF
+
+               ! Limit supersaturation
+
+               IF (Y_GAS < Y_EQUIL .AND. M_VAP > 0._EB) THEN
+                  IF (Y_GAS_NEW/Y_EQUIL > 1.01_EB) THEN
+                     DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
+                     IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
+                        DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
+                        IF (.NOT. BTEST(PART_WARNING(IP),2)) THEN
+                           IF (DO_OMP) THEN
+                              !$OMP CRITICAL(PART_WARN_CRIT)
+                              WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_G_N > Y_EQ. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                              !$OMP END CRITICAL(PART_WARN_CRIT)
+                           ELSE
+                              WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_G_N > Y_EQ. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           ENDIF
+                           PART_WARNING(IP) = IBSET(PART_WARNING(IP),2)
+                        ENDIF
+                     ELSE
+                     CYCLE TIME_ITERATION_LOOP
+                     ENDIF
+                  ENDIF
+               ENDIF
+
+               ! Update gas temperature
+
+               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP_NEW,H_L)
+               H_NEW = H_G_OLD + (H_D_OLD - M_DROP*TMP_DROP_NEW*H_L + Q_CON_WALL + Q_RAD)*WGT
+               TMP_G_I = TMP_G
+               TMP_G_NEW = TMP_G
+               CALL GET_TEMPERATURE(TMP_G_NEW,H_NEW/M_GAS_NEW,ZZ_GET2)
+               IF (TMP_G_NEW < 0._EB) THEN
+                  DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
+                  IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
+                     DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
+                     TMP_G_NEW = 1._EB
+                     IF (.NOT. BTEST(PART_WARNING(IP),3)) THEN
+                        IF (DO_OMP) THEN
+                           !$OMP CRITICAL(PART_WARN_CRIT)
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < 0. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           !$OMP END CRITICAL(PART_WARN_CRIT)
+                        ELSE
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < 0. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        ENDIF
+                        PART_WARNING(IP) = IBSET(PART_WARNING(IP),3)
+                     ENDIF
+                  ELSE
+                     CYCLE TIME_ITERATION_LOOP
+                  ENDIF
+               ENDIF
+
+               ! Limit gas temperature change
+
+               IF (ABS(TMP_G_NEW/TMP_G - 1._EB) > 0.05_EB) THEN
+                  DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
+                  IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
+                     DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
+                     IF (.NOT. BTEST(PART_WARNING(IP),4)) THEN
+                        IF (DO_OMP) THEN
+                           !$OMP CRITICAL(PART_WARN_CRIT)
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Delta TMP_G. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           !$OMP END CRITICAL(PART_WARN_CRIT)
+                        ELSE
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Delta TMP_G. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        ENDIF
+                        PART_WARNING(IP) = IBSET(PART_WARNING(IP),4)
+                     ENDIF
+                  ELSE
+                     CYCLE TIME_ITERATION_LOOP
+                  ENDIF
+               ENDIF
+
+               IF (TMP_G_NEW < 0.9999_EB*TMP_G .AND. TMP_G_NEW < TMP_DROP_NEW) THEN
+                  DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
+                  IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
+                     DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
+                     IF (.NOT. BTEST(PART_WARNING(IP),5)) THEN
+                        IF (DO_OMP) THEN
+                           !$OMP CRITICAL(PART_WARN_CRIT)
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < TMP_D_N. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           !$OMP END CRITICAL(PART_WARN_CRIT)
+                        ELSE
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < TMP_D_N. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        ENDIF
+                        PART_WARNING(IP) = IBSET(PART_WARNING(IP),5)
+                     ENDIF
+                  ELSE
+                     CYCLE TIME_ITERATION_LOOP
+                  ENDIF
+               ENDIF
+
+               ! Update gas cell density, temperature, and mass fractions
+
+               RHO_INTERIM(II,JJ,KK) = M_GAS_NEW*LP%RVC
+               ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES) = ZZ_GET2(1:N_TRACKED_SPECIES)
+               TMP_INTERIM(II,JJ,KK) = TMP_G_NEW
+               IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) B2%WORK1 = TMP_WALL_NEW
+
+               ! Compute contribution to the divergence (reuse H1/H2 exact sensible enthalpy of Z_INDEX)
+
+               H_S_B = H1
+               H_S   = H2
+               DELTA_H_G = H_S_B - H_S
+               D_SOURCE(II,JJ,KK) = D_SOURCE(II,JJ,KK) + &
+                                    (MW_GAS/MW_DROP*M_VAP/M_GAS + (M_VAP*DELTA_H_G - Q_CON_GAS)/H_S_G_OLD) * WGT / DT
+               M_DOT_PPP(II,JJ,KK,Z_INDEX) = M_DOT_PPP(II,JJ,KK,Z_INDEX) + M_VAP*LP%RVC*WGT/DT
+               LP_B1%M_DOT_G_PP_ACTUAL(Z_INDEX) = LP_B1%M_DOT_G_PP_ACTUAL(Z_INDEX) + M_VAP/(A_DROP*DT)
+
+               ! Add stability checks
+
+               IF (PARTICLE_CFL) PART_UVWMAX_LOC = MAX(PART_UVWMAX_LOC,H_MASS,H_HEAT/(RHO_G*CP))
+
+               ! Add energy losses and gains to overall energy budget array
+
+               Q_DOT_8 = Q_DOT_8 - (Q_CON_GAS + Q_CON_WALL + Q_RAD)*WGT/DT  ! Q_PART
+               Q_DOT_4 = Q_DOT_4 + M_VAP*H_S_B*WGT/DT                       ! Q_CONV
+               Q_DOT_3 = Q_DOT_3 + Q_RAD*WGT/DT                             ! Q_RADI
+               Q_DOT_5 = Q_DOT_5 + Q_CON_WALL*WGT/DT                        ! Q_COND
+
+               IF (LPC%Z_INDEX>0) M_DOT_Z = M_DOT_Z + WGT*M_VAP/DT/LPC%ADJUST_EVAPORATION
+
+               ! Keep track of total mass evaporated in cell
+
+               MVAP_TOT(II,JJ,KK) = MVAP_TOT(II,JJ,KK) + WGT*M_VAP
+
+               ! Update PARTICLE quantities
+
+               LP%RADIUS    = (M_DROP/FTPR)**ONTH
+               LP_B1%TMP_F  = TMP_DROP_NEW
+               LP%MASS      = M_DROP
+
+               ! Sum convection for surfaces
+               IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
+                  Q_CON_SUM = Q_CON_SUM + Q_CON_WALL
+               ENDIF
+
+            ENDIF BOIL_ALL
+
+         ENDIF KILL_RADIUS_CHECK
+
+         ! Get out of the sub-timestep loop if the PARTICLE has evaporated completely (still deposit Q_CON_SUM to surface)
+
+         IF (LP%RADIUS<=LPC%KILL_RADIUS) EXIT TIME_ITERATION_LOOP
+
+         DT_SUM = DT_SUM + DT_SUBSTEP
+         DT_SUBSTEP = MIN(DT-DT_SUM,DT_SUBSTEP * 1.5_EB)
+
+      ENDDO TIME_ITERATION_LOOP
+
+      ! Compute surface cooling
+
+      IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
+         IF (LP%RADIUS>LPC%KILL_RADIUS) THEN
+            R_DROP = LP%RADIUS
+            A_DROP = WGT*PI*R_DROP**2
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX) + A_DROP*0.5_EB*(TMP_DROP+TMP_DROP_NEW)
+         ENDIF
+         B2%LP_CPUA(LPC%ARRAY_INDEX) = B2%LP_CPUA(LPC%ARRAY_INDEX) + &
+                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*WGT*Q_CON_SUM/(B1%AREA*DT)
+      ENDIF
+
+
+      IF (USE_BUCKETS) THEN
+         IP = PMET_PART_NEXT(IP)
+      ELSE
+         IP = 0
+      ENDIF
+   ENDDO PARTICLE_LOOP
+ENDDO OUTER_LOOP
+
+END SUBROUTINE PMET_PROCESS_RANGE
 
 
 !> \brief Clip particle drag fluxes to plus/minus abs(u)/dt

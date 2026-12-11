@@ -232,7 +232,7 @@ MODULE HYPRE_INTERFACE
    REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_STRONG_THRES_2D = 0.25D0 ! 2D Poisson strong threshold
    REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_TRUNC_FACTOR    = 0.3D0  ! Interpolation truncation factor
    INTEGER, PARAMETER :: HYPRE_PRECOND_PMAXELMTS            = 4      ! Max interpolation elements per row
-   INTEGER, PARAMETER :: HYPRE_PRECOND_AGG_MIN_UNKH         = 10000  ! Min unknowns to enable 1-level aggressive coarsening
+   INTEGER, PARAMETER :: HYPRE_PRECOND_AGG_MIN_UNKH         = 100000 ! Min unknowns to enable 1-level aggressive coarsening (non-CC_IBM 3D)
 #ifdef WITH_HYPRE_GPU
    INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE_ACTIVE = 8     ! PMIS coarsening (GPU-friendly)
    INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE_ACTIVE   = 18    ! L1-Jacobi smoother (GPU-friendly)
