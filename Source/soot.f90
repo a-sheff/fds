@@ -25,17 +25,37 @@ SUBROUTINE SETTLING_VELOCITY(NM)
 USE PHYSICAL_FUNCTIONS, ONLY: GET_VISCOSITY,GET_CONDUCTIVITY,CUNNINGHAM
 USE GLOBAL_CONSTANTS, ONLY: PREDICTOR,GVEC,NULL_BOUNDARY,OPEN_BOUNDARY,INTERPOLATED_BOUNDARY,&
                             GRAVITATIONAL_SETTLING,THERMOPHORETIC_SETTLING
-REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES),TMP_G,MU_G,K_G,KN,KN_FAC,CN,ALPHA,RHS,DTDN,PRES_G,RHO_G,GRAV_FAC,GRAV_VEL
+REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES),TMP_G,MU_G,K_G,KN,KN_FAC,CN,ALPHA,DTDN,PRES_G,RHO_G,GRAV_VEL
+REAL(EB) :: GRAV_FAC(N_TRACKED_SPECIES),THERM_DIAM(N_TRACKED_SPECIES),MEAN_DIAM(N_TRACKED_SPECIES),COND_SOLID(N_TRACKED_SPECIES)
+REAL(EB) :: V_LOC,FLUX_VAL,THERM_BASE,INV_MU
 REAL(EB), PARAMETER :: CS=1.17_EB,CT=2.2_EB,CM=1.146_EB
 REAL(EB), PARAMETER :: CM3=3._EB*CM,CS2=CS*2._EB,CT2=2._EB*CT
 INTEGER, INTENT(IN) :: NM
-INTEGER :: I,J,K,N,IW,IIG,JJG,KKG,IOR
-REAL(EB), POINTER, DIMENSION(:,:,:) :: U_SETTLE,V_SETTLE,W_SETTLE,RHOP
+INTEGER :: I,J,K,N,IW,IIG,JJG,KKG,IOR,IDEP,N_DEP
+INTEGER :: DEP_SPEC(N_TRACKED_SPECIES)
+INTEGER(1), ALLOCATABLE :: WALL_MASK(:,:,:)
+REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 
 CALL POINT_TO_MESH(NM)
+
+N_DEP = 0
+DO N = 1, N_TRACKED_SPECIES
+   IF (.NOT. SPECIES_MIXTURE(N)%DEPOSITING) CYCLE
+   N_DEP = N_DEP + 1
+   DEP_SPEC(N_DEP)   = N
+   MEAN_DIAM(N_DEP)  = SPECIES_MIXTURE(N)%MEAN_DIAMETER
+   THERM_DIAM(N_DEP) = SPECIES_MIXTURE(N)%THERMOPHORETIC_DIAMETER
+   COND_SOLID(N_DEP) = SPECIES_MIXTURE(N)%CONDUCTIVITY_SOLID
+   IF (GRAVITATIONAL_SETTLING) THEN
+      GRAV_FAC(N_DEP) = SPECIES_MIXTURE(N)%MEAN_DIAMETER**2 * SPECIES_MIXTURE(N)%DENSITY_SOLID / 18._EB
+   ELSE
+      GRAV_FAC(N_DEP) = 0._EB
+   ENDIF
+ENDDO
+IF (N_DEP == 0) RETURN
 
 IF (PREDICTOR) THEN
    RHOP => RHO
@@ -45,132 +65,185 @@ ELSE
    ZZP  => ZZS
 ENDIF
 
-U_SETTLE => WORK7
-V_SETTLE => WORK8
-W_SETTLE => WORK9
+! Compact 3-bit wall mask (bit 0 = X, bit 1 = Y, bit 2 = Z) shared across all depositing species.
+! Wall removal is handled by the wall BC so face settling velocities are zeroed on solid boundaries.
+ALLOCATE(WALL_MASK(0:IBAR,0:JBAR,0:KBAR))
+WALL_MASK = 0_1
+WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+   WC => WALL(IW)
+   IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. &
+       WC%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. &
+       WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE WALL_LOOP
+   BC => BOUNDARY_COORD(WC%BC_INDEX)
+   IIG = BC%IIG
+   JJG = BC%JJG
+   KKG = BC%KKG
+   IOR = BC%IOR
+   SELECT CASE(IOR)
+      CASE (-1)
+         WALL_MASK(IIG,JJG,KKG)   = IBSET(WALL_MASK(IIG,JJG,KKG),   0)
+      CASE ( 1)
+         WALL_MASK(IIG-1,JJG,KKG) = IBSET(WALL_MASK(IIG-1,JJG,KKG), 0)
+      CASE (-2)
+         WALL_MASK(IIG,JJG,KKG)   = IBSET(WALL_MASK(IIG,JJG,KKG),   1)
+      CASE ( 2)
+         WALL_MASK(IIG,JJG-1,KKG) = IBSET(WALL_MASK(IIG,JJG-1,KKG), 1)
+      CASE (-3)
+         WALL_MASK(IIG,JJG,KKG)   = IBSET(WALL_MASK(IIG,JJG,KKG),   2)
+      CASE ( 3)
+         WALL_MASK(IIG,JJG,KKG-1) = IBSET(WALL_MASK(IIG,JJG,KKG-1), 2)
+   END SELECT
+ENDDO WALL_LOOP
 
-SPEC_LOOP: DO N=1,N_TRACKED_SPECIES
-   IF (.NOT.SPECIES_MIXTURE(N)%DEPOSITING) CYCLE SPEC_LOOP
-   U_SETTLE = 0._EB
-   V_SETTLE = 0._EB
-   W_SETTLE = 0._EB
-   IF (GRAVITATIONAL_SETTLING) GRAV_FAC = SPECIES_MIXTURE(N)%MEAN_DIAMETER**2*SPECIES_MIXTURE(N)%DENSITY_SOLID/18._EB
-   DO K=0,KBAR
-      DO J=0,JBAR
-         ILOOP: DO I=0,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE ILOOP
-            TMP_G = 0.5_EB*(TMP(I,J,K)+TMP(I+1,J,K))
-            ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I+1,J,K,1:N_TRACKED_SPECIES))
-            RHO_G = 0.5_EB*(RHOP(I,J,K)+RHOP(I+1,J,K))
-            PRES_G=0.5_EB*(PBAR(K,PRESSURE_ZONE(I,J,K))+PBAR(K,PRESSURE_ZONE(I+1,J,K)))
+! X-faces: compute shared gas properties ONCE per face across all depositing species (parallel over K)
+!$OMP PARALLEL DO SCHEDULE(STATIC) &
+!$OMP& PRIVATE(K,J,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G,THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL)
+DO K=1,KBAR
+   DO J=1,JBAR
+      DO I=0,IBAR
+         IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+         IF (BTEST(WALL_MASK(I,J,K), 0)) CYCLE
+         TMP_G = 0.5_EB*(TMP(I,J,K)+TMP(I+1,J,K))
+         ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I+1,J,K,1:N_TRACKED_SPECIES))
+         RHO_G = 0.5_EB*(RHOP(I,J,K)+RHOP(I+1,J,K))
+         PRES_G= 0.5_EB*(PBAR(K,PRESSURE_ZONE(I,J,K))+PBAR(K,PRESSURE_ZONE(I+1,J,K)))
+         CALL GET_VISCOSITY(ZZ_GET,MU_G,TMP_G)
+         INV_MU = 1._EB/MU_G
+         ! Kn=2 lambda/d, lambda has sqrt(1/2). kn_fac has 2*sqrt(1/2)=sqrt(4/2)=sqrt(2)
+         KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G
+         IF (THERMOPHORETIC_SETTLING) THEN
             DTDN = -(TMP(I+1,J,K)-TMP(I,J,K))*RDXN(I)
-            CALL GET_VISCOSITY(ZZ_GET,MU_G,TMP_G)
-            ! Kn=2 lambda/d, lambda has sqrt(1/2). kn_fac has 2*sqrt(1/2)=sqrt(4/2)=sqrt(2)
-            KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G 
+            CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
+            THERM_BASE = CS2*MU_G/(TMP_G*RHO_G)*DTDN
+         ENDIF
+         DO IDEP=1,N_DEP
+            N = DEP_SPEC(IDEP)
+            V_LOC = 0._EB
             IF (THERMOPHORETIC_SETTLING) THEN
-               KN = KN_FAC/SPECIES_MIXTURE(N)%THERMOPHORETIC_DIAMETER 
+               KN = KN_FAC/THERM_DIAM(IDEP)
                CN = CUNNINGHAM(KN)
-               CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
-               ALPHA = K_G/SPECIES_MIXTURE(N)%CONDUCTIVITY_SOLID
-               U_SETTLE(I,J,K) = U_SETTLE(I,J,K) + CS2*(ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1+2*ALPHA+CT2*KN)) * &
-                                 MU_G/(TMP_G*RHO_G)*DTDN
+               ALPHA = K_G/COND_SOLID(IDEP)
+               V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
             ENDIF
             IF (GRAVITATIONAL_SETTLING) THEN
-               KN = KN_FAC/SPECIES_MIXTURE(N)%MEAN_DIAMETER
+               KN = KN_FAC/MEAN_DIAM(IDEP)
                CN = CUNNINGHAM(KN)
-               GRAV_VEL = GRAV_FAC*CN/MU_G
-               U_SETTLE(I,J,K) = U_SETTLE(I,J,K) + GVEC(1)*GRAV_VEL
+               GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
+               V_LOC = V_LOC + GVEC(1)*GRAV_VEL
             ENDIF
-
-            TMP_G = 0.5_EB*(TMP(I,J,K)+TMP(I,J+1,K))
-            ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I,J+1,K,1:N_TRACKED_SPECIES))
-            RHO_G = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J+1,K))
-            PRES_G=0.5_EB*(PBAR(K,PRESSURE_ZONE(I,J,K))+PBAR(K,PRESSURE_ZONE(I,J+1,K)))
-            DTDN = -(TMP(I,J+1,K)-TMP(I,J,K))*RDYN(J)
-            CALL GET_VISCOSITY(ZZ_GET,MU_G,TMP_G)
-            KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G
-            IF (THERMOPHORETIC_SETTLING) THEN
-               KN = KN_FAC/SPECIES_MIXTURE(N)%THERMOPHORETIC_DIAMETER
-               CN = CUNNINGHAM(KN)
-               CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
-               ALPHA = K_G/SPECIES_MIXTURE(N)%CONDUCTIVITY_SOLID
-               V_SETTLE(I,J,K) = V_SETTLE(I,J,K) + CS2*(ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1+2*ALPHA+CT2*KN)) * &
-                                 MU_G/(TMP_G*RHO_G)*DTDN
+            FLUX_VAL = R(I)*FX(I,J,K,N)*V_LOC
+            IF (I >= 1) THEN
+               DEL_RHO_D_DEL_Z(I,J,K,N) = DEL_RHO_D_DEL_Z(I,J,K,N) - FLUX_VAL*RDX(I)*RRN(I)
             ENDIF
-            IF (GRAVITATIONAL_SETTLING) THEN
-               KN = KN_FAC/SPECIES_MIXTURE(N)%MEAN_DIAMETER
-               CN = CUNNINGHAM(KN)
-               GRAV_VEL = GRAV_FAC*CN/MU_G
-               V_SETTLE(I,J,K) = V_SETTLE(I,J,K) + GVEC(2)*GRAV_VEL
+            IF (I < IBAR) THEN
+               IF (.NOT. CELL(CELL_INDEX(I+1,J,K))%SOLID) &
+                  DEL_RHO_D_DEL_Z(I+1,J,K,N) = DEL_RHO_D_DEL_Z(I+1,J,K,N) + FLUX_VAL*RDX(I+1)*RRN(I+1)
             ENDIF
-
-            TMP_G = 0.5_EB*(TMP(I,J,K)+TMP(I,J,K+1))
-            ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I,J,K+1,1:N_TRACKED_SPECIES))
-            RHO_G = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J,K+1))
-            PRES_G=0.5_EB*(PBAR(K,PRESSURE_ZONE(I,J,K))+PBAR(K+1,PRESSURE_ZONE(I,J,K+1)))
-            DTDN = -(TMP(I,J,K+1)-TMP(I,J,K))*RDZN(K)
-            CALL GET_VISCOSITY(ZZ_GET,MU_G,TMP_G)
-            KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G
-            IF (THERMOPHORETIC_SETTLING) THEN
-               KN = KN_FAC/SPECIES_MIXTURE(N)%THERMOPHORETIC_DIAMETER
-               CN = CUNNINGHAM(KN)
-               CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
-               ALPHA = K_G/SPECIES_MIXTURE(N)%CONDUCTIVITY_SOLID
-               W_SETTLE(I,J,K) = W_SETTLE(I,J,K) + CS2*(ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1+2*ALPHA+CT2*KN)) * &
-                                MU_G/(TMP_G*RHO_G)*DTDN
-            ENDIF
-            IF (GRAVITATIONAL_SETTLING) THEN
-               KN = KN_FAC/SPECIES_MIXTURE(N)%MEAN_DIAMETER
-               CN = CUNNINGHAM(KN)
-               GRAV_VEL = GRAV_FAC*CN/MU_G
-               W_SETTLE(I,J,K) = W_SETTLE(I,J,K) + GVEC(3)*GRAV_VEL
-            ENDIF
-         ENDDO ILOOP
-      ENDDO
-   ENDDO
-
-   ! Wall removal handled by wall BC
-
-   WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-      WC => WALL(IW)
-      BC => BOUNDARY_COORD(WC%BC_INDEX)
-      IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. &
-          WC%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. &
-          WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE WALL_LOOP
-      IIG = BC%IIG
-      JJG = BC%JJG
-      KKG = BC%KKG
-      IOR = BC%IOR
-      SELECT CASE(IOR)
-         CASE (-1)
-            U_SETTLE(IIG,JJG,KKG)   = 0._EB
-         CASE ( 1)
-            U_SETTLE(IIG-1,JJG,KKG) = 0._EB
-         CASE (-2)
-            V_SETTLE(IIG,JJG,KKG)   = 0._EB
-         CASE ( 2)
-            V_SETTLE(IIG,JJG-1,KKG) = 0._EB
-         CASE (-3)
-            W_SETTLE(IIG,JJG,KKG)   = 0._EB
-         CASE ( 3)
-            W_SETTLE(IIG,JJG,KKG-1) = 0._EB
-      END SELECT
-   ENDDO WALL_LOOP
-
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-
-            RHS = ( R(I)*FX(I,J,K,N)*U_SETTLE(I,J,K) - R(I-1)*FX(I-1,J,K,N)*U_SETTLE(I-1,J,K) )*RDX(I)*RRN(I) &
-                + (      FY(I,J,K,N)*V_SETTLE(I,J,K) -        FY(I,J-1,K,N)*V_SETTLE(I,J-1,K) )*RDY(J)        &
-                + (      FZ(I,J,K,N)*W_SETTLE(I,J,K) -        FZ(I,J,K-1,N)*W_SETTLE(I,J,K-1) )*RDZ(K)
-
-            DEL_RHO_D_DEL_Z(I,J,K,N) = DEL_RHO_D_DEL_Z(I,J,K,N) - RHS
          ENDDO
       ENDDO
    ENDDO
-ENDDO SPEC_LOOP
+ENDDO
+!$OMP END PARALLEL DO
+
+! Y-faces: compute shared gas properties ONCE per face across all depositing species (parallel over K)
+!$OMP PARALLEL DO SCHEDULE(STATIC) &
+!$OMP& PRIVATE(K,J,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G,THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL)
+DO K=1,KBAR
+   DO J=0,JBAR
+      DO I=1,IBAR
+         IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+         IF (BTEST(WALL_MASK(I,J,K), 1)) CYCLE
+         TMP_G = 0.5_EB*(TMP(I,J,K)+TMP(I,J+1,K))
+         ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I,J+1,K,1:N_TRACKED_SPECIES))
+         RHO_G = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J+1,K))
+         PRES_G= 0.5_EB*(PBAR(K,PRESSURE_ZONE(I,J,K))+PBAR(K,PRESSURE_ZONE(I,J+1,K)))
+         CALL GET_VISCOSITY(ZZ_GET,MU_G,TMP_G)
+         INV_MU = 1._EB/MU_G
+         KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G
+         IF (THERMOPHORETIC_SETTLING) THEN
+            DTDN = -(TMP(I,J+1,K)-TMP(I,J,K))*RDYN(J)
+            CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
+            THERM_BASE = CS2*MU_G/(TMP_G*RHO_G)*DTDN
+         ENDIF
+         DO IDEP=1,N_DEP
+            N = DEP_SPEC(IDEP)
+            V_LOC = 0._EB
+            IF (THERMOPHORETIC_SETTLING) THEN
+               KN = KN_FAC/THERM_DIAM(IDEP)
+               CN = CUNNINGHAM(KN)
+               ALPHA = K_G/COND_SOLID(IDEP)
+               V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
+            ENDIF
+            IF (GRAVITATIONAL_SETTLING) THEN
+               KN = KN_FAC/MEAN_DIAM(IDEP)
+               CN = CUNNINGHAM(KN)
+               GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
+               V_LOC = V_LOC + GVEC(2)*GRAV_VEL
+            ENDIF
+            FLUX_VAL = FY(I,J,K,N)*V_LOC
+            IF (J >= 1) THEN
+               DEL_RHO_D_DEL_Z(I,J,K,N) = DEL_RHO_D_DEL_Z(I,J,K,N) - FLUX_VAL*RDY(J)
+            ENDIF
+            IF (J < JBAR) THEN
+               IF (.NOT. CELL(CELL_INDEX(I,J+1,K))%SOLID) &
+                  DEL_RHO_D_DEL_Z(I,J+1,K,N) = DEL_RHO_D_DEL_Z(I,J+1,K,N) + FLUX_VAL*RDY(J+1)
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+
+! Z-faces: compute shared gas properties ONCE per face across all depositing species (parallel over J, race-free in K)
+!$OMP PARALLEL DO SCHEDULE(STATIC) &
+!$OMP& PRIVATE(J,K,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G,THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL)
+DO J=1,JBAR
+   DO K=0,KBAR
+      DO I=1,IBAR
+         IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+         IF (BTEST(WALL_MASK(I,J,K), 2)) CYCLE
+         TMP_G = 0.5_EB*(TMP(I,J,K)+TMP(I,J,K+1))
+         ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(I,J,K,1:N_TRACKED_SPECIES)+ZZP(I,J,K+1,1:N_TRACKED_SPECIES))
+         RHO_G = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J,K+1))
+         PRES_G= 0.5_EB*(PBAR(K,PRESSURE_ZONE(I,J,K))+PBAR(K+1,PRESSURE_ZONE(I,J,K+1)))
+         CALL GET_VISCOSITY(ZZ_GET,MU_G,TMP_G)
+         INV_MU = 1._EB/MU_G
+         KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G
+         IF (THERMOPHORETIC_SETTLING) THEN
+            DTDN = -(TMP(I,J,K+1)-TMP(I,J,K))*RDZN(K)
+            CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
+            THERM_BASE = CS2*MU_G/(TMP_G*RHO_G)*DTDN
+         ENDIF
+         DO IDEP=1,N_DEP
+            N = DEP_SPEC(IDEP)
+            V_LOC = 0._EB
+            IF (THERMOPHORETIC_SETTLING) THEN
+               KN = KN_FAC/THERM_DIAM(IDEP)
+               CN = CUNNINGHAM(KN)
+               ALPHA = K_G/COND_SOLID(IDEP)
+               V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
+            ENDIF
+            IF (GRAVITATIONAL_SETTLING) THEN
+               KN = KN_FAC/MEAN_DIAM(IDEP)
+               CN = CUNNINGHAM(KN)
+               GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
+               V_LOC = V_LOC + GVEC(3)*GRAV_VEL
+            ENDIF
+            FLUX_VAL = FZ(I,J,K,N)*V_LOC
+            IF (K >= 1) THEN
+               DEL_RHO_D_DEL_Z(I,J,K,N) = DEL_RHO_D_DEL_Z(I,J,K,N) - FLUX_VAL*RDZ(K)
+            ENDIF
+            IF (K < KBAR) THEN
+               IF (.NOT. CELL(CELL_INDEX(I,J,K+1))%SOLID) &
+                  DEL_RHO_D_DEL_Z(I,J,K+1,N) = DEL_RHO_D_DEL_Z(I,J,K+1,N) + FLUX_VAL*RDZ(K+1)
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+
+DEALLOCATE(WALL_MASK)
 
 END SUBROUTINE SETTLING_VELOCITY
 
@@ -327,7 +400,8 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
                MOBILITY(N) = CUNNINGHAM(KN)*MOBILITY_FAC(NS,N)/MUG
                TERMINAL(N) = MOBILITY(N)*GRAV*BIN_X(NS,N)
                AM = A_FAC(NS,N)*SQRT(TMP_G)*MOBILITY(N)
-               AMT(N) = ((PARTICLE_RADIUS(NS,N)+AM)**3-(PARTICLE_RADIUS(NS,N)**2+AM**2)**1.5_EB)/&
+               AMT(N) = ((PARTICLE_RADIUS(NS,N)+AM)**3 - &
+                         (PARTICLE_RADIUS(NS,N)**2+AM**2)*SQRT(PARTICLE_RADIUS(NS,N)**2+AM**2))/ &
                         (3._EB*PARTICLE_RADIUS(NS,N)*AM)-PARTICLE_RADIUS(NS,N)
             ENDDO
             PHI = 0._EB
@@ -343,10 +417,10 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
                   VREL = ABS(TERMINAL(N)-TERMINAL(NN))
                   PHI_G = PHI_G_FAC(NS,N,NN)*VREL
                   PHI_S = PHI_S_FAC(NS,N,NN)*SQRT(RHO_G/MUG*DISSIPATION_RATE)
-                  IF (GRAV <= TWENTY_EPSILON_EB) THEN
-                     PHI_I = 0
+                  IF (GRAV <= TWENTY_EPSILON_EB .OR. DISSIPATION_RATE <= 0._EB) THEN
+                     PHI_I = 0._EB
                   ELSE
-                     PHI_I = PHI_I_FAC(NS,N,NN)*(RHO_G/MUG*DISSIPATION_RATE**3)**0.25_EB*VREL/GRAV
+                     PHI_I = PHI_I_FAC(NS,N,NN)*SQRT(SQRT(RHO_G/MUG*DISSIPATION_RATE**3))*VREL/GRAV
                   ENDIF
                   PHI(N,NN) = PHI_B+PHI_G+SQRT(PHI_S**2+PHI_I**2)
                   PHI(NN,N) = PHI(N,NN)
@@ -374,7 +448,7 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
 
                N3(1:NBINS) = N1(1:NBINS) + N2(1:NBINS)
                N3(1:NBINS) = N3(1:NBINS) + N0(1:NBINS)
-               TOL = MAXVAL((N0(1:NBINS)-N3(1:NBINS))/(N0(1:NBINS)+TINY_EB))
+               TOL = MAXVAL((N0(1:NBINS)-N3(1:NBINS))/MAX(N0(1:NBINS),MIN_AGGLOMERATION))
                IF (TOL > 0.3_EB) THEN
                   DT_SUBSTEP = DT_SUBSTEP * 0.3_EB/ TOL
                ELSE
@@ -577,18 +651,18 @@ DO NS=1, N_TRACKED_SPECIES
    SM => SPECIES_MIXTURE(NS)
    IF (.NOT. SM%DEPOSITING) CYCLE
    R_RATIO = 0.5_EB*SM%MEAN_DIAMETER/R_D
-   EFF_IN_VIS = (1._EB + R_RATIO)**2._EB * (1._EB - 3._EB/(2._EB*(1._EB + R_RATIO)) + 1._EB/(2._EB*(1._EB + R_RATIO)**3))
-   EFF_IN_POT = (1._EB + R_RATIO)**2._EB - (1._EB + R_RATIO)
+   EFF_IN_VIS = (1._EB + R_RATIO)**2 * (1._EB - 3._EB/(2._EB*(1._EB + R_RATIO)) + 1._EB/(2._EB*(1._EB + R_RATIO)**3))
+   EFF_IN_POT = (1._EB + R_RATIO)**2 - (1._EB + R_RATIO)
    EFF_IN = (EFF_IN_VIS + EFF_IN_POT * RE/60._EB)/(1._EB + RE/60._EB)
-   STK = 0.5_EB * SM%MEAN_DIAMETER**2._EB * SM%DENSITY_SOLID * VREL / (9._EB*MU_G*R_D)
+   STK = 0.5_EB * SM%MEAN_DIAMETER**2 * SM%DENSITY_SOLID * VREL / (9._EB*MU_G*R_D)
    IF (STK <= 0.0834_EB) THEN
       EFF_IM_POT = 0._EB
    ELSE
-      EFF_IM_POT = (STK / (STK + 0.5_EB))**2._EB
+      EFF_IM_POT = (STK / (STK + 0.5_EB))**2
       IF (STK < 0.2_EB) EFF_IM_POT = (STK-0.0834_EB)/(0.2_EB-0.0834_EB)*EFF_IM_POT
    ENDIF
    IF (STK > 1.214_EB) THEN
-      EFF_IM_VIS = (1._EB+0.75_EB*LOG(2._EB*STK)/(STK-1.214_EB))**(-2._EB)
+      EFF_IM_VIS = 1._EB / (1._EB+0.75_EB*LOG(2._EB*STK)/(STK-1.214_EB))**2
    ELSE
       EFF_IM_VIS = 0._EB
    ENDIF

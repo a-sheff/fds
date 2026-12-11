@@ -175,6 +175,11 @@ velo.o: FFLAGS += $(FOPENMPFLAGS)
 radi.o: FFLAGS += $(FOPENMPFLAGS)
 wall.o: FFLAGS += $(FOPENMPFLAGS)
 main.o: FFLAGS += $(FOPENMPFLAGS)
+# [HOOK:rad-chem] OpenMP for chemistry, RadCal, soot, and combustion
+chem.o: FFLAGS += $(FOPENMPFLAGS)
+rcal.o: FFLAGS += $(FOPENMPFLAGS)
+soot.o: FFLAGS += $(FOPENMPFLAGS)
+fire.o: FFLAGS += $(FOPENMPFLAGS)
 
 ccib.obj: FFLAGS += $(FOPENMPFLAGS)
 divg.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -186,6 +191,11 @@ velo.obj: FFLAGS += $(FOPENMPFLAGS)
 radi.obj: FFLAGS += $(FOPENMPFLAGS)
 wall.obj: FFLAGS += $(FOPENMPFLAGS)
 main.obj: FFLAGS += $(FOPENMPFLAGS)
+# [HOOK:rad-chem] OpenMP for chemistry, RadCal, soot, and combustion
+chem.obj: FFLAGS += $(FOPENMPFLAGS)
+rcal.obj: FFLAGS += $(FOPENMPFLAGS)
+soot.obj: FFLAGS += $(FOPENMPFLAGS)
+fire.obj: FFLAGS += $(FOPENMPFLAGS)
 
 # Windows Intel Fortran Compiler and Intel MPI
 #*** Note: the script, Build\Scripts\setup_intel_compilers.bat, must be run before running make with this target
