@@ -174,6 +174,7 @@ turb.o: FFLAGS += $(FOPENMPFLAGS)
 velo.o: FFLAGS += $(FOPENMPFLAGS)
 radi.o: FFLAGS += $(FOPENMPFLAGS)
 wall.o: FFLAGS += $(FOPENMPFLAGS)
+part.o: FFLAGS += $(FOPENMPFLAGS) # [HOOK:wall-part]
 main.o: FFLAGS += $(FOPENMPFLAGS)
 
 ccib.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -185,6 +186,7 @@ turb.obj: FFLAGS += $(FOPENMPFLAGS)
 velo.obj: FFLAGS += $(FOPENMPFLAGS)
 radi.obj: FFLAGS += $(FOPENMPFLAGS)
 wall.obj: FFLAGS += $(FOPENMPFLAGS)
+part.obj: FFLAGS += $(FOPENMPFLAGS) # [HOOK:wall-part]
 main.obj: FFLAGS += $(FOPENMPFLAGS)
 
 # Windows Intel Fortran Compiler and Intel MPI
