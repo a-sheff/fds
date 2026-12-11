@@ -896,6 +896,17 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
 
+! [HOOK:rad-chem] High-order RTE, Thurgood T_N quadrature, and soot-coupled WSGG parameters
+INTEGER, PARAMETER :: RAD_SCHEME_UPWIND = 1 !< First-order upwind RTE spatial scheme (default)
+INTEGER, PARAMETER :: RAD_SCHEME_CLAM   = 2 !< Second-order Darwish-Moukalled stretched CLAM TVD RTE scheme
+INTEGER, PARAMETER :: RAD_SCHEME_MINMOD = 3 !< Second-order MINMOD TVD RTE scheme
+INTEGER :: RADIATION_SCHEME_FLAG = RAD_SCHEME_UPWIND !< Active RTE spatial differencing scheme
+INTEGER :: RTE_DEFERRED_CORRECTION_ITERATIONS = 1    !< Deferred-correction sweeps per angle for high-order RTE
+CHARACTER(LABEL_LENGTH) :: RADIATION_SCHEME = 'UPWIND' !< Namelist selector: UPWIND, CLAM (or SECOND_ORDER/TVD), MINMOD
+LOGICAL :: THURGOOD_QUADRATURE = .FALSE. !< Opt-in equal-solid-angle Thurgood T_N octahedral quadrature (3D)
+INTEGER :: THURGOOD_ORDER = 0            !< Derived T_N order when THURGOOD_QUADRATURE=.TRUE. (NRA = 8*N_T^2)
+LOGICAL :: WSGG_SOOT_COUPLED = .FALSE.   !< Opt-in spectral-weighted non-gray soot coupling in 5-band WSGG
+
 END MODULE RADCONS
 
 !> \brief Variables for DVODE solver usage
