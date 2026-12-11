@@ -49,8 +49,9 @@ static int g_geom_solver_mode = GEOM_SOLVER_METAL_GMG; // Default under --gpu
 static int g_geom_hybrid_fft = 1;                      // Strategy 3 default ON under --gpu
 static int g_geom_stats = 0;
 static int g_geom_max_iter = 400;
-static int g_gmg_sweeps = 2;      // 2 symmetric RB sweeps pre + 2 post (proven optimal: 10.6 iters vs 14.7)
-static int g_mg_cpu_thresh = 256; // GPU-H11: exact FP64 dpotrs_ coarse solve on CPU unified memory (n <= 256)
+static int g_gmg_sweeps = 2;       // 2 symmetric RB sweeps pre + 2 post (proven optimal: 10.6 iters vs 14.7)
+static int g_mg_cpu_thresh = 256;  // GPU-H11: exact FP64 dpotrs_ coarse solve on CPU unified memory (n <= 256)
+static int g_mg_inner_vcycles = 1; // D1-4: inner FP32 V-cycles per outer FP64 FPCG step (FDS_METAL_MG_INNER_VCYCLES)
 static double g_geom_tol = 1.0e-12;
 
 static void resolve_geom_env_once(void) {
@@ -85,6 +86,8 @@ static void resolve_geom_env_once(void) {
         if (gs && atoi(gs) >= 1 && atoi(gs) <= 4) g_gmg_sweeps = atoi(gs);
         const char *ct = getenv("FDS_METAL_MG_CPU_THRESH");
         if (ct && atoi(ct) >= 0) g_mg_cpu_thresh = atoi(ct);
+        const char *iv = getenv("FDS_METAL_MG_INNER_VCYCLES");
+        if (iv && atoi(iv) >= 1 && atoi(iv) <= 4) g_mg_inner_vcycles = atoi(iv);
     });
 }
 
@@ -423,13 +426,12 @@ static int ensure_gp_metal_ready(void) {
                 fesetenv(&saved);
                 return;
             }
+            const char *geom_srcs[1] = { [kGeomPresShaderSrc UTF8String] };
+            id geom_arch = fds_metal_archive_open(dev, "geom", geom_srcs, 1, 0);
             #define MK_PSO(var, fn) do { \
-                id<MTLFunction> f = [lib newFunctionWithName:@fn]; \
-                if (!f) { fprintf(stderr, "ERROR(metal_geom_pres): Missing kernel %s\n", fn); \
-                          fesetenv(&saved); return; } \
-                var = [dev newComputePipelineStateWithFunction:f error:&err]; \
+                var = fds_metal_make_pso_cached(dev, lib, @fn, geom_arch, &err); \
                 if (!var) { fprintf(stderr, "ERROR(metal_geom_pres): PSO %s failed\n", fn); \
-                            fesetenv(&saved); return; } \
+                            fds_metal_archive_finish(geom_arch); fesetenv(&saved); return; } \
             } while (0)
 
             MK_PSO(g_pso_csr_spmv,    "csr_spmv");
@@ -445,6 +447,7 @@ static int ensure_gp_metal_ready(void) {
             MK_PSO(g_pso_gmg_rb,      "gmg_rb_smooth_3d");
             MK_PSO(g_pso_gmg_irreg,   "gmg_irreg_smooth");
             #undef MK_PSO
+            fds_metal_archive_finish(geom_arch);
             g_gp_metal_ok = 1;
         }
         fesetenv(&saved);
@@ -1033,6 +1036,9 @@ typedef struct {
     int *fft_row_to_cell; // [n] index in L*M*N (or -1)
     double *fft_grid64;   // [L*M*N]
 
+    // Metal 4 per-slot residency set (D1-4)
+    id res_set;
+
     // Telemetry
     double setup_sec;
     double solve_sec;
@@ -1093,6 +1099,7 @@ static void free_geom_slot(GeomPresSlot *s) {
     for (int k = 0; k < FPCG_TRUNC_M; ++k) {
         free(s->p_hist[k]); free(s->Ap_hist[k]);
     }
+    s->res_set = nil;
     for (int l = 0; l < s->n_levels; ++l) free_mg_level(&s->lvl[l]);
     free_shared_buf(s->row_to_gidx, &s->buf_row_to_gidx);
     free_shared_buf(s->irreg_rows,  &s->buf_irreg_rows);
@@ -1582,6 +1589,26 @@ int fds_apple_geom_pres_setup(
                 }
             }
         }
+        // Build persistent per-slot Metal 4 residency set covering all GPU buffers once (D1-4)
+        if (fds_metal4_available()) {
+            id<MTLBuffer> rbufs[MAX_MG_LEVELS * 16 + 16];
+            int rcnt = 0;
+            #define ADD_RB(b) do { if ((b) && rcnt < (int)(sizeof(rbufs)/sizeof(rbufs[0]))) rbufs[rcnt++] = (b); } while (0)
+            for (int l = 0; l < s->n_levels; ++l) {
+                MGLevelGPU *L = &s->lvl[l];
+                ADD_RB(L->buf_rp);   ADD_RB(L->buf_ci);   ADD_RB(L->buf_val);  ADD_RB(L->buf_dinv);
+                ADD_RB(L->buf_p_rp); ADD_RB(L->buf_p_ci); ADD_RB(L->buf_p_v);
+                ADD_RB(L->buf_r_rp); ADD_RB(L->buf_r_ci); ADD_RB(L->buf_r_v);
+                ADD_RB(L->buf_b);    ADD_RB(L->buf_x);    ADD_RB(L->buf_x2);   ADD_RB(L->buf_d);
+                ADD_RB(L->buf_r);    ADD_RB(L->buf_L_coarse);
+            }
+            ADD_RB(s->buf_row_to_gidx); ADD_RB(s->buf_irreg_rows);
+            ADD_RB(s->buf_st_dinv); ADD_RB(s->buf_st_xm); ADD_RB(s->buf_st_xp);
+            ADD_RB(s->buf_st_ym);   ADD_RB(s->buf_st_yp); ADD_RB(s->buf_st_zm); ADD_RB(s->buf_st_zp);
+            ADD_RB(s->buf_x_grid);  ADD_RB(s->buf_b_grid);
+            #undef ADD_RB
+            s->res_set = fds_metal4_make_residency_set(rbufs, rcnt, "fds_geom_pres_slot");
+        }
     }
     fesetenv(&saved);
 
@@ -1692,6 +1719,311 @@ static inline void encode_cheb_smooth_clean(id<MTLComputeCommandEncoder> enc, MG
         dispatch_1d_pso(enc, g_pso_cheb_k, p.n);
         id<MTLBuffer> tmp = cur_x; cur_x = next_x; next_x = tmp;
     }
+}
+
+// Metal 4 (macOS 26+) argument-table Chebyshev smoother with explicit stage barriers (D1-4)
+static inline void encode_cheb_smooth_m4(FdsMetal4Session *m4, MGLevelGPU *L, int from_zero) {
+    CsrParamsC p;
+    p.n = (uint32_t)L->n;
+    p.extra = 0;
+
+    int deg = (L->cheb_deg >= 1) ? L->cheb_deg : 2;
+    if (!from_zero && (deg % 2 != 0)) {
+        deg = (deg > 1) ? (deg - 1) : 2;
+    }
+    id<MTLBuffer> step0_out = (deg % 2 == 0) ? L->buf_x2 : L->buf_x;
+    id<MTLBuffer> step0_alt = (deg % 2 == 0) ? L->buf_x  : L->buf_x2;
+
+    p.c1 = L->cheb_c1[0]; p.c2 = 0.0f;
+    if (from_zero) {
+        fds_metal4_bind_buf(m4, L->buf_dinv, 0, 0);
+        fds_metal4_bind_buf(m4, L->buf_b,    0, 1);
+        fds_metal4_bind_buf(m4, step0_out,   0, 2);
+        fds_metal4_bind_buf(m4, L->buf_d,    0, 3);
+        fds_metal4_bind_bytes(m4, &p, sizeof(p), 4);
+        fds_metal4_dispatch_1d(m4, g_pso_cheb0_zero, p.n);
+    } else {
+        fds_metal4_bind_buf(m4, L->buf_rp,   0, 0);
+        fds_metal4_bind_buf(m4, L->buf_ci,   0, 1);
+        fds_metal4_bind_buf(m4, L->buf_val,  0, 2);
+        fds_metal4_bind_buf(m4, L->buf_dinv, 0, 3);
+        fds_metal4_bind_buf(m4, L->buf_b,    0, 4);
+        fds_metal4_bind_buf(m4, L->buf_x,    0, 5);
+        fds_metal4_bind_buf(m4, step0_out,   0, 6);
+        fds_metal4_bind_buf(m4, L->buf_d,    0, 7);
+        fds_metal4_bind_bytes(m4, &p, sizeof(p), 8);
+        fds_metal4_dispatch_1d(m4, g_pso_cheb0_nz, p.n);
+    }
+    fds_metal4_barrier(m4);
+
+    id<MTLBuffer> cur_x  = step0_out;
+    id<MTLBuffer> next_x = step0_alt;
+    for (int k = 1; k < deg; ++k) {
+        p.c1 = L->cheb_c1[k];
+        p.c2 = L->cheb_c2[k];
+        fds_metal4_bind_buf(m4, L->buf_rp,   0, 0);
+        fds_metal4_bind_buf(m4, L->buf_ci,   0, 1);
+        fds_metal4_bind_buf(m4, L->buf_val,  0, 2);
+        fds_metal4_bind_buf(m4, L->buf_dinv, 0, 3);
+        fds_metal4_bind_buf(m4, L->buf_b,    0, 4);
+        fds_metal4_bind_buf(m4, cur_x,       0, 5);
+        fds_metal4_bind_buf(m4, next_x,      0, 6);
+        fds_metal4_bind_buf(m4, L->buf_d,    0, 7);
+        fds_metal4_bind_bytes(m4, &p, sizeof(p), 8);
+        fds_metal4_dispatch_1d(m4, g_pso_cheb_k, p.n);
+        fds_metal4_barrier(m4);
+        id<MTLBuffer> tmp = cur_x; cur_x = next_x; next_x = tmp;
+    }
+}
+
+static void cpu_vcycle_recursive(GeomPresSlot *s, int l);
+
+// Single Metal 4 V-cycle (uses persistent slot residency set + reusable MTL4 allocator/argument table)
+static int run_single_vcycle_m4(GeomPresSlot *s, int l_cpu, int from_zero_l0) {
+    FdsMetal4Session m4;
+    if (!fds_metal4_begin(&m4, s->res_set)) return 0;
+
+    // Phase 1: Downward sweep (0 .. l_cpu - 1)
+    for (int l = 0; l < l_cpu && !m4.overflow; ++l) {
+        MGLevelGPU *L  = &s->lvl[l];
+        MGLevelGPU *Lc = &s->lvl[l + 1];
+        CsrParamsC cp  = { (uint32_t)L->n, 0.0f, 0.0f, 0u };
+        int fz = (l == 0) ? from_zero_l0 : 1;
+
+        if (l == 0 && s->has_gmg_l0) {
+            fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+            fds_metal4_bind_buf(&m4, L->buf_b,           0, 1);
+            fds_metal4_bind_buf(&m4, s->buf_b_grid,      0, 2);
+            fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+            fds_metal4_dispatch_1d(&m4, g_pso_row_to_grid, cp.n);
+
+            if (fz) {
+                if (s->n_irreg > 0) {
+                    CsrParamsC zg = { (uint32_t)s->gtot, 0.0f, 0.0f, 0u };
+                    fds_metal4_bind_buf(&m4, s->buf_x_grid, 0, 0);
+                    fds_metal4_bind_bytes(&m4, &zg, sizeof(zg), 1);
+                    fds_metal4_dispatch_1d(&m4, g_pso_zero_buf, zg.n);
+
+                    fds_metal4_bind_buf(&m4, L->buf_x, 0, 0);
+                    fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 1);
+                    fds_metal4_dispatch_1d(&m4, g_pso_zero_buf, cp.n);
+                }
+            } else {
+                fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+                fds_metal4_bind_buf(&m4, L->buf_x,           0, 1);
+                fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 2);
+                fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+                fds_metal4_dispatch_1d(&m4, g_pso_row_to_grid, cp.n);
+            }
+            fds_metal4_barrier(&m4);
+
+            Gmg3dParamsC gp = { (uint32_t)s->nx, (uint32_t)s->ny, (uint32_t)s->nz, 0u, 1.0f, (uint32_t)s->n_irreg, 0u, 0u };
+            MTLSize grid3d = MTLSizeMake((NSUInteger)((s->nx + 1) / 2), (NSUInteger)s->ny, (NSUInteger)s->nz);
+            MTLSize tg3d   = fds_metal_clamp_tgs_3d(g_pso_gmg_rb, 8, 8, 4);
+
+            for (int sw = 0; sw < g_gmg_sweeps; ++sw) {
+                gp.color = 0u; gp.omega = 1.0f;
+                gp.from_zero = (fz && sw == 0 && s->n_irreg == 0) ? 1u : 0u;
+                fds_metal4_bind_buf(&m4, s->buf_st_dinv, 0, 0);
+                fds_metal4_bind_buf(&m4, s->buf_st_xm,   0, 1);
+                fds_metal4_bind_buf(&m4, s->buf_st_xp,   0, 2);
+                fds_metal4_bind_buf(&m4, s->buf_st_ym,   0, 3);
+                fds_metal4_bind_buf(&m4, s->buf_st_yp,   0, 4);
+                fds_metal4_bind_buf(&m4, s->buf_st_zm,   0, 5);
+                fds_metal4_bind_buf(&m4, s->buf_st_zp,   0, 6);
+                fds_metal4_bind_buf(&m4, s->buf_b_grid,  0, 7);
+                fds_metal4_bind_buf(&m4, s->buf_x_grid,  0, 8);
+                fds_metal4_bind_bytes(&m4, &gp, sizeof(gp), 9);
+                fds_metal4_dispatch_threads(&m4, g_pso_gmg_rb, grid3d, tg3d);
+                fds_metal4_barrier(&m4);
+
+                gp.color = 1u; gp.from_zero = 0u;
+                fds_metal4_bind_bytes(&m4, &gp, sizeof(gp), 9);
+                fds_metal4_dispatch_threads(&m4, g_pso_gmg_rb, grid3d, tg3d);
+                fds_metal4_barrier(&m4);
+
+                if (s->n_irreg > 0) {
+                    fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+                    fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 1);
+                    fds_metal4_bind_buf(&m4, L->buf_x,           0, 2);
+                    fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+                    fds_metal4_dispatch_1d(&m4, g_pso_grid_to_row, cp.n);
+
+                    fds_metal4_bind_buf(&m4, L->buf_x2,          0, 2);
+                    fds_metal4_dispatch_1d(&m4, g_pso_grid_to_row, cp.n);
+                    fds_metal4_barrier(&m4);
+
+                    gp.omega = 0.67f;
+                    fds_metal4_bind_buf(&m4, s->buf_irreg_rows, 0, 0);
+                    fds_metal4_bind_buf(&m4, L->buf_rp,         0, 1);
+                    fds_metal4_bind_buf(&m4, L->buf_ci,         0, 2);
+                    fds_metal4_bind_buf(&m4, L->buf_val,        0, 3);
+                    fds_metal4_bind_buf(&m4, L->buf_dinv,       0, 4);
+                    fds_metal4_bind_buf(&m4, L->buf_b,          0, 5);
+                    fds_metal4_bind_buf(&m4, L->buf_x,          0, 6);
+                    fds_metal4_bind_buf(&m4, L->buf_x2,         0, 7);
+                    fds_metal4_bind_bytes(&m4, &gp, sizeof(gp), 8);
+                    fds_metal4_dispatch_1d(&m4, g_pso_gmg_irreg, (uint32_t)s->n_irreg);
+                    fds_metal4_barrier(&m4);
+
+                    fds_metal4_bind_buf(&m4, L->buf_x2,         0, 6);
+                    fds_metal4_bind_buf(&m4, L->buf_x,          0, 7);
+                    fds_metal4_dispatch_1d(&m4, g_pso_gmg_irreg, (uint32_t)s->n_irreg);
+                    fds_metal4_barrier(&m4);
+
+                    fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+                    fds_metal4_bind_buf(&m4, L->buf_x,           0, 1);
+                    fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 2);
+                    fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+                    fds_metal4_dispatch_1d(&m4, g_pso_row_to_grid, cp.n);
+                    fds_metal4_barrier(&m4);
+                }
+            }
+            if (s->n_irreg == 0) {
+                fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+                fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 1);
+                fds_metal4_bind_buf(&m4, L->buf_x,           0, 2);
+                fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+                fds_metal4_dispatch_1d(&m4, g_pso_grid_to_row, cp.n);
+                fds_metal4_barrier(&m4);
+            }
+        } else {
+            encode_cheb_smooth_m4(&m4, L, fz);
+        }
+
+        // Residual r_l = b_l - A_l * x_l
+        cp.n = (uint32_t)L->n;
+        fds_metal4_bind_buf(&m4, L->buf_rp,  0, 0);
+        fds_metal4_bind_buf(&m4, L->buf_ci,  0, 1);
+        fds_metal4_bind_buf(&m4, L->buf_val, 0, 2);
+        fds_metal4_bind_buf(&m4, L->buf_x,   0, 3);
+        fds_metal4_bind_buf(&m4, L->buf_b,   0, 4);
+        fds_metal4_bind_buf(&m4, L->buf_r,   0, 5);
+        fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 6);
+        fds_metal4_dispatch_1d(&m4, g_pso_csr_res, cp.n);
+        fds_metal4_barrier(&m4);
+
+        // Restrict b_{l+1} = R_l * r_l
+        cp.n = (uint32_t)Lc->n;
+        fds_metal4_bind_buf(&m4, L->buf_r_rp, 0, 0);
+        fds_metal4_bind_buf(&m4, L->buf_r_ci, 0, 1);
+        fds_metal4_bind_buf(&m4, L->buf_r_v,  0, 2);
+        fds_metal4_bind_buf(&m4, L->buf_r,    0, 3);
+        fds_metal4_bind_buf(&m4, Lc->buf_b,   0, 4);
+        fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 5);
+        fds_metal4_dispatch_1d(&m4, g_pso_csr_spmv, cp.n);
+        fds_metal4_barrier(&m4);
+    }
+
+    if (!fds_metal4_commit_and_wait(&m4, "geom_mg_down_m4")) return 0;
+
+    // Phase 2: Exact FP64 dpotrs_ coarse solve in unified-memory CPU L1/L2 cache
+    cpu_vcycle_recursive(s, l_cpu);
+
+    // Phase 3: Upward sweep (l_cpu - 1 .. 0)
+    if (!fds_metal4_begin(&m4, s->res_set)) return 0;
+    for (int l = l_cpu - 1; l >= 0 && !m4.overflow; --l) {
+        MGLevelGPU *L  = &s->lvl[l];
+        MGLevelGPU *Lc = &s->lvl[l + 1];
+        CsrParamsC cp  = { (uint32_t)L->n, 0.0f, 0.0f, 0u };
+
+        fds_metal4_bind_buf(&m4, L->buf_p_rp, 0, 0);
+        fds_metal4_bind_buf(&m4, L->buf_p_ci, 0, 1);
+        fds_metal4_bind_buf(&m4, L->buf_p_v,  0, 2);
+        fds_metal4_bind_buf(&m4, Lc->buf_x,   0, 3);
+        fds_metal4_bind_buf(&m4, L->buf_x,    0, 4);
+        fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 5);
+        fds_metal4_dispatch_1d(&m4, g_pso_prolong_add, cp.n);
+        fds_metal4_barrier(&m4);
+
+        if (l == 0 && s->has_gmg_l0) {
+            fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+            fds_metal4_bind_buf(&m4, L->buf_x,           0, 1);
+            fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 2);
+            fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+            fds_metal4_dispatch_1d(&m4, g_pso_row_to_grid, cp.n);
+            fds_metal4_barrier(&m4);
+
+            Gmg3dParamsC gp = { (uint32_t)s->nx, (uint32_t)s->ny, (uint32_t)s->nz, 1u, 1.0f, (uint32_t)s->n_irreg, 0u, 0u };
+            MTLSize grid3d = MTLSizeMake((NSUInteger)((s->nx + 1) / 2), (NSUInteger)s->ny, (NSUInteger)s->nz);
+            MTLSize tg3d   = fds_metal_clamp_tgs_3d(g_pso_gmg_rb, 8, 8, 4);
+
+            for (int sw = 0; sw < g_gmg_sweeps; ++sw) {
+                if (s->n_irreg > 0) {
+                    fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+                    fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 1);
+                    fds_metal4_bind_buf(&m4, L->buf_x2,          0, 2);
+                    fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+                    fds_metal4_dispatch_1d(&m4, g_pso_grid_to_row, cp.n);
+                    fds_metal4_barrier(&m4);
+
+                    gp.omega = 0.67f;
+                    fds_metal4_bind_buf(&m4, s->buf_irreg_rows, 0, 0);
+                    fds_metal4_bind_buf(&m4, L->buf_rp,         0, 1);
+                    fds_metal4_bind_buf(&m4, L->buf_ci,         0, 2);
+                    fds_metal4_bind_buf(&m4, L->buf_val,        0, 3);
+                    fds_metal4_bind_buf(&m4, L->buf_dinv,       0, 4);
+                    fds_metal4_bind_buf(&m4, L->buf_b,          0, 5);
+                    fds_metal4_bind_buf(&m4, L->buf_x,          0, 6);
+                    fds_metal4_bind_buf(&m4, L->buf_x2,         0, 7);
+                    fds_metal4_bind_bytes(&m4, &gp, sizeof(gp), 8);
+                    fds_metal4_dispatch_1d(&m4, g_pso_gmg_irreg, (uint32_t)s->n_irreg);
+                    fds_metal4_barrier(&m4);
+
+                    fds_metal4_bind_buf(&m4, L->buf_x2,         0, 6);
+                    fds_metal4_bind_buf(&m4, L->buf_x,          0, 7);
+                    fds_metal4_dispatch_1d(&m4, g_pso_gmg_irreg, (uint32_t)s->n_irreg);
+                    fds_metal4_barrier(&m4);
+
+                    fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+                    fds_metal4_bind_buf(&m4, L->buf_x,           0, 1);
+                    fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 2);
+                    fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+                    fds_metal4_dispatch_1d(&m4, g_pso_row_to_grid, cp.n);
+                    fds_metal4_barrier(&m4);
+                }
+
+                gp.color = 1u; gp.omega = 1.0f; gp.from_zero = 0u;
+                fds_metal4_bind_buf(&m4, s->buf_st_dinv, 0, 0);
+                fds_metal4_bind_buf(&m4, s->buf_st_xm,   0, 1);
+                fds_metal4_bind_buf(&m4, s->buf_st_xp,   0, 2);
+                fds_metal4_bind_buf(&m4, s->buf_st_ym,   0, 3);
+                fds_metal4_bind_buf(&m4, s->buf_st_yp,   0, 4);
+                fds_metal4_bind_buf(&m4, s->buf_st_zm,   0, 5);
+                fds_metal4_bind_buf(&m4, s->buf_st_zp,   0, 6);
+                fds_metal4_bind_buf(&m4, s->buf_b_grid,  0, 7);
+                fds_metal4_bind_buf(&m4, s->buf_x_grid,  0, 8);
+                fds_metal4_bind_bytes(&m4, &gp, sizeof(gp), 9);
+                fds_metal4_dispatch_threads(&m4, g_pso_gmg_rb, grid3d, tg3d);
+                fds_metal4_barrier(&m4);
+
+                gp.color = 0u;
+                fds_metal4_bind_bytes(&m4, &gp, sizeof(gp), 9);
+                fds_metal4_dispatch_threads(&m4, g_pso_gmg_rb, grid3d, tg3d);
+                fds_metal4_barrier(&m4);
+
+                if (s->n_irreg > 0) {
+                    fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+                    fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 1);
+                    fds_metal4_bind_buf(&m4, L->buf_x,           0, 2);
+                    fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+                    fds_metal4_dispatch_1d(&m4, g_pso_grid_to_row, cp.n);
+                    fds_metal4_barrier(&m4);
+                }
+            }
+            if (s->n_irreg == 0) {
+                fds_metal4_bind_buf(&m4, s->buf_row_to_gidx, 0, 0);
+                fds_metal4_bind_buf(&m4, s->buf_x_grid,      0, 1);
+                fds_metal4_bind_buf(&m4, L->buf_x,           0, 2);
+                fds_metal4_bind_bytes(&m4, &cp, sizeof(cp), 3);
+                fds_metal4_dispatch_1d(&m4, g_pso_grid_to_row, cp.n);
+                fds_metal4_barrier(&m4);
+            }
+        } else {
+            encode_cheb_smooth_m4(&m4, L, 0);
+        }
+    }
+    return fds_metal4_commit_and_wait(&m4, "geom_mg_up_m4");
 }
 
 // Ultra-fast L1/L2-cache CPU coarse V-cycle on levels with n <= g_mg_cpu_thresh (ZERO GPU dispatch barriers!)
@@ -1846,11 +2178,39 @@ static void apply_mg_vcycle_metal(GeomPresSlot *s, const double *r64, double *z6
     }
 
     int cb_ok = 1;
-    id<MTLCommandQueue> q = fds_metal_get_queue();
     fenv_t saved;
     feholdexcept(&saved);
     @autoreleasepool {
-        // --- Phase 1: Fine-Level Downward Sweep on Metal GPU (0 .. l_cpu - 1) ---
+        // D1-4: Metal 4 fast path (reusable allocator + argument table + persistent slot residency set)
+        // Supports multi-V-cycle inner FP32 defect correction (FDS_METAL_MG_INNER_VCYCLES)
+        if (fds_metal4_available() && g_mg_cpu_thresh > 0 && s->res_set != nil) {
+            for (int vc = 0; vc < g_mg_inner_vcycles; ++vc) {
+                cb_ok = run_single_vcycle_m4(s, l_cpu, (vc == 0) ? 1 : 0);
+                if (!cb_ok) break;
+            }
+            if (cb_ok) {
+                fesetenv(&saved);
+                const float *x0 = L0->x;
+                if (n >= 524288) {
+                    const size_t chunk = 32768UL;
+                    size_t nchunks = ((size_t)n + chunk - 1UL) / chunk;
+                    dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t c) {
+                        int i0 = (int)(c * chunk);
+                        int i1 = i0 + (int)chunk;
+                        if (i1 > n) i1 = n;
+                        for (int i = i0; i < i1; ++i) z64[i] = (double)x0[i] * r_norm;
+                    });
+                } else {
+                    for (int i = 0; i < n; ++i) z64[i] = (double)x0[i] * r_norm;
+                }
+                return;
+            }
+            cb_ok = 1; // Fall through cleanly to Metal 3 path
+        }
+
+        // --- Metal 3 fallback path: Fine-Level Downward Sweep on Metal GPU (0 .. l_cpu - 1) ---
+        id<MTLCommandQueue> q = fds_metal_get_queue();
+        for (int vc = 0; cb_ok && vc < g_mg_inner_vcycles; ++vc) {
         id<MTLCommandBuffer> cb = [q commandBuffer];
         id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
         if (!enc) cb_ok = 0;
@@ -1859,6 +2219,7 @@ static void apply_mg_vcycle_metal(GeomPresSlot *s, const double *r64, double *z6
             MGLevelGPU *L = &s->lvl[l];
             MGLevelGPU *Lc = &s->lvl[l + 1];
             CsrParamsC cp = { (uint32_t)L->n, 0.0f, 0.0f, 0u };
+            int fz = (l == 0) ? ((vc == 0) ? 1 : 0) : 1;
 
             if (l == 0 && s->has_gmg_l0) {
                 // Scatter b -> b_grid (solid cells have st_dinv == 0 so unused entries are never read)
@@ -1869,15 +2230,24 @@ static void apply_mg_vcycle_metal(GeomPresSlot *s, const double *r64, double *z6
                 [enc setBytes:&cp length:sizeof(cp) atIndex:3];
                 dispatch_1d(enc, cp.n);
 
-                if (s->n_irreg > 0) {
-                    CsrParamsC zg = { (uint32_t)s->gtot, 0.0f, 0.0f, 0u };
-                    [enc setComputePipelineState:g_pso_zero_buf];
-                    [enc setBuffer:s->buf_x_grid offset:0 atIndex:0];
-                    [enc setBytes:&zg length:sizeof(zg) atIndex:1];
-                    dispatch_1d(enc, zg.n);
+                if (fz) {
+                    if (s->n_irreg > 0) {
+                        CsrParamsC zg = { (uint32_t)s->gtot, 0.0f, 0.0f, 0u };
+                        [enc setComputePipelineState:g_pso_zero_buf];
+                        [enc setBuffer:s->buf_x_grid offset:0 atIndex:0];
+                        [enc setBytes:&zg length:sizeof(zg) atIndex:1];
+                        dispatch_1d(enc, zg.n);
 
-                    [enc setBuffer:L->buf_x offset:0 atIndex:0];
-                    [enc setBytes:&cp length:sizeof(cp) atIndex:1];
+                        [enc setBuffer:L->buf_x offset:0 atIndex:0];
+                        [enc setBytes:&cp length:sizeof(cp) atIndex:1];
+                        dispatch_1d(enc, cp.n);
+                    }
+                } else {
+                    [enc setComputePipelineState:g_pso_row_to_grid];
+                    [enc setBuffer:s->buf_row_to_gidx offset:0 atIndex:0];
+                    [enc setBuffer:L->buf_x           offset:0 atIndex:1];
+                    [enc setBuffer:s->buf_x_grid      offset:0 atIndex:2];
+                    [enc setBytes:&cp length:sizeof(cp) atIndex:3];
                     dispatch_1d(enc, cp.n);
                 }
 
@@ -1887,7 +2257,7 @@ static void apply_mg_vcycle_metal(GeomPresSlot *s, const double *r64, double *z6
 
                 for (int sw = 0; sw < g_gmg_sweeps; ++sw) {
                     gp.color = 0u; gp.omega = 1.0f;
-                    gp.from_zero = (sw == 0 && s->n_irreg == 0) ? 1u : 0u;
+                    gp.from_zero = (fz && sw == 0 && s->n_irreg == 0) ? 1u : 0u;
                     [enc setComputePipelineState:g_pso_gmg_rb];
                     [enc setBuffer:s->buf_st_dinv offset:0 atIndex:0];
                     [enc setBuffer:s->buf_st_xm   offset:0 atIndex:1];
@@ -1950,7 +2320,7 @@ static void apply_mg_vcycle_metal(GeomPresSlot *s, const double *r64, double *z6
                     dispatch_1d(enc, cp.n);
                 }
             } else {
-                encode_cheb_smooth_clean(enc, L, 1);
+                encode_cheb_smooth_clean(enc, L, fz);
             }
 
             // Compute residual r_l = b_l - A_l * x_l
@@ -2118,6 +2488,7 @@ static void apply_mg_vcycle_metal(GeomPresSlot *s, const double *r64, double *z6
             [cb waitUntilCompleted];
             cb_ok = fds_metal_check_cb(cb, "geom_mg_up");
         }
+        } // vc loop
     }
     fesetenv(&saved);
 

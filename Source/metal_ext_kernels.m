@@ -1796,10 +1796,10 @@ static int ensure_ext_pipelines(void) {
                 fprintf(stderr, "[FDS Metal Ext] MSL compile error: %s\n",
                         err ? [[err localizedDescription] UTF8String] : "unknown");
             } else {
+                const char *ext_srcs[1] = { kExtPhysicsMSL };
+                id ext_arch = fds_metal_archive_open(dev, "ext", ext_srcs, 1, 0);
                 #define MKPSO(var, name) do { \
-                    id<MTLFunction> fn = [lib newFunctionWithName:@name]; \
-                    if (!fn) { fprintf(stderr, "[FDS Metal Ext] missing kernel %s\n", name); goto ext_fail; } \
-                    var = [dev newComputePipelineStateWithFunction:fn error:&err]; \
+                    var = fds_metal_make_pso_cached(dev, lib, @name, ext_arch, &err); \
                     if (!var) { fprintf(stderr, "[FDS Metal Ext] PSO error %s: %s\n", name, err ? [[err localizedDescription] UTF8String] : "?"); goto ext_fail; } \
                 } while (0)
 
@@ -1826,7 +1826,8 @@ static int ensure_ext_pipelines(void) {
                 MKPSO(g_pso_velo_kres,   "velo_kres_only");
                 #undef MKPSO
                 g_ext_init_ok = 1;
-            ext_fail:;
+            ext_fail:
+                fds_metal_archive_finish(ext_arch);
             }
         }
         fesetenv(&saved);

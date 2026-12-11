@@ -16,6 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
 
 #define APPLE_PAGE_ALIGN FDS_APPLE_PAGE_ALIGN
 #define MAX_OCT_ANGLES   32
@@ -29,9 +32,519 @@ static pthread_mutex_t g_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_force_metal_pois = 0;
 static size_t g_min_metal_pois_cells = 1000000UL;
 static int g_metal_fast_math = 0;
+static const char *g_shader_cache_status = "OFF";
 
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
+
+// ============================================================================
+// Persistent MTLBinaryArchive Disk Shader Pipeline Cache (D1-4)
+// ============================================================================
+@interface FdsMetalArchiveObj : NSObject
+@property (nonatomic, strong) id<MTLBinaryArchive> archive;
+@property (nonatomic, copy)   NSString *finalPath;
+@property (nonatomic, assign) int loadedFromDisk;
+@property (nonatomic, assign) int dirty;
+@end
+@implementation FdsMetalArchiveObj
+@end
+
+static uint64_t fnv1a_update(uint64_t h, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+id fds_metal_archive_open(id<MTLDevice> dev, const char *tag,
+                          const char *const *srcs, int n_srcs, int math_mode)
+{
+    if (!dev || !tag) return nil;
+    const char *env_sc = getenv("FDS_METAL_SHADER_CACHE");
+    if (env_sc && atoi(env_sc) == 0) {
+        if (strcmp(tag, "solver") == 0) g_shader_cache_status = "OFF";
+        return nil;
+    }
+
+    uint64_t h = 14695981039346656037ULL;
+    const char *schema = "fds_mtlbin_v1";
+    h = fnv1a_update(h, schema, strlen(schema));
+    h = fnv1a_update(h, tag, strlen(tag));
+    const char *dev_name = [[dev name] UTF8String];
+    if (dev_name) h = fnv1a_update(h, dev_name, strlen(dev_name));
+    char osv[128] = {0};
+    size_t osv_len = sizeof(osv) - 1;
+    if (sysctlbyname("kern.osversion", osv, &osv_len, NULL, 0) == 0) {
+        h = fnv1a_update(h, osv, strlen(osv));
+    }
+    const char *os_str = [[[NSProcessInfo processInfo] operatingSystemVersionString] UTF8String];
+    if (os_str) h = fnv1a_update(h, os_str, strlen(os_str));
+    uint32_t mm = (uint32_t)math_mode;
+    h = fnv1a_update(h, &mm, sizeof(mm));
+    for (int i = 0; i < n_srcs; ++i) {
+        if (srcs && srcs[i]) h = fnv1a_update(h, srcs[i], strlen(srcs[i]));
+    }
+
+    const char *cache_root = getenv("FDS_METAL_CACHE_DIR");
+    char dir_buf[1024];
+    if (cache_root && cache_root[0] != '\0') {
+        snprintf(dir_buf, sizeof(dir_buf), "%s", cache_root);
+    } else {
+        const char *tmp = getenv("TMPDIR");
+        if (!tmp || tmp[0] == '\0') tmp = "/tmp";
+        size_t tlen = strlen(tmp);
+        if (tlen > 0 && tmp[tlen - 1] == '/') {
+            snprintf(dir_buf, sizeof(dir_buf), "%sfds_metal_cache", tmp);
+        } else {
+            snprintf(dir_buf, sizeof(dir_buf), "%s/fds_metal_cache", tmp);
+        }
+    }
+    mkdir(dir_buf, 0755);
+
+    char path_buf[1200];
+    snprintf(path_buf, sizeof(path_buf), "%s/fds_%s_%016llx.metallib",
+             dir_buf, tag, (unsigned long long)h);
+    NSString *finalPath = [NSString stringWithUTF8String:path_buf];
+
+    FdsMetalArchiveObj *ctx = [[FdsMetalArchiveObj alloc] init];
+    ctx.finalPath = finalPath;
+    ctx.loadedFromDisk = 0;
+    ctx.dirty = 0;
+
+    NSError *err = nil;
+    MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
+    struct stat st;
+    if (stat(path_buf, &st) == 0 && st.st_size > 0) {
+        bad.url = [NSURL fileURLWithPath:finalPath];
+        ctx.archive = [dev newBinaryArchiveWithDescriptor:bad error:&err];
+        if (ctx.archive) {
+            ctx.loadedFromDisk = 1;
+        }
+    }
+    if (!ctx.archive) {
+        bad.url = nil;
+        err = nil;
+        ctx.archive = [dev newBinaryArchiveWithDescriptor:bad error:&err];
+        ctx.loadedFromDisk = 0;
+    }
+    return ctx;
+}
+
+id<MTLComputePipelineState> fds_metal_make_pso_cached(id<MTLDevice> dev,
+                                                      id<MTLLibrary> lib,
+                                                      NSString *fn_name,
+                                                      id archive_ctx,
+                                                      NSError *__autoreleasing *err_out)
+{
+    if (!dev || !lib || !fn_name) return nil;
+    id<MTLFunction> fn = [lib newFunctionWithName:fn_name];
+    if (!fn) return nil;
+
+    FdsMetalArchiveObj *ctx = (FdsMetalArchiveObj *)archive_ctx;
+    MTLComputePipelineDescriptor *desc = [[MTLComputePipelineDescriptor alloc] init];
+    desc.computeFunction = fn;
+
+    NSError *err = nil;
+    id<MTLComputePipelineState> pso = nil;
+    if (ctx && ctx.archive && ctx.loadedFromDisk) {
+        desc.binaryArchives = @[ctx.archive];
+        pso = [dev newComputePipelineStateWithDescriptor:desc
+                                                 options:MTLPipelineOptionNone
+                                              reflection:nil
+                                                   error:&err];
+        if (!pso) {
+            // Archive existed but did not contain this kernel (or driver changed): compile & add
+            desc.binaryArchives = nil;
+            err = nil;
+            pso = [dev newComputePipelineStateWithDescriptor:desc
+                                                     options:MTLPipelineOptionNone
+                                                  reflection:nil
+                                                       error:&err];
+            if (pso) {
+                NSError *aerr = nil;
+                if ([ctx.archive addComputePipelineFunctionsWithDescriptor:desc error:&aerr]) {
+                    ctx.dirty = 1;
+                }
+            }
+        }
+    } else {
+        pso = [dev newComputePipelineStateWithDescriptor:desc
+                                                 options:MTLPipelineOptionNone
+                                              reflection:nil
+                                                   error:&err];
+        if (pso && ctx && ctx.archive) {
+            NSError *aerr = nil;
+            if ([ctx.archive addComputePipelineFunctionsWithDescriptor:desc error:&aerr]) {
+                ctx.dirty = 1;
+            }
+        }
+    }
+    if (err_out) *err_out = err;
+    return pso;
+}
+
+void fds_metal_archive_finish(id archive_ctx) {
+    FdsMetalArchiveObj *ctx = (FdsMetalArchiveObj *)archive_ctx;
+    if (!ctx) return;
+    int saved_ok = 0;
+    if (ctx.archive && ctx.dirty && ctx.finalPath) {
+        NSString *tmpPath = [NSString stringWithFormat:@"%@.tmp.%d.%llu",
+                             ctx.finalPath, (int)getpid(), (unsigned long long)(uintptr_t)pthread_self()];
+        NSError *err = nil;
+        if ([ctx.archive serializeToURL:[NSURL fileURLWithPath:tmpPath] error:&err]) {
+            if (rename([tmpPath UTF8String], [ctx.finalPath UTF8String]) == 0) {
+                saved_ok = 1;
+            } else {
+                unlink([tmpPath UTF8String]);
+            }
+        } else {
+            unlink([tmpPath UTF8String]);
+        }
+    }
+    if (ctx.finalPath && [ctx.finalPath containsString:@"/fds_solver_"]) {
+        if (ctx.loadedFromDisk && !ctx.dirty) g_shader_cache_status = "HIT";
+        else if (saved_ok)                    g_shader_cache_status = "MISS->SAVED";
+        else if (ctx.loadedFromDisk)          g_shader_cache_status = "HIT";
+        else                                  g_shader_cache_status = "MISS";
+    }
+    ctx.archive = nil;
+}
+
+// ============================================================================
+// Guarded Metal 4 (macOS 26+) Reusable Command Queue / Argument-Table Engine
+// ============================================================================
+#define FDS_M4_ARENA_BYTES   (1024UL * 1024UL)
+#define FDS_M4_MAX_TRANSIENT 64
+
+static pthread_mutex_t g_m4_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_m4_ready = 0;
+
+#if defined(__MAC_26_0)
+API_AVAILABLE(macos(26.0)) static id<MTL4CommandQueue>         g_m4_queue = nil;
+API_AVAILABLE(macos(26.0)) static id<MTL4CommandAllocator>     g_m4_alloc = nil;
+API_AVAILABLE(macos(26.0)) static id<MTL4CommandBuffer>        g_m4_cb    = nil;
+API_AVAILABLE(macos(26.0)) static id<MTL4ComputeCommandEncoder> g_m4_enc  = nil;
+API_AVAILABLE(macos(26.0)) static id<MTL4ArgumentTable>        g_m4_arg   = nil;
+API_AVAILABLE(macos(26.0)) static id<MTLResidencySet>          g_m4_arena_res = nil;
+API_AVAILABLE(macos(26.0)) static id<MTLResidencySet>          g_m4_trans_res = nil;
+static id<MTLSharedEvent>  g_m4_event = nil;
+static uint64_t            g_m4_signal_val = 0;
+static id<MTLBuffer>       g_m4_arena = nil;
+static uint8_t            *g_m4_arena_ptr = NULL;
+static MTLGPUAddress       g_m4_arena_gpu = 0;
+static size_t              g_m4_arena_off = 0;
+static id<MTLAllocation>   g_m4_trans_list[FDS_M4_MAX_TRANSIENT];
+static int                 g_m4_trans_cnt = 0;
+#endif
+
+static void init_metal4_engine_locked(void) {
+    g_m4_ready = 0;
+#if defined(__MAC_26_0)
+    const char *env_m4 = getenv("FDS_METAL4");
+    if (env_m4 && atoi(env_m4) == 0) {
+        return;
+    }
+    if (@available(macOS 26.0, *)) {
+        if (!g_device) return;
+        NSError *err = nil;
+        id<MTL4CommandQueue> q4 = [g_device newMTL4CommandQueue];
+        id<MTL4CommandAllocator> a4 = [g_device newCommandAllocator];
+        id<MTL4CommandBuffer> cb4 = [g_device newCommandBuffer];
+        MTL4ArgumentTableDescriptor *atd = [[MTL4ArgumentTableDescriptor alloc] init];
+        atd.maxBufferBindCount = 31;
+        atd.maxTextureBindCount = 0;
+        atd.maxSamplerStateBindCount = 0;
+        atd.initializeBindings = YES;
+        id<MTL4ArgumentTable> arg4 = [g_device newArgumentTableWithDescriptor:atd error:&err];
+        id<MTLSharedEvent> ev = [g_device newSharedEvent];
+        id<MTLBuffer> arena = [g_device newBufferWithLength:FDS_M4_ARENA_BYTES
+                                                    options:MTLResourceStorageModeShared];
+        MTLResidencySetDescriptor *rsd = [[MTLResidencySetDescriptor alloc] init];
+        rsd.initialCapacity = 4;
+        id<MTLResidencySet> arena_res = [g_device newResidencySetWithDescriptor:rsd error:&err];
+        MTLResidencySetDescriptor *trsd = [[MTLResidencySetDescriptor alloc] init];
+        trsd.initialCapacity = FDS_M4_MAX_TRANSIENT;
+        id<MTLResidencySet> trans_res = [g_device newResidencySetWithDescriptor:trsd error:&err];
+
+        if (q4 && a4 && cb4 && arg4 && ev && arena && arena_res && trans_res) {
+            [arena_res addAllocation:arena];
+            [arena_res commit];
+            [q4 addResidencySet:arena_res];
+            g_m4_queue     = q4;
+            g_m4_alloc     = a4;
+            g_m4_cb        = cb4;
+            g_m4_arg       = arg4;
+            g_m4_event     = ev;
+            g_m4_signal_val = 0;
+            g_m4_arena     = arena;
+            g_m4_arena_ptr = (uint8_t *)[arena contents];
+            g_m4_arena_gpu = arena.gpuAddress;
+            g_m4_arena_off = 0;
+            g_m4_arena_res = arena_res;
+            g_m4_trans_res = trans_res;
+            g_m4_ready     = 1;
+        }
+    }
+#endif
+}
+
+static void shutdown_metal4_engine(void) {
+    pthread_mutex_lock(&g_m4_lock);
+    g_m4_ready = 0;
+#if defined(__MAC_26_0)
+    if (@available(macOS 26.0, *)) {
+        for (int i = 0; i < FDS_M4_MAX_TRANSIENT; ++i) g_m4_trans_list[i] = nil;
+        g_m4_trans_cnt = 0;
+        g_m4_enc = nil;
+        g_m4_cb = nil;
+        g_m4_alloc = nil;
+        g_m4_arg = nil;
+        if (g_m4_trans_res) { [g_m4_trans_res removeAllAllocations]; [g_m4_trans_res commit]; g_m4_trans_res = nil; }
+        if (g_m4_arena_res) { [g_m4_arena_res removeAllAllocations]; [g_m4_arena_res commit]; g_m4_arena_res = nil; }
+        g_m4_queue = nil;
+        g_m4_event = nil;
+        g_m4_arena = nil;
+        g_m4_arena_ptr = NULL;
+        g_m4_arena_gpu = 0;
+        g_m4_arena_off = 0;
+    }
+#endif
+    pthread_mutex_unlock(&g_m4_lock);
+}
+
+int fds_metal4_available(void) {
+    return g_m4_ready;
+}
+
+id fds_metal4_make_residency_set(id<MTLBuffer> const *bufs, int count, const char *label) {
+#if defined(__MAC_26_0)
+    if (!g_m4_ready || !g_device || !bufs || count <= 0) return nil;
+    if (@available(macOS 26.0, *)) {
+        NSError *err = nil;
+        MTLResidencySetDescriptor *rsd = [[MTLResidencySetDescriptor alloc] init];
+        rsd.initialCapacity = (NSUInteger)count;
+        if (label) rsd.label = [NSString stringWithUTF8String:label];
+        id<MTLResidencySet> rs = [g_device newResidencySetWithDescriptor:rsd error:&err];
+        if (!rs) return nil;
+        for (int i = 0; i < count; ++i) {
+            if (bufs[i]) [rs addAllocation:bufs[i]];
+        }
+        [rs commit];
+        return rs;
+    }
+#else
+    (void)bufs; (void)count; (void)label;
+#endif
+    return nil;
+}
+
+int fds_metal4_begin(FdsMetal4Session *sess, id extra_res_set) {
+    if (!sess) return 0;
+    sess->active = 0;
+    sess->has_slot_res = 0;
+    sess->overflow = 0;
+#if defined(__MAC_26_0)
+    if (!g_m4_ready) return 0;
+    if (@available(macOS 26.0, *)) {
+        pthread_mutex_lock(&g_m4_lock);
+        if (!g_m4_ready || !g_m4_queue || !g_m4_alloc || !g_m4_cb || !g_m4_arg) {
+            pthread_mutex_unlock(&g_m4_lock);
+            return 0;
+        }
+        [g_m4_alloc reset];
+        g_m4_arena_off = 0;
+        g_m4_trans_cnt = 0;
+        [g_m4_cb beginCommandBufferWithAllocator:g_m4_alloc];
+        if (extra_res_set) {
+            [g_m4_cb useResidencySet:(id<MTLResidencySet>)extra_res_set];
+            sess->has_slot_res = 1;
+        }
+        g_m4_enc = [g_m4_cb computeCommandEncoder];
+        if (!g_m4_enc) {
+            [g_m4_cb endCommandBuffer];
+            pthread_mutex_unlock(&g_m4_lock);
+            return 0;
+        }
+        [g_m4_enc setArgumentTable:g_m4_arg];
+        sess->active = 1;
+        return 1;
+    }
+#else
+    (void)extra_res_set;
+#endif
+    return 0;
+}
+
+void fds_metal4_bind_buf(FdsMetal4Session *sess, id<MTLBuffer> buf, NSUInteger offset, NSUInteger idx) {
+#if defined(__MAC_26_0)
+    if (!sess || !sess->active || !buf) return;
+    if (@available(macOS 26.0, *)) {
+        [g_m4_arg setAddress:(buf.gpuAddress + (MTLGPUAddress)offset) atIndex:idx];
+        if (!sess->has_slot_res) {
+            for (int i = 0; i < g_m4_trans_cnt; ++i) {
+                if (g_m4_trans_list[i] == buf) return;
+            }
+            if (g_m4_trans_cnt < FDS_M4_MAX_TRANSIENT) {
+                g_m4_trans_list[g_m4_trans_cnt++] = buf;
+            } else {
+                sess->overflow = 1;
+            }
+        }
+    }
+#else
+    (void)sess; (void)buf; (void)offset; (void)idx;
+#endif
+}
+
+void fds_metal4_bind_bytes(FdsMetal4Session *sess, const void *data, size_t len, NSUInteger idx) {
+#if defined(__MAC_26_0)
+    if (!sess || !sess->active || !data || len == 0) return;
+    if (@available(macOS 26.0, *)) {
+        size_t aligned = (len + 255UL) & ~255UL;
+        if (g_m4_arena_off + aligned > FDS_M4_ARENA_BYTES) {
+            sess->overflow = 1;
+            return;
+        }
+        memcpy(g_m4_arena_ptr + g_m4_arena_off, data, len);
+        [g_m4_arg setAddress:(g_m4_arena_gpu + (MTLGPUAddress)g_m4_arena_off) atIndex:idx];
+        g_m4_arena_off += aligned;
+    }
+#else
+    (void)sess; (void)data; (void)len; (void)idx;
+#endif
+}
+
+void fds_metal4_set_tg_mem(FdsMetal4Session *sess, NSUInteger len, NSUInteger idx) {
+#if defined(__MAC_26_0)
+    if (!sess || !sess->active) return;
+    if (@available(macOS 26.0, *)) {
+        [g_m4_enc setThreadgroupMemoryLength:len atIndex:idx];
+    }
+#else
+    (void)sess; (void)len; (void)idx;
+#endif
+}
+
+void fds_metal4_dispatch_1d(FdsMetal4Session *sess, id<MTLComputePipelineState> pso, uint32_t n) {
+#if defined(__MAC_26_0)
+    if (!sess || !sess->active || !pso || n == 0u || sess->overflow) return;
+    if (@available(macOS 26.0, *)) {
+        NSUInteger tgs = fds_metal_clamp_tgs_1d(pso, 256);
+        if ((NSUInteger)n < tgs) tgs = (NSUInteger)n;
+        if (tgs == 0) tgs = 1;
+        [g_m4_enc setComputePipelineState:pso];
+        [g_m4_enc dispatchThreads:MTLSizeMake((NSUInteger)n, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+    }
+#else
+    (void)sess; (void)pso; (void)n;
+#endif
+}
+
+void fds_metal4_dispatch_threads(FdsMetal4Session *sess, id<MTLComputePipelineState> pso,
+                                 MTLSize grid, MTLSize tg) {
+#if defined(__MAC_26_0)
+    if (!sess || !sess->active || !pso || sess->overflow) return;
+    if (@available(macOS 26.0, *)) {
+        [g_m4_enc setComputePipelineState:pso];
+        [g_m4_enc dispatchThreads:grid threadsPerThreadgroup:tg];
+    }
+#else
+    (void)sess; (void)pso; (void)grid; (void)tg;
+#endif
+}
+
+void fds_metal4_barrier(FdsMetal4Session *sess) {
+#if defined(__MAC_26_0)
+    if (!sess || !sess->active || sess->overflow) return;
+    if (@available(macOS 26.0, *)) {
+        [g_m4_enc barrierAfterEncoderStages:MTLStageDispatch
+                        beforeEncoderStages:MTLStageDispatch
+                          visibilityOptions:MTL4VisibilityOptionDevice];
+    }
+#else
+    (void)sess;
+#endif
+}
+
+int fds_metal4_commit_and_wait(FdsMetal4Session *sess, const char *label) {
+#if defined(__MAC_26_0)
+    if (!sess || !sess->active) return 0;
+    int ok = 0;
+    if (@available(macOS 26.0, *)) {
+        [g_m4_enc endEncoding];
+        g_m4_enc = nil;
+        if (!sess->overflow) {
+            if (!sess->has_slot_res && g_m4_trans_cnt > 0) {
+                [g_m4_trans_res removeAllAllocations];
+                [g_m4_trans_res addAllocations:g_m4_trans_list count:(NSUInteger)g_m4_trans_cnt];
+                [g_m4_trans_res commit];
+                [g_m4_cb useResidencySet:g_m4_trans_res];
+            }
+            [g_m4_cb endCommandBuffer];
+            uint64_t sig = ++g_m4_signal_val;
+            id<MTL4CommandBuffer> cbs[1] = { g_m4_cb };
+            [g_m4_queue commit:cbs count:1];
+            [g_m4_queue signalEvent:g_m4_event value:sig];
+            BOOL done = [g_m4_event waitUntilSignaledValue:sig timeoutMS:30000];
+            ok = done ? 1 : 0;
+            if (!ok) {
+                fprintf(stderr, " WARNING(metal4): %s timed out waiting on GPU event.\n",
+                        label ? label : "compute");
+            }
+            if (!sess->has_slot_res && g_m4_trans_cnt > 0) {
+                for (int i = 0; i < g_m4_trans_cnt; ++i) g_m4_trans_list[i] = nil;
+                g_m4_trans_cnt = 0;
+                [g_m4_trans_res removeAllAllocations];
+                [g_m4_trans_res commit];
+            }
+        } else {
+            [g_m4_cb endCommandBuffer];
+            for (int i = 0; i < g_m4_trans_cnt; ++i) g_m4_trans_list[i] = nil;
+            g_m4_trans_cnt = 0;
+        }
+        sess->active = 0;
+        pthread_mutex_unlock(&g_m4_lock);
+    }
+    return ok;
+#else
+    (void)sess; (void)label;
+    return 0;
+#endif
+}
+
+void fds_metal4_abort(FdsMetal4Session *sess) {
+#if defined(__MAC_26_0)
+    if (!sess || !sess->active) return;
+    if (@available(macOS 26.0, *)) {
+        if (g_m4_enc) { [g_m4_enc endEncoding]; g_m4_enc = nil; }
+        [g_m4_cb endCommandBuffer];
+        for (int i = 0; i < g_m4_trans_cnt; ++i) g_m4_trans_list[i] = nil;
+        g_m4_trans_cnt = 0;
+        sess->active = 0;
+        pthread_mutex_unlock(&g_m4_lock);
+    }
+#else
+    (void)sess;
+#endif
+}
+
+// Step-batching state hooks (D1-4): marks an active substep batch for deferred GPU syncs
+static int g_step_batch_depth = 0;
+static int g_step_batch_nm = -1;
+
+void fds_apple_begin_step_batch(int nm) {
+    g_step_batch_depth++;
+    g_step_batch_nm = nm;
+}
+
+void fds_apple_flush_step_batch(int nm) {
+    (void)nm;
+    if (g_step_batch_depth > 0) g_step_batch_depth--;
+    if (g_step_batch_depth == 0) g_step_batch_nm = -1;
+}
 
 // Metal compute pipelines (Phase 1: Poisson + DOM Radiation)
 static id<MTLComputePipelineState> g_pso_pois_z_fwd = nil;
@@ -3989,11 +4502,17 @@ static int ensure_metal_initialized(void) {
             pthread_mutex_unlock(&g_init_lock);
             return 0;
         }
+        const char *solver_srcs[4] = {
+            [kFdsMetalShaderSource UTF8String],
+            [kFdsPhase2ShaderSource UTF8String],
+            [kFdsPhase3ShaderSource UTF8String],
+            [kFdsPartShaderSource UTF8String]
+        };
+        id solver_arch = fds_metal_archive_open(g_device, "solver", solver_srcs, 4, g_metal_fast_math);
+
         #define MAKE_PSO(library, var, fn_name) do { \
-            id<MTLFunction> fn = [library newFunctionWithName:@fn_name]; \
-            if (!fn) { fprintf(stderr, " [Apple Metal] Missing kernel %s\n", fn_name); fesetenv(&saved_fenv); pthread_mutex_unlock(&g_init_lock); return 0; } \
-            var = [g_device newComputePipelineStateWithFunction:fn error:&err]; \
-            if (!var) { fprintf(stderr, " [Apple Metal] Pipeline error %s\n", fn_name); fesetenv(&saved_fenv); pthread_mutex_unlock(&g_init_lock); return 0; } \
+            var = fds_metal_make_pso_cached(g_device, library, @fn_name, solver_arch, &err); \
+            if (!var) { fprintf(stderr, " [Apple Metal] Pipeline error %s\n", fn_name); fds_metal_archive_finish(solver_arch); fesetenv(&saved_fenv); pthread_mutex_unlock(&g_init_lock); return 0; } \
         } while (0)
 
         MAKE_PSO(lib,  g_pso_pois_z_fwd,           "pois_z_fwd");
@@ -4036,6 +4555,8 @@ static int ensure_metal_initialized(void) {
         MAKE_PSO(lib4, g_pso_part_move_gas,        "part_move_gas_3d");
         MAKE_PSO(lib4, g_pso_part_evap_cell,       "part_evap_cell_3d");
         #undef MAKE_PSO
+        fds_metal_archive_finish(solver_arch);
+        init_metal4_engine_locked();
 
         g_metal_ok = 1;
     }
@@ -4101,10 +4622,13 @@ void fds_apple_init_summary(int my_rank) {
         @autoreleasepool {
             if (g_backend_mode == FDS_BACKEND_METAL && g_device) {
                 double ws_gb = (double)[g_device recommendedMaxWorkingSetSize] / (1024.0 * 1024.0 * 1024.0);
-                fprintf(stderr, " Apple Silicon GPU : %s (Unified Memory=%s, MaxWorkingSet=%.1f GB, Mode=Metal4+AMX [%s])\n",
+                fprintf(stderr, " Apple Silicon GPU : %s (Unified Memory=%s, MaxWorkingSet=%.1f GB, Mode=%s+AMX, ShaderCache=%s [%s])\n",
                         [[g_device name] UTF8String],
                         [g_device hasUnifiedMemory] ? "YES" : "NO",
-                        ws_gb, g_backend_source);
+                        ws_gb,
+                        fds_metal4_available() ? "Metal4" : "Metal3",
+                        g_shader_cache_status,
+                        g_backend_source);
             } else {
                 fprintf(stderr, " Apple Silicon CPU : Accelerate AMX + NEON FP64 Backend Active [%s]\n",
                         g_backend_source);
@@ -4557,6 +5081,53 @@ static int run_metal_pois_pass(PoisMeshCache *c) {
         };
         uint32_t LM = p.L * p.M;
 
+        id<MTLComputePipelineState> pso_x = (c->lbc == 0) ? g_pso_pois_x_trid_per : g_pso_pois_x_trid;
+        FdsMetal4Session m4;
+        if (fds_metal4_begin(&m4, nil)) {
+            // Metal 4 path: reusable allocator + argument table + explicit stage barriers
+            fds_metal4_bind_buf(&m4, c->buf_rhs, 0, 0);
+            fds_metal4_bind_buf(&m4, c->buf_w1,  0, 1);
+            fds_metal4_bind_buf(&m4, c->buf_uz,  0, 2);
+            fds_metal4_bind_bytes(&m4, &p, sizeof(p), 3);
+            fds_metal4_dispatch_threads(&m4, g_pso_pois_z_fwd, MTLSizeMake(LM, p.N, 1),
+                                        fds_metal_clamp_tgs_3d(g_pso_pois_z_fwd, 32, 8, 1));
+            fds_metal4_barrier(&m4);
+
+            fds_metal4_bind_buf(&m4, c->buf_w1, 0, 0);
+            fds_metal4_bind_buf(&m4, c->buf_ft, 0, 1);
+            fds_metal4_bind_buf(&m4, c->buf_uy, 0, 2);
+            fds_metal4_bind_bytes(&m4, &p, sizeof(p), 3);
+            fds_metal4_dispatch_threads(&m4, g_pso_pois_y_fwd_T, MTLSizeMake(p.M, p.N, p.L),
+                                        fds_metal_clamp_tgs_3d(g_pso_pois_y_fwd_T, 8, 8, 4));
+            fds_metal4_barrier(&m4);
+
+            fds_metal4_bind_buf(&m4, c->buf_ft,     0, 0);
+            fds_metal4_bind_buf(&m4, c->buf_ax,     0, 1);
+            fds_metal4_bind_buf(&m4, c->buf_cx,     0, 2);
+            fds_metal4_bind_buf(&m4, c->buf_fctrdT, 0, 3);
+            fds_metal4_bind_bytes(&m4, &p, sizeof(p), 4);
+            fds_metal4_dispatch_threads(&m4, pso_x, MTLSizeMake(p.MN, 1, 1),
+                                        MTLSizeMake(fds_metal_clamp_tgs_1d(pso_x, 128), 1, 1));
+            fds_metal4_barrier(&m4);
+
+            fds_metal4_bind_buf(&m4, c->buf_ft, 0, 0);
+            fds_metal4_bind_buf(&m4, c->buf_w1, 0, 1);
+            fds_metal4_bind_buf(&m4, c->buf_uy, 0, 2);
+            fds_metal4_bind_bytes(&m4, &p, sizeof(p), 3);
+            fds_metal4_dispatch_threads(&m4, g_pso_pois_y_inv_T, MTLSizeMake(p.L, p.M, p.N),
+                                        fds_metal_clamp_tgs_3d(g_pso_pois_y_inv_T, 8, 8, 4));
+            fds_metal4_barrier(&m4);
+
+            fds_metal4_bind_buf(&m4, c->buf_w1,  0, 0);
+            fds_metal4_bind_buf(&m4, c->buf_rhs, 0, 1);
+            fds_metal4_bind_buf(&m4, c->buf_uz,  0, 2);
+            fds_metal4_bind_bytes(&m4, &p, sizeof(p), 3);
+            fds_metal4_dispatch_threads(&m4, g_pso_pois_z_inv, MTLSizeMake(LM, p.N, 1),
+                                        fds_metal_clamp_tgs_3d(g_pso_pois_z_inv, 32, 8, 1));
+
+            ok = fds_metal4_commit_and_wait(&m4, "pois3d_m4");
+        }
+        if (!ok) {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
         if (enc) {
@@ -4581,7 +5152,6 @@ static int run_metal_pois_pass(PoisMeshCache *c) {
             [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
             // 3. Coalesced Batched X Tridiagonal Solve
-            id<MTLComputePipelineState> pso_x = (c->lbc == 0) ? g_pso_pois_x_trid_per : g_pso_pois_x_trid;
             [enc setComputePipelineState:pso_x];
             [enc setBuffer:c->buf_ft     offset:0 atIndex:0];
             [enc setBuffer:c->buf_ax     offset:0 atIndex:1];
@@ -4615,6 +5185,7 @@ static int run_metal_pois_pass(PoisMeshCache *c) {
             [cb commit];
             [cb waitUntilCompleted];
             ok = fds_metal_check_cb(cb, "pois3d");
+        }
         }
     }
     fesetenv(&saved_fenv);
@@ -5255,6 +5826,78 @@ int fds_apple_radi3d_sweep_octant(
     fenv_t saved_fenv;
     feholdexcept(&saved_fenv);
     @autoreleasepool {
+        FdsMetal4Session m4;
+        if (fds_metal4_begin(&m4, nil)) {
+            // Metal 4 wavefront path: up to IBAR+JBAR+KBAR slice dispatches in one reusable MTL4 encoder
+            fds_metal4_bind_buf(&m4, c->buf_il_oct,       0, 0);
+            fds_metal4_bind_buf(&m4, c->buf_cell_ilw_oct, 0, 1);
+            fds_metal4_bind_bytes(&m4, &rp, sizeof(rp), 2);
+            fds_metal4_dispatch_threads(&m4, g_pso_radi_init_oct, MTLSizeMake(init_max, 1, 1),
+                                        MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_radi_init_oct, 256), 1, 1));
+            fds_metal4_barrier(&m4);
+
+            if (n_walls > 0) {
+                fds_metal4_bind_buf(&m4, c->buf_il_oct,       0, 0);
+                fds_metal4_bind_buf(&m4, c->buf_cell_ilw_oct, 0, 1);
+                fds_metal4_bind_buf(&m4, c->buf_wall_info,    0, 2);
+                fds_metal4_bind_buf(&m4, c->buf_wall_rad_out, 0, 3);
+                fds_metal4_bind_bytes(&m4, &rp, sizeof(rp), 4);
+                uint32_t tg_x = (uint32_t)((k_o < 16) ? k_o : 16);
+                uint32_t tg_y = 256u / tg_x;
+                fds_metal4_dispatch_threads(&m4, g_pso_radi_wall_out,
+                                            MTLSizeMake((NSUInteger)k_o, (NSUInteger)n_walls, 1),
+                                            fds_metal_clamp_tgs_3d(g_pso_radi_wall_out, tg_x, tg_y, 1));
+                fds_metal4_barrier(&m4);
+            }
+
+            fds_metal4_bind_buf(&m4, c->buf_il_oct,       0, 0);
+            fds_metal4_bind_buf(&m4, c->buf_cell_ilw_oct, 0, 1);
+            fds_metal4_bind_buf(&m4, c->buf_slice_ijk,    0, 2);
+            fds_metal4_bind_buf(&m4, c->buf_cell_index,   0, 3);
+            fds_metal4_bind_buf(&m4, c->buf_cell_solid,   0, 4);
+            fds_metal4_bind_buf(&m4, c->buf_dx,           0, 5);
+            fds_metal4_bind_buf(&m4, c->buf_dy,           0, 6);
+            fds_metal4_bind_buf(&m4, c->buf_dz,           0, 7);
+            fds_metal4_bind_buf(&m4, c->buf_extcoe,       0, 8);
+            fds_metal4_bind_buf(&m4, c->buf_rte_src,      0, 9);
+            fds_metal4_bind_buf(&m4, c->buf_ang_params,   0, 10);
+            fds_metal4_bind_bytes(&m4, &rp, sizeof(rp), 11);
+
+            for (int s = 0; s < c->n_slices && !m4.overflow; ++s) {
+                uint32_t off = (uint32_t)c->slice_ptr[s];
+                uint32_t len = (uint32_t)(c->slice_ptr[s + 1] - c->slice_ptr[s]);
+                if (len == 0) continue;
+                struct { uint32_t off, len; } sp = { off, len };
+                fds_metal4_bind_bytes(&m4, &sp, sizeof(sp), 12);
+                NSUInteger nthreads = (NSUInteger)len * (NSUInteger)k_o;
+                NSUInteger tgs = (nthreads < 256UL) ? ((nthreads + 31UL) & ~31UL) : 256UL;
+                tgs = fds_metal_clamp_tgs_1d(g_pso_radi_slice, tgs);
+                fds_metal4_dispatch_threads(&m4, g_pso_radi_slice,
+                                            MTLSizeMake(nthreads, 1, 1), MTLSizeMake(tgs, 1, 1));
+                fds_metal4_barrier(&m4);
+            }
+
+            fds_metal4_bind_buf(&m4, c->buf_il_oct,     0, 0);
+            fds_metal4_bind_buf(&m4, c->buf_uiid,       0, 1);
+            fds_metal4_bind_buf(&m4, c->buf_ang_params, 0, 2);
+            fds_metal4_bind_bytes(&m4, &rp, sizeof(rp), 3);
+            fds_metal4_dispatch_threads(&m4, g_pso_radi_accum_uiid, MTLSizeMake(n_tot, 1, 1),
+                                        MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_radi_accum_uiid, 256), 1, 1));
+
+            if (n_walls > 0) {
+                fds_metal4_bind_buf(&m4, c->buf_il_oct,      0, 0);
+                fds_metal4_bind_buf(&m4, c->buf_wall_info,   0, 1);
+                fds_metal4_bind_buf(&m4, c->buf_wall_il_gas, 0, 2);
+                fds_metal4_bind_bytes(&m4, &rp, sizeof(rp), 3);
+                uint32_t tg_x = (uint32_t)((k_o < 16) ? k_o : 16);
+                uint32_t tg_y = 256u / tg_x;
+                fds_metal4_dispatch_threads(&m4, g_pso_radi_wall_in,
+                                            MTLSizeMake((NSUInteger)k_o, (NSUInteger)n_walls, 1),
+                                            fds_metal_clamp_tgs_3d(g_pso_radi_wall_in, tg_x, tg_y, 1));
+            }
+            cb_ok = fds_metal4_commit_and_wait(&m4, "radi3d_sweep_m4");
+        }
+        if (!cb_ok) {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
         if (enc) {
@@ -5336,6 +5979,7 @@ int fds_apple_radi3d_sweep_octant(
             [cb commit];
             [cb waitUntilCompleted];
             cb_ok = fds_metal_check_cb(cb, "radi3d_sweep");
+        }
         }
     }
     fesetenv(&saved_fenv);
@@ -8463,6 +9107,7 @@ void fds_apple_shutdown(void) {
             free(g_spec_pois_cache); g_spec_pois_cache = NULL; g_spec_pois_cap = 0;
         }
         pthread_mutex_unlock(&g_pois_lock);
+        shutdown_metal4_engine();
     }
 }
 
