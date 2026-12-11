@@ -3245,9 +3245,9 @@ SUBROUTINE BAROCLINIC_CORRECTION(T,NM)
 USE CC_SCALARS, ONLY: CC_BAROCLINIC_CORRECTION
 REAL(EB), INTENT(IN) :: T
 INTEGER, INTENT(IN) :: NM
-REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP,HP,P,RRHO
+REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP,HP,P
 INTEGER  :: I,J,K
-REAL(EB) :: T_NOW
+REAL(EB) :: T_NOW,F_NEW,R0,R1
 
 IF (SOLID_PHASE_ONLY .OR. FREEZE_VELOCITY) RETURN
 
@@ -3257,14 +3257,11 @@ CALL POINT_TO_MESH(NM)
 
 ! If the baroclinic torque term has been added to the momentum equation RHS, subtract it off.
 
-IF (BAROCLINIC_TERMS_ATTACHED) THEN
-   FVX = FVX - FVX_B
-   FVY = FVY - FVY_B
-   FVZ = FVZ - FVZ_B
-ENDIF
+! Exact algebraic cancellation of (p_0*rho_1 + p_1*rho_0)*(1/rho_1 - 1/rho_0)/(rho_0 + rho_1)
+! with p = rho*(H - K) yields ((H_0 - K_0) + (H_1 - K_1))*(rho_1 - rho_0)/(rho_0 + rho_1):
+! avoids 1/rho division pass and eliminates floating-point cancellation in d(1/rho).
 
-P    => WORK1 ! p=rho*(H-K)
-RRHO => WORK2 ! reciprocal of rho
+P => WORK1 ! holds H - KRES
 
 IF (PREDICTOR) THEN
    RHOP=>RHO
@@ -3274,15 +3271,20 @@ ELSE
    HP => HS
 ENDIF
 
-! Compute pressure and 1/rho in each grid cell
+IF (BAROCLINIC_TERMS_ATTACHED .AND. CC_IBM) THEN
+   FVX = FVX - FVX_B
+   FVY = FVY - FVY_B
+   FVZ = FVZ - FVZ_B
+ENDIF
 
-!$OMP PARALLEL
+! Compute H - KRES in each grid cell
+
+!$OMP PARALLEL PRIVATE(I,J,K,F_NEW,R0,R1)
 !$OMP DO SCHEDULE(STATIC)
 DO K=0,KBP1
    DO J=0,JBP1
       DO I=0,IBP1
-         P(I,J,K) = RHOP(I,J,K)*(HP(I,J,K)-KRES(I,J,K))
-         RRHO(I,J,K) = 1._EB/RHOP(I,J,K)
+         P(I,J,K) = HP(I,J,K) - KRES(I,J,K)
       ENDDO
    ENDDO
 ENDDO
@@ -3293,11 +3295,21 @@ ENDDO
 !$OMP DO SCHEDULE(STATIC)
 DO K=1,KBAR
    DO J=1,JBAR
-      DO I=0,IBAR
-         FVX_B(I,J,K) = -(P(I,J,K)*RHOP(I+1,J,K)+P(I+1,J,K)*RHOP(I,J,K))*(RRHO(I+1,J,K)-RRHO(I,J,K))*RDXN(I)/ &
-                         (RHOP(I+1,J,K)+RHOP(I,J,K))
-         FVX(I,J,K) = FVX(I,J,K) + FVX_B(I,J,K)
-      ENDDO
+      IF (BAROCLINIC_TERMS_ATTACHED .AND. .NOT.CC_IBM) THEN
+         DO I=0,IBAR
+            R0 = RHOP(I,J,K); R1 = RHOP(I+1,J,K)
+            F_NEW = (P(I,J,K)+P(I+1,J,K))*(R1-R0)*RDXN(I)/(R1+R0)
+            FVX(I,J,K) = FVX(I,J,K) - FVX_B(I,J,K) + F_NEW
+            FVX_B(I,J,K) = F_NEW
+         ENDDO
+      ELSE
+         DO I=0,IBAR
+            R0 = RHOP(I,J,K); R1 = RHOP(I+1,J,K)
+            F_NEW = (P(I,J,K)+P(I+1,J,K))*(R1-R0)*RDXN(I)/(R1+R0)
+            FVX_B(I,J,K) = F_NEW
+            FVX(I,J,K) = FVX(I,J,K) + F_NEW
+         ENDDO
+      ENDIF
    ENDDO
 ENDDO
 !$OMP END DO NOWAIT
@@ -3308,11 +3320,21 @@ IF (.NOT.TWO_D) THEN
 !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
       DO J=0,JBAR
-         DO I=1,IBAR
-            FVY_B(I,J,K) = -(P(I,J,K)*RHOP(I,J+1,K)+P(I,J+1,K)*RHOP(I,J,K))*(RRHO(I,J+1,K)-RRHO(I,J,K))*RDYN(J)/ &
-                            (RHOP(I,J+1,K)+RHOP(I,J,K))
-            FVY(I,J,K) = FVY(I,J,K) + FVY_B(I,J,K)
-         ENDDO
+         IF (BAROCLINIC_TERMS_ATTACHED .AND. .NOT.CC_IBM) THEN
+            DO I=1,IBAR
+               R0 = RHOP(I,J,K); R1 = RHOP(I,J+1,K)
+               F_NEW = (P(I,J,K)+P(I,J+1,K))*(R1-R0)*RDYN(J)/(R1+R0)
+               FVY(I,J,K) = FVY(I,J,K) - FVY_B(I,J,K) + F_NEW
+               FVY_B(I,J,K) = F_NEW
+            ENDDO
+         ELSE
+            DO I=1,IBAR
+               R0 = RHOP(I,J,K); R1 = RHOP(I,J+1,K)
+               F_NEW = (P(I,J,K)+P(I,J+1,K))*(R1-R0)*RDYN(J)/(R1+R0)
+               FVY_B(I,J,K) = F_NEW
+               FVY(I,J,K) = FVY(I,J,K) + F_NEW
+            ENDDO
+         ENDIF
       ENDDO
    ENDDO
 !$OMP END DO NOWAIT
@@ -3323,11 +3345,21 @@ ENDIF
 !$OMP DO SCHEDULE(STATIC)
 DO K=0,KBAR
    DO J=1,JBAR
-      DO I=1,IBAR
-         FVZ_B(I,J,K) = -(P(I,J,K)*RHOP(I,J,K+1)+P(I,J,K+1)*RHOP(I,J,K))*(RRHO(I,J,K+1)-RRHO(I,J,K))*RDZN(K)/ &
-                         (RHOP(I,J,K+1)+RHOP(I,J,K))
-         FVZ(I,J,K) = FVZ(I,J,K) + FVZ_B(I,J,K)
-      ENDDO
+      IF (BAROCLINIC_TERMS_ATTACHED .AND. .NOT.CC_IBM) THEN
+         DO I=1,IBAR
+            R0 = RHOP(I,J,K); R1 = RHOP(I,J,K+1)
+            F_NEW = (P(I,J,K)+P(I,J,K+1))*(R1-R0)*RDZN(K)/(R1+R0)
+            FVZ(I,J,K) = FVZ(I,J,K) - FVZ_B(I,J,K) + F_NEW
+            FVZ_B(I,J,K) = F_NEW
+         ENDDO
+      ELSE
+         DO I=1,IBAR
+            R0 = RHOP(I,J,K); R1 = RHOP(I,J,K+1)
+            F_NEW = (P(I,J,K)+P(I,J,K+1))*(R1-R0)*RDZN(K)/(R1+R0)
+            FVZ_B(I,J,K) = F_NEW
+            FVZ(I,J,K) = FVZ(I,J,K) + F_NEW
+         ENDDO
+      ENDIF
    ENDDO
 ENDDO
 !$OMP END DO NOWAIT
