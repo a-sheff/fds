@@ -250,9 +250,11 @@ SPEC_LOOP: DO N = 1, N_AGGLOMERATION_SPECIES
       ENDDO
    ENDDO
 
+   ! Top-bin self-collision removes 2*DN particles (mass 2*BIN_X(NBINS)*DN) and must return
+   ! 2*DN particles (1.0*DN in each slot) to conserve mass without rescaling distortion.
    BIN_ETA(N,N_PARTICLE_BINS(N),N_PARTICLE_BINS(N),1) = 1._EB
    BIN_ETA_INDEX(N,N_PARTICLE_BINS(N),N_PARTICLE_BINS(N),1) = N_PARTICLE_BINS(N)
-   BIN_ETA(N,N_PARTICLE_BINS(N),N_PARTICLE_BINS(N),2) = 0._EB
+   BIN_ETA(N,N_PARTICLE_BINS(N),N_PARTICLE_BINS(N),2) = 1._EB
    BIN_ETA_INDEX(N,N_PARTICLE_BINS(N),N_PARTICLE_BINS(N),2) = N_PARTICLE_BINS(N)
 
 ENDDO SPEC_LOOP
@@ -359,8 +361,9 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
                AGGLOMERATE_LOOP:DO N=1,N_PARTICLE_BINS(NS)
                   DO NN=N,N_PARTICLE_BINS(NS)
                      IF (N0(N)<MIN_AGGLOMERATION .OR. N0(NN)<MIN_AGGLOMERATION) CYCLE
-                     !Remove particles that agglomerate
+                     !Remove particles that agglomerate (Smoluchowski 0.5 factor for identical-bin pairs)
                      DN = PHI(NN,N)*N0(N)*N0(NN)*DT_SUBSTEP
+                     IF (N == NN) DN = 0.5_EB * DN
                      N1(N) = N1(N) - DN
                      N1(NN) = N1(NN) - DN
                      ! Create new particles from agglomeration

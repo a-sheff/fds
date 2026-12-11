@@ -3325,8 +3325,87 @@ SUBROUTINE CALCULATE_FVM_ANGLES()
 
 REAL(EB) :: THETAUP,THETALOW,PHIUP,PHILOW,F_THETA,THETA,PHI
 INTEGER  :: NRA,N,I,J,K,IIM,JJM,NN,II,JJ,NI
+INTEGER  :: NT_ORD,SX,SY,SZ,ITRI
+REAL(EB) :: VA(3),VB(3),VC(3),VTMP(3),DET_V,DEN_V,DVEC(3),DMAG
+REAL(EB) :: CR_AB(3),CR_BC(3),CR_CA(3),N_AB,N_BC,N_CA,TH_AB,TH_BC,TH_CA
+REAL(EB) :: REFL_DIR(3),DOT_MAX,DOT_TMP
+REAL(EB), PARAMETER :: TN_WARP_P = 0.75_EB
 
 NRA = NUMBER_RADIATION_ANGLES
+
+IF (THURGOOD_QUADRATURE .AND. .NOT.CYLINDRICAL .AND. .NOT.TWO_D) THEN
+   ! Equal-solid-angle-warped Thurgood T_N octahedral quadrature (8*N_T^2 angles).
+   ! Preserves exact 48-fold O_h symmetry, exact sum(RSA) = 4*pi, and exact
+   ! Stokes-theorem integrated direction vectors sum_{D_i>0} D_i = pi.
+   NT_ORD = MAX(1, THURGOOD_ORDER)
+   N = 0
+   DO SZ = 1, -1, -2
+      DO SY = 1, -1, -2
+         DO SX = 1, -1, -2
+            DO I = 0, NT_ORD - 1
+               DO J = 0, NT_ORD - 1 - I
+                  DO ITRI = 1, 2
+                     IF (ITRI == 1) THEN
+                        VA = TN_VERTEX(I,   J,   NT_ORD, SX, SY, SZ)
+                        VB = TN_VERTEX(I+1, J,   NT_ORD, SX, SY, SZ)
+                        VC = TN_VERTEX(I,   J+1, NT_ORD, SX, SY, SZ)
+                     ELSE
+                        IF (I + J > NT_ORD - 2) CYCLE
+                        VA = TN_VERTEX(I+1, J,   NT_ORD, SX, SY, SZ)
+                        VB = TN_VERTEX(I+1, J+1, NT_ORD, SX, SY, SZ)
+                        VC = TN_VERTEX(I,   J+1, NT_ORD, SX, SY, SZ)
+                     ENDIF
+                     N = N + 1
+                     CR_BC = CROSS3(VB, VC)
+                     DET_V = DOT_PRODUCT(VA, CR_BC)
+                     IF (DET_V < 0._EB) THEN
+                        VTMP = VB; VB = VC; VC = VTMP
+                        CR_BC = CROSS3(VB, VC)
+                        DET_V = -DET_V
+                     ENDIF
+                     DEN_V = 1._EB + DOT_PRODUCT(VA, VB) + DOT_PRODUCT(VB, VC) + DOT_PRODUCT(VC, VA)
+                     RSA(N) = 2._EB * ATAN2(DET_V, DEN_V)
+                     CR_AB = CROSS3(VA, VB); N_AB = SQRT(DOT_PRODUCT(CR_AB, CR_AB))
+                     N_BC  = SQRT(DOT_PRODUCT(CR_BC, CR_BC))
+                     CR_CA = CROSS3(VC, VA); N_CA = SQRT(DOT_PRODUCT(CR_CA, CR_CA))
+                     TH_AB = ACOS(MAX(-1._EB, MIN(1._EB, DOT_PRODUCT(VA, VB))))
+                     TH_BC = ACOS(MAX(-1._EB, MIN(1._EB, DOT_PRODUCT(VB, VC))))
+                     TH_CA = ACOS(MAX(-1._EB, MIN(1._EB, DOT_PRODUCT(VC, VA))))
+                     DVEC = 0.5_EB * (TH_AB*CR_AB/MAX(N_AB,TINY_EB) + &
+                                      TH_BC*CR_BC/MAX(N_BC,TINY_EB) + &
+                                      TH_CA*CR_CA/MAX(N_CA,TINY_EB))
+                     MERI_COMP(N) = DVEC(1)
+                     AZIM_COMP(N) = DVEC(2)
+                     AXIS_COMP(N) = DVEC(3)
+                     DMAG = SQRT(DOT_PRODUCT(DVEC, DVEC))
+                     DLANG_LOCAL(1:3,N) = DVEC / MAX(DMAG, TINY_EB)
+                  ENDDO
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDDO
+
+   ! Exact mirror mapping across X, Y, Z planes using octahedral reflection symmetry
+   DO N = 1, NRA
+      DO K = 1, 3
+         REFL_DIR = DLANG_LOCAL(1:3, N)
+         REFL_DIR(K) = -REFL_DIR(K)
+         DOT_MAX = -HUGE(1._EB)
+         NI = 1
+         DO NN = 1, NRA
+            DOT_TMP = DOT_PRODUCT(REFL_DIR, DLANG_LOCAL(1:3, NN))
+            IF (DOT_TMP > DOT_MAX) THEN
+               DOT_MAX = DOT_TMP
+               NI = NN
+            ENDIF
+         ENDDO
+         DLM(N, K) = NI
+      ENDDO
+   ENDDO
+
+   RETURN
+ENDIF
 
 N = 0
 DO I=1,NRT
@@ -3425,6 +3504,29 @@ DO I=1,NRT
    ENDDO
 ENDDO
 
+CONTAINS
+
+PURE FUNCTION TN_VERTEX(II, JJ, N_ORD, ISX, ISY, ISZ) RESULT(V)
+   INTEGER, INTENT(IN) :: II, JJ, N_ORD, ISX, ISY, ISZ
+   REAL(EB) :: V(3), UU, VV, WW, XX, YY, ZZ, RMAG
+   UU = REAL(II, EB) / REAL(N_ORD, EB)
+   VV = REAL(JJ, EB) / REAL(N_ORD, EB)
+   WW = REAL(N_ORD - II - JJ, EB) / REAL(N_ORD, EB)
+   XX = MERGE(UU**TN_WARP_P, 0._EB, UU > 0._EB)
+   YY = MERGE(VV**TN_WARP_P, 0._EB, VV > 0._EB)
+   ZZ = MERGE(WW**TN_WARP_P, 0._EB, WW > 0._EB)
+   V = (/ REAL(ISX,EB)*XX, REAL(ISY,EB)*YY, REAL(ISZ,EB)*ZZ /)
+   RMAG = SQRT(DOT_PRODUCT(V, V))
+   V = V / MAX(RMAG, TINY_EB)
+END FUNCTION TN_VERTEX
+
+PURE FUNCTION CROSS3(A, B) RESULT(C)
+   REAL(EB), INTENT(IN) :: A(3), B(3)
+   REAL(EB) :: C(3)
+   C(1) = A(2)*B(3) - A(3)*B(2)
+   C(2) = A(3)*B(1) - A(1)*B(3)
+   C(3) = A(1)*B(2) - A(2)*B(1)
+END FUNCTION CROSS3
 
 END SUBROUTINE CALCULATE_FVM_ANGLES
 
@@ -3618,19 +3720,20 @@ T_USED(9)=T_USED(9)+CURRENT_TIME()-TNOW
 
 END SUBROUTINE CALCULATE_DIRECTION_COEFFICIENTS
 
-!> \Interpolate wall face and mesh interface intensities.
+!> \brief Conservatively remap wall, cut-face, particle, and mesh-interface intensities
+!>        across random quadrature rotations using spherical-cap overlap + Sinkhorn-Knopp scaling.
+!>        Preserves both constant intensity fields (sum_m W_{n,m} = 1) and total 4*pi integrated
+!>        energy (sum_n RSA(n)*I_new(n) = sum_m RSA(m)*I_old(m)).
 SUBROUTINE INTERPOLATE_IL()
 USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
 
-INTEGER, PARAMETER :: N_INTP=4 ! Number of neighbouring intensitiies for interpolation
+INTEGER, PARAMETER :: MAX_SINKHORN_ITER = 25
 
-INTEGER :: NRA,NM,NNN,LL,I_INTP
-REAL(EB) :: TNOW,COSANG(NUMBER_RADIATION_ANGLES), DUMMY(NUMBER_RADIATION_ANGLES)
-INTEGER :: NNEW,NOLD,IBND,IW,NOM,ICF,IP
-INTEGER :: IDX(NUMBER_RADIATION_ANGLES,N_INTP)
-
-REAL(EB) :: W(NUMBER_RADIATION_ANGLES,N_INTP)
-REAL(EB) :: DIST,WSUM
+INTEGER :: NRA,NM,NNN,LL,I_OV,ITER_SK,BEST_IDX
+REAL(EB) :: TNOW,RSUM_ROW,RSUM_COL,MAX_ERR,DOT_BEST,DOT_CUR,CAP_AREA
+INTEGER :: NNEW,NOLD,IBND,IW,NOM,ICF,IP,K_CNT,MAX_OV
+REAL(EB), ALLOCATABLE :: GAMMA_CAP(:),T_MAT(:,:),W_OV(:,:)
+INTEGER,  ALLOCATABLE :: N_OV(:),IDX_OV(:,:)
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_RADIA_TYPE), POINTER :: BR
 REAL(EB) :: ILW_OLD(NUMBER_RADIATION_ANGLES)
@@ -3643,29 +3746,97 @@ TNOW=CURRENT_TIME()
 
 NRA = NUMBER_RADIATION_ANGLES
 
-DO NNEW=1,NRA
-   ! Compute angular proximity between the new direction and all old directions.
-   DO NOLD=1,NRA
-      COSANG(NOLD) = DOT_PRODUCT(DLANG(:,NNEW), &
-                               DLANG_OLD(:,NOLD))
-   ENDDO
+ALLOCATE(GAMMA_CAP(NRA), T_MAT(NRA,NRA), N_OV(NRA))
 
-   ! Find N_INTP nearest neighbors
-   DUMMY(:) = COSANG(:)
-   DO I_INTP=1,N_INTP
-      IDX(NNEW,I_INTP) = MAXLOC(DUMMY,DIM=1)
-      DUMMY(IDX(NNEW,I_INTP)) = -HUGE(1._EB)
-   ENDDO
-
-   ! Inverse-distance-squared weighting. distance ~ (1-cos(theta))
-   WSUM = 0._EB
-   DO I_INTP=1,N_INTP
-      DIST = MAX(1._EB-COSANG(IDX(NNEW,I_INTP)),TWO_EPSILON_EB)
-      W(NNEW,I_INTP) = 1._EB/(DIST*DIST)
-      WSUM = WSUM + W(NNEW,I_INTP)
-   ENDDO
-   W(NNEW,:) = W(NNEW,:)/WSUM
+! Equivalent spherical-cap half-angles matching each solid angle RSA(n) = 2*pi*(1 - cos(gamma))
+DO NNEW = 1, NRA
+   GAMMA_CAP(NNEW) = ACOS(MAX(-1._EB, MIN(1._EB, 1._EB - RSA(NNEW)/TWOPI)))
 ENDDO
+
+! Exact pairwise spherical-cap intersection area matrix on S^2
+T_MAT = 0._EB
+DO NNEW = 1, NRA
+   RSUM_ROW = 0._EB
+   DOT_BEST = -HUGE(1._EB)
+   BEST_IDX = 1
+   DO NOLD = 1, NRA
+      DOT_CUR = DOT_PRODUCT(DLANG(:,NNEW), DLANG_OLD(:,NOLD))
+      IF (DOT_CUR > DOT_BEST) THEN
+         DOT_BEST = DOT_CUR
+         BEST_IDX = NOLD
+      ENDIF
+      CAP_AREA = SPHERICAL_CAP_OVERLAP(DOT_CUR, GAMMA_CAP(NNEW), RSA(NNEW), GAMMA_CAP(NOLD), RSA(NOLD))
+      IF (CAP_AREA > 0._EB) THEN
+         T_MAT(NNEW, NOLD) = CAP_AREA
+         RSUM_ROW = RSUM_ROW + CAP_AREA
+      ENDIF
+   ENDDO
+   ! Defensive fallback if spherical caps leave a gap at a triple junction
+   IF (RSUM_ROW <= TINY_EB) T_MAT(NNEW, BEST_IDX) = RSA(NNEW)
+ENDDO
+
+! Ensure every old angle has non-zero column mass before Sinkhorn-Knopp scaling
+DO NOLD = 1, NRA
+   RSUM_COL = SUM(T_MAT(:, NOLD))
+   IF (RSUM_COL <= TINY_EB) THEN
+      DOT_BEST = -HUGE(1._EB)
+      BEST_IDX = 1
+      DO NNEW = 1, NRA
+         DOT_CUR = DOT_PRODUCT(DLANG(:,NNEW), DLANG_OLD(:,NOLD))
+         IF (DOT_CUR > DOT_BEST) THEN
+            DOT_BEST = DOT_CUR
+            BEST_IDX = NNEW
+         ENDIF
+      ENDDO
+      T_MAT(BEST_IDX, NOLD) = RSA(NOLD)
+   ENDIF
+ENDDO
+
+! Sinkhorn-Knopp scaling to make T_MAT doubly conservative:
+! row sums -> RSA(NNEW) and column sums -> RSA(NOLD)
+DO ITER_SK = 1, MAX_SINKHORN_ITER
+   MAX_ERR = 0._EB
+   DO NNEW = 1, NRA
+      RSUM_ROW = SUM(T_MAT(NNEW, :))
+      IF (RSUM_ROW > TINY_EB) THEN
+         MAX_ERR = MAX(MAX_ERR, ABS(RSUM_ROW - RSA(NNEW)) / MAX(RSA(NNEW), TINY_EB))
+         T_MAT(NNEW, :) = T_MAT(NNEW, :) * (RSA(NNEW) / RSUM_ROW)
+      ENDIF
+   ENDDO
+   DO NOLD = 1, NRA
+      RSUM_COL = SUM(T_MAT(:, NOLD))
+      IF (RSUM_COL > TINY_EB) THEN
+         MAX_ERR = MAX(MAX_ERR, ABS(RSUM_COL - RSA(NOLD)) / MAX(RSA(NOLD), TINY_EB))
+         T_MAT(:, NOLD) = T_MAT(:, NOLD) * (RSA(NOLD) / RSUM_COL)
+      ENDIF
+   ENDDO
+   IF (MAX_ERR < 1.E-13_EB) EXIT
+ENDDO
+
+! Compress into sparse per-row interpolation weights W_OV(NNEW, 1:N_OV(NNEW))
+MAX_OV = 1
+DO NNEW = 1, NRA
+   N_OV(NNEW) = COUNT(T_MAT(NNEW, :) > 0._EB)
+   MAX_OV = MAX(MAX_OV, N_OV(NNEW))
+ENDDO
+ALLOCATE(IDX_OV(NRA, MAX_OV), W_OV(NRA, MAX_OV))
+IDX_OV = 1
+W_OV   = 0._EB
+DO NNEW = 1, NRA
+   K_CNT = 0
+   RSUM_ROW = 0._EB
+   DO NOLD = 1, NRA
+      IF (T_MAT(NNEW, NOLD) > 0._EB) THEN
+         K_CNT = K_CNT + 1
+         IDX_OV(NNEW, K_CNT) = NOLD
+         W_OV(NNEW, K_CNT)   = T_MAT(NNEW, NOLD)
+         RSUM_ROW = RSUM_ROW + T_MAT(NNEW, NOLD)
+      ENDIF
+   ENDDO
+   IF (RSUM_ROW > TINY_EB) W_OV(NNEW, 1:K_CNT) = W_OV(NNEW, 1:K_CNT) / RSUM_ROW
+ENDDO
+
+DEALLOCATE(GAMMA_CAP, T_MAT)
 
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL POINT_TO_MESH(NM)
@@ -3677,9 +3848,12 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       BR => BOUNDARY_RADIA(WC%BR_INDEX)
       DO IBND = 1,NUMBER_SPECTRAL_BANDS
          ILW_OLD = BR%BAND(IBND)%ILW(:)
-         BR%BAND(IBND)%ILW(:) = 0._EB
-         DO I_INTP=1,N_INTP
-            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
+         DO NNEW = 1, NRA
+            RSUM_ROW = 0._EB
+            DO I_OV = 1, N_OV(NNEW)
+               RSUM_ROW = RSUM_ROW + W_OV(NNEW, I_OV) * ILW_OLD(IDX_OV(NNEW, I_OV))
+            ENDDO
+            BR%BAND(IBND)%ILW(NNEW) = RSUM_ROW
          ENDDO
       ENDDO
    ENDDO
@@ -3691,14 +3865,17 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
       DO IBND = 1,NUMBER_SPECTRAL_BANDS
          ILW_OLD = BR%BAND(IBND)%ILW(:)
-         BR%BAND(IBND)%ILW(:) = 0._EB
-         DO I_INTP=1,N_INTP
-            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
+         DO NNEW = 1, NRA
+            RSUM_ROW = 0._EB
+            DO I_OV = 1, N_OV(NNEW)
+               RSUM_ROW = RSUM_ROW + W_OV(NNEW, I_OV) * ILW_OLD(IDX_OV(NNEW, I_OV))
+            ENDDO
+            BR%BAND(IBND)%ILW(NNEW) = RSUM_ROW
          ENDDO
       ENDDO
    ENDDO
 
-   ! Particles (oriented particle ILW stores integrated flux DLO*IL*VAF; skip direct radiance remap)
+   ! Particles
    DO IP=1,NLP
       LP => LAGRANGIAN_PARTICLE(IP)
       IF (LP%BR_INDEX==0) CYCLE
@@ -3708,32 +3885,40 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             BR => BOUNDARY_RADIA(LP%BR_INDEX)
             DO IBND=1,NUMBER_SPECTRAL_BANDS
                ILW_OLD = BR%BAND(IBND)%ILW(:)
-               BR%BAND(IBND)%ILW(:) = 0._EB
-               DO I_INTP=1,N_INTP
-                  BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
+               DO NNEW = 1, NRA
+                  RSUM_ROW = 0._EB
+                  DO I_OV = 1, N_OV(NNEW)
+                     RSUM_ROW = RSUM_ROW + W_OV(NNEW, I_OV) * ILW_OLD(IDX_OV(NNEW, I_OV))
+                  ENDDO
+                  BR%BAND(IBND)%ILW(NNEW) = RSUM_ROW
                ENDDO
             ENDDO
          ENDIF
       ENDIF
    ENDDO
 
-   !Interpolate neighbouring mesh cell intensities
+   ! Interpolate neighbouring mesh cell intensities
    DO NNN=1,N_NEIGHBORING_MESHES
       NOM = NEIGHBORING_MESH(NNN)
       M2 => OMESH(NOM)
       IF (M2%NIC_R>0) THEN
          M2%IL_R_OLD = M2%IL_R
-         M2%IL_R = 0._EB
-         DO LL=1,M2%NIC_R
-            DO IBND=1,NUMBER_SPECTRAL_BANDS
-               DO I_INTP=1,N_INTP
-                   M2%IL_R(LL,:,IBND) = M2%IL_R(LL,:,IBND) + W(:,I_INTP)*M2%IL_R_OLD(LL,IDX(:,I_INTP),IBND)
+         DO IBND=1,NUMBER_SPECTRAL_BANDS
+            DO NNEW = 1, NRA
+               DO LL=1,M2%NIC_R
+                  RSUM_ROW = 0._EB
+                  DO I_OV = 1, N_OV(NNEW)
+                     RSUM_ROW = RSUM_ROW + W_OV(NNEW, I_OV) * M2%IL_R_OLD(LL, IDX_OV(NNEW, I_OV), IBND)
+                  ENDDO
+                  M2%IL_R(LL, NNEW, IBND) = RSUM_ROW
                ENDDO
             ENDDO
          ENDDO
       ENDIF
    ENDDO
 ENDDO
+
+DEALLOCATE(N_OV, IDX_OV, W_OV)
 T_USED(9)=T_USED(9)+CURRENT_TIME()-TNOW
 
 END SUBROUTINE INTERPOLATE_IL
@@ -3803,21 +3988,25 @@ USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
 REAL(EB) :: RAP, AX, AXU, AXD, AY, AYU, AYD, AZ, AZU, AZD, VC, RU, RD, RP, AFD, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,VC1,AY1,AZ1,DLO,COS_DLO,AILFU, &
-            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3)
+            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3), &
+            DIXM, DIXP, DIYM, DIYP, DIZM, DIZP, S_DC, DROP_TMP, KAPPA_S_LOC, C_SOOT_NORM
+REAL(EB) :: A_WSGG_ALL(5)
+REAL(EB), PARAMETER :: C_SOOT_WSGG(5) = (/ 0.85_EB, 1.15_EB, 1.65_EB, 2.40_EB, 0.55_EB /)
 
 INTEGER  :: N,NN,IIG,JJG,KKG,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
             KSTART, KEND, KSTEP, NSTART, NEND, NSTEP, &
             I_UIID, N_UPDATES, IBND, NOM, ARRAY_INDEX,NRA, &
-            IMIN, JMIN, KMIN, IMAX, JMAX, KMAX, N_SLICE, M_IJK, IJK, LL,IO
+            IMIN, JMIN, KMIN, IMAX, JMAX, KMAX, N_SLICE, M_IJK, IJK, LL,IO, &
+            I_DC, N_SLICE_START, N_SLICE_END, JS_DC, JE_DC
 INTEGER  :: IADD,IFACE,INDCF
 INTEGER, ALLOCATABLE :: IJK_SLICE(:,:)
 REAL(EB) :: XID,YJD,ZKD,KAPPA_PART_SINGLE,DLF,DLA(3),TSI,TMP_EXTERIOR,TEMP_ORIENTATION(3),&
             COS_DLO_ARR(NUMBER_RADIATION_ANGLES)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
-REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE, IL_PREV
 INTEGER :: IID,JJD,KKD,IP
-LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP
+LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP, USE_HIGH_ORDER_RTE
 REAL(EB), POINTER, DIMENSION(:,:,:) :: IL,UIIOLD,KAPPA_PART,KFST4_PART,EXTCOE,SCAEFF,SCAEFF_G,IL_UP
 REAL(EB), POINTER, DIMENSION(:)     :: OUTRAD_W,INRAD_W,OUTRAD_F,INRAD_F,IL_F
 TYPE (OMESH_TYPE), POINTER :: M2
@@ -3955,15 +4144,6 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       IF (NUMBER_SPECTRAL_BANDS==1) THEN
          BBF = 1._EB
          QR_W = 0._EB
-      ELSEIF (WSGG_MODEL) THEN
-         ! Computing the temperature coefficient in the WSGG model at ambient temperature
-         Z_ARRAY(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0     ! Mass frac of the tracked species in ambient
-         R_MIXTURE = RSUM0                                                           ! Specific gas constant of ambient
-         MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
-            (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB) ! Molar ratio
-         BBF = A_WSGG(RADTMP,MOL_RAT,IBND)
-      ELSE
-         BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),RADTMP)
       ENDIF
       IF (LIQUID_DROPLETS .AND. PARTICLES_EXISTED) THEN
          PC_LOOP: DO N=1,N_LAGRANGIAN_CLASSES
@@ -3976,10 +4156,22 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   DO I=1,IBAR
                      IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
                      IF (ABS(AVG_DROP_AREA(I,J,K,ARRAY_INDEX))<TWENTY_EPSILON_EB) CYCLE
-                     NCSDROP = AVG_DROP_AREA(I,J,K,ARRAY_INDEX)
+                     NCSDROP  = AVG_DROP_AREA(I,J,K,ARRAY_INDEX)
+                     DROP_TMP = AVG_DROP_TMP(I,J,K,ARRAY_INDEX)
+                     IF (NUMBER_SPECTRAL_BANDS==1) THEN
+                        BBF = 1._EB
+                     ELSEIF (WSGG_MODEL) THEN
+                        Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                        R_MIXTURE = RSUM(I,J,K)
+                        MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
+                           (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB)
+                        BBF = A_WSGG(DROP_TMP,MOL_RAT,IBND)
+                     ELSE
+                        BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),DROP_TMP)
+                     ENDIF
                      CALL INTERPOLATE1D(LPC%R50,LPC%WQABS(:,IBND),AVG_DROP_RAD(I,J,K,ARRAY_INDEX),QVAL)
                      KAPPA_PART(I,J,K) = KAPPA_PART(I,J,K) + NCSDROP*QVAL
-                     KFST4_PART(I,J,K) = KFST4_PART(I,J,K)+ BBF*NCSDROP*QVAL*FOUR_SIGMA*AVG_DROP_TMP(I,J,K,ARRAY_INDEX)**4
+                     KFST4_PART(I,J,K) = KFST4_PART(I,J,K)+ BBF*NCSDROP*QVAL*FOUR_SIGMA*DROP_TMP**4
                      CALL INTERPOLATE1D(LPC%R50,LPC%WQSCA(:,IBND),AVG_DROP_RAD(I,J,K,ARRAY_INDEX),QVAL)
                      SCAEFF(I,J,K) = SCAEFF(I,J,K) + NCSDROP*QVAL
                   ENDDO
@@ -4091,11 +4283,18 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                MOL_RAT = X_H2O/(X_CO2 + TWENTY_EPSILON_EB)                                      ! Molar ratio
                TOTAL_P = PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K))    ! Total pressure
                PARTIAL_P = TOTAL_P*(X_H2O + X_CO2)/P_STP                                     ! Partial press of the CO2-H2O mixture
-               BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)                                         ! Temp coefficient for the jth gas
                CALL GET_MASS_FRACTION(Z_ARRAY,SOOT_INDEX,SOOT_MASS_FRACTION)
+               KAPPA_S_LOC = KAPPA_SOOT(RHO(I,J,K)*SOOT_MASS_FRACTION,TMP(I,J,K))
+               IF (WSGG_SOOT_COUPLED) THEN
+                  CALL EVAL_A_WSGG_ALL(TMP(I,J,K),MOL_RAT,A_WSGG_ALL)
+                  BBF = A_WSGG_ALL(IBND)
+                  C_SOOT_NORM = MAX(DOT_PRODUCT(A_WSGG_ALL, C_SOOT_WSGG), TWENTY_EPSILON_EB)
+                  KAPPA_S_LOC = KAPPA_S_LOC * (C_SOOT_WSGG(IBND) / C_SOOT_NORM)
+               ELSE
+                  BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)                                      ! Temp coefficient for the jth gas
+               ENDIF
 
-               KAPPA_GAS(I,J,K) = KAPPA_WSGG(X_H2O, X_CO2,MOL_RAT,PARTIAL_P,IBND) + &
-                                  KAPPA_SOOT(RHO(I,J,K)*SOOT_MASS_FRACTION,TMP(I,J,K))       ! Absorp coeff for the jth gas
+               KAPPA_GAS(I,J,K) = KAPPA_WSGG(X_H2O, X_CO2,MOL_RAT,PARTIAL_P,IBND) + KAPPA_S_LOC ! Absorp coeff for the jth gas
 
                KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4._EB
                IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
@@ -4253,6 +4452,9 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       ALLOCATE(RTE_SOURCE, MOLD=KFST4_GAS)
       RTE_SOURCE = KFST4_GAS + KFST4_PART + &
                    RSA_RAT*(SCAEFF+SCAEFF_G)*UIIOLD
+
+      USE_HIGH_ORDER_RTE = (RADIATION_SCHEME_FLAG /= RAD_SCHEME_UPWIND) .AND. (.NOT. CYLINDRICAL) .AND. (.NOT. TWO_D)
+      IF (USE_HIGH_ORDER_RTE) ALLOCATE(IL_PREV(0:IBP1,0:JBP1,0:KBP1))
 
       UII = 0._EB
 
@@ -4664,6 +4866,157 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
                ENDDO IPROP_LOOP
 
+               ! Optional 2nd-order bounded TVD/CLAM deferred-correction sweeps.
+               ! Uses frozen Pass-1 intensities in IL_PREV to add symmetric, strictly
+               ! conservative face-flux corrections while preserving the positive upwind LHS.
+               IF (USE_HIGH_ORDER_RTE) THEN
+                  N_SLICE_START = ISTEP*ISTART + MERGE(JMIN, -JMAX, JSTEP>0) + KSTEP*KSTART
+                  N_SLICE_END   = ISTEP*IEND   + MERGE(JMAX, -JMIN, JSTEP>0) + KSTEP*KEND
+                  DC_ITER_LOOP: DO I_DC = 1, RTE_DEFERRED_CORRECTION_ITERATIONS
+                     IL_PREV = IL
+                     IPROP_DC_LOOP: DO N_SLICE = N_SLICE_START, N_SLICE_END
+                        M_IJK = 0
+                        DO K = KMIN, KMAX
+                           IF (ISTEP*JSTEP > 0) THEN
+                              JS_DC = MAX(JMIN, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMAX))
+                              JE_DC = MIN(JMAX, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMIN))
+                           ELSE IF (ISTEP*JSTEP < 0) THEN
+                              JS_DC = MAX(JMIN, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMIN))
+                              JE_DC = MIN(JMAX, JSTEP*(N_SLICE - KSTEP*K - ISTEP*IMAX))
+                           ENDIF
+                           IF (JS_DC > JE_DC) CYCLE
+                           DO J = JS_DC, JE_DC
+                              I = ISTEP * (N_SLICE - J*JSTEP - K*KSTEP)
+                              M_IJK = M_IJK + 1
+                              IJK_SLICE(:,M_IJK) = (/I,J,K/)
+                           ENDDO
+                        ENDDO
+
+                        !$OMP PARALLEL DO SCHEDULE(GUIDED) &
+                        !$OMP& PRIVATE(I, J, K, AY1, AX, VC1, AZ1, IC, ILXU, ILYU, AILFU, &
+                        !$OMP& ILZU, VC, AY, AZ, AXU, AYU, AZU, AXD, AYD, AZD, AFD, &
+                        !$OMP& BR, CF, CFA, BC, DLF, A_SUM, AIU_SUM, RAP, &
+                        !$OMP& ICF, INDCF, IADD, IFACE, DIXM, DIXP, DIYM, DIYP, DIZM, DIZP, S_DC)
+
+                        SLICE_DC_LOOP: DO IJK = 1, M_IJK
+                           I = IJK_SLICE(1,IJK)
+                           J = IJK_SLICE(2,IJK)
+                           K = IJK_SLICE(3,IJK)
+
+                           AY1 = DZ(K) * ABS(DLY(N))
+                           AX  = DY(J) * DZ(K) * ABS(DLX(N))
+                           VC1 = DY(J) * DZ(K)
+                           AZ1 = DY(J) * ABS(DLZ(N))
+                           ILXU  = IL(I-ISTEP,J,K)
+                           ILYU  = IL(I,J-JSTEP,K)
+                           ILZU  = IL(I,J,K-KSTEP)
+                           IC = CELL_INDEX(I,J,K)
+                           IF (IC/=0) THEN
+                              IF (CELL(IC)%SOLID) CYCLE SLICE_DC_LOOP
+                              IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
+                              IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
+                              IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
+                           ENDIF
+                           VC  = DX(I) * VC1
+                           AY  = DX(I) * AY1
+                           AZ  = DX(I) * AZ1
+
+                           AXU = AX; AXD = AX
+                           AYU = AY; AYD = AY
+                           AZU = AZ; AZD = AZ
+                           AILFU = 0._EB; AFD = 0._EB
+
+                           IF (CC_IBM) THEN
+                              IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) CYCLE SLICE_DC_LOOP
+                              INDCF = CCVAR(I,J,K,CC_IDCF)
+                              IF (INDCF>0) THEN
+                                 CF => CUT_FACE(INDCF)
+                                 DO IFACE=1,CF%NFACE
+                                    CFA => CFACE(CF%CFACE_INDEX(IFACE))
+                                    BC => BOUNDARY_COORD(CFA%BC_INDEX)
+                                    DLF = DOT_PRODUCT(FACE%NVEC_RAD(IAXIS:KAXIS,CF%FC(IFACE)),DLA)
+                                    IF (DLF>0._EB) THEN
+                                       BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
+                                       AILFU = AILFU + DLF*CFA%AREA*BR%BAND(IBND)%ILW(N)
+                                    ELSEIF (DLF<0._EB) THEN
+                                       AFD = AFD + ABS(DLF)*CFA%AREA
+                                    ENDIF
+                                 ENDDO
+                                 IADD= -(1+ISTEP)/2
+                                 ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
+                                 IF (ICF>0) AXU = AXU*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXU = 0._EB
+                                 IADD= (ISTEP-1)/2
+                                 ICF = FCVAR(I+IADD,J,K,CC_IDCF,IAXIS)
+                                 IF (ICF>0) AXD = AXD*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I+IADD,J,K,CC_FGSC,IAXIS)==CC_SOLID) AXD = 0._EB
+                                 IADD= -(1+JSTEP)/2
+                                 ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
+                                 IF (ICF>0) AYU = AYU*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYU = 0._EB
+                                 IADD= (JSTEP-1)/2
+                                 ICF = FCVAR(I,J+IADD,K,CC_IDCF,JAXIS)
+                                 IF (ICF>0) AYD = AYD*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I,J+IADD,K,CC_FGSC,JAXIS)==CC_SOLID) AYD = 0._EB
+                                 IADD= -(1+KSTEP)/2
+                                 ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
+                                 IF (ICF>0) AZU = AZU*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZU = 0._EB
+                                 IADD= (KSTEP-1)/2
+                                 ICF = FCVAR(I,J,K+IADD,CC_IDCF,KAXIS)
+                                 IF (ICF>0) AZD = AZD*CUT_FACE(ICF)%ALPHA_CF
+                                 IF(FCVAR(I,J,K+IADD,CC_FGSC,KAXIS)==CC_SOLID) AZD = 0._EB
+                                 IF(ALL((/EXTCOE(I,J,K),AXD+AYD+AZD+AFD/)<TWO_EPSILON_EB)) CYCLE SLICE_DC_LOOP
+                                 IC = CCVAR(I,J,K,CC_IDCC)
+                                 VC = VC*CUT_CELL(IC)%ALPHA_CC
+                              ENDIF
+                           ENDIF
+
+                           ! Symmetric TVD/CLAM deferred-correction face fluxes from frozen IL_PREV
+                           DIXM = 0._EB; DIXP = 0._EB
+                           DIYM = 0._EB; DIYP = 0._EB
+                           DIZM = 0._EB; DIZP = 0._EB
+                           IF (RADI_FACE_ELIGIBLE(I-2*ISTEP,J,K,I-ISTEP,J,K,I,J,K,1)) THEN
+                              DIXM = TVD_FACE_DELTA(IL_PREV(I-2*ISTEP,J,K),IL_PREV(I-ISTEP,J,K),IL_PREV(I,J,K), &
+                                                    DX(I-2*ISTEP),DX(I-ISTEP),DX(I),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I-ISTEP,J,K,I,J,K,I+ISTEP,J,K,1)) THEN
+                              DIXP = TVD_FACE_DELTA(IL_PREV(I-ISTEP,J,K),IL_PREV(I,J,K),IL_PREV(I+ISTEP,J,K), &
+                                                    DX(I-ISTEP),DX(I),DX(I+ISTEP),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I,J-2*JSTEP,K,I,J-JSTEP,K,I,J,K,2)) THEN
+                              DIYM = TVD_FACE_DELTA(IL_PREV(I,J-2*JSTEP,K),IL_PREV(I,J-JSTEP,K),IL_PREV(I,J,K), &
+                                                    DY(J-2*JSTEP),DY(J-JSTEP),DY(J),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I,J-JSTEP,K,I,J,K,I,J+JSTEP,K,2)) THEN
+                              DIYP = TVD_FACE_DELTA(IL_PREV(I,J-JSTEP,K),IL_PREV(I,J,K),IL_PREV(I,J+JSTEP,K), &
+                                                    DY(J-JSTEP),DY(J),DY(J+JSTEP),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I,J,K-2*KSTEP,I,J,K-KSTEP,I,J,K,3)) THEN
+                              DIZM = TVD_FACE_DELTA(IL_PREV(I,J,K-2*KSTEP),IL_PREV(I,J,K-KSTEP),IL_PREV(I,J,K), &
+                                                    DZ(K-2*KSTEP),DZ(K-KSTEP),DZ(K),RADIATION_SCHEME_FLAG)
+                           ENDIF
+                           IF (RADI_FACE_ELIGIBLE(I,J,K-KSTEP,I,J,K,I,J,K+KSTEP,3)) THEN
+                              DIZP = TVD_FACE_DELTA(IL_PREV(I,J,K-KSTEP),IL_PREV(I,J,K),IL_PREV(I,J,K+KSTEP), &
+                                                    DZ(K-KSTEP),DZ(K),DZ(K+KSTEP),RADIATION_SCHEME_FLAG)
+                           ENDIF
+
+                           S_DC    = AX*(DIXM - DIXP) + AY*(DIYM - DIYP) + AZ*(DIZM - DIZP)
+                           A_SUM   = AXD + AYD + AZD + AFD
+                           AIU_SUM = AXU*ILXU + AYU*ILYU + AZU*ILZU + AILFU
+
+                           IF (SOLID_PARTICLES) &
+                              IL_UP(I,J,K) = MAX(0._EB, (AIU_SUM + AX*DIXM + AY*DIYM + AZ*DIZM)/MAX(A_SUM, TWO_EPSILON_EB))
+                           RAP = 1._EB/(A_SUM + EXTCOE(I,J,K)*VC*RSA(N))
+                           IL(I,J,K) = MAX(0._EB, RAP * (AIU_SUM + S_DC + VC*RSA(N)*RFPI*RTE_SOURCE(I,J,K)))
+
+                        ENDDO SLICE_DC_LOOP
+                        !$OMP END PARALLEL DO
+
+                     ENDDO IPROP_DC_LOOP
+                  ENDDO DC_ITER_LOOP
+               ENDIF
+
             ENDIF GEOMETRY2
 
             ! Boundary values: Incoming radiation
@@ -4864,6 +5217,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       ENDDO
 
       DEALLOCATE(RTE_SOURCE)
+      IF (ALLOCATED(IL_PREV)) DEALLOCATE(IL_PREV)
 
    ENDIF INTENSITY_UPDATE
 
@@ -5208,71 +5562,209 @@ KAPPA_WSGG = SUM_KAPPA*PARTIAL_PRESSURE
 END FUNCTION KAPPA_WSGG
 
 
-!> \brief Function to compute the temperature coefficient according to Bordbar et al. (2014)
+!> \brief Evaluate all 5 Bordbar et al. (2014) WSGG temperature weights via Horner's method,
+!>        clamping temperature to the validated correlation range [300, 2400] K and enforcing
+!>        strict non-negativity and unit sum (sum_{j=1}^5 a_j = 1).
 
-REAL(EB) RECURSIVE FUNCTION A_WSGG(TTMP,MOL_RATIO,JWSGG) RESULT(A_FUNC_RES)
+PURE SUBROUTINE EVAL_A_WSGG_ALL(TTMP, MOL_RATIO, A_ALL)
 
 USE WSGG_ARRAYS
-INTEGER,INTENT(IN) :: JWSGG
-INTEGER :: MM,NN
-REAL(EB),INTENT(IN) :: MOL_RATIO,TTMP
-REAL(EB) :: TREF,SUM_A,SUM_B,SUM_C
+REAL(EB), INTENT(IN)  :: TTMP, MOL_RATIO
+REAL(EB), INTENT(OUT) :: A_ALL(5)
+REAL(EB), PARAMETER   :: R_TREF = 1._EB / 1200._EB
+REAL(EB) :: T_NORM, MR, SUM_C, SUM_A
+INTEGER  :: J, MM
 
-TREF = 1200._EB ! Reference temperature
+T_NORM = MIN(2400._EB, MAX(300._EB, TTMP)) * R_TREF
 
-! Computing the temperature coefficient for the transparent windows
-
-IF (JWSGG==5) THEN
-   SUM_A = 0._EB
-   DO MM=1,4
-      SUM_A = SUM_A + A_WSGG(TTMP,MOL_RATIO,MM)
+IF (MOL_RATIO < 0.01_EB) THEN
+   DO J = 1, 4
+      A_ALL(J) = WSGG_B1_ARRAY(J,4)
+      DO MM = 3, 0, -1
+         A_ALL(J) = A_ALL(J)*T_NORM + WSGG_B1_ARRAY(J,MM)
+      ENDDO
    ENDDO
-   A_FUNC_RES = 1._EB - SUM_A
-
+ELSEIF (MOL_RATIO > 4._EB) THEN
+   DO J = 1, 4
+      A_ALL(J) = WSGG_B2_ARRAY(J,4)
+      DO MM = 3, 0, -1
+         A_ALL(J) = A_ALL(J)*T_NORM + WSGG_B2_ARRAY(J,MM)
+      ENDDO
+   ENDDO
 ELSE
-   ! Computing the temperature coefficient for the gray gases (within three intervals of molar ratio)
-
-   IF (MOL_RATIO < 0.01_EB) THEN               !Only CO2
-      ! Computing the polynomial
-      SUM_B = 0._EB
-      DO MM=0,4
-         SUM_B = SUM_B + WSGG_B1_ARRAY(JWSGG,MM)*(TTMP/TREF)**(REAL(MM,EB))
+   MR = MOL_RATIO
+   DO J = 1, 4
+      SUM_C = (((WSGG_C_ARRAY(J,4,4)*MR + WSGG_C_ARRAY(J,4,3))*MR + WSGG_C_ARRAY(J,4,2))*MR + &
+                 WSGG_C_ARRAY(J,4,1))*MR + WSGG_C_ARRAY(J,4,0)
+      A_ALL(J) = SUM_C
+      DO MM = 3, 0, -1
+         SUM_C = (((WSGG_C_ARRAY(J,MM,4)*MR + WSGG_C_ARRAY(J,MM,3))*MR + WSGG_C_ARRAY(J,MM,2))*MR + &
+                    WSGG_C_ARRAY(J,MM,1))*MR + WSGG_C_ARRAY(J,MM,0)
+         A_ALL(J) = A_ALL(J)*T_NORM + SUM_C
       ENDDO
-
-   ELSEIF (MOL_RATIO > 4._EB) THEN               !Only H2O
-      ! Computing the polynomial
-      SUM_B = 0._EB
-      DO MM=0,4
-         SUM_B = SUM_B + WSGG_B2_ARRAY(JWSGG,MM)*(TTMP/TREF)**(REAL(MM,EB))
-      ENDDO
-
-   ELSE
-      !Computing the polynomials
-      SUM_B = 0._EB
-      DO MM=0,4
-         SUM_C = 0._EB
-         DO NN=0,4
-            SUM_C = SUM_C + WSGG_C_ARRAY(JWSGG,MM,NN)*MOL_RATIO**(REAL(NN,EB))
-         ENDDO
-         SUM_B = SUM_B + SUM_C*(TTMP/TREF)**(REAL(MM,EB))
-      ENDDO
-   ENDIF
-   A_FUNC_RES = SUM_B
-
+   ENDDO
 ENDIF
+
+A_ALL(5) = 1._EB - (A_ALL(1) + A_ALL(2) + A_ALL(3) + A_ALL(4))
+
+! Enforce strict non-negativity and exact unit sum
+A_ALL = MAX(0._EB, A_ALL)
+SUM_A = A_ALL(1) + A_ALL(2) + A_ALL(3) + A_ALL(4) + A_ALL(5)
+IF (SUM_A > TWENTY_EPSILON_EB) THEN
+   A_ALL = A_ALL / SUM_A
+ELSE
+   A_ALL(1:4) = 0._EB
+   A_ALL(5)   = 1._EB
+ENDIF
+
+END SUBROUTINE EVAL_A_WSGG_ALL
+
+
+!> \brief Function to compute the temperature coefficient according to Bordbar et al. (2014)
+
+PURE REAL(EB) FUNCTION A_WSGG(TTMP,MOL_RATIO,JWSGG) RESULT(A_FUNC_RES)
+
+INTEGER,  INTENT(IN) :: JWSGG
+REAL(EB), INTENT(IN) :: MOL_RATIO, TTMP
+REAL(EB) :: A_ALL(5)
+
+CALL EVAL_A_WSGG_ALL(TTMP, MOL_RATIO, A_ALL)
+A_FUNC_RES = A_ALL(JWSGG)
 
 END FUNCTION A_WSGG
 
 
 !> \brief Function to compute the gray absorption coefficient of soot (same function as the one used by Fluent)
 
-REAL(EB) FUNCTION KAPPA_SOOT(SOOT_MASS_CONCENTRATION,TTMP)
+PURE REAL(EB) FUNCTION KAPPA_SOOT(SOOT_MASS_CONCENTRATION,TTMP)
 
 REAL(EB),INTENT(IN) :: SOOT_MASS_CONCENTRATION,TTMP
 
-KAPPA_SOOT = SOOT_MASS_CONCENTRATION*(1232.4_EB+0.591552_EB*(TTMP-2000._EB))
+KAPPA_SOOT = MAX(0._EB, SOOT_MASS_CONCENTRATION*(1232.4_EB+0.591552_EB*(TTMP-2000._EB)))
 
 END FUNCTION KAPPA_SOOT
+
+
+!> \brief Exact intersection area of two spherical caps on the unit sphere S^2.
+!>        Uses L'Huilier's formula for spherical triangle excess to avoid catastrophic cancellation.
+
+PURE REAL(EB) FUNCTION SPHERICAL_CAP_OVERLAP(COS_D, G1, OM1, G2, OM2)
+
+REAL(EB), INTENT(IN) :: COS_D, G1, OM1, G2, OM2
+REAL(EB) :: D, COS_G1, COS_G2, SIN_G1, SIN_G2, SIN_D, COS_A, COS_B, ALPHA, BETA
+REAL(EB) :: S_HALF, T_PROD, EXCESS
+
+D = ACOS(MAX(-1._EB, MIN(1._EB, COS_D)))
+
+IF (D >= G1 + G2) THEN
+   SPHERICAL_CAP_OVERLAP = 0._EB
+   RETURN
+ENDIF
+
+IF (D <= ABS(G1 - G2)) THEN
+   SPHERICAL_CAP_OVERLAP = MIN(OM1, OM2)
+   RETURN
+ENDIF
+
+COS_G1 = COS(G1)
+COS_G2 = COS(G2)
+SIN_G1 = MAX(SIN(G1), TINY_EB)
+SIN_G2 = MAX(SIN(G2), TINY_EB)
+SIN_D  = MAX(SIN(D),  TINY_EB)
+
+COS_A = MAX(-1._EB, MIN(1._EB, (COS_G2 - COS_G1*COS_D)/(SIN_G1*SIN_D)))
+COS_B = MAX(-1._EB, MIN(1._EB, (COS_G1 - COS_G2*COS_D)/(SIN_G2*SIN_D)))
+ALPHA = ACOS(COS_A)
+BETA  = ACOS(COS_B)
+
+S_HALF = 0.5_EB * (G1 + G2 + D)
+T_PROD = TAN(0.5_EB*S_HALF) * TAN(MAX(0._EB, 0.5_EB*(S_HALF - G1))) * &
+         TAN(MAX(0._EB, 0.5_EB*(S_HALF - G2))) * TAN(MAX(0._EB, 0.5_EB*(S_HALF - D)))
+EXCESS = 4._EB * ATAN(SQRT(MAX(0._EB, T_PROD)))
+
+SPHERICAL_CAP_OVERLAP = MAX(0._EB, (ALPHA*OM1 + BETA*OM2)/PI - 2._EB*EXCESS)
+
+END FUNCTION SPHERICAL_CAP_OVERLAP
+
+
+!> \brief Check whether an interior gas face (between cells U and D with upwind cell UU)
+!>        is eligible for symmetric 2nd-order TVD/CLAM deferred correction.
+!>        Returns the exact same decision for both adjacent cells to preserve flux conservation.
+
+LOGICAL FUNCTION RADI_FACE_ELIGIBLE(IUU,JUU,KUU,IU,JU,KU,ID,JD,KD,IAX)
+
+USE COMPLEX_GEOMETRY, ONLY: CC_CGSC,CC_SOLID,CC_IDCF
+INTEGER, INTENT(IN) :: IUU,JUU,KUU,IU,JU,KU,ID,JD,KD,IAX
+INTEGER :: IC_UU,IC_U,IC_D
+
+RADI_FACE_ELIGIBLE = .FALSE.
+IF (IUU<1 .OR. IUU>IBAR .OR. IU<1 .OR. IU>IBAR .OR. ID<1 .OR. ID>IBAR) RETURN
+IF (JUU<1 .OR. JUU>JBAR .OR. JU<1 .OR. JU>JBAR .OR. JD<1 .OR. JD>JBAR) RETURN
+IF (KUU<1 .OR. KUU>KBAR .OR. KU<1 .OR. KU>KBAR .OR. KD<1 .OR. KD>KBAR) RETURN
+
+IC_UU = CELL_INDEX(IUU,JUU,KUU)
+IF (IC_UU /= 0) THEN
+   IF (CELL(IC_UU)%SOLID) RETURN
+ENDIF
+IC_U = CELL_INDEX(IU,JU,KU)
+IF (IC_U /= 0) THEN
+   IF (CELL(IC_U)%SOLID) RETURN
+   IF (CELL_ILW(IC_U,IAX) > -1.E6_EB) RETURN
+ENDIF
+IC_D = CELL_INDEX(ID,JD,KD)
+IF (IC_D /= 0) THEN
+   IF (CELL(IC_D)%SOLID) RETURN
+   IF (CELL_ILW(IC_D,IAX) > -1.E6_EB) RETURN
+ENDIF
+IF (CC_IBM) THEN
+   IF (CCVAR(IUU,JUU,KUU,CC_CGSC)==CC_SOLID .OR. CCVAR(IUU,JUU,KUU,CC_IDCF)>0) RETURN
+   IF (CCVAR(IU, JU, KU, CC_CGSC)==CC_SOLID .OR. CCVAR(IU, JU, KU, CC_IDCF)>0) RETURN
+   IF (CCVAR(ID, JD, KD, CC_CGSC)==CC_SOLID .OR. CCVAR(ID, JD, KD, CC_IDCF)>0) RETURN
+ENDIF
+RADI_FACE_ELIGIBLE = .TRUE.
+
+END FUNCTION RADI_FACE_ELIGIBLE
+
+
+!> \brief Compute the bounded 2nd-order face intensity correction (I_f^HO - I_U)
+!>        using the exact non-uniform Darwish-Moukalled CLAM harmonic limiter
+!>        psi(r) = r*(1+g)/(r+g) (g = DD/DU) or MINMOD TVD limiter.
+!>        Preserves linear intensity profiles exactly (psi(1) = 1) on arbitrary stretched grids
+!>        while maintaining strict TVD boundedness 0 < W_face*psi(r) = r/(r+g) < 1.
+
+PURE REAL(EB) FUNCTION TVD_FACE_DELTA(IUU,IU,ID,DUU,DU,DD,SCHEME_FLAG)
+
+REAL(EB), INTENT(IN) :: IUU,IU,ID,DUU,DU,DD
+INTEGER,  INTENT(IN) :: SCHEME_FLAG
+REAL(EB) :: D_UP,D_DN,R_RATIO,G_RATIO,PSI,W_FACE,FRAC
+
+D_UP = IU - IUU
+D_DN = ID - IU
+IF (D_UP*D_DN <= 0._EB) THEN
+   TVD_FACE_DELTA = 0._EB
+   RETURN
+ENDIF
+IF (ABS(D_DN) <= 1.E-30_EB) THEN
+   TVD_FACE_DELTA = 0._EB
+   RETURN
+ENDIF
+
+R_RATIO = (D_UP*(DU + DD)) / (D_DN*(DUU + DU))
+G_RATIO = DD / DU
+SELECT CASE (SCHEME_FLAG)
+   CASE (RAD_SCHEME_CLAM)
+      PSI = (R_RATIO * (1._EB + G_RATIO)) / (R_RATIO + G_RATIO)
+   CASE (RAD_SCHEME_MINMOD)
+      PSI = MIN(1._EB, R_RATIO)
+   CASE DEFAULT
+      PSI = 0._EB
+END SELECT
+
+W_FACE = DU / (DU + DD)
+FRAC   = MIN(W_FACE*PSI, 1._EB - 1.E-12_EB)
+TVD_FACE_DELTA = FRAC * D_DN
+
+END FUNCTION TVD_FACE_DELTA
 
 
 END MODULE RAD
