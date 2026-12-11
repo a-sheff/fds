@@ -126,16 +126,25 @@ echo ----------------------------------------------------------
 echo ----------------------------------------------------------
 echo.
 
+set HYPRE_OMP_OPT=-DHYPRE_ENABLE_OPENMP=ON
+if /I "%HYPRE_USE_OPENMP%"=="OFF" set HYPRE_OMP_OPT=-DHYPRE_ENABLE_OPENMP=OFF
+
+set HYPRE_GPU_OPT=
+if /I "%HYPRE_GPU_BACKEND%"=="CUDA" set HYPRE_GPU_OPT=-DHYPRE_ENABLE_CUDA=ON -DHYPRE_BUILD_UMPIRE=ON
+if /I "%HYPRE_GPU_BACKEND%"=="SYCL" set HYPRE_GPU_OPT=-DHYPRE_ENABLE_SYCL=ON
+
 set BUILDDIR=%LIB_REPO%\build
 cd %BUILDDIR%
 cmake ..\src  ^
 -G "MinGW Makefiles" ^
 -DCMAKE_INSTALL_PREFIX="%INSTALLDIR%" ^
 -DCMAKE_C_COMPILER=%COMP_CC% ^
--DCMAKE_C_FLAGS="/DWIN32 -O3 /fp:precise" ^
+-DCMAKE_C_FLAGS="/DWIN32 /O3 /arch:AVX2 /fp:precise" ^
 -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded" ^
 -DCMAKE_MAKE_PROGRAM="%CMAKE_MAKE_PROGRAM%" ^
 -DHYPRE_FMANGLE=4 ^
+%HYPRE_OMP_OPT% ^
+%HYPRE_GPU_OPT% ^
 -DCMAKE_INSTALL_LIBDIR="lib"
 
 
