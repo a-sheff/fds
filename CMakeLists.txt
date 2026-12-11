@@ -128,6 +128,7 @@ if (APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64" AND USE_APPLE_SILIC
     )
     target_sources(fds PRIVATE ${FDS_METAL_SOURCES})
     set_source_files_properties(${FDS_METAL_SOURCES} PROPERTIES
+        LANGUAGE OBJC
         COMPILE_OPTIONS "-fobjc-arc;-mcpu=native;-Wall;-Wextra;$<$<CONFIG:Debug>:-O0;-g>;$<$<NOT:$<CONFIG:Debug>>:-O3>"
     )
     target_compile_definitions(fds PRIVATE WITH_APPLE_SILICON)
@@ -153,7 +154,7 @@ elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID S
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC")
     target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-Mpreprocess;-Mrecursive>)
     # nvfortran does not support the F2018 IMPLICIT NONE (TYPE,EXTERNAL); the preprocessor turns it into IMPLICIT NONE.
-    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-DNONE(T,E)=NONE>)
+    target_compile_options(fds PRIVATE "$<$<COMPILE_LANGUAGE:Fortran>:-DNONE(T,E)=NONE>")
 endif()
 
 # If we are using the old Intel Fortran compiler (ifort) suppress the warning
@@ -202,7 +203,11 @@ if(USE_HYPRE)
             # version
             set(HYPRE_VERSION "${HYPRE_GIT_VERSION}")
         endif()
-        target_link_libraries(fds PRIVATE HYPRE)
+        if(TARGET HYPRE::HYPRE)
+            target_link_libraries(fds PRIVATE HYPRE::HYPRE)
+        else()
+            target_link_libraries(fds PRIVATE HYPRE)
+        endif()
         target_compile_definitions(fds PRIVATE WITH_HYPRE)
         target_compile_definitions(fds PRIVATE HYPRE_PP="${HYPRE_VERSION}")
     endif()
