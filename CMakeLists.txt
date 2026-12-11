@@ -17,6 +17,8 @@ option(USE_SUNDIALS        "Use the sundials library"                       ON)
 option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system"       OFF)
 
 option(USE_OPENMP          "Use OpenMP"                                     ON)
+option(USE_ASYNC_IO        "Enable native background-thread async DUMP I/O" ON)
+option(USE_IO_URING        "Enable Linux io_uring async I/O (Linux >=5.10)" OFF)
 option(USE_FFTW3           "Use FFTW3 O(N log N) FP64 Poisson backend"      ON)
 option(USE_AMREX_PFFT      "Enable AMReX distributed FFT (PFFT) support"    OFF)
 option(USE_SAFE_OPT_FLAGS  "Enable safe Release flags (no -ffinite-math-only)" ON)
@@ -36,6 +38,9 @@ add_executable(fds
     Source/main.f90
     Source/prec.f90
     Source/cons.f90
+    Source/aio_mod.f90
+    Source/aio.c
+    Source/fds_io_uring.c
     Source/chem.f90
     Source/prop.f90
     Source/devc.f90
@@ -127,6 +132,21 @@ if (USE_OPENMP)
         find_package(OpenMP QUIET COMPONENTS C)
         if (OpenMP_C_FOUND)
             target_link_libraries(fds PRIVATE OpenMP::OpenMP_C)
+        endif()
+    endif()
+endif()
+
+if (USE_ASYNC_IO)
+    target_compile_definitions(fds PRIVATE WITH_POSIX_AIO)
+    if (NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(fds PRIVATE Threads::Threads)
+    endif()
+    if (USE_IO_URING AND LINUX)
+        find_library(URING_LIBRARY NAMES uring)
+        if (URING_LIBRARY)
+            target_compile_definitions(fds PRIVATE WITH_IO_URING)
+            target_link_libraries(fds PRIVATE ${URING_LIBRARY})
         endif()
     endif()
 endif()
@@ -295,8 +315,10 @@ if(WIN32)
     # Match Build/makefile /F1000000000 stack reserve to prevent Windows stack overflow
     if (CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
         target_link_options(fds PRIVATE /F1000000000)
+    elseif (MINGW)
+        target_link_options(fds PRIVATE -Wl,--stack,1000000000)
     else()
-        target_link_options(fds PRIVATE /STACK:1000000000)
+        target_link_options(fds PRIVATE "LINKER:/STACK:1000000000")
     endif()
 endif()
 
