@@ -1015,22 +1015,23 @@ static const char *kExtPhysicsMSL =
 "            ccs[i] = (ccs[i] - aas[i] * ccs[i + 1]) / ddt[i];\n"
 "        }\n"
 "\n"
+"        float d1_applied = 0.0f, dn_applied = 0.0f;\n"
 "        for (uint i = 1u; i <= nwp; ++i) {\n"
 "            float d_i = ccs[i - 1u];\n"
 "            float tn  = clamp(tmp_l[i] + d_i, p.tmp_min, p.tmp_max);\n"
 "            if (tn == p.tmp_min || tn == p.tmp_max) d_i = tn - tmp_l[i];\n"
+"            if (i == 1u) d1_applied = d_i;\n"
+"            if (i == nwp) dn_applied = d_i;\n"
 "            tmp_l[i] = tn;\n"
 "            dtmp_acc[i] += d_i;\n"
 "        }\n"
-"        float d0 = (tmp_l[1] - tmp_l[0]) - flux_err_f + (rfacf2 - 1.0f) * ccs[0];\n"
-"        // Exact ghost: T0_new = T1_new*rfacf2 + qdxkf = T1_old + (T1_new-T1_old)*rfacf2 - flux_err_f\n"
-"        // so T0_new - T0_old = (T1_old - T0_old) - flux_err_f + rfacf2 * d_1!\n"
-"        d0 = (tmp_l[1] - ccs[0] - tmp_l[0]) - flux_err_f + rfacf2 * ccs[0];\n"
+"        // Exact ghost: T0_new - T0_old = (T1_old - T0_old) - flux_err_f + rfacf2 * d1_applied (GPU-M8)\n"
+"        float d0 = (tmp_l[1] - d1_applied - tmp_l[0]) - flux_err_f + rfacf2 * d1_applied;\n"
 "        float t0_new = max(p.tmp_min, tmp_l[0] + d0);\n"
 "        if (t0_new == p.tmp_min) d0 = t0_new - tmp_l[0];\n"
 "        tmp_l[0] = t0_new;\n"
 "        dtmp_acc[0] += d0;\n"
-"        float dn1 = (tmp_l[nwp] - ccs[nwp - 1u] - tmp_l[nwp + 1u]) - flux_err_b + rfacb2 * ccs[nwp - 1u];\n"
+"        float dn1 = (tmp_l[nwp] - dn_applied - tmp_l[nwp + 1u]) - flux_err_b + rfacb2 * dn_applied;\n"
 "        float tn1_new = max(p.tmp_min, tmp_l[nwp + 1u] + dn1);\n"
 "        if (tn1_new == p.tmp_min) dn1 = tn1_new - tmp_l[nwp + 1u];\n"
 "        tmp_l[nwp + 1u] = tn1_new;\n"
@@ -1038,17 +1039,26 @@ static const char *kExtPhysicsMSL =
 "\n"
 "        q_con_acc += htcf * dt_sub * (tmp_g - 0.5f * tmp_f);\n"
 "        tmp_f_old = tmp_f;\n"
+"        float dtf_step = 0.5f * (d0 + d1_applied);\n"
 "        tmp_f = 0.5f * (tmp_l[0] + tmp_l[1]);\n"
 "        tmp_b = 0.5f * (tmp_l[nwp] + tmp_l[nwp + 1u]);\n"
 "        q_con_acc -= 0.5f * htcf * dt_sub * tmp_f;\n"
 "        if (p.radiation != 0u) {\n"
 "            float tfo3 = tmp_f_old * tmp_f_old * tmp_f_old;\n"
-"            q_rad_acc += dt_sub * (tfo3 * tmp_f_old + 2.0f * tfo3 * (tmp_f - tmp_f_old));\n"
+"            q_rad_acc += dt_sub * (tfo3 * tmp_f_old + 2.0f * tfo3 * dtf_step);\n"
 "        }\n"
 "        tmp_f = clamp(tmp_f, p.tmp_min, p.tmp_max);\n"
 "        tmp_b = clamp(tmp_b, p.tmp_min, p.tmp_max);\n"
-"        if (tmp_f == p.tmp_min || tmp_f == p.tmp_max) tmp_l[0] = 2.0f * tmp_f - tmp_l[1];\n"
-"        if (tmp_b == p.tmp_min || tmp_b == p.tmp_max) tmp_l[nwp + 1u] = 2.0f * tmp_b - tmp_l[nwp];\n"
+"        if (tmp_f == p.tmp_min || tmp_f == p.tmp_max) {\n"
+"            float t0_cl = 2.0f * tmp_f - tmp_l[1];\n"
+"            dtmp_acc[0] += t0_cl - tmp_l[0];\n"
+"            tmp_l[0] = t0_cl;\n"
+"        }\n"
+"        if (tmp_b == p.tmp_min || tmp_b == p.tmp_max) {\n"
+"            float tn_cl = 2.0f * tmp_b - tmp_l[nwp];\n"
+"            dtmp_acc[nwp + 1u] += tn_cl - tmp_l[nwp + 1u];\n"
+"            tmp_l[nwp + 1u] = tn_cl;\n"
+"        }\n"
 "\n"
 "        if (t_sub >= p.dt_eff - 1.0e-6f * p.dt_eff) break;\n"
 "        n_sub++;\n"
@@ -1101,7 +1111,7 @@ static const char *kExtPhysicsMSL =
 "        for (uint e = e0; e < e1; ++e) {\n"
 "            acc = fma(edge_wgt[e], src_prod[col_src[e]], acc);\n"
 "        }\n"
-"        tgt_dtmp[nid] = acc / rcs;\n"
+"        tgt_dtmp[nid] = (rcs > 1.0e-30f) ? (acc / rcs) : 0.0f;\n"
 "    }\n"
 "}\n"
 "\n"
@@ -1167,15 +1177,14 @@ static const char *kExtPhysicsMSL =
 "\n"
 "    uint sJ = p.nx_g, sK = p.nx_g * p.ny_g;\n"
 "    float one_m_mu2 = 1.0f - mu_min * mu_min;\n"
-"    const float alpha1 = 0.7548776662466927f;\n"
-"    const float alpha2 = 0.5698402909980532f;\n"
 "    const float two_pi = 6.2831853071795865f;\n"
 "\n"
 "    float local_sum = 0.0f;\n"
 "    for (uint m = lid; m < p.n_rays; m += 256u) {\n"
-"        float fm = (float)(m + 1u);\n"
-"        float u1 = fract(0.5f + fm * alpha1);\n"
-"        float u2 = fract(0.5f + fm * alpha2);\n"
+"        // GPU-H15: Exact 32-bit integer Roberts R2 Weyl hash (full 24-bit precision for any n_rays)\n"
+"        uint m1 = m + 1u;\n"
+"        float u1 = (float)(0x80000000u + m1 * 0xC13FA9A9u) * 2.3283064365386963e-10f;\n"
+"        float u2 = (float)(0x80000000u + m1 * 0x91E10DA6u) * 2.3283064365386963e-10f;\n"
 "        float cos_th = sqrt(fma(u1, one_m_mu2, mu_min * mu_min));\n"
 "        float sin_th = sqrt(max(0.0f, 1.0f - cos_th * cos_th));\n"
 "        float phi = two_pi * u2;\n"
@@ -1187,6 +1196,7 @@ static const char *kExtPhysicsMSL =
 "        float I_ray = 0.0f;\n"
 "        float T_ray = 1.0f;\n"
 "        uint bounces = 0u;\n"
+"        bool terminated = false;\n"
 "        uint max_steps = 4u * (p.ibar + p.jbar + p.kbar) + 32u;\n"
 "\n"
 "        for (uint step_it = 0u; step_it < max_steps; ++step_it) {\n"
@@ -1221,7 +1231,7 @@ static const char *kExtPhysicsMSL =
 "            }\n"
 "            I_ray = fma(T_ray, emit, I_ray);\n"
 "            T_ray *= att;\n"
-"            if (T_ray < 1.0e-5f) break;\n"
+"            if (T_ray < 1.0e-5f) { terminated = true; break; }\n"
 "\n"
 "            pos += dir * ds;\n"
 "            t_cur += ds;\n"
@@ -1253,10 +1263,12 @@ static const char *kExtPhysicsMSL =
 "                }\n"
 "                float wil = (cic > 0 && bt != 0) ? face_il[(uint)cic * 6u + fslot] : p.amb_il;\n"
 "                I_ray = fma(T_ray, wil, I_ray);\n"
+"                terminated = true;\n"
 "                break;\n"
 "            }\n"
 "            ci = ni; cj = nj; ck = nk;\n"
 "        }\n"
+"        if (!terminated) I_ray = fma(T_ray, p.amb_il, I_ray);\n"
 "        local_sum += I_ray;\n"
 "    }\n"
 "\n"
@@ -1296,7 +1308,7 @@ static const char *kExtPhysicsMSL =
 "    device const int   *face_nom    [[buffer(10)]],\n"
 "    device float       *q_inc_out   [[buffer(11)]],\n"
 "    device float       *out_pkt_f   [[buffer(12)]], // 9 floats/ray: px,py,pz, dx,dy,dz, t_ray, w_scale, fb_il\n"
-"    device int         *out_pkt_i   [[buffer(13)]], // 2 ints/ray:   dest_mesh, global_tgt\n"
+"    device int         *out_pkt_i   [[buffer(13)]], // 3 ints/ray:   dest_mesh, global_tgt, bounces\n"
 "    device atomic_uint *out_count   [[buffer(14)]],\n"
 "    constant RaytraceMMParams &p    [[buffer(15)]],\n"
 "    uint lid                        [[thread_position_in_threadgroup]],\n"
@@ -1325,15 +1337,13 @@ static const char *kExtPhysicsMSL =
 "\n"
 "    uint sJ = p.nx_g, sK = p.nx_g * p.ny_g;\n"
 "    float one_m_mu2 = 1.0f - mu_min * mu_min;\n"
-"    const float alpha1 = 0.7548776662466927f;\n"
-"    const float alpha2 = 0.5698402909980532f;\n"
 "    const float two_pi = 6.2831853071795865f;\n"
 "\n"
 "    float local_sum = 0.0f;\n"
 "    for (uint m = lid; m < p.n_rays; m += 256u) {\n"
-"        float fm = (float)(m + 1u);\n"
-"        float u1 = fract(0.5f + fm * alpha1);\n"
-"        float u2 = fract(0.5f + fm * alpha2);\n"
+"        uint m1 = m + 1u;\n"
+"        float u1 = (float)(0x80000000u + m1 * 0xC13FA9A9u) * 2.3283064365386963e-10f;\n"
+"        float u2 = (float)(0x80000000u + m1 * 0x91E10DA6u) * 2.3283064365386963e-10f;\n"
 "        float cos_th = sqrt(fma(u1, one_m_mu2, mu_min * mu_min));\n"
 "        float sin_th = sqrt(max(0.0f, 1.0f - cos_th * cos_th));\n"
 "        float phi = two_pi * u2;\n"
@@ -1344,6 +1354,7 @@ static const char *kExtPhysicsMSL =
 "        float I_ray = 0.0f;\n"
 "        float T_ray = 1.0f;\n"
 "        uint bounces = 0u;\n"
+"        bool terminated = false;\n"
 "        uint max_steps = 4u * (p.ibar + p.jbar + p.kbar) + 32u;\n"
 "\n"
 "        for (uint step_it = 0u; step_it < max_steps; ++step_it) {\n"
@@ -1377,7 +1388,7 @@ static const char *kExtPhysicsMSL =
 "            }\n"
 "            I_ray = fma(T_ray, emit, I_ray);\n"
 "            T_ray *= att;\n"
-"            if (T_ray < 1.0e-5f) break;\n"
+"            if (T_ray < 1.0e-5f) { terminated = true; break; }\n"
 "\n"
 "            pos += dir * ds;\n"
 "\n"
@@ -1421,18 +1432,22 @@ static const char *kExtPhysicsMSL =
 "                            out_pkt_f[fb + 6u] = T_ray;\n"
 "                            out_pkt_f[fb + 7u] = w_scale;\n"
 "                            out_pkt_f[fb + 8u] = wil;\n"
-"                            uint ib = oslot * 2u;\n"
+"                            uint ib = oslot * 3u;\n"
 "                            out_pkt_i[ib + 0u] = nom;\n"
 "                            out_pkt_i[ib + 1u] = global_tgt;\n"
+"                            out_pkt_i[ib + 2u] = (int)bounces;\n"
+"                            terminated = true;\n"
 "                            break;\n"
 "                        }\n"
 "                    }\n"
 "                }\n"
 "                I_ray = fma(T_ray, wil, I_ray);\n"
+"                terminated = true;\n"
 "                break;\n"
 "            }\n"
 "            ci = ni; cj = nj; ck = nk;\n"
 "        }\n"
+"        if (!terminated) I_ray = fma(T_ray, p.amb_il, I_ray);\n"
 "        local_sum += I_ray;\n"
 "    }\n"
 "\n"
@@ -1485,14 +1500,28 @@ static const char *kExtPhysicsMSL =
 "    float T_ray   = in_pkt_f[fb0 + 6u];\n"
 "    float w_scale = in_pkt_f[fb0 + 7u];\n"
 "    float fb_il   = in_pkt_f[fb0 + 8u];\n"
-"    int global_tgt = in_pkt_i[gid * 2u + 1u];\n"
+"    int global_tgt = in_pkt_i[gid * 3u + 1u];\n"
+"    uint bounces   = (uint)max(0, in_pkt_i[gid * 3u + 2u]);\n"
 "\n"
-"    float dx_m = (x_nodes[p.ibar] - x_nodes[0]) / (float)p.ibar;\n"
-"    float dy_m = (y_nodes[p.jbar] - y_nodes[0]) / (float)p.jbar;\n"
-"    float dz_m = (z_nodes[p.kbar] - z_nodes[0]) / (float)p.kbar;\n"
-"    float min_h = min(dx_m, min(dy_m, dz_m));\n"
-"    float eps = 1.0e-4f * min_h;\n"
+"    // GPU-H15: Use local boundary cell widths (stretched-grid safe) & test entry face before advancing\n"
+"    float dx_loc = min(x_nodes[1] - x_nodes[0], x_nodes[p.ibar] - x_nodes[p.ibar - 1u]);\n"
+"    float dy_loc = min(y_nodes[1] - y_nodes[0], y_nodes[p.jbar] - y_nodes[p.jbar - 1u]);\n"
+"    float dz_loc = min(z_nodes[1] - z_nodes[0], z_nodes[p.kbar] - z_nodes[p.kbar - 1u]);\n"
+"    float min_h = max(1.0e-12f, min(dx_loc, min(dy_loc, dz_loc)));\n"
+"    float eps = 1.0e-5f * min_h;\n"
 "    float cpad = 1.0e-6f * min_h;\n"
+"\n"
+"    // Identify which boundary face the ray entered through to catch thin obstructions flush on the seam\n"
+"    float d_xm = fabs(pos.x - x_nodes[0]),      d_xp = fabs(pos.x - x_nodes[p.ibar]);\n"
+"    float d_ym = fabs(pos.y - y_nodes[0]),      d_yp = fabs(pos.y - y_nodes[p.jbar]);\n"
+"    float d_zm = fabs(pos.z - z_nodes[0]),      d_zp = fabs(pos.z - z_nodes[p.kbar]);\n"
+"    uint entry_fslot = 0u;\n"
+"    float d_min_face = d_xm;\n"
+"    if (d_xp < d_min_face) { d_min_face = d_xp; entry_fslot = 1u; }\n"
+"    if (d_ym < d_min_face) { d_min_face = d_ym; entry_fslot = 2u; }\n"
+"    if (d_yp < d_min_face) { d_min_face = d_yp; entry_fslot = 3u; }\n"
+"    if (d_zm < d_min_face) { d_min_face = d_zm; entry_fslot = 4u; }\n"
+"    if (d_zp < d_min_face) { d_min_face = d_zp; entry_fslot = 5u; }\n"
 "\n"
 "    pos += dir * eps;\n"
 "    pos.x = clamp(pos.x, x_nodes[0] + cpad, x_nodes[p.ibar] - cpad);\n"
@@ -1511,9 +1540,18 @@ static const char *kExtPhysicsMSL =
 "        out_contrib[gid] = (T_ray * fb_il) * w_scale;\n"
 "        return;\n"
 "    }\n"
+"    // Check thin solid/open obstruction sitting directly on the entry seam face (GPU-H15)\n"
+"    if (ic0 > 0 && d_min_face <= 1.0e-3f * min_h) {\n"
+"        uint efidx = (uint)ic0 * 6u + entry_fslot;\n"
+"        uchar ebt = face_btype[efidx];\n"
+"        if (ebt == 4 || ebt == 1) {\n"
+"            out_contrib[gid] = (T_ray * face_il[efidx]) * w_scale;\n"
+"            return;\n"
+"        }\n"
+"    }\n"
 "\n"
 "    float I_rem = 0.0f;\n"
-"    uint bounces = 0u;\n"
+"    bool terminated = false;\n"
 "    uint max_steps = 4u * (p.ibar + p.jbar + p.kbar) + 32u;\n"
 "\n"
 "    for (uint step_it = 0u; step_it < max_steps; ++step_it) {\n"
@@ -1547,7 +1585,7 @@ static const char *kExtPhysicsMSL =
 "        }\n"
 "        I_rem = fma(T_ray, emit, I_rem);\n"
 "        T_ray *= att;\n"
-"        if (T_ray < 1.0e-5f) break;\n"
+"        if (T_ray < 1.0e-5f) { terminated = true; break; }\n"
 "\n"
 "        pos += dir * ds;\n"
 "\n"
@@ -1591,18 +1629,22 @@ static const char *kExtPhysicsMSL =
 "                        out_pkt_f[fb + 6u] = T_ray;\n"
 "                        out_pkt_f[fb + 7u] = w_scale;\n"
 "                        out_pkt_f[fb + 8u] = wil;\n"
-"                        uint ib = oslot * 2u;\n"
+"                        uint ib = oslot * 3u;\n"
 "                        out_pkt_i[ib + 0u] = nom;\n"
 "                        out_pkt_i[ib + 1u] = global_tgt;\n"
+"                        out_pkt_i[ib + 2u] = (int)bounces;\n"
+"                        terminated = true;\n"
 "                        break;\n"
 "                    }\n"
 "                }\n"
 "            }\n"
 "            I_rem = fma(T_ray, wil, I_rem);\n"
+"            terminated = true;\n"
 "            break;\n"
 "        }\n"
 "        ci = ni; cj = nj; ck = nk;\n"
 "    }\n"
+"    if (!terminated) I_rem = fma(T_ray, fb_il, I_rem);\n"
 "    out_contrib[gid] = I_rem * w_scale;\n"
 "}\n"
 "\n"
@@ -1713,9 +1755,7 @@ static const char *kExtPhysicsMSL =
 // 2. Global Pipeline State Initialization
 // ============================================================================
 
-static pthread_mutex_t g_ext_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_ext_init_done = 0;
-static int g_ext_init_ok   = 0;
+static int g_ext_init_ok = 0;
 
 static id<MTLComputePipelineState> g_pso_wsgg_band = nil;
 static id<MTLComputePipelineState> g_pso_gray_kappa = nil;
@@ -1740,60 +1780,57 @@ static id<MTLComputePipelineState> g_pso_velo_corr = nil;
 static id<MTLComputePipelineState> g_pso_velo_kres = nil;
 
 static int ensure_ext_pipelines(void) {
-    if (g_ext_init_done) return g_ext_init_ok;
-    pthread_mutex_lock(&g_ext_lock);
-    if (!g_ext_init_done) {
-        g_ext_init_done = 1;
-        if (fds_metal_ensure_ready()) {
-            id<MTLDevice> dev = fds_metal_get_device();
-            fenv_t saved; feholdexcept(&saved);
-            @autoreleasepool {
-                NSError *err = nil;
-                MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
-                opts.mathMode = MTLMathModeRelaxed;
-                NSString *src = [NSString stringWithUTF8String:kExtPhysicsMSL];
-                id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
-                if (!lib) {
-                    fprintf(stderr, "[FDS Metal Ext] MSL compile error: %s\n",
-                            err ? [[err localizedDescription] UTF8String] : "unknown");
-                } else {
-                    #define MKPSO(var, name) do { \
-                        id<MTLFunction> fn = [lib newFunctionWithName:@name]; \
-                        if (!fn) { fprintf(stderr, "[FDS Metal Ext] missing kernel %s\n", name); goto ext_fail; } \
-                        var = [dev newComputePipelineStateWithFunction:fn error:&err]; \
-                        if (!var) { fprintf(stderr, "[FDS Metal Ext] PSO error %s: %s\n", name, err ? [[err localizedDescription] UTF8String] : "?"); goto ext_fail; } \
-                    } while (0)
+    static dispatch_once_t ext_once;
+    dispatch_once(&ext_once, ^{
+        if (!fds_metal_ensure_ready()) return;
+        id<MTLDevice> dev = fds_metal_get_device();
+        if (!dev) return;
+        fenv_t saved; feholdexcept(&saved);
+        @autoreleasepool {
+            NSError *err = nil;
+            MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+            fds_metal_set_math_mode(opts, 0);
+            NSString *src = [NSString stringWithUTF8String:kExtPhysicsMSL];
+            id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
+            if (!lib) {
+                fprintf(stderr, "[FDS Metal Ext] MSL compile error: %s\n",
+                        err ? [[err localizedDescription] UTF8String] : "unknown");
+            } else {
+                #define MKPSO(var, name) do { \
+                    id<MTLFunction> fn = [lib newFunctionWithName:@name]; \
+                    if (!fn) { fprintf(stderr, "[FDS Metal Ext] missing kernel %s\n", name); goto ext_fail; } \
+                    var = [dev newComputePipelineStateWithFunction:fn error:&err]; \
+                    if (!var) { fprintf(stderr, "[FDS Metal Ext] PSO error %s: %s\n", name, err ? [[err localizedDescription] UTF8String] : "?"); goto ext_fail; } \
+                } while (0)
 
-                    MKPSO(g_pso_wsgg_band,   "radi_wsgg_band");
-                    MKPSO(g_pso_gray_kappa,  "radi_gray_kappa_kfst4");
-                    MKPSO(g_pso_wale_vreman, "velo_wale_vreman_kres");
-                    MKPSO(g_pso_ds_init,     "dynsmag_init_fields");
-                    MKPSO(g_pso_ds_ex2g_x,   "dynsmag_ex2g_x");
-                    MKPSO(g_pso_ds_ex2g_y,   "dynsmag_ex2g_y");
-                    MKPSO(g_pso_ds_ex2g_z,   "dynsmag_ex2g_z");
-                    MKPSO(g_pso_ds_tf_x,     "dynsmag_tf_x");
-                    MKPSO(g_pso_ds_tf_y,     "dynsmag_tf_y");
-                    MKPSO(g_pso_ds_tf_z,     "dynsmag_tf_z");
-                    MKPSO(g_pso_ds_beta_ruu, "dynsmag_beta_and_ruu");
-                    MKPSO(g_pso_ds_ml_mm,    "dynsmag_ml_mm");
-                    MKPSO(g_pso_ds_csd2,     "dynsmag_csd2");
-                    MKPSO(g_pso_ht3d_cn,     "ht3d_crank_nicolson");
-                    MKPSO(g_pso_ht3d_exch,   "ht3d_exchange_csr");
-                    MKPSO(g_pso_raytrace,      "radi_raytrace_qmc");
-                    MKPSO(g_pso_raytrace_mm,   "radi_raytrace_qmc_mm");
-                    MKPSO(g_pso_raytrace_cont, "radi_raytrace_continue");
-                    MKPSO(g_pso_velo_pred,   "velo_step_pred");
-                    MKPSO(g_pso_velo_corr,   "velo_step_corr");
-                    MKPSO(g_pso_velo_kres,   "velo_kres_only");
-                    #undef MKPSO
-                    g_ext_init_ok = 1;
-                ext_fail:;
-                }
+                MKPSO(g_pso_wsgg_band,   "radi_wsgg_band");
+                MKPSO(g_pso_gray_kappa,  "radi_gray_kappa_kfst4");
+                MKPSO(g_pso_wale_vreman, "velo_wale_vreman_kres");
+                MKPSO(g_pso_ds_init,     "dynsmag_init_fields");
+                MKPSO(g_pso_ds_ex2g_x,   "dynsmag_ex2g_x");
+                MKPSO(g_pso_ds_ex2g_y,   "dynsmag_ex2g_y");
+                MKPSO(g_pso_ds_ex2g_z,   "dynsmag_ex2g_z");
+                MKPSO(g_pso_ds_tf_x,     "dynsmag_tf_x");
+                MKPSO(g_pso_ds_tf_y,     "dynsmag_tf_y");
+                MKPSO(g_pso_ds_tf_z,     "dynsmag_tf_z");
+                MKPSO(g_pso_ds_beta_ruu, "dynsmag_beta_and_ruu");
+                MKPSO(g_pso_ds_ml_mm,    "dynsmag_ml_mm");
+                MKPSO(g_pso_ds_csd2,     "dynsmag_csd2");
+                MKPSO(g_pso_ht3d_cn,     "ht3d_crank_nicolson");
+                MKPSO(g_pso_ht3d_exch,   "ht3d_exchange_csr");
+                MKPSO(g_pso_raytrace,      "radi_raytrace_qmc");
+                MKPSO(g_pso_raytrace_mm,   "radi_raytrace_qmc_mm");
+                MKPSO(g_pso_raytrace_cont, "radi_raytrace_continue");
+                MKPSO(g_pso_velo_pred,   "velo_step_pred");
+                MKPSO(g_pso_velo_corr,   "velo_step_corr");
+                MKPSO(g_pso_velo_kres,   "velo_kres_only");
+                #undef MKPSO
+                g_ext_init_ok = 1;
+            ext_fail:;
             }
-            fesetenv(&saved);
         }
-    }
-    pthread_mutex_unlock(&g_ext_lock);
+        fesetenv(&saved);
+    });
     return g_ext_init_ok;
 }
 
@@ -2076,8 +2113,8 @@ int fds_apple_radi_gray_upload_tables(
             g_gray_tab.radcal_idx[n] = radcal_idx_in[n];
         }
         for (int m = 0; m < n_tracked; ++m) {
-            g_gray_tab.kappa_cond[m] = (float)kappa_cond64[m];
-            g_gray_tab.mwr_z[m]      = (float)mwr_z64[m];
+            g_gray_tab.kappa_cond[m] = kappa_cond64 ? (float)kappa_cond64[m] : 0.0f;
+            g_gray_tab.mwr_z[m]      = mwr_z64 ? (float)mwr_z64[m] : 0.0f;
         }
         if (n_radcal > 0) {
             // Fortran RADCAL_SPECIES2KAPPA(1:N_RADCAL, 0:N_KAPPA_X, 0:N_KAPPA_T, 1)
@@ -2351,6 +2388,7 @@ int fds_apple_velo_wale_vreman(
     int i_max_temp = 0, n_tr_tab = 0;
     if (!svles_mode) {
         if (!fds_metal_get_thermo_mu_bufs(&buf_mursqmw, &buf_rsqmw, &i_max_temp, &n_tr_tab)) return 0;
+        if (n_tr_tab < n_tracked) return 0;
     }
 
     TurbExtCache *c = get_te_cache(nm, ibar, jbar, kbar, n_tracked, n_cells_ic, 0);
@@ -2398,38 +2436,54 @@ int fds_apple_velo_wale_vreman(
         (float)c_turb, (float)mu_air_0
     };
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [fds_metal_get_queue() commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:g_pso_wale_vreman];
-        [enc setBuffer:c->buf_u          offset:0 atIndex:0];
-        [enc setBuffer:c->buf_v          offset:0 atIndex:1];
-        [enc setBuffer:c->buf_w          offset:0 atIndex:2];
-        [enc setBuffer:c->buf_rho        offset:0 atIndex:3];
-        [enc setBuffer:c->buf_tmp        offset:0 atIndex:4];
-        [enc setBuffer:c->buf_zz         offset:0 atIndex:5];
-        [enc setBuffer:c->buf_les_fw     offset:0 atIndex:6];
-        [enc setBuffer:c->buf_cell_index offset:0 atIndex:7];
-        [enc setBuffer:c->buf_cell_solid offset:0 atIndex:8];
-        [enc setBuffer:(buf_mursqmw ? buf_mursqmw : c->buf_geom1d) offset:0 atIndex:9];
-        [enc setBuffer:(buf_rsqmw   ? buf_rsqmw   : c->buf_geom1d) offset:0 atIndex:10];
-        [enc setBuffer:c->buf_geom1d     offset:0 atIndex:11];
-        [enc setBuffer:c->buf_mu_dns     offset:0 atIndex:12];
-        [enc setBuffer:c->buf_mu_out     offset:0 atIndex:13];
-        [enc setBuffer:c->buf_kres       offset:0 atIndex:14];
-        [enc setBytes:&wp length:sizeof(wp) atIndex:15];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_wale_vreman];
+            [enc setBuffer:c->buf_u          offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v          offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w          offset:0 atIndex:2];
+            [enc setBuffer:c->buf_rho        offset:0 atIndex:3];
+            [enc setBuffer:c->buf_tmp        offset:0 atIndex:4];
+            [enc setBuffer:c->buf_zz         offset:0 atIndex:5];
+            [enc setBuffer:c->buf_les_fw     offset:0 atIndex:6];
+            [enc setBuffer:c->buf_cell_index offset:0 atIndex:7];
+            [enc setBuffer:c->buf_cell_solid offset:0 atIndex:8];
+            [enc setBuffer:(buf_mursqmw ? buf_mursqmw : c->buf_geom1d) offset:0 atIndex:9];
+            [enc setBuffer:(buf_rsqmw   ? buf_rsqmw   : c->buf_geom1d) offset:0 atIndex:10];
+            [enc setBuffer:c->buf_geom1d     offset:0 atIndex:11];
+            [enc setBuffer:c->buf_mu_dns     offset:0 atIndex:12];
+            [enc setBuffer:c->buf_mu_out     offset:0 atIndex:13];
+            [enc setBuffer:c->buf_kres       offset:0 atIndex:14];
+            [enc setBytes:&wp length:sizeof(wp) atIndex:15];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_wale_vreman, 8, 8, 4)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "wale_vreman");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
-    fds_metal_fast_f32_to_f64(c->mu_dns, mu_dns64, c->n_reg);
-    fds_metal_fast_f32_to_f64(c->mu_out, mu64,     c->n_reg);
-    if (do_kres) fds_metal_fast_f32_to_f64(c->kres, kres64, c->n_reg);
+    // GPU-M12: Write ONLY interior (1..ibar, 1..jbar, 1..kbar) back so untouched ghost cells don't
+    // round-trip through FP32, and initialize full MU_DNS = mu_air_0 in SVLES_MODE!
+    if (svles_mode) {
+        for (size_t gi = 0; gi < c->n_reg; ++gi) mu_dns64[gi] = mu_air_0;
+    }
+    size_t sJ_g = (size_t)nx_g, sK_g = (size_t)nx_g * (size_t)ny_g;
+    for (int k = 1; k <= kbar; ++k) {
+        for (int j = 1; j <= jbar; ++j) {
+            size_t base = 1UL + (size_t)j * sJ_g + (size_t)k * sK_g;
+            if (!svles_mode) fds_metal_fast_f32_to_f64(c->mu_dns + base, mu_dns64 + base, (size_t)ibar);
+            fds_metal_fast_f32_to_f64(c->mu_out + base, mu64 + base, (size_t)ibar);
+            if (do_kres) fds_metal_fast_f32_to_f64(c->kres + base, kres64 + base, (size_t)ibar);
+        }
+    }
     return 1;
 }
 
@@ -2526,9 +2580,18 @@ int fds_apple_varden_dynsmag(
     int nx_p = ibar + 4, ny_p = jbar + 4, nz_p = kbar + 4;
     int nx_u = ibar + 3, ny_v = jbar + 3, nz_w = kbar + 3;
 
-    fds_metal_fast_f64_to_f32(u64,     c->u,     c->n_u);
-    fds_metal_fast_f64_to_f32(v64,     c->v,     c->n_v);
-    fds_metal_fast_f64_to_f32(w64,     c->w,     c->n_w);
+    // GPU-H16: Subtract mesh-mean velocity in FP64 before FP32 upload (exact Galilean invariance of
+    // S_ij, M_ij, and L_ij = <rho u u> - <rho u><rho u>/<rho>) -> eliminates FP32 Leonard cancellation!
+    double u_sum = 0.0, v_sum = 0.0, w_sum = 0.0;
+    for (size_t i = 0; i < c->n_u; ++i) u_sum += u64[i];
+    for (size_t i = 0; i < c->n_v; ++i) v_sum += v64[i];
+    for (size_t i = 0; i < c->n_w; ++i) w_sum += w64[i];
+    double u_mean = (c->n_u > 0) ? (u_sum / (double)c->n_u) : 0.0;
+    double v_mean = (c->n_v > 0) ? (v_sum / (double)c->n_v) : 0.0;
+    double w_mean = (c->n_w > 0) ? (w_sum / (double)c->n_w) : 0.0;
+    for (size_t i = 0; i < c->n_u; ++i) c->u[i] = (float)(u64[i] - u_mean);
+    for (size_t i = 0; i < c->n_v; ++i) c->v[i] = (float)(v64[i] - v_mean);
+    for (size_t i = 0; i < c->n_w; ++i) c->w[i] = (float)(w64[i] - w_mean);
     fds_metal_fast_f64_to_f32(rho64,   c->rho,   c->n_pad);
     fds_metal_fast_f64_to_f32(srate64, c->srate, c->n_reg);
     fds_metal_fast_f64_to_f32(csd2_64, c->csd2,  c->n_reg);
@@ -2760,9 +2823,14 @@ int fds_apple_ht3d_solve(
     double dt_eff, double sigma, double tmp_min, double tmp_max,
     float *tmp_all_io, float *dtmp_all_out, float *rcs_all_out, float *line_dyn_io)
 {
-    if (!ensure_ext_pipelines() || !g_ht3d_slots || slot_id < 0 || slot_id >= g_ht3d_cap) return 0;
-    Ht3dSlotCache *c = g_ht3d_slots[slot_id];
-    if (!c || !c->ready || c->n_lines != n_lines || c->total_tmp != total_tmp || c->total_nodes != total_nodes) return 0;
+    if (!ensure_ext_pipelines() || slot_id < 0) return 0;
+    pthread_mutex_lock(&g_ht3d_lock);
+    Ht3dSlotCache *c = (g_ht3d_slots && slot_id < g_ht3d_cap) ? g_ht3d_slots[slot_id] : NULL;
+    if (!c || !c->ready || c->n_lines != n_lines || c->total_tmp != total_tmp || c->total_nodes != total_nodes) {
+        pthread_mutex_unlock(&g_ht3d_lock);
+        return 0;
+    }
+    pthread_mutex_unlock(&g_ht3d_lock);
 
     id<MTLBuffer> buf_k = nil, buf_c = nil;
     int i_max_temp = 0, n_matl = 0;
@@ -2780,36 +2848,41 @@ int fds_apple_ht3d_solve(
         (float)dt_eff, (float)sigma, (float)tmp_min, (float)tmp_max
     };
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [fds_metal_get_queue() commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:g_pso_ht3d_cn];
-        [enc setBuffer:c->buf_tmp_all       offset:0 atIndex:0];
-        [enc setBuffer:c->buf_dtmp_all      offset:0 atIndex:1];
-        [enc setBuffer:c->buf_rcs_all       offset:0 atIndex:2];
-        [enc setBuffer:c->buf_line_dyn      offset:0 atIndex:3];
-        [enc setBuffer:c->buf_line_uint     offset:0 atIndex:4];
-        [enc setBuffer:c->buf_line_flt      offset:0 atIndex:5];
-        [enc setBuffer:c->buf_line_rdx      offset:0 atIndex:6];
-        [enc setBuffer:c->buf_line_rdxn     offset:0 atIndex:7];
-        [enc setBuffer:c->buf_line_dxwgt    offset:0 atIndex:8];
-        [enc setBuffer:c->buf_node_qs       offset:0 atIndex:9];
-        [enc setBuffer:c->buf_node_mat_ptr  offset:0 atIndex:10];
-        [enc setBuffer:c->buf_mat_idx_arr   offset:0 atIndex:11];
-        [enc setBuffer:c->buf_mat_rho_arr   offset:0 atIndex:12];
-        [enc setBuffer:c->buf_mat_vfrac_arr offset:0 atIndex:13];
-        [enc setBuffer:buf_k                offset:0 atIndex:14];
-        [enc setBuffer:buf_c                offset:0 atIndex:15];
-        [enc setBytes:&hp length:sizeof(hp) atIndex:16];
-        NSUInteger tgs = (n_lines < 128) ? 64UL : 128UL;
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_lines, 1, 1)
-       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_ht3d_cn];
+            [enc setBuffer:c->buf_tmp_all       offset:0 atIndex:0];
+            [enc setBuffer:c->buf_dtmp_all      offset:0 atIndex:1];
+            [enc setBuffer:c->buf_rcs_all       offset:0 atIndex:2];
+            [enc setBuffer:c->buf_line_dyn      offset:0 atIndex:3];
+            [enc setBuffer:c->buf_line_uint     offset:0 atIndex:4];
+            [enc setBuffer:c->buf_line_flt      offset:0 atIndex:5];
+            [enc setBuffer:c->buf_line_rdx      offset:0 atIndex:6];
+            [enc setBuffer:c->buf_line_rdxn     offset:0 atIndex:7];
+            [enc setBuffer:c->buf_line_dxwgt    offset:0 atIndex:8];
+            [enc setBuffer:c->buf_node_qs       offset:0 atIndex:9];
+            [enc setBuffer:c->buf_node_mat_ptr  offset:0 atIndex:10];
+            [enc setBuffer:c->buf_mat_idx_arr   offset:0 atIndex:11];
+            [enc setBuffer:c->buf_mat_rho_arr   offset:0 atIndex:12];
+            [enc setBuffer:c->buf_mat_vfrac_arr offset:0 atIndex:13];
+            [enc setBuffer:buf_k                offset:0 atIndex:14];
+            [enc setBuffer:buf_c                offset:0 atIndex:15];
+            [enc setBytes:&hp length:sizeof(hp) atIndex:16];
+            NSUInteger tgs = fds_metal_clamp_tgs_1d(g_pso_ht3d_cn, (n_lines < 128) ? 64UL : 128UL);
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_lines, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "ht3d_cn");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     memcpy(tmp_all_io,   c->tmp_all,  (size_t)total_tmp * sizeof(float));
     memcpy(dtmp_all_out, c->dtmp_all, (size_t)total_tmp * sizeof(float));
@@ -2894,36 +2967,46 @@ int fds_apple_ht3d_exch_solve(
     int slot_id, int n_walls, int total_tmp, int total_nodes, int n_src,
     float *tgt_dtmp_out, const float *tgt_rcs_in, const float *src_prod_in)
 {
-    if (!ensure_ext_pipelines() || !g_exch_slots || slot_id < 0 || slot_id >= g_exch_cap) return 0;
-    Ht3dExchSlot *c = g_exch_slots[slot_id];
+    if (!ensure_ext_pipelines() || slot_id < 0) return 0;
+    pthread_mutex_lock(&g_ht3d_lock);
+    Ht3dExchSlot *c = (g_exch_slots && slot_id < g_exch_cap) ? g_exch_slots[slot_id] : NULL;
     if (!c || !c->ready || c->n_walls != n_walls || c->total_tmp != total_tmp ||
-        c->total_nodes != total_nodes || c->n_src != n_src) return 0;
+        c->total_nodes != total_nodes || c->n_src != n_src) {
+        pthread_mutex_unlock(&g_ht3d_lock);
+        return 0;
+    }
+    pthread_mutex_unlock(&g_ht3d_lock);
 
     memcpy(c->tgt_rcs,  tgt_rcs_in,  (size_t)total_nodes * sizeof(float));
     memcpy(c->src_prod, src_prod_in, (size_t)n_src * sizeof(float));
     uint32_t nw = (uint32_t)n_walls;
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [fds_metal_get_queue() commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:g_pso_ht3d_exch];
-        [enc setBuffer:c->buf_tgt_tmp   offset:0 atIndex:0];
-        [enc setBuffer:c->buf_tgt_rcs   offset:0 atIndex:1];
-        [enc setBuffer:c->buf_src_prod  offset:0 atIndex:2];
-        [enc setBuffer:c->buf_wall_meta offset:0 atIndex:3];
-        [enc setBuffer:c->buf_row_ptr   offset:0 atIndex:4];
-        [enc setBuffer:c->buf_col_src   offset:0 atIndex:5];
-        [enc setBuffer:c->buf_edge_wgt  offset:0 atIndex:6];
-        [enc setBytes:&nw length:sizeof(nw) atIndex:7];
-        NSUInteger tgs = (n_walls < 128) ? 64UL : 128UL;
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_walls, 1, 1)
-       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_ht3d_exch];
+            [enc setBuffer:c->buf_tgt_tmp   offset:0 atIndex:0];
+            [enc setBuffer:c->buf_tgt_rcs   offset:0 atIndex:1];
+            [enc setBuffer:c->buf_src_prod  offset:0 atIndex:2];
+            [enc setBuffer:c->buf_wall_meta offset:0 atIndex:3];
+            [enc setBuffer:c->buf_row_ptr   offset:0 atIndex:4];
+            [enc setBuffer:c->buf_col_src   offset:0 atIndex:5];
+            [enc setBuffer:c->buf_edge_wgt  offset:0 atIndex:6];
+            [enc setBytes:&nw length:sizeof(nw) atIndex:7];
+            NSUInteger tgs = fds_metal_clamp_tgs_1d(g_pso_ht3d_exch, (n_walls < 128) ? 64UL : 128UL);
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_walls, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "ht3d_exch");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     memcpy(tgt_dtmp_out, c->tgt_tmp, (size_t)total_nodes * sizeof(float));
     return 1;
@@ -2982,7 +3065,7 @@ static void ensure_rt_pkt_scratch(size_t need_in, size_t need_out) {
             size_t nc = (need_in > g_rt_pkt.cap_in * 2UL) ? need_in : (g_rt_pkt.cap_in * 2UL);
             g_rt_pkt.cap_in = nc;
             ALLOC_SH(g_rt_pkt.in_f,    g_rt_pkt.buf_in_f,    float, nc * 9UL);
-            ALLOC_SH(g_rt_pkt.in_i,    g_rt_pkt.buf_in_i,    int,   nc * 2UL);
+            ALLOC_SH(g_rt_pkt.in_i,    g_rt_pkt.buf_in_i,    int,   nc * 3UL);
             ALLOC_SH(g_rt_pkt.contrib, g_rt_pkt.buf_contrib, float, nc);
         }
         if (need_out > g_rt_pkt.cap_out) {
@@ -2991,7 +3074,7 @@ static void ensure_rt_pkt_scratch(size_t need_in, size_t need_out) {
             size_t nc = (need_out > g_rt_pkt.cap_out * 2UL) ? need_out : (g_rt_pkt.cap_out * 2UL);
             g_rt_pkt.cap_out = nc;
             ALLOC_SH(g_rt_pkt.out_f, g_rt_pkt.buf_out_f, float, nc * 9UL);
-            ALLOC_SH(g_rt_pkt.out_i, g_rt_pkt.buf_out_i, int,   nc * 2UL);
+            ALLOC_SH(g_rt_pkt.out_i, g_rt_pkt.buf_out_i, int,   nc * 3UL);
         }
         if (!g_rt_pkt.out_cnt) {
             ALLOC_SH(g_rt_pkt.out_cnt, g_rt_pkt.buf_out_cnt, uint32_t, 4UL);
@@ -3156,13 +3239,18 @@ int fds_apple_radi_raytrace_mm_init(
     float *out_pkt_f_host, int *out_pkt_i_host, int *n_out_rays)
 {
     *n_out_rays = 0;
-    if (!ensure_ext_pipelines() || n_targets <= 0 || slot < 0 || slot >= g_rt_cap) return 0;
-    RaytraceMeshCache *c = g_rt_cache[slot];
-    if (!c || !c->ready) return 0;
-    if (n_targets > c->max_targets) {
-        c = get_rt_cache(slot, c->ibar, c->jbar, c->kbar, c->n_cells_ic, n_targets);
+    if (!ensure_ext_pipelines() || n_targets <= 0 || slot < 0) return 0;
+    pthread_mutex_lock(&g_rt_lock);
+    RaytraceMeshCache *c = (g_rt_cache && slot < g_rt_cap) ? g_rt_cache[slot] : NULL;
+    if (!c || !c->ready) { pthread_mutex_unlock(&g_rt_lock); return 0; }
+    int need_grow = (n_targets > c->max_targets);
+    int c_ibar = c->ibar, c_jbar = c->jbar, c_kbar = c->kbar, c_nic = c->n_cells_ic;
+    pthread_mutex_unlock(&g_rt_lock);
+    if (need_grow) {
+        c = get_rt_cache(slot, c_ibar, c_jbar, c_kbar, c_nic, n_targets);
         if (!c || !c->ready) return 0;
     }
+    pthread_mutex_lock(&g_rt_lock);
     ensure_rt_pkt_scratch(1024UL, (size_t)max_out_rays);
     memcpy(c->targets, targets_in, (size_t)n_targets * 8UL * sizeof(float));
     g_rt_pkt.out_cnt[0] = 0u;
@@ -3177,44 +3265,51 @@ int fds_apple_radi_raytrace_mm_init(
         c->rfpi, c->amb_il
     };
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [fds_metal_get_queue() commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:g_pso_raytrace_mm];
-        [enc setBuffer:c->buf_targets        offset:0 atIndex:0];
-        [enc setBuffer:c->buf_x              offset:0 atIndex:1];
-        [enc setBuffer:c->buf_y              offset:0 atIndex:2];
-        [enc setBuffer:c->buf_z              offset:0 atIndex:3];
-        [enc setBuffer:c->buf_extcoe         offset:0 atIndex:4];
-        [enc setBuffer:c->buf_rte_src        offset:0 atIndex:5];
-        [enc setBuffer:c->buf_cell_index     offset:0 atIndex:6];
-        [enc setBuffer:c->buf_cell_solid     offset:0 atIndex:7];
-        [enc setBuffer:c->buf_face_il        offset:0 atIndex:8];
-        [enc setBuffer:c->buf_face_btype     offset:0 atIndex:9];
-        [enc setBuffer:c->buf_face_nom       offset:0 atIndex:10];
-        [enc setBuffer:c->buf_q_inc          offset:0 atIndex:11];
-        [enc setBuffer:g_rt_pkt.buf_out_f    offset:0 atIndex:12];
-        [enc setBuffer:g_rt_pkt.buf_out_i    offset:0 atIndex:13];
-        [enc setBuffer:g_rt_pkt.buf_out_cnt  offset:0 atIndex:14];
-        [enc setBytes:&rp length:sizeof(rp) atIndex:15];
-        [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)n_targets, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_raytrace_mm];
+            [enc setBuffer:c->buf_targets        offset:0 atIndex:0];
+            [enc setBuffer:c->buf_x              offset:0 atIndex:1];
+            [enc setBuffer:c->buf_y              offset:0 atIndex:2];
+            [enc setBuffer:c->buf_z              offset:0 atIndex:3];
+            [enc setBuffer:c->buf_extcoe         offset:0 atIndex:4];
+            [enc setBuffer:c->buf_rte_src        offset:0 atIndex:5];
+            [enc setBuffer:c->buf_cell_index     offset:0 atIndex:6];
+            [enc setBuffer:c->buf_cell_solid     offset:0 atIndex:7];
+            [enc setBuffer:c->buf_face_il        offset:0 atIndex:8];
+            [enc setBuffer:c->buf_face_btype     offset:0 atIndex:9];
+            [enc setBuffer:c->buf_face_nom       offset:0 atIndex:10];
+            [enc setBuffer:c->buf_q_inc          offset:0 atIndex:11];
+            [enc setBuffer:g_rt_pkt.buf_out_f    offset:0 atIndex:12];
+            [enc setBuffer:g_rt_pkt.buf_out_i    offset:0 atIndex:13];
+            [enc setBuffer:g_rt_pkt.buf_out_cnt  offset:0 atIndex:14];
+            [enc setBytes:&rp length:sizeof(rp) atIndex:15];
+            [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)n_targets, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "raytrace_mm_init");
+        }
     }
     fesetenv(&saved);
 
-    for (int t = 0; t < n_targets; ++t) q_inc_out64[t] = (double)c->q_inc_out[t];
-    uint32_t raw_cnt = g_rt_pkt.out_cnt[0];
-    int n_out = (raw_cnt > (uint32_t)max_out_rays) ? max_out_rays : (int)raw_cnt;
-    if (n_out > 0) {
-        memcpy(out_pkt_f_host, g_rt_pkt.out_f, (size_t)n_out * 9UL * sizeof(float));
-        memcpy(out_pkt_i_host, g_rt_pkt.out_i, (size_t)n_out * 2UL * sizeof(int));
+    if (cb_ok) {
+        for (int t = 0; t < n_targets; ++t) q_inc_out64[t] = (double)c->q_inc_out[t];
+        uint32_t raw_cnt = g_rt_pkt.out_cnt[0];
+        int n_out = (raw_cnt > (uint32_t)max_out_rays) ? max_out_rays : (int)raw_cnt;
+        if (n_out > 0) {
+            memcpy(out_pkt_f_host, g_rt_pkt.out_f, (size_t)n_out * 9UL * sizeof(float));
+            memcpy(out_pkt_i_host, g_rt_pkt.out_i, (size_t)n_out * 3UL * sizeof(int));
+        }
+        *n_out_rays = n_out;
     }
-    *n_out_rays = n_out;
-    return 1;
+    pthread_mutex_unlock(&g_rt_lock);
+    return cb_ok;
 }
 
 int fds_apple_radi_raytrace_mm_continue(
@@ -3224,13 +3319,14 @@ int fds_apple_radi_raytrace_mm_continue(
     float *out_pkt_f_host, int *out_pkt_i_host, int *n_out_rays)
 {
     *n_out_rays = 0;
-    if (!ensure_ext_pipelines() || n_in_rays <= 0 || slot < 0 || slot >= g_rt_cap) return 0;
-    RaytraceMeshCache *c = g_rt_cache[slot];
-    if (!c || !c->ready) return 0;
+    if (!ensure_ext_pipelines() || n_in_rays <= 0 || slot < 0) return 0;
+    pthread_mutex_lock(&g_rt_lock);
+    RaytraceMeshCache *c = (g_rt_cache && slot < g_rt_cap) ? g_rt_cache[slot] : NULL;
+    if (!c || !c->ready) { pthread_mutex_unlock(&g_rt_lock); return 0; }
 
     ensure_rt_pkt_scratch((size_t)n_in_rays, (size_t)max_out_rays);
     memcpy(g_rt_pkt.in_f, in_pkt_f_host, (size_t)n_in_rays * 9UL * sizeof(float));
-    memcpy(g_rt_pkt.in_i, in_pkt_i_host, (size_t)n_in_rays * 2UL * sizeof(int));
+    memcpy(g_rt_pkt.in_i, in_pkt_i_host, (size_t)n_in_rays * 3UL * sizeof(int));
     g_rt_pkt.out_cnt[0] = 0u;
 
     struct {
@@ -3243,50 +3339,57 @@ int fds_apple_radi_raytrace_mm_continue(
         c->rfpi, c->amb_il
     };
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [fds_metal_get_queue() commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:g_pso_raytrace_cont];
-        [enc setBuffer:g_rt_pkt.buf_in_f    offset:0 atIndex:0];
-        [enc setBuffer:g_rt_pkt.buf_in_i    offset:0 atIndex:1];
-        [enc setBuffer:c->buf_x             offset:0 atIndex:2];
-        [enc setBuffer:c->buf_y             offset:0 atIndex:3];
-        [enc setBuffer:c->buf_z             offset:0 atIndex:4];
-        [enc setBuffer:c->buf_extcoe        offset:0 atIndex:5];
-        [enc setBuffer:c->buf_rte_src       offset:0 atIndex:6];
-        [enc setBuffer:c->buf_cell_index    offset:0 atIndex:7];
-        [enc setBuffer:c->buf_cell_solid    offset:0 atIndex:8];
-        [enc setBuffer:c->buf_face_il       offset:0 atIndex:9];
-        [enc setBuffer:c->buf_face_btype    offset:0 atIndex:10];
-        [enc setBuffer:c->buf_face_nom      offset:0 atIndex:11];
-        [enc setBuffer:g_rt_pkt.buf_contrib offset:0 atIndex:12];
-        [enc setBuffer:g_rt_pkt.buf_out_f   offset:0 atIndex:13];
-        [enc setBuffer:g_rt_pkt.buf_out_i   offset:0 atIndex:14];
-        [enc setBuffer:g_rt_pkt.buf_out_cnt offset:0 atIndex:15];
-        [enc setBytes:&cp length:sizeof(cp) atIndex:16];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_in_rays, 1, 1)
-       threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_raytrace_cont];
+            [enc setBuffer:g_rt_pkt.buf_in_f    offset:0 atIndex:0];
+            [enc setBuffer:g_rt_pkt.buf_in_i    offset:0 atIndex:1];
+            [enc setBuffer:c->buf_x             offset:0 atIndex:2];
+            [enc setBuffer:c->buf_y             offset:0 atIndex:3];
+            [enc setBuffer:c->buf_z             offset:0 atIndex:4];
+            [enc setBuffer:c->buf_extcoe        offset:0 atIndex:5];
+            [enc setBuffer:c->buf_rte_src       offset:0 atIndex:6];
+            [enc setBuffer:c->buf_cell_index    offset:0 atIndex:7];
+            [enc setBuffer:c->buf_cell_solid    offset:0 atIndex:8];
+            [enc setBuffer:c->buf_face_il       offset:0 atIndex:9];
+            [enc setBuffer:c->buf_face_btype    offset:0 atIndex:10];
+            [enc setBuffer:c->buf_face_nom      offset:0 atIndex:11];
+            [enc setBuffer:g_rt_pkt.buf_contrib offset:0 atIndex:12];
+            [enc setBuffer:g_rt_pkt.buf_out_f   offset:0 atIndex:13];
+            [enc setBuffer:g_rt_pkt.buf_out_i   offset:0 atIndex:14];
+            [enc setBuffer:g_rt_pkt.buf_out_cnt offset:0 atIndex:15];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:16];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_in_rays, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_raytrace_cont, 256), 1, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "raytrace_mm_cont");
+        }
     }
     fesetenv(&saved);
 
-    for (int r = 0; r < n_in_rays; ++r) {
-        int gt = in_pkt_i_host[r * 2 + 1];
-        if (gt >= 0 && gt < n_global_tgts) {
-            global_q_add64[gt] += (double)g_rt_pkt.contrib[r];
+    if (cb_ok) {
+        for (int r = 0; r < n_in_rays; ++r) {
+            int gt = in_pkt_i_host[r * 3 + 1];
+            if (gt >= 0 && gt < n_global_tgts) {
+                global_q_add64[gt] += (double)g_rt_pkt.contrib[r];
+            }
         }
+        uint32_t raw_cnt = g_rt_pkt.out_cnt[0];
+        int n_out = (raw_cnt > (uint32_t)max_out_rays) ? max_out_rays : (int)raw_cnt;
+        if (n_out > 0) {
+            memcpy(out_pkt_f_host, g_rt_pkt.out_f, (size_t)n_out * 9UL * sizeof(float));
+            memcpy(out_pkt_i_host, g_rt_pkt.out_i, (size_t)n_out * 3UL * sizeof(int));
+        }
+        *n_out_rays = n_out;
     }
-    uint32_t raw_cnt = g_rt_pkt.out_cnt[0];
-    int n_out = (raw_cnt > (uint32_t)max_out_rays) ? max_out_rays : (int)raw_cnt;
-    if (n_out > 0) {
-        memcpy(out_pkt_f_host, g_rt_pkt.out_f, (size_t)n_out * 9UL * sizeof(float));
-        memcpy(out_pkt_i_host, g_rt_pkt.out_i, (size_t)n_out * 2UL * sizeof(int));
-    }
-    *n_out_rays = n_out;
-    return 1;
+    pthread_mutex_unlock(&g_rt_lock);
+    return cb_ok;
 }
 
 // ============================================================================
@@ -3382,6 +3485,10 @@ int fds_apple_velo_step_pred(
     const double *rdxn64, const double *rdyn64, const double *rdzn64,
     double *us64, double *vs64, double *ws64)
 {
+    // GPU-H16: FP32 differencing of H/HS degrades discrete div(u)-D conservation from 1e-12 to 1e-5..1e-3.
+    // Keep CPU FP64 path active unless explicitly opted-in for experimental FP32 benchmarking.
+    const char *allow_fp32_step = getenv("FDS_METAL_RESIDENT_STEP_UNSAFE_FP32");
+    if (!allow_fp32_step || atoi(allow_fp32_step) == 0) return 0;
     if (!ensure_ext_pipelines()) return 0;
     VeloStepCache *c = get_vs_cache(nm, ibar, jbar, kbar);
     if (!c || !c->ready) return 0;
@@ -3446,6 +3553,8 @@ int fds_apple_velo_step_corr(
     const double *fvx64, const double *fvy64, const double *fvz64, const double *hs64,
     const double *rdxn64, const double *rdyn64, const double *rdzn64)
 {
+    const char *allow_fp32_step = getenv("FDS_METAL_RESIDENT_STEP_UNSAFE_FP32");
+    if (!allow_fp32_step || atoi(allow_fp32_step) == 0) return 0;
     if (!ensure_ext_pipelines()) return 0;
     VeloStepCache *c = get_vs_cache(nm, ibar, jbar, kbar);
     if (!c || !c->ready) return 0;
@@ -3542,6 +3651,75 @@ int fds_apple_velo_kres_3d(
 
     fds_metal_fast_f32_to_f64(c->kres, kres64, c->n_reg);
     return 1;
+}
+
+void fds_apple_ext_shutdown(void) {
+    @autoreleasepool {
+        pthread_mutex_lock(&g_rk_lock);
+        if (g_rk_cache) {
+            for (int i = 0; i < g_rk_cap; ++i) {
+                if (g_rk_cache[i]) { free_rk_cache(g_rk_cache[i]); free(g_rk_cache[i]); }
+            }
+            free(g_rk_cache); g_rk_cache = NULL; g_rk_cap = 0;
+        }
+        FREE_SH(g_gray_tab.z2y,        g_gray_tab.buf_z2y);
+        FREE_SH(g_gray_tab.y2radcal,   g_gray_tab.buf_y2radcal);
+        FREE_SH(g_gray_tab.kappa_cond, g_gray_tab.buf_kappa_cond);
+        FREE_SH(g_gray_tab.mwr_z,      g_gray_tab.buf_mwr_z);
+        FREE_SH(g_gray_tab.radcal_idx, g_gray_tab.buf_radcal_idx);
+        FREE_SH(g_gray_tab.radcal_tab, g_gray_tab.buf_radcal_tab);
+        g_gray_tab.ready = 0;
+        pthread_mutex_unlock(&g_rk_lock);
+
+        pthread_mutex_lock(&g_te_lock);
+        if (g_te_cache) {
+            for (int i = 0; i < g_te_cap; ++i) {
+                if (g_te_cache[i]) { free_te_cache(g_te_cache[i]); free(g_te_cache[i]); }
+            }
+            free(g_te_cache); g_te_cache = NULL; g_te_cap = 0;
+        }
+        pthread_mutex_unlock(&g_te_lock);
+
+        pthread_mutex_lock(&g_ht3d_lock);
+        if (g_ht3d_slots) {
+            for (int i = 0; i < g_ht3d_cap; ++i) {
+                if (g_ht3d_slots[i]) { free_ht3d_slot(g_ht3d_slots[i]); free(g_ht3d_slots[i]); }
+            }
+            free(g_ht3d_slots); g_ht3d_slots = NULL; g_ht3d_cap = 0;
+        }
+        if (g_exch_slots) {
+            for (int i = 0; i < g_exch_cap; ++i) {
+                if (g_exch_slots[i]) { free_exch_slot(g_exch_slots[i]); free(g_exch_slots[i]); }
+            }
+            free(g_exch_slots); g_exch_slots = NULL; g_exch_cap = 0;
+        }
+        pthread_mutex_unlock(&g_ht3d_lock);
+
+        pthread_mutex_lock(&g_rt_lock);
+        if (g_rt_cache) {
+            for (int i = 0; i < g_rt_cap; ++i) {
+                if (g_rt_cache[i]) { free_rt_cache(g_rt_cache[i]); free(g_rt_cache[i]); }
+            }
+            free(g_rt_cache); g_rt_cache = NULL; g_rt_cap = 0;
+        }
+        FREE_SH(g_rt_pkt.in_f,    g_rt_pkt.buf_in_f);
+        FREE_SH(g_rt_pkt.in_i,    g_rt_pkt.buf_in_i);
+        FREE_SH(g_rt_pkt.contrib, g_rt_pkt.buf_contrib);
+        FREE_SH(g_rt_pkt.out_f,   g_rt_pkt.buf_out_f);
+        FREE_SH(g_rt_pkt.out_i,   g_rt_pkt.buf_out_i);
+        FREE_SH(g_rt_pkt.out_cnt, g_rt_pkt.buf_out_cnt);
+        g_rt_pkt.cap_in = 0; g_rt_pkt.cap_out = 0;
+        pthread_mutex_unlock(&g_rt_lock);
+
+        pthread_mutex_lock(&g_vs_lock);
+        if (g_vs_cache) {
+            for (int i = 0; i < g_vs_cap; ++i) {
+                if (g_vs_cache[i]) { free_vs_cache(g_vs_cache[i]); free(g_vs_cache[i]); }
+            }
+            free(g_vs_cache); g_vs_cache = NULL; g_vs_cap = 0;
+        }
+        pthread_mutex_unlock(&g_vs_lock);
+    }
 }
 
 #endif // WITH_APPLE_SILICON

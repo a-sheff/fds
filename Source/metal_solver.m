@@ -5,8 +5,7 @@
 
 #ifdef WITH_APPLE_SILICON
 
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
+#include "metal_solver_shared.h"
 #define ACCELERATE_NEW_LAPACK 1
 #include <Accelerate/Accelerate.h>
 #include <dispatch/dispatch.h>
@@ -18,20 +17,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FDS_BACKEND_CPU   0
-#define FDS_BACKEND_ACCEL 1
-#define FDS_BACKEND_METAL 2
-
-#define APPLE_PAGE_ALIGN 16384UL
+#define APPLE_PAGE_ALIGN FDS_APPLE_PAGE_ALIGN
 #define MAX_OCT_ANGLES   32
 
 static int g_backend_mode = FDS_BACKEND_METAL;
 static int g_backend_explicit = 0;
-static int g_backend_env_checked = 0;
 static const char *g_backend_source = "default";
 static int g_metal_checked = 0;
 static int g_metal_ok = 0;
 static pthread_mutex_t g_init_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_force_metal_pois = 0;
+static size_t g_min_metal_pois_cells = 1000000UL;
+static int g_metal_fast_math = 0;
 
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
@@ -204,7 +201,7 @@ static NSString *const kFdsMetalShaderSource = @
 "        float t1 = ft[idx1];\n"
 "        float t2 = ft[idx2];\n"
 "        ft[idx1] = t1 - t2;\n"
-"        ft[idx2] = t1 + 2.0f * t2;\n"
+"        ft[idx2] = t1 + t2;\n"
 "    }\n"
 "    float prev = 0.5f * ft[line] * fctrdT[line];\n"
 "    ft[line] = prev;\n"
@@ -317,10 +314,10 @@ static NSString *const kFdsMetalShaderSource = @
 "    constant RadiOctParams &p   [[buffer(2)]],\n"
 "    uint gid                    [[thread_position_in_grid]])\n"
 "{\n"
-"    uint total_il = p.nx_g * p.ny_g * p.nz_g * p.k_o;\n"
-"    uint total_cw = p.n_cells_ic * 3u * p.k_o;\n"
-"    if (gid < total_il) il_oct[gid] = p.amb_il;\n"
-"    if (gid < total_cw) cell_ilw_oct[gid] = -1.0e30f;\n"
+"    ulong total_il = (ulong)p.nx_g * (ulong)p.ny_g * (ulong)p.nz_g * (ulong)p.k_o;\n"
+"    ulong total_cw = (ulong)p.n_cells_ic * 3ul * (ulong)p.k_o;\n"
+"    if ((ulong)gid < total_il) il_oct[gid] = p.amb_il;\n"
+"    if ((ulong)gid < total_cw) cell_ilw_oct[gid] = -1.0e30f;\n"
 "}\n"
 "\n"
 "// Pre-populated boundary intensity injection for all K_O angles in octant\n"
@@ -638,7 +635,7 @@ static NSString *const kFdsPhase2ShaderSource = @
 "        }\n"
 "        t_sub += dt_sub;\n"
 "\n"
-"        // 4. Assemble Crank-Nicolson tridiagonal matrix\n"
+"        // 4. Assemble exact Delta-Form Crank-Nicolson tridiagonal matrix (zero FP32 stagnation)\n"
 "        float kodxf = ks[0] / dxf;\n"
 "        float kodxb = ks[nwp] / dxb;\n"
 "        for (uint i = 1u; i <= nwp; ++i) {\n"
@@ -646,44 +643,48 @@ static NSString *const kFdsPhase2ShaderSource = @
 "            float rdx_i  = surf_rdx[rdx_off + i];\n"
 "            float bb = -0.5f * dt_sub * ks[i - 1u] * surf_rdxn[rdxn_off + i - 1u] * rdx_i * inv_rc;\n"
 "            float aa = -0.5f * dt_sub * ks[i]      * surf_rdxn[rdxn_off + i]      * rdx_i * inv_rc;\n"
+"            float dtp = (tmp_all[tmp_off + i + 1u] - tmp_all[tmp_off + i]) + (dtmp_acc[i + 1u] - dtmp_acc[i]);\n"
+"            float dtm = (tmp_all[tmp_off + i]      - tmp_all[tmp_off + i - 1u]) + (dtmp_acc[i] - dtmp_acc[i - 1u]);\n"
 "            bbs[i - 1u] = bb;\n"
 "            aas[i - 1u] = aa;\n"
 "            ddt[i - 1u] = 1.0f - aa - bb;\n"
-"            ccs[i - 1u] = tmp_l[i] - aa * (tmp_l[i + 1u] - tmp_l[i]) + bb * (tmp_l[i] - tmp_l[i - 1u]);\n"
+"            ccs[i - 1u] = -2.0f * aa * dtp + 2.0f * bb * dtm;\n"
 "        }\n"
 "\n"
-"        float rfacf, rfacf2, qdxkf;\n"
+"        float rfacf, rfacf2, g_f;\n"
+"        float dt10 = (tmp_all[tmp_off + 1u] - tmp_all[tmp_off + 0u]) + (dtmp_acc[1u] - dtmp_acc[0u]);\n"
 "        if (p.radiation == 0u) {\n"
 "            rfacf  = 0.5f * htcf;\n"
 "            rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);\n"
-"            qdxkf  = (htcf * tmp_g + q_liq_f) / (kodxf + rfacf);\n"
+"            g_f    = (kodxf * dt10 + htcf * (tmp_g - tmp_f) + q_liq_f - rfacf * ((tmp_l[0] + tmp_l[1]) - 2.0f * tmp_f)) / (kodxf + rfacf);\n"
 "        } else {\n"
 "            float tf2 = tmp_f * tmp_f;\n"
 "            float em_sig_tf3 = (emiss_f * p.sigma) * tf2 * tmp_f;\n"
 "            rfacf  = 0.5f * htcf + 2.0f * em_sig_tf3;\n"
 "            rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);\n"
-"            qdxkf  = (htcf * tmp_g + q_liq_f + q_rad_in + 3.0f * em_sig_tf3 * tmp_f) / (kodxf + rfacf);\n"
+"            g_f    = (kodxf * dt10 + htcf * (tmp_g - tmp_f) + q_liq_f + (q_rad_in - em_sig_tf3 * tmp_f) - rfacf * ((tmp_l[0] + tmp_l[1]) - 2.0f * tmp_f)) / (kodxf + rfacf);\n"
 "        }\n"
 "\n"
-"        float rfacb, rfacb2, qdxkb;\n"
+"        float rfacb, rfacb2, g_b;\n"
+"        float dtnb = (tmp_all[tmp_off + nwp] - tmp_all[tmp_off + nwp + 1u]) + (dtmp_acc[nwp] - dtmp_acc[nwp + 1u]);\n"
 "        if (p.radiation == 0u) {\n"
 "            rfacb  = 0.5f * htcb;\n"
 "            rfacb2 = (kodxb - rfacb) / (kodxb + rfacb);\n"
-"            qdxkb  = (htcb * tgb + qlb) / (kodxb + rfacb);\n"
+"            g_b    = (kodxb * dtnb + htcb * (tgb - tmp_b) + qlb - rfacb * ((tmp_l[nwp] + tmp_l[nwp + 1u]) - 2.0f * tmp_b)) / (kodxb + rfacb);\n"
 "        } else {\n"
 "            float tb2 = tmp_b * tmp_b;\n"
 "            float em_sig_tb3 = (em_b * p.sigma) * tb2 * tmp_b;\n"
 "            rfacb  = 0.5f * htcb + 2.0f * em_sig_tb3;\n"
 "            rfacb2 = (kodxb - rfacb) / (kodxb + rfacb);\n"
-"            qdxkb  = (htcb * tgb + qlb + qrib + 3.0f * em_sig_tb3 * tmp_b) / (kodxb + rfacb);\n"
+"            g_b    = (kodxb * dtnb + htcb * (tgb - tmp_b) + qlb + (qrib - em_sig_tb3 * tmp_b) - rfacb * ((tmp_l[nwp] + tmp_l[nwp + 1u]) - 2.0f * tmp_b)) / (kodxb + rfacb);\n"
 "        }\n"
 "\n"
-"        ccs[0]        -= bbs[0] * qdxkf;\n"
-"        ccs[nwp - 1u] -= aas[nwp - 1u] * qdxkb;\n"
+"        ccs[0]        -= bbs[0] * g_f;\n"
+"        ccs[nwp - 1u] -= aas[nwp - 1u] * g_b;\n"
 "        ddt[0]        += bbs[0] * rfacf2;\n"
 "        ddt[nwp - 1u] += aas[nwp - 1u] * rfacb2;\n"
 "\n"
-"        // 5. Thomas Tridiagonal Forward + Backward Sweep\n"
+"        // 5. Thomas Tridiagonal Forward + Backward Sweep for delta_T\n"
 "        for (uint i = 1u; i < nwp; ++i) {\n"
 "            float rr = bbs[i] / ddt[i - 1u];\n"
 "            ddt[i] -= rr * aas[i - 1u];\n"
@@ -694,33 +695,49 @@ static NSString *const kFdsPhase2ShaderSource = @
 "            ccs[i] = (ccs[i] - aas[i] * ccs[i + 1]) / ddt[i];\n"
 "        }\n"
 "\n"
-"        // 6. Update temperatures & fluxes\n"
+"        // 6. Accumulate sub-ULP-preserving delta_T & update fluxes\n"
 "        for (uint i = 1u; i <= nwp; ++i) {\n"
-"            float t_new = clamp(ccs[i - 1u], p.tmp_min, p.tmp_max);\n"
-"            dtmp_acc[i] += t_new - tmp_l[i];\n"
-"            tmp_l[i] = t_new;\n"
+"            float di = ccs[i - 1u];\n"
+"            float t_cand = tmp_all[tmp_off + i] + (dtmp_acc[i] + di);\n"
+"            if (t_cand < p.tmp_min) { di = p.tmp_min - tmp_l[i]; t_cand = p.tmp_min; }\n"
+"            else if (t_cand > p.tmp_max) { di = p.tmp_max - tmp_l[i]; t_cand = p.tmp_max; }\n"
+"            dtmp_acc[i] += di;\n"
+"            tmp_l[i] = t_cand;\n"
 "        }\n"
-"        float t0_new = max(p.tmp_min, tmp_l[1] * rfacf2 + qdxkf);\n"
-"        dtmp_acc[0] += t0_new - tmp_l[0];\n"
-"        tmp_l[0] = t0_new;\n"
-"        float tn_new = max(p.tmp_min, tmp_l[nwp] * rfacb2 + qdxkb);\n"
-"        dtmp_acc[nwp + 1u] += tn_new - tmp_l[nwp + 1u];\n"
-"        tmp_l[nwp + 1u] = tn_new;\n"
+"        float d0 = rfacf2 * ccs[0] + g_f;\n"
+"        float t0_cand = tmp_all[tmp_off + 0u] + (dtmp_acc[0] + d0);\n"
+"        if (t0_cand < p.tmp_min) { d0 = p.tmp_min - tmp_l[0]; t0_cand = p.tmp_min; }\n"
+"        dtmp_acc[0] += d0;\n"
+"        tmp_l[0] = t0_cand;\n"
+"        float dn = rfacb2 * ccs[nwp - 1u] + g_b;\n"
+"        float tn_cand = tmp_all[tmp_off + nwp + 1u] + (dtmp_acc[nwp + 1u] + dn);\n"
+"        if (tn_cand < p.tmp_min) { dn = p.tmp_min - tmp_l[nwp + 1u]; tn_cand = p.tmp_min; }\n"
+"        dtmp_acc[nwp + 1u] += dn;\n"
+"        tmp_l[nwp + 1u] = tn_cand;\n"
 "\n"
 "        q_con_acc += htcf * dt_sub * (tmp_g - 0.5f * tmp_f);\n"
 "        tmp_f_old = tmp_f;\n"
+"        float dtf_step = 0.5f * (d0 + ccs[0]);\n"
 "        tmp_f = 0.5f * (tmp_l[0] + tmp_l[1]);\n"
 "        tmp_b = 0.5f * (tmp_l[nwp] + tmp_l[nwp + 1u]);\n"
 "        q_con_acc -= 0.5f * htcf * dt_sub * tmp_f;\n"
 "        if (p.radiation != 0u) {\n"
 "            float tf2 = tmp_f_old * tmp_f_old;\n"
 "            float tf3 = tf2 * tmp_f_old;\n"
-"            q_rad_acc += dt_sub * (tf3 * tmp_f_old + 2.0f * tf3 * (tmp_f - tmp_f_old));\n"
+"            q_rad_acc += dt_sub * (tf3 * tmp_f_old + 2.0f * tf3 * dtf_step);\n"
 "        }\n"
 "        tmp_f = clamp(tmp_f, p.tmp_min, p.tmp_max);\n"
 "        tmp_b = clamp(tmp_b, p.tmp_min, p.tmp_max);\n"
-"        if (tmp_f == p.tmp_min || tmp_f == p.tmp_max) tmp_l[0] = 2.0f * tmp_f - tmp_l[1];\n"
-"        if (tmp_b == p.tmp_min || tmp_b == p.tmp_max) tmp_l[nwp + 1u] = 2.0f * tmp_b - tmp_l[nwp];\n"
+"        if (tmp_f == p.tmp_min || tmp_f == p.tmp_max) {\n"
+"            float t0_cl = 2.0f * tmp_f - tmp_l[1];\n"
+"            dtmp_acc[0] += t0_cl - tmp_l[0];\n"
+"            tmp_l[0] = t0_cl;\n"
+"        }\n"
+"        if (tmp_b == p.tmp_min || tmp_b == p.tmp_max) {\n"
+"            float tn_cl = 2.0f * tmp_b - tmp_l[nwp];\n"
+"            dtmp_acc[nwp + 1u] += tn_cl - tmp_l[nwp + 1u];\n"
+"            tmp_l[nwp + 1u] = tn_cl;\n"
+"        }\n"
 "\n"
 "        if (t_sub >= p.dt_bc * (1.0f - 1.0e-5f)) break;\n"
 "        n_sub += 1u;\n"
@@ -1420,8 +1437,8 @@ static NSString *const kFdsPhase2ShaderSource = @
 "        a[ibp1 + 0u   * sJ + idx1 * sK] = a[(ibp1-1u)  + 0u   * sJ + idx1 * sK] + a[ibp1 + 1u        * sJ + idx1 * sK] - a[(ibp1-1u)  + 1u        * sJ + idx1 * sK];\n"
 "        a[ibp1 + jbp1 * sJ + idx1 * sK] = a[(ibp1-1u)  + jbp1 * sJ + idx1 * sK] + a[ibp1 + (jbp1-1u) * sJ + idx1 * sK] - a[(ibp1-1u)  + (jbp1-1u) * sJ + idx1 * sK];\n"
 "    }\n"
-"    // 8 corners (requires ibar,jbar,kbar >= 2)\n"
-"    if (tid == 0u && p.ibar >= 2u && p.jbar >= 2u && p.kbar >= 2u) {\n"
+"    // 8 corners (exact parity with turb.f90 FILL_EDGES for all ibar,jbar,kbar >= 1)\n"
+"    if (tid == 0u) {\n"
 "        a[0u   + 0u   * sJ + 0u   * sK] = 2.0f * a[1u        + 1u        * sJ + 1u        * sK] - a[2u        + 2u        * sJ + 2u        * sK];\n"
 "        a[ibp1 + 0u   * sJ + 0u   * sK] = 2.0f * a[(ibp1-1u) + 1u        * sJ + 1u        * sK] - a[(ibp1-2u) + 2u        * sJ + 2u        * sK];\n"
 "        a[0u   + jbp1 * sJ + 0u   * sK] = 2.0f * a[1u        + (jbp1-1u) * sJ + 1u        * sK] - a[2u        + (jbp1-2u) * sJ + 2u        * sK];\n"
@@ -1746,6 +1763,7 @@ static NSString *const kFdsPhase3ShaderSource = @
 "    float r1_cft;\n"
 "    float r1_y_o2_min;\n"
 "    float r1_chi_r_t;\n"
+"    float reac_chi_r_t[FIRE_MAX_REAC];\n"
 "};\n"
 "\n"
 "struct FireReacInfo {\n"
@@ -2111,7 +2129,7 @@ static NSString *const kFdsPhase3ShaderSource = @
 "    float q_sum_cr = 0.0f, cr_sum = 0.0f;\n"
 "    for (uint nr = 0u; nr < nr_tot; ++nr) {\n"
 "        if (q_reac_sum[nr] > 1.0e-12f) {\n"
-"            cr_sum   = fma(q_reac_sum[nr], reacs[nr].chi_r_t, cr_sum);\n"
+"            cr_sum   = fma(q_reac_sum[nr], p.reac_chi_r_t[nr], cr_sum);\n"
 "            q_sum_cr += q_reac_sum[nr];\n"
 "        }\n"
 "    }\n"
@@ -2383,7 +2401,7 @@ static NSString *const kFdsPhase3ShaderSource = @
 "    if (e >= p.n_lines) return;\n"
 "    PyroLineMeta lm = line_meta[e];\n"
 "    uint nwp = lm.nwp;\n"
-"    if (nwp == 0u || nwp > MAX_NWP) return;\n"
+"    if (nwp == 0u || nwp > MAX_NWP) { line_dyn[e * 20u + 19u] = -1.0f; return; }\n"
 "    device const PyroSurfInfo &sf = surf_info[lm.surf_id];\n"
 "    uint n_layers = sf.n_layers;\n"
 "    uint n_matl   = sf.n_matl;\n"
@@ -2417,6 +2435,7 @@ static NSString *const kFdsPhase3ShaderSource = @
 "    device const uint *li      = layer_int   + e * 16u;\n"
 "\n"
 "    float tmp_l[MAX_NWP + 2u];\n"
+"    float dtmp_acc[MAX_NWP + 2u];\n"
 "    float x_cur[MAX_NWP + 1u];\n"
 "    float ks_cur[MAX_NWP + 2u];\n"
 "    float rcs_cur[MAX_NWP];\n"
@@ -2426,8 +2445,9 @@ static NSString *const kFdsPhase3ShaderSource = @
 "    uchar layer_idx[MAX_NWP + 2u];\n"
 "\n"
 "    for (uint i = 0u; i <= nwp + 1u; ++i) {\n"
-"        tmp_l[i]  = tmp_all[lm.tmp_off + i];\n"
-"        ks_cur[i] = ks_prev[i];\n"
+"        tmp_l[i]    = tmp_all[lm.tmp_off + i];\n"
+"        dtmp_acc[i] = 0.0f;\n"
+"        ks_cur[i]   = ks_prev[i];\n"
 "    }\n"
 "    for (uint i = 0u; i <= nwp; ++i) x_cur[i] = x_l[i];\n"
 "    for (uint i = 0u; i < nwp; ++i) rcs_cur[i] = rcs_prev[i];\n"
@@ -2732,33 +2752,35 @@ static NSString *const kFdsPhase3ShaderSource = @
 "        float kodxf = ks_cur[0] / dxf;\n"
 "        float kodxb = ks_cur[nwp] / dxb;\n"
 "\n"
-"        float rfacf, rfacf2, qdxkf;\n"
+"        float rfacf, rfacf2, g_f;\n"
+"        float dt10 = (tmp_all[lm.tmp_off + 1u] - tmp_all[lm.tmp_off + 0u]) + (dtmp_acc[1u] - dtmp_acc[0u]);\n"
 "        if (p.radiation == 0u) {\n"
 "            rfacf  = 0.5f * htcf;\n"
 "            rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);\n"
-"            qdxkf  = (htcf * tmp_g + q_liq_f) / (kodxf + rfacf);\n"
+"            g_f    = (kodxf * dt10 + htcf * (tmp_g - tmp_f) + q_liq_f - rfacf * ((tmp_l[0] + tmp_l[1]) - 2.0f * tmp_f)) / (kodxf + rfacf);\n"
 "        } else {\n"
 "            float tf2 = tmp_f * tmp_f;\n"
 "            float em_sig_tf3 = (emiss_f * p.sigma) * tf2 * tmp_f;\n"
 "            rfacf  = 0.5f * htcf + 2.0f * em_sig_tf3;\n"
 "            rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);\n"
-"            qdxkf  = (htcf * tmp_g + q_liq_f + q_rad_in + 3.0f * em_sig_tf3 * tmp_f) / (kodxf + rfacf);\n"
+"            g_f    = (kodxf * dt10 + htcf * (tmp_g - tmp_f) + q_liq_f + (q_rad_in - em_sig_tf3 * tmp_f) - rfacf * ((tmp_l[0] + tmp_l[1]) - 2.0f * tmp_f)) / (kodxf + rfacf);\n"
 "        }\n"
 "\n"
-"        float rfacb, rfacb2, qdxkb;\n"
+"        float rfacb, rfacb2, g_b;\n"
+"        float dtnb = (tmp_all[lm.tmp_off + nwp] - tmp_all[lm.tmp_off + nwp + 1u]) + (dtmp_acc[nwp] - dtmp_acc[nwp + 1u]);\n"
 "        if (p.radiation == 0u) {\n"
 "            rfacb  = 0.5f * htcb;\n"
 "            rfacb2 = (kodxb - rfacb) / (kodxb + rfacb);\n"
-"            qdxkb  = (htcb * tgb + qlb) / (kodxb + rfacb);\n"
+"            g_b    = (kodxb * dtnb + htcb * (tgb - tmp_b) + qlb - rfacb * ((tmp_l[nwp] + tmp_l[nwp + 1u]) - 2.0f * tmp_b)) / (kodxb + rfacb);\n"
 "        } else {\n"
 "            float tb2 = tmp_b * tmp_b;\n"
 "            float em_sig_tb3 = (em_b * p.sigma) * tb2 * tmp_b;\n"
 "            rfacb  = 0.5f * htcb + 2.0f * em_sig_tb3;\n"
 "            rfacb2 = (kodxb - rfacb) / (kodxb + rfacb);\n"
-"            qdxkb  = (htcb * tgb + qlb + qrib + 3.0f * em_sig_tb3 * tmp_b) / (kodxb + rfacb);\n"
+"            g_b    = (kodxb * dtnb + htcb * (tgb - tmp_b) + qlb + (qrib - em_sig_tb3 * tmp_b) - rfacb * ((tmp_l[nwp] + tmp_l[nwp + 1u]) - 2.0f * tmp_b)) / (kodxb + rfacb);\n"
 "        }\n"
 "\n"
-"        // Fused Crank-Nicolson assembly + Thomas forward elimination (zero bbs/ddt arrays)\n"
+"        // Fused Delta-Form Crank-Nicolson assembly + Thomas forward elimination (GPU-C6)\n"
 "        for (uint i = 0u; i < nwp; ++i) {\n"
 "            float inv_rc  = 1.0f / rcs_cur[i];\n"
 "            float rdx_i   = 1.0f / (x_cur[i + 1u] - x_cur[i]);\n"
@@ -2767,16 +2789,17 @@ static NSString *const kFdsPhase3ShaderSource = @
 "            float fac     = -0.5f * dt_sub * rdx_i * inv_rc;\n"
 "            float bb      = fac * ks_cur[i]      * rdxn_lo;\n"
 "            float aa      = fac * ks_cur[i + 1u] * rdxn_hi;\n"
+"            float dtp     = (tmp_all[lm.tmp_off + i + 2u] - tmp_all[lm.tmp_off + i + 1u]) + (dtmp_acc[i + 2u] - dtmp_acc[i + 1u]);\n"
+"            float dtm     = (tmp_all[lm.tmp_off + i + 1u] - tmp_all[lm.tmp_off + i])      + (dtmp_acc[i + 1u] - dtmp_acc[i]);\n"
 "            float dd      = 1.0f - aa - bb;\n"
-"            float cc      = tmp_l[i + 1u] - aa * (tmp_l[i + 2u] - tmp_l[i + 1u]) + bb * (tmp_l[i + 1u] - tmp_l[i])\n"
-"                            + dt_sub * q_s[i] * inv_rc;\n"
+"            float cc      = -2.0f * aa * dtp + 2.0f * bb * dtm + dt_sub * q_s[i] * inv_rc;\n"
 "            if (i == 0u) {\n"
 "                dd += bb * rfacf2;\n"
-"                cc -= bb * qdxkf;\n"
+"                cc -= bb * g_f;\n"
 "            }\n"
 "            if (i + 1u == nwp) {\n"
 "                dd += aa * rfacb2;\n"
-"                cc -= aa * qdxkb;\n"
+"                cc -= aa * g_b;\n"
 "            }\n"
 "            if (i > 0u) {\n"
 "                dd -= bb * aas[i - 1u];\n"
@@ -2791,33 +2814,54 @@ static NSString *const kFdsPhase3ShaderSource = @
 "        }\n"
 "\n"
 "        for (uint i = 1u; i <= nwp; ++i) {\n"
-"            tmp_l[i] = clamp(ccs[i - 1u], p.tmp_min, p.tmp_max);\n"
+"            float di = ccs[i - 1u];\n"
+"            float t_cand = tmp_all[lm.tmp_off + i] + (dtmp_acc[i] + di);\n"
+"            if (t_cand < p.tmp_min) { di = p.tmp_min - tmp_l[i]; t_cand = p.tmp_min; }\n"
+"            else if (t_cand > p.tmp_max) { di = p.tmp_max - tmp_l[i]; t_cand = p.tmp_max; }\n"
+"            dtmp_acc[i] += di;\n"
+"            tmp_l[i] = t_cand;\n"
 "        }\n"
-"        tmp_l[0]        = max(p.tmp_min, tmp_l[1]   * rfacf2 + qdxkf);\n"
-"        tmp_l[nwp + 1u] = max(p.tmp_min, tmp_l[nwp] * rfacb2 + qdxkb);\n"
+"        float d0 = rfacf2 * ccs[0] + g_f;\n"
+"        float t0_cand = tmp_all[lm.tmp_off + 0u] + (dtmp_acc[0] + d0);\n"
+"        if (t0_cand < p.tmp_min) { d0 = p.tmp_min - tmp_l[0]; t0_cand = p.tmp_min; }\n"
+"        dtmp_acc[0] += d0;\n"
+"        tmp_l[0] = t0_cand;\n"
+"        float dn = rfacb2 * ccs[nwp - 1u] + g_b;\n"
+"        float tn_cand = tmp_all[lm.tmp_off + nwp + 1u] + (dtmp_acc[nwp + 1u] + dn);\n"
+"        if (tn_cand < p.tmp_min) { dn = p.tmp_min - tmp_l[nwp + 1u]; tn_cand = p.tmp_min; }\n"
+"        dtmp_acc[nwp + 1u] += dn;\n"
+"        tmp_l[nwp + 1u] = tn_cand;\n"
 "\n"
 "        q_con_acc += htcf * dt_sub * (tmp_g - 0.5f * tmp_f);\n"
 "        tmp_f_old = tmp_f;\n"
+"        float dtf_step = 0.5f * (d0 + ccs[0]);\n"
 "        tmp_f = 0.5f * (tmp_l[0] + tmp_l[1]);\n"
 "        tmp_b = 0.5f * (tmp_l[nwp] + tmp_l[nwp + 1u]);\n"
 "        q_con_acc -= 0.5f * htcf * dt_sub * tmp_f;\n"
 "        if (p.radiation != 0u) {\n"
 "            float tf2 = tmp_f_old * tmp_f_old;\n"
 "            float tf3 = tf2 * tmp_f_old;\n"
-"            q_rad_acc += dt_sub * (tf3 * tmp_f_old + 2.0f * tf3 * (tmp_f - tmp_f_old));\n"
+"            q_rad_acc += dt_sub * (tf3 * tmp_f_old + 2.0f * tf3 * dtf_step);\n"
 "        }\n"
 "        tmp_f = clamp(tmp_f, p.tmp_min, p.tmp_max);\n"
 "        tmp_b = clamp(tmp_b, p.tmp_min, p.tmp_max);\n"
-"        if (tmp_f == p.tmp_min || tmp_f == p.tmp_max) tmp_l[0] = 2.0f * tmp_f - tmp_l[1];\n"
-"        if (tmp_b == p.tmp_min || tmp_b == p.tmp_max) tmp_l[nwp + 1u] = 2.0f * tmp_b - tmp_l[nwp];\n"
+"        if (tmp_f == p.tmp_min || tmp_f == p.tmp_max) {\n"
+"            float t0_cl = 2.0f * tmp_f - tmp_l[1];\n"
+"            dtmp_acc[0] += t0_cl - tmp_l[0];\n"
+"            tmp_l[0] = t0_cl;\n"
+"        }\n"
+"        if (tmp_b == p.tmp_min || tmp_b == p.tmp_max) {\n"
+"            float tn_cl = 2.0f * tmp_b - tmp_l[nwp];\n"
+"            dtmp_acc[nwp + 1u] += tn_cl - tmp_l[nwp + 1u];\n"
+"            tmp_l[nwp + 1u] = tn_cl;\n"
+"        }\n"
 "\n"
 "        if (t_sub >= p.dt_bc * (1.0f - 1.0e-5f)) break;\n"
 "        n_sub += 1u;\n"
 "    }\n"
 "\n"
 "    for (uint i = 0u; i <= nwp + 1u; ++i) {\n"
-"        float t_old = tmp_all[lm.tmp_off + i];\n"
-"        dtmp_all[lm.tmp_off + i] = tmp_l[i] - t_old;\n"
+"        dtmp_all[lm.tmp_off + i] = dtmp_acc[i];\n"
 "        tmp_all[lm.tmp_off + i]  = tmp_l[i];\n"
 "        ks_prev[i]               = ks_cur[i];\n"
 "    }\n"
@@ -3042,12 +3086,12 @@ static NSString *const kFdsPartShaderSource = @
 "            vc[4] = 0.0f; vc[5] = 0.0f; vc[6] = 0.0f; vc[7] = 0.0f;\n"
 "        }\n"
 "    } else {\n"
-"        if (axis != 0u && iig_old > il  && (wmask & 2u))  P = 1.0f;\n"
-"        if (axis != 0u && iig_old == il && (wmask & 1u))  P = 0.0f;\n"
-"        if (axis != 1u && jjg_old > jl  && (wmask & 8u))  R = 1.0f;\n"
-"        if (axis != 1u && jjg_old == jl && (wmask & 4u))  R = 0.0f;\n"
-"        if (axis != 2u && kkg_old > kl  && (wmask & 32u)) S = 1.0f;\n"
-"        if (axis != 2u && kkg_old == kl && (wmask & 16u)) S = 0.0f;\n"
+"        if (axis != 0u && iig_old > il  && ((wmask & 2u)  || iig_old == 1))            P = 1.0f;\n"
+"        if (axis != 0u && iig_old == il && ((wmask & 1u)  || iig_old == (int)p.ibar))  P = 0.0f;\n"
+"        if (axis != 1u && jjg_old > jl  && ((wmask & 8u)  || jjg_old == 1))            R = 1.0f;\n"
+"        if (axis != 1u && jjg_old == jl && ((wmask & 4u)  || jjg_old == (int)p.jbar))  R = 0.0f;\n"
+"        if (axis != 2u && kkg_old > kl  && ((wmask & 32u) || kkg_old == 1))            S = 1.0f;\n"
+"        if (axis != 2u && kkg_old == kl && ((wmask & 16u) || kkg_old == (int)p.kbar))  S = 0.0f;\n"
 "    }\n"
 "\n"
 "    float PP = 1.0f - P, RR = 1.0f - R, SS = 1.0f - S;\n"
@@ -3179,6 +3223,7 @@ static NSString *const kFdsPartShaderSource = @
 "    // For n_iter > 1, pass 0 dry-runs to guarantee zero partial drag commit if any substep hits a wall\n"
 "    uint n_passes = (n_iter == 1u) ? 1u : 2u;\n"
 "    float px = x0, py = y0, pz = z0, pu = u0, pv = v0, pw = w0, rvc = rvc0;\n"
+"    float dx_acc = 0.0f, dy_acc = 0.0f, dz_acc = 0.0f;\n"
 "    int iig = iig0, jjg = jjg0, kkg = kkg0;\n"
 "    float acc_x_tot = 0.0f, acc_y_tot = 0.0f, acc_z_tot = 0.0f;\n"
 "    float c_drag_last = 0.0f, re_last = 0.0f, utang_last = 0.0f, max_cfl = 0.0f;\n"
@@ -3186,6 +3231,7 @@ static NSString *const kFdsPartShaderSource = @
 "    for (uint pass = 0u; pass < n_passes; ++pass) {\n"
 "        bool commit_drag = (pass == n_passes - 1u) && (p.particle_drag != 0u);\n"
 "        px = x0; py = y0; pz = z0; pu = u0; pv = v0; pw = w0; rvc = rvc0;\n"
+"        dx_acc = 0.0f; dy_acc = 0.0f; dz_acc = 0.0f;\n"
 "        acc_x_tot = 0.0f; acc_y_tot = 0.0f; acc_z_tot = 0.0f; max_cfl = 0.0f;\n"
 "\n"
 "        for (uint it = 0u; it < n_iter; ++it) {\n"
@@ -3282,9 +3328,12 @@ static NSString *const kFdsPartShaderSource = @
 "                pv = v_old + dt_p * p.gy;\n"
 "                pw = w_old + dt_p * p.gz;\n"
 "            }\n"
-"            px += 0.5f * dt_p * (pu + u_old);\n"
-"            py += 0.5f * dt_p * (pv + v_old);\n"
-"            pz += 0.5f * dt_p * (pw + w_old);\n"
+"            dx_acc += 0.5f * dt_p * (pu + u_old);\n"
+"            dy_acc += 0.5f * dt_p * (pv + v_old);\n"
+"            dz_acc += 0.5f * dt_p * (pw + w_old);\n"
+"            px = x0 + dx_acc;\n"
+"            py = y0 + dy_acc;\n"
+"            pz = z0 + dz_acc;\n"
 "            if (p.particle_cfl != 0u) {\n"
 "                float cfl_i = max(fabs(pu) * gf[p.off_rdx + (uint)iig_old],\n"
 "                              max(fabs(pv) * gf[p.off_rdy + (uint)jjg_old],\n"
@@ -3316,7 +3365,8 @@ static NSString *const kFdsPartShaderSource = @
 "        }\n"
 "    }\n"
 "\n"
-"    p_flt[fb + 0u] = px; p_flt[fb + 1u] = py; p_flt[fb + 2u] = pz;\n"
+"    // Write high-precision displacement (dx, dy, dz) for FP64 accumulation on host (GPU-H7)\n"
+"    p_flt[fb + 0u] = dx_acc; p_flt[fb + 1u] = dy_acc; p_flt[fb + 2u] = dz_acc;\n"
 "    p_flt[fb + 3u] = pu; p_flt[fb + 4u] = pv; p_flt[fb + 5u] = pw;\n"
 "    p_flt[fb + 9u] = rvc;\n"
 "    p_int[ib + 1u] = iig; p_int[ib + 2u] = jjg; p_int[ib + 3u] = kkg;\n"
@@ -3531,7 +3581,7 @@ static NSString *const kFdsPartShaderSource = @
 "                q8_add -= q_rad * wgt * inv_dt;\n"
 "                q4_add += m_vap * h_s_b * wgt * inv_dt;\n"
 "                q3_add += q_rad * wgt * inv_dt;\n"
-"                mdot_z_add += wgt * m_vap * inv_dt / lpc.adjust_evap;\n"
+"                mdot_z_add += (lpc.adjust_evap > 1.0e-30f) ? (wgt * m_vap * inv_dt / lpc.adjust_evap) : 0.0f;\n"
 "                mvap_tot += wgt * m_vap;\n"
 "                r_drop = 0.0f;\n"
 "                m_drop = 0.0f;\n"
@@ -3604,22 +3654,35 @@ static NSString *const kFdsPartShaderSource = @
 "            } else if (y_drop <= y_gas) {\n"
 "                h_heat = (2.0f + nu_fac * sr_re) * k_film / length;\n"
 "            } else if (lpc.evap_model == 1u) {\n"
-"                float l1b = log(1.0f + b_num);\n"
-"                h_heat = (2.0f + nu_fac * sr_re) * (l1b / b_num) * k_film / length;\n"
-"                h_mass = (2.0f + sh_fac * sr_re) * (l1b / (y_drop - y_gas)) * d_film / length;\n"
+"                float log1p_b_over_b = (fabs(b_num) < 1.0e-3f)\n"
+"                                       ? (1.0f - b_num * (0.5f - b_num * (1.0f / 3.0f)))\n"
+"                                       : (log(1.0f + b_num) / b_num);\n"
+"                float inv_1my = 1.0f / max(p.dy_min_blow, 1.0f - y_drop);\n"
+"                h_heat = (2.0f + nu_fac * sr_re) * log1p_b_over_b * k_film / length;\n"
+"                h_mass = (2.0f + sh_fac * sr_re) * (log1p_b_over_b * inv_1my) * d_film / length;\n"
 "            } else {\n"
-"                float l1b = log(1.0f + b_num);\n"
+"                float log1p_b_over_b = (fabs(b_num) < 1.0e-3f)\n"
+"                                       ? (1.0f - b_num * (0.5f - b_num * (1.0f / 3.0f)))\n"
+"                                       : (log(1.0f + b_num) / b_num);\n"
+"                float inv_1my = 1.0f / max(p.dy_min_blow, 1.0f - y_drop);\n"
 "                float fb_m = (lpc.evap_model == 3u) ? part_f_b(b_num) : 1.0f;\n"
-"                h_mass = (2.0f + sh_fac * sr_re) * (l1b / ((y_drop - y_gas) * fb_m)) * d_film / length;\n"
+"                h_mass = (2.0f + sh_fac * sr_re) * ((log1p_b_over_b * inv_1my) / fb_m) * d_film / length;\n"
 "                float lewis = k_film / (rho_film * d_film * cp_film);\n"
 "                float c_gd = cpz_tab[z_idx * p.tab_stride + (uint)it_f];\n"
 "                float c_gf = 0.0f;\n"
 "                for (uint n = 0u; n < ns; ++n) c_gf = fma(cpz_tab[n * p.tab_stride + (uint)it_f], zz_loc[n], c_gf);\n"
 "                float theta = c_gd / (c_gf * lewis);\n"
-"                b_num = pow(1.0f + b_num, theta) - 1.0f;\n"
-"                float l1b2 = log(1.0f + b_num);\n"
-"                float fb_t = (lpc.evap_model == 3u) ? part_f_b(b_num) : 1.0f;\n"
-"                h_heat = (2.0f + nu_fac * sr_re) * (l1b2 / (b_num * fb_t)) * k_film / length;\n"
+"                float l1b = (fabs(b_num) < 1.0e-3f) ? (b_num * log1p_b_over_b) : log(1.0f + b_num);\n"
+"                float x_t = theta * l1b;\n"
+"                float b_t = (fabs(x_t) < 1.0e-3f)\n"
+"                            ? (x_t * (1.0f + x_t * (0.5f + x_t * (1.0f / 6.0f))))\n"
+"                            : (exp(x_t) - 1.0f);\n"
+"                b_num = b_t;\n"
+"                float log1p_bt_over_bt = (fabs(b_t) < 1.0e-3f)\n"
+"                                         ? (1.0f - b_t * (0.5f - b_t * (1.0f / 3.0f)))\n"
+"                                         : (x_t / b_t);\n"
+"                float fb_t = (lpc.evap_model == 3u) ? part_f_b(b_t) : 1.0f;\n"
+"                h_heat = (2.0f + nu_fac * sr_re) * (log1p_bt_over_bt / fb_t) * k_film / length;\n"
 "            }\n"
 "            if (lpc.htc_gas >= 0.0f) h_heat = lpc.htc_gas;\n"
 "            if (lpc.mtc_gas >= 0.0f) h_mass = lpc.mtc_gas;\n"
@@ -3751,7 +3814,7 @@ static NSString *const kFdsPartShaderSource = @
 "            q8_add -= (q_con_gas + q_rad) * wgt * inv_dt;\n"
 "            q4_add += m_vap * h1 * wgt * inv_dt;\n"
 "            q3_add += q_rad * wgt * inv_dt;\n"
-"            mdot_z_add += wgt * m_vap * inv_dt / lpc.adjust_evap;\n"
+"            mdot_z_add += (lpc.adjust_evap > 1.0e-30f) ? (wgt * m_vap * inv_dt / lpc.adjust_evap) : 0.0f;\n"
 "            mvap_tot += wgt * m_vap;\n"
 "\n"
 "            m_drop = m_drop_new;\n"
@@ -3796,6 +3859,60 @@ static void *aligned_shared_alloc(size_t nbytes, size_t *out_aligned_bytes) {
     return ptr;
 }
 
+static id<MTLBuffer> wrap_shared_buf(void *ptr, size_t aligned_sz);
+static id<MTLBuffer> wrap_shared_buf_owned(void *ptr, size_t aligned_sz);
+
+NSUInteger fds_metal_clamp_tgs_1d(id<MTLComputePipelineState> pso, NSUInteger requested) {
+    NSUInteger max_t = pso ? [pso maxTotalThreadsPerThreadgroup] : 64UL;
+    if (max_t == 0UL) max_t = 32UL;
+    NSUInteger t = (requested > 0UL) ? requested : 32UL;
+    if (t > max_t) t = max_t;
+    return t;
+}
+
+MTLSize fds_metal_clamp_tgs_3d(id<MTLComputePipelineState> pso, NSUInteger tx, NSUInteger ty, NSUInteger tz) {
+    NSUInteger max_t = pso ? [pso maxTotalThreadsPerThreadgroup] : 64UL;
+    if (max_t == 0UL) max_t = 32UL;
+    if (tx == 0UL) tx = 1UL;
+    if (ty == 0UL) ty = 1UL;
+    if (tz == 0UL) tz = 1UL;
+    while (tx * ty * tz > max_t && tz > 1UL) tz >>= 1;
+    while (tx * ty * tz > max_t && ty > 1UL) ty >>= 1;
+    while (tx * ty * tz > max_t && tx > 1UL) tx >>= 1;
+    return MTLSizeMake(tx, ty, tz);
+}
+
+int fds_metal_check_cb(id<MTLCommandBuffer> cb, const char *label) {
+    if (!cb) {
+        fprintf(stderr, " [Apple Metal] Failed to allocate command buffer (%s)\n", label ? label : "unknown");
+        return 0;
+    }
+    if ([cb status] != MTLCommandBufferStatusCompleted) {
+        NSError *err = [cb error];
+        fprintf(stderr, " [Apple Metal] Command buffer error (%s, status=%ld): %s\n",
+                label ? label : "unknown", (long)[cb status],
+                err ? [[err localizedDescription] UTF8String] : "unknown");
+        return 0;
+    }
+    return 1;
+}
+
+void fds_metal_set_math_mode(MTLCompileOptions *opts, int use_fast) {
+    if (!opts) return;
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0, *)) {
+        opts.mathMode = use_fast ? MTLMathModeRelaxed : MTLMathModeSafe;
+        return;
+    }
+#endif
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    opts.fastMathEnabled = use_fast ? YES : NO;
+#pragma clang diagnostic pop
+}
+
+static void resolve_env_backend_once(void);
+
 static void fast_f64_to_f32(const double *src, float *dst, size_t n) {
     if (n == 0) return;
     fenv_t saved;
@@ -3836,9 +3953,11 @@ static int ensure_metal_initialized(void) {
             return 0;
         }
         NSError *err = nil;
-        MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
-        opts.mathMode = MTLMathModeFast;
-        id<MTLLibrary> lib = [g_device newLibraryWithSource:kFdsMetalShaderSource options:opts error:&err];
+        MTLCompileOptions *opts_safe = [[MTLCompileOptions alloc] init];
+        fds_metal_set_math_mode(opts_safe, g_metal_fast_math);
+        MTLCompileOptions *opts_rel = [[MTLCompileOptions alloc] init];
+        fds_metal_set_math_mode(opts_rel, g_metal_fast_math ? 1 : 0);
+        id<MTLLibrary> lib = [g_device newLibraryWithSource:kFdsMetalShaderSource options:opts_safe error:&err];
         if (!lib) {
             fprintf(stderr, " [Apple Metal] Phase 1 shader compilation failed: %s\n",
                     err ? [[err localizedDescription] UTF8String] : "unknown");
@@ -3846,7 +3965,7 @@ static int ensure_metal_initialized(void) {
             pthread_mutex_unlock(&g_init_lock);
             return 0;
         }
-        id<MTLLibrary> lib2 = [g_device newLibraryWithSource:kFdsPhase2ShaderSource options:opts error:&err];
+        id<MTLLibrary> lib2 = [g_device newLibraryWithSource:kFdsPhase2ShaderSource options:opts_rel error:&err];
         if (!lib2) {
             fprintf(stderr, " [Apple Metal] Phase 2 shader compilation failed: %s\n",
                     err ? [[err localizedDescription] UTF8String] : "unknown");
@@ -3854,7 +3973,7 @@ static int ensure_metal_initialized(void) {
             pthread_mutex_unlock(&g_init_lock);
             return 0;
         }
-        id<MTLLibrary> lib3 = [g_device newLibraryWithSource:kFdsPhase3ShaderSource options:opts error:&err];
+        id<MTLLibrary> lib3 = [g_device newLibraryWithSource:kFdsPhase3ShaderSource options:opts_safe error:&err];
         if (!lib3) {
             fprintf(stderr, " [Apple Metal] Phase 3 shader compilation failed: %s\n",
                     err ? [[err localizedDescription] UTF8String] : "unknown");
@@ -3862,7 +3981,7 @@ static int ensure_metal_initialized(void) {
             pthread_mutex_unlock(&g_init_lock);
             return 0;
         }
-        id<MTLLibrary> lib4 = [g_device newLibraryWithSource:kFdsPartShaderSource options:opts error:&err];
+        id<MTLLibrary> lib4 = [g_device newLibraryWithSource:kFdsPartShaderSource options:opts_safe error:&err];
         if (!lib4) {
             fprintf(stderr, " [Apple Metal] Phase 3C PART shader compilation failed: %s\n",
                     err ? [[err localizedDescription] UTF8String] : "unknown");
@@ -3926,26 +4045,41 @@ static int ensure_metal_initialized(void) {
 }
 
 static void resolve_env_backend_once(void) {
-    if (g_backend_env_checked || g_backend_explicit) return;
-    g_backend_env_checked = 1;
-    const char *env = getenv("FDS_BACKEND");
-    if (!env || env[0] == '\0') return;
-    if (strcasecmp(env, "cpu") == 0 || strcmp(env, "0") == 0) {
-        g_backend_mode = FDS_BACKEND_CPU;
-        g_backend_source = "env";
-    } else if (strcasecmp(env, "accel") == 0 || strcasecmp(env, "amx") == 0 || strcmp(env, "1") == 0) {
-        g_backend_mode = FDS_BACKEND_ACCEL;
-        g_backend_source = "env";
-    } else if (strcasecmp(env, "gpu") == 0 || strcasecmp(env, "metal") == 0 || strcmp(env, "2") == 0) {
-        g_backend_mode = FDS_BACKEND_METAL;
-        g_backend_source = "env";
-    }
+    static dispatch_once_t env_once;
+    dispatch_once(&env_once, ^{
+        const char *fmp = getenv("FDS_METAL_POIS_FORCE");
+        if (fmp && atoi(fmp) != 0) g_force_metal_pois = 1;
+        const char *fmc = getenv("FDS_METAL_POIS_MIN_CELLS");
+        if (fmc && atol(fmc) > 0) g_min_metal_pois_cells = (size_t)atol(fmc);
+        const char *ffm = getenv("FDS_METAL_FAST_MATH");
+        if (ffm && atoi(ffm) != 0) g_metal_fast_math = 1;
+
+        pthread_mutex_lock(&g_init_lock);
+        if (!g_backend_explicit) {
+            const char *env = getenv("FDS_BACKEND");
+            if (env && env[0] != '\0') {
+                if (strcasecmp(env, "cpu") == 0 || strcmp(env, "0") == 0) {
+                    g_backend_mode = FDS_BACKEND_CPU;
+                    g_backend_source = "env";
+                } else if (strcasecmp(env, "accel") == 0 || strcasecmp(env, "amx") == 0 || strcmp(env, "1") == 0) {
+                    g_backend_mode = FDS_BACKEND_ACCEL;
+                    g_backend_source = "env";
+                } else if (strcasecmp(env, "gpu") == 0 || strcasecmp(env, "metal") == 0 || strcmp(env, "2") == 0) {
+                    g_backend_mode = FDS_BACKEND_METAL;
+                    g_backend_source = "env";
+                }
+            }
+        }
+        pthread_mutex_unlock(&g_init_lock);
+    });
 }
 
 void fds_apple_set_mode(int mode) {
+    pthread_mutex_lock(&g_init_lock);
     g_backend_mode = mode;
     g_backend_explicit = 1;
     g_backend_source = "CLI";
+    pthread_mutex_unlock(&g_init_lock);
 }
 
 int fds_apple_get_mode(void) {
@@ -4019,7 +4153,36 @@ typedef struct {
 
 static PoisMeshCache **g_pois_cache = NULL;
 static int g_pois_cap = 0;
+static PoisMeshCache **g_spec_pois_cache = NULL;
+static int g_spec_pois_cap = 0;
 static pthread_mutex_t g_pois_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void free_pois_cache_contents(PoisMeshCache *c) {
+    if (!c) return;
+    c->buf_uy = nil;     free(c->uy_f32);     c->uy_f32 = NULL;
+    c->buf_uz = nil;     free(c->uz_f32);     c->uz_f32 = NULL;
+    c->buf_ax = nil;     free(c->ax_f32);     c->ax_f32 = NULL;
+    c->buf_cx = nil;     free(c->cx_f32);     c->cx_f32 = NULL;
+    c->buf_fctrdT = nil; free(c->fctrdT_f32); c->fctrdT_f32 = NULL;
+    c->buf_rhs = nil;    free(c->rhs_f32);    c->rhs_f32 = NULL;
+    c->buf_w1 = nil;     free(c->w1_f32);     c->w1_f32 = NULL;
+    c->buf_ft = nil;     free(c->ft_f32);     c->ft_f32 = NULL;
+    free(c->a_op);    c->a_op = NULL;
+    free(c->b_op);    c->b_op = NULL;
+    free(c->c_op);    c->c_op = NULL;
+    free(c->hx);      c->hx = NULL;
+    free(c->ax_trid); c->ax_trid = NULL;
+    free(c->cx_trid); c->cx_trid = NULL;
+    free(c->fctrd_T); c->fctrd_T = NULL;
+    free(c->uy);      c->uy = NULL;
+    free(c->uz);      c->uz = NULL;
+    free(c->rhs64);   c->rhs64 = NULL;
+    free(c->w1_64);   c->w1_64 = NULL;
+    free(c->ft_64);   c->ft_64 = NULL;
+    free(c->res64);   c->res64 = NULL;
+    c->ready = 0;
+    c->metal_ready = 0;
+}
 
 static void build_1d_fishpak_basis(int n, double d, int bc, double *U, double *lam) {
     const double pi = acos(-1.0);
@@ -4075,26 +4238,30 @@ static void build_1d_fishpak_basis(int n, double d, int bc, double *U, double *l
     }
 }
 
-static PoisMeshCache *get_pois_cache(
+static PoisMeshCache *get_pois_cache_table(
+    PoisMeshCache ***table_ptr, int *cap_ptr,
     int nm, int L, int M, int N, int ldimf,
     const double *save_f, const double *hx_f)
 {
     (void)ldimf;
+    if (nm < 0 || L < 3 || M < 3 || N < 3 || !save_f || !hx_f) return NULL;
     pthread_mutex_lock(&g_pois_lock);
-    if (nm >= g_pois_cap) {
+    if (nm >= *cap_ptr) {
         int new_cap = (nm + 16);
         PoisMeshCache **nc = (PoisMeshCache **)calloc((size_t)new_cap, sizeof(PoisMeshCache *));
-        if (g_pois_cache) {
-            memcpy(nc, g_pois_cache, (size_t)g_pois_cap * sizeof(PoisMeshCache *));
-            free(g_pois_cache);
+        if (!nc) { pthread_mutex_unlock(&g_pois_lock); return NULL; }
+        if (*table_ptr) {
+            memcpy(nc, *table_ptr, (size_t)(*cap_ptr) * sizeof(PoisMeshCache *));
+            free(*table_ptr);
         }
-        g_pois_cache = nc;
-        g_pois_cap = new_cap;
+        *table_ptr = nc;
+        *cap_ptr = new_cap;
     }
-    if (!g_pois_cache[nm]) {
-        g_pois_cache[nm] = (PoisMeshCache *)calloc(1UL, sizeof(PoisMeshCache));
+    if (!(*table_ptr)[nm]) {
+        (*table_ptr)[nm] = (PoisMeshCache *)calloc(1UL, sizeof(PoisMeshCache));
+        if (!(*table_ptr)[nm]) { pthread_mutex_unlock(&g_pois_lock); return NULL; }
     }
-    PoisMeshCache *c = g_pois_cache[nm];
+    PoisMeshCache *c = (*table_ptr)[nm];
 
     // save_f points to SAVE1(-3), so SAVE1(idx) == save_f[idx + 3]
     double dx     = save_f[2 + 3];
@@ -4106,15 +4273,25 @@ static PoisMeshCache *get_pois_cache(
     double elmbda = save_f[11 + 3];
     int lbc = lp - 1, mbc = mp - 1, nbc = np - 1;
 
-    if (c->ready && c->L == L && c->M == M && c->N == N &&
-        c->lbc == lbc && c->mbc == mbc && c->nbc == nbc &&
-        c->dx == dx && c->dy == dy && c->dz == dz) {
+    int match = (c->ready && c->L == L && c->M == M && c->N == N &&
+                 c->lbc == lbc && c->mbc == mbc && c->nbc == nbc &&
+                 c->dx == dx && c->dy == dy && c->dz == dz &&
+                 c->elmbda == elmbda);
+    if (match && c->hx) {
+        for (int i = 0; i < L; ++i) {
+            if (c->hx[i] != hx_f[i + 1]) { match = 0; break; }
+        }
+    }
+    if (match) {
         if (g_backend_mode == FDS_BACKEND_METAL && !c->metal_ready && ensure_metal_initialized()) {
             // Fall through below only if Metal buffers still need binding
         } else {
             pthread_mutex_unlock(&g_pois_lock);
             return c;
         }
+    } else if (c->ready) {
+        // Parameters/dimensions/BCs changed -> rebuild cleanly (GPU-H1)
+        free_pois_cache_contents(c);
     }
 
     size_t LMN = (size_t)L * (size_t)M * (size_t)N;
@@ -4236,8 +4413,10 @@ static PoisMeshCache *get_pois_cache(
             size_t sz = 0;
             #define ALLOC_SHARED_BUF(ptr_field, buf_field, count) do { \
                 ptr_field = (float *)aligned_shared_alloc((size_t)(count) * sizeof(float), &sz); \
-                buf_field = [g_device newBufferWithBytesNoCopy:ptr_field length:sz options:MTLResourceStorageModeShared deallocator:nil]; \
+                buf_field = wrap_shared_buf(ptr_field, sz); \
+                if (!ptr_field || !buf_field) alloc_ok = 0; \
             } while (0)
+            int alloc_ok = 1;
 
             ALLOC_SHARED_BUF(c->uy_f32,     c->buf_uy,     (size_t)M * (size_t)M);
             ALLOC_SHARED_BUF(c->uz_f32,     c->buf_uz,     (size_t)N * (size_t)N);
@@ -4249,20 +4428,29 @@ static PoisMeshCache *get_pois_cache(
             ALLOC_SHARED_BUF(c->ft_f32,     c->buf_ft,     MN * (size_t)L);
             #undef ALLOC_SHARED_BUF
 
-            for (size_t idx = 0; idx < (size_t)M * (size_t)M; ++idx) c->uy_f32[idx] = (float)c->uy[idx];
-            for (size_t idx = 0; idx < (size_t)N * (size_t)N; ++idx) c->uz_f32[idx] = (float)c->uz[idx];
-            for (int i = 0; i < L; ++i) {
-                c->ax_f32[i] = (float)c->ax_trid[i];
-                c->cx_f32[i] = (float)c->cx_trid[i];
+            if (alloc_ok) {
+                for (size_t idx = 0; idx < (size_t)M * (size_t)M; ++idx) c->uy_f32[idx] = (float)c->uy[idx];
+                for (size_t idx = 0; idx < (size_t)N * (size_t)N; ++idx) c->uz_f32[idx] = (float)c->uz[idx];
+                for (int i = 0; i < L; ++i) {
+                    c->ax_f32[i] = (float)c->ax_trid[i];
+                    c->cx_f32[i] = (float)c->cx_trid[i];
+                }
+                for (size_t idx = 0; idx < MN * (size_t)L; ++idx) c->fctrdT_f32[idx] = (float)c->fctrd_T[idx];
+                c->metal_ready = 1;
             }
-            for (size_t idx = 0; idx < MN * (size_t)L; ++idx) c->fctrdT_f32[idx] = (float)c->fctrd_T[idx];
-            c->metal_ready = 1;
         }
         fesetenv(&saved_fenv);
     }
 
     pthread_mutex_unlock(&g_pois_lock);
     return c;
+}
+
+static PoisMeshCache *get_pois_cache(
+    int nm, int L, int M, int N, int ldimf,
+    const double *save_f, const double *hx_f)
+{
+    return get_pois_cache_table(&g_pois_cache, &g_pois_cap, nm, L, M, N, ldimf, save_f, hx_f);
 }
 
 // Compute exact 7-point discrete operator residual r = rhs_bc - L(u) in FP64
@@ -4359,7 +4547,8 @@ static double subtract_hx_weighted_mean(const PoisMeshCache *c, double *f) {
     return pert;
 }
 
-static void run_metal_pois_pass(PoisMeshCache *c) {
+static int run_metal_pois_pass(PoisMeshCache *c) {
+    int ok = 0;
     fenv_t saved_fenv;
     feholdexcept(&saved_fenv);
     @autoreleasepool {
@@ -4369,59 +4558,67 @@ static void run_metal_pois_pass(PoisMeshCache *c) {
         uint32_t LM = p.L * p.M;
 
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            // 1. Forward Z
+            [enc setComputePipelineState:g_pso_pois_z_fwd];
+            [enc setBuffer:c->buf_rhs offset:0 atIndex:0];
+            [enc setBuffer:c->buf_w1  offset:0 atIndex:1];
+            [enc setBuffer:c->buf_uz  offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p)  atIndex:3];
+            [enc dispatchThreads:MTLSizeMake(LM, p.N, 1)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_pois_z_fwd, 32, 8, 1)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-        // 1. Forward Z
-        [enc setComputePipelineState:g_pso_pois_z_fwd];
-        [enc setBuffer:c->buf_rhs offset:0 atIndex:0];
-        [enc setBuffer:c->buf_w1  offset:0 atIndex:1];
-        [enc setBuffer:c->buf_uz  offset:0 atIndex:2];
-        [enc setBytes:&p length:sizeof(p)  atIndex:3];
-        [enc dispatchThreads:MTLSizeMake(LM, p.N, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            // 2. Forward Y + Transpose
+            [enc setComputePipelineState:g_pso_pois_y_fwd_T];
+            [enc setBuffer:c->buf_w1 offset:0 atIndex:0];
+            [enc setBuffer:c->buf_ft offset:0 atIndex:1];
+            [enc setBuffer:c->buf_uy offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p) atIndex:3];
+            [enc dispatchThreads:MTLSizeMake(p.M, p.N, p.L)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_pois_y_fwd_T, 8, 8, 4)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-        // 2. Forward Y + Transpose
-        [enc setComputePipelineState:g_pso_pois_y_fwd_T];
-        [enc setBuffer:c->buf_w1 offset:0 atIndex:0];
-        [enc setBuffer:c->buf_ft offset:0 atIndex:1];
-        [enc setBuffer:c->buf_uy offset:0 atIndex:2];
-        [enc setBytes:&p length:sizeof(p) atIndex:3];
-        [enc dispatchThreads:MTLSizeMake(p.M, p.N, p.L) threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            // 3. Coalesced Batched X Tridiagonal Solve
+            id<MTLComputePipelineState> pso_x = (c->lbc == 0) ? g_pso_pois_x_trid_per : g_pso_pois_x_trid;
+            [enc setComputePipelineState:pso_x];
+            [enc setBuffer:c->buf_ft     offset:0 atIndex:0];
+            [enc setBuffer:c->buf_ax     offset:0 atIndex:1];
+            [enc setBuffer:c->buf_cx     offset:0 atIndex:2];
+            [enc setBuffer:c->buf_fctrdT offset:0 atIndex:3];
+            [enc setBytes:&p length:sizeof(p)     atIndex:4];
+            [enc dispatchThreads:MTLSizeMake(p.MN, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(pso_x, 128), 1, 1)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-        // 3. Coalesced Batched X Tridiagonal Solve
-        id<MTLComputePipelineState> pso_x = (c->lbc == 0) ? g_pso_pois_x_trid_per : g_pso_pois_x_trid;
-        [enc setComputePipelineState:pso_x];
-        [enc setBuffer:c->buf_ft     offset:0 atIndex:0];
-        [enc setBuffer:c->buf_ax     offset:0 atIndex:1];
-        [enc setBuffer:c->buf_cx     offset:0 atIndex:2];
-        [enc setBuffer:c->buf_fctrdT offset:0 atIndex:3];
-        [enc setBytes:&p length:sizeof(p)     atIndex:4];
-        [enc dispatchThreads:MTLSizeMake(p.MN, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            // 4. Inverse Y from Transposed FT
+            [enc setComputePipelineState:g_pso_pois_y_inv_T];
+            [enc setBuffer:c->buf_ft offset:0 atIndex:0];
+            [enc setBuffer:c->buf_w1 offset:0 atIndex:1];
+            [enc setBuffer:c->buf_uy offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p) atIndex:3];
+            [enc dispatchThreads:MTLSizeMake(p.L, p.M, p.N)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_pois_y_inv_T, 8, 8, 4)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-        // 4. Inverse Y from Transposed FT
-        [enc setComputePipelineState:g_pso_pois_y_inv_T];
-        [enc setBuffer:c->buf_ft offset:0 atIndex:0];
-        [enc setBuffer:c->buf_w1 offset:0 atIndex:1];
-        [enc setBuffer:c->buf_uy offset:0 atIndex:2];
-        [enc setBytes:&p length:sizeof(p) atIndex:3];
-        [enc dispatchThreads:MTLSizeMake(p.L, p.M, p.N) threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            // 5. Inverse Z
+            [enc setComputePipelineState:g_pso_pois_z_inv];
+            [enc setBuffer:c->buf_w1  offset:0 atIndex:0];
+            [enc setBuffer:c->buf_rhs offset:0 atIndex:1];
+            [enc setBuffer:c->buf_uz  offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p)  atIndex:3];
+            [enc dispatchThreads:MTLSizeMake(LM, p.N, 1)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_pois_z_inv, 32, 8, 1)];
 
-        // 5. Inverse Z
-        [enc setComputePipelineState:g_pso_pois_z_inv];
-        [enc setBuffer:c->buf_w1  offset:0 atIndex:0];
-        [enc setBuffer:c->buf_rhs offset:0 atIndex:1];
-        [enc setBuffer:c->buf_uz  offset:0 atIndex:2];
-        [enc setBytes:&p length:sizeof(p)  atIndex:3];
-        [enc dispatchThreads:MTLSizeMake(LM, p.N, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
-
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            ok = fds_metal_check_cb(cb, "pois3d");
+        }
     }
     fesetenv(&saved_fenv);
+    return ok;
 }
 
 static int g_apple_num_threads = 1;
@@ -4434,23 +4631,30 @@ static void run_accel_pois_fp64(PoisMeshCache *c, double *f_inout) {
     const int L = c->L, M = c->M, N = c->N;
     const int LM = L * M;
     const size_t MN = (size_t)M * (size_t)N;
-    const int use_gcd = (g_apple_num_threads > 1 && N >= 4) ? 1 : 0;
+    const int n_workers = (g_apple_num_threads > 1 && N >= 4)
+                          ? ((g_apple_num_threads < N) ? g_apple_num_threads : N)
+                          : 1;
+    const int use_gcd = (n_workers > 1) ? 1 : 0;
 
     // 1. Forward Z via single AMX DGEMM: w1(LM x N) = f(LM x N) * uz(N x N)
     cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans,
                 LM, N, N, 1.0, f_inout, LM, c->uz, N, 0.0, c->w1_64, LM);
 
-    // 2. Forward Y via batched DGEMM + transpose into ft_64(MN x L)
+    // 2. Forward Y via bounded-concurrency batched DGEMM + transpose into ft_64(MN x L) (GPU-M10)
     if (use_gcd) {
-        dispatch_apply((size_t)N, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t pz) {
-            double *w1_slice = c->w1_64 + pz * (size_t)LM;
-            double *tmp_slice = f_inout + pz * (size_t)LM;
-            cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans,
-                        L, M, M, 1.0, w1_slice, L, c->uy, M, 0.0, tmp_slice, L);
-            for (int i = 0; i < L; ++i) {
-                double *dst = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
-                for (int py = 0; py < M; ++py) {
-                    dst[py] = tmp_slice[i + py * L];
+        dispatch_apply((size_t)n_workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t w) {
+            size_t pz0 = ((size_t)N * w) / (size_t)n_workers;
+            size_t pz1 = ((size_t)N * (w + 1)) / (size_t)n_workers;
+            for (size_t pz = pz0; pz < pz1; ++pz) {
+                double *w1_slice = c->w1_64 + pz * (size_t)LM;
+                double *tmp_slice = f_inout + pz * (size_t)LM;
+                cblas_dgemm(CblasColMajor, CblasNoTrans, CblasNoTrans,
+                            L, M, M, 1.0, w1_slice, L, c->uy, M, 0.0, tmp_slice, L);
+                for (int i = 0; i < L; ++i) {
+                    double *dst = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
+                    for (int py = 0; py < M; ++py) {
+                        dst[py] = tmp_slice[i + py * L];
+                    }
                 }
             }
         });
@@ -4548,7 +4752,7 @@ static void run_accel_pois_fp64(PoisMeshCache *c, double *f_inout) {
             for (size_t l = 0; l < MN; ++l) {
                 double t1 = p1[l], t2 = p2[l];
                 p1[l] = t1 - t2;
-                p2[l] = t1 + 2.0 * t2;
+                p2[l] = t1 + t2;
             }
         }
         for (size_t l = 0; l < MN; ++l) ft[l] = 0.5 * ft[l] * fctrdT[l];
@@ -4591,19 +4795,23 @@ static void run_accel_pois_fp64(PoisMeshCache *c, double *f_inout) {
         }
     }
 
-    // 4. Untranspose + Inverse Y via batched DGEMM: w1_slice(L x M) = tmp(L x M) * uy^T(M x M)
+    // 4. Untranspose + Inverse Y via bounded-concurrency batched DGEMM: w1_slice(L x M) = tmp(L x M) * uy^T(M x M)
     if (use_gcd) {
-        dispatch_apply((size_t)N, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t pz) {
-            double *tmp_slice = f_inout + pz * (size_t)LM;
-            double *w1_slice  = c->w1_64 + pz * (size_t)LM;
-            for (int i = 0; i < L; ++i) {
-                const double *src = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
-                for (int py = 0; py < M; ++py) {
-                    tmp_slice[i + py * L] = src[py];
+        dispatch_apply((size_t)n_workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t w) {
+            size_t pz0 = ((size_t)N * w) / (size_t)n_workers;
+            size_t pz1 = ((size_t)N * (w + 1)) / (size_t)n_workers;
+            for (size_t pz = pz0; pz < pz1; ++pz) {
+                double *tmp_slice = f_inout + pz * (size_t)LM;
+                double *w1_slice  = c->w1_64 + pz * (size_t)LM;
+                for (int i = 0; i < L; ++i) {
+                    const double *src = c->ft_64 + pz * (size_t)M + (size_t)i * MN;
+                    for (int py = 0; py < M; ++py) {
+                        tmp_slice[i + py * L] = src[py];
+                    }
                 }
+                cblas_dgemm(CblasColMajor, CblasNoTrans, CblasTrans,
+                            L, M, M, 1.0, tmp_slice, L, c->uy, M, 0.0, w1_slice, L);
             }
-            cblas_dgemm(CblasColMajor, CblasNoTrans, CblasTrans,
-                        L, M, M, 1.0, tmp_slice, L, c->uy, M, 0.0, w1_slice, L);
         });
     } else {
         for (size_t pz = 0; pz < (size_t)N; ++pz) {
@@ -4634,6 +4842,7 @@ int fds_apple_pois3d_solve(
     double *f_arr, double *pertrb,
     const double *save_f, const double *hx_f)
 {
+    resolve_env_backend_once();
     if (g_backend_mode == FDS_BACKEND_CPU) return 0;
 
     // Check SAVE1(1) == 0
@@ -4735,12 +4944,8 @@ int fds_apple_pois3d_solve(
         *pertrb = subtract_hx_weighted_mean(c, rhs);
     }
 
-    int force_metal_pois = 0;
-    const char *fmp = getenv("FDS_METAL_POIS_FORCE");
-    if (fmp && atoi(fmp) != 0) force_metal_pois = 1;
-    size_t min_metal_cells = 1000000UL;
-    const char *fmc = getenv("FDS_METAL_POIS_MIN_CELLS");
-    if (fmc && atol(fmc) > 0) min_metal_cells = (size_t)atol(fmc);
+    int force_metal_pois = g_force_metal_pois;
+    size_t min_metal_cells = g_min_metal_pois_cells;
 
     if (g_backend_mode == FDS_BACKEND_METAL && c->metal_ready && (LMN >= min_metal_cells || force_metal_pois)) {
         // Save rhs_bc in res64 for FP64 defect-correction pass
@@ -4754,25 +4959,33 @@ int fds_apple_pois3d_solve(
         if (max_b > 0.0) {
             double inv_b = 1.0 / max_b;
             for (size_t idx = 0; idx < LMN; ++idx) c->rhs_f32[idx] = (float)(c->res64[idx] * inv_b);
-            run_metal_pois_pass(c);
-            for (size_t idx = 0; idx < LMN; ++idx) rhs[idx] = (double)c->rhs_f32[idx] * max_b;
-            if (singular) subtract_hx_weighted_mean(c, rhs);
+            if (!run_metal_pois_pass(c)) {
+                memcpy(rhs, c->res64, LMN * sizeof(double));
+                run_accel_pois_fp64(c, rhs);
+            } else {
+                for (size_t idx = 0; idx < LMN; ++idx) rhs[idx] = (double)c->rhs_f32[idx] * max_b;
+                if (singular) subtract_hx_weighted_mean(c, rhs);
 
-            // Pass 2: FP64 residual iterative refinement -> ~1e-13 accuracy
-            double max_r = compute_pois_residual_fp64(c, c->res64, rhs, c->w1_64);
-            if (singular && max_r > 0.0) {
-                subtract_hx_weighted_mean(c, c->w1_64);
-                max_r = 0.0;
-                for (size_t idx = 0; idx < LMN; ++idx) {
-                    double av = fabs(c->w1_64[idx]);
-                    if (av > max_r) max_r = av;
+                // Pass 2: FP64 residual iterative refinement -> ~1e-13 accuracy
+                double max_r = compute_pois_residual_fp64(c, c->res64, rhs, c->w1_64);
+                if (singular && max_r > 0.0) {
+                    subtract_hx_weighted_mean(c, c->w1_64);
+                    max_r = 0.0;
+                    for (size_t idx = 0; idx < LMN; ++idx) {
+                        double av = fabs(c->w1_64[idx]);
+                        if (av > max_r) max_r = av;
+                    }
                 }
-            }
-            if (max_r > 1.0e-14 * max_b && max_r > 0.0) {
-                double inv_r = 1.0 / max_r;
-                for (size_t idx = 0; idx < LMN; ++idx) c->rhs_f32[idx] = (float)(c->w1_64[idx] * inv_r);
-                run_metal_pois_pass(c);
-                for (size_t idx = 0; idx < LMN; ++idx) rhs[idx] += (double)c->rhs_f32[idx] * max_r;
+                if (max_r > 1.0e-14 * max_b && max_r > 0.0) {
+                    double inv_r = 1.0 / max_r;
+                    for (size_t idx = 0; idx < LMN; ++idx) c->rhs_f32[idx] = (float)(c->w1_64[idx] * inv_r);
+                    if (run_metal_pois_pass(c)) {
+                        for (size_t idx = 0; idx < LMN; ++idx) rhs[idx] += (double)c->rhs_f32[idx] * max_r;
+                    } else {
+                        memcpy(rhs, c->res64, LMN * sizeof(double));
+                        run_accel_pois_fp64(c, rhs);
+                    }
+                }
             }
         } else {
             memset(rhs, 0, LMN * sizeof(double));
@@ -4957,6 +5170,7 @@ int fds_apple_radi3d_prepare_mesh(
     const double *extcoe64, const double *rte_src64,
     float **out_wall_rad_out, float **out_wall_il_gas)
 {
+    resolve_env_backend_once();
     if (g_backend_mode != FDS_BACKEND_METAL) return 0;
     RadiMeshCache *c = get_radi_cache(nm, ibar, jbar, kbar, n_walls, n_cells_ic, dx64, dy64, dz64);
     if (!c) return 0;
@@ -5037,89 +5251,95 @@ int fds_apple_radi3d_sweep_octant(
     size_t cw_tot = (size_t)rp.n_cells_ic * 3UL * (size_t)k_o;
     if (cw_tot > init_max) init_max = cw_tot;
 
+    int cb_ok = 0;
     fenv_t saved_fenv;
     feholdexcept(&saved_fenv);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-
-        // 1. Initialize IL & CELL_ILW for octant
-        [enc setComputePipelineState:g_pso_radi_init_oct];
-        [enc setBuffer:c->buf_il_oct       offset:0 atIndex:0];
-        [enc setBuffer:c->buf_cell_ilw_oct offset:0 atIndex:1];
-        [enc setBytes:&rp length:sizeof(rp)         atIndex:2];
-        [enc dispatchThreads:MTLSizeMake(init_max, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-        // 2. Inject outgoing wall intensities
-        if (n_walls > 0) {
-            [enc setComputePipelineState:g_pso_radi_wall_out];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            // 1. Initialize IL & CELL_ILW for octant
+            [enc setComputePipelineState:g_pso_radi_init_oct];
             [enc setBuffer:c->buf_il_oct       offset:0 atIndex:0];
             [enc setBuffer:c->buf_cell_ilw_oct offset:0 atIndex:1];
-            [enc setBuffer:c->buf_wall_info    offset:0 atIndex:2];
-            [enc setBuffer:c->buf_wall_rad_out offset:0 atIndex:3];
-            [enc setBytes:&rp length:sizeof(rp)         atIndex:4];
-            uint32_t tg_x = (uint32_t)((k_o < 16) ? k_o : 16);
-            uint32_t tg_y = 256u / tg_x;
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)k_o, (NSUInteger)n_walls, 1)
-           threadsPerThreadgroup:MTLSizeMake(tg_x, tg_y, 1)];
+            [enc setBytes:&rp length:sizeof(rp)         atIndex:2];
+            [enc dispatchThreads:MTLSizeMake(init_max, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_radi_init_oct, 256), 1, 1)];
             [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            // 2. Inject outgoing wall intensities
+            if (n_walls > 0) {
+                [enc setComputePipelineState:g_pso_radi_wall_out];
+                [enc setBuffer:c->buf_il_oct       offset:0 atIndex:0];
+                [enc setBuffer:c->buf_cell_ilw_oct offset:0 atIndex:1];
+                [enc setBuffer:c->buf_wall_info    offset:0 atIndex:2];
+                [enc setBuffer:c->buf_wall_rad_out offset:0 atIndex:3];
+                [enc setBytes:&rp length:sizeof(rp)         atIndex:4];
+                uint32_t tg_x = (uint32_t)((k_o < 16) ? k_o : 16);
+                uint32_t tg_y = 256u / tg_x;
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)k_o, (NSUInteger)n_walls, 1)
+               threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_radi_wall_out, tg_x, tg_y, 1)];
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            }
+
+            // 3. Wavefront sweep across all diagonal planes inside the single encoder!
+            [enc setComputePipelineState:g_pso_radi_slice];
+            [enc setBuffer:c->buf_il_oct       offset:0 atIndex:0];
+            [enc setBuffer:c->buf_cell_ilw_oct offset:0 atIndex:1];
+            [enc setBuffer:c->buf_slice_ijk    offset:0 atIndex:2];
+            [enc setBuffer:c->buf_cell_index   offset:0 atIndex:3];
+            [enc setBuffer:c->buf_cell_solid   offset:0 atIndex:4];
+            [enc setBuffer:c->buf_dx           offset:0 atIndex:5];
+            [enc setBuffer:c->buf_dy           offset:0 atIndex:6];
+            [enc setBuffer:c->buf_dz           offset:0 atIndex:7];
+            [enc setBuffer:c->buf_extcoe       offset:0 atIndex:8];
+            [enc setBuffer:c->buf_rte_src      offset:0 atIndex:9];
+            [enc setBuffer:c->buf_ang_params   offset:0 atIndex:10];
+            [enc setBytes:&rp length:sizeof(rp)         atIndex:11];
+
+            for (int s = 0; s < c->n_slices; ++s) {
+                uint32_t off = (uint32_t)c->slice_ptr[s];
+                uint32_t len = (uint32_t)(c->slice_ptr[s + 1] - c->slice_ptr[s]);
+                if (len == 0) continue;
+                struct { uint32_t off, len; } sp = { off, len };
+                [enc setBytes:&sp length:sizeof(sp) atIndex:12];
+                NSUInteger nthreads = (NSUInteger)len * (NSUInteger)k_o;
+                NSUInteger tgs = (nthreads < 256UL) ? ((nthreads + 31UL) & ~31UL) : 256UL;
+                tgs = fds_metal_clamp_tgs_1d(g_pso_radi_slice, tgs);
+                [enc dispatchThreads:MTLSizeMake(nthreads, 1, 1)
+               threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            }
+
+            // 4. Accumulate UIID + gather incoming wall intensities
+            [enc setComputePipelineState:g_pso_radi_accum_uiid];
+            [enc setBuffer:c->buf_il_oct     offset:0 atIndex:0];
+            [enc setBuffer:c->buf_uiid       offset:0 atIndex:1];
+            [enc setBuffer:c->buf_ang_params offset:0 atIndex:2];
+            [enc setBytes:&rp length:sizeof(rp)       atIndex:3];
+            [enc dispatchThreads:MTLSizeMake(n_tot, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_radi_accum_uiid, 256), 1, 1)];
+
+            if (n_walls > 0) {
+                [enc setComputePipelineState:g_pso_radi_wall_in];
+                [enc setBuffer:c->buf_il_oct      offset:0 atIndex:0];
+                [enc setBuffer:c->buf_wall_info   offset:0 atIndex:1];
+                [enc setBuffer:c->buf_wall_il_gas offset:0 atIndex:2];
+                [enc setBytes:&rp length:sizeof(rp)        atIndex:3];
+                uint32_t tg_x = (uint32_t)((k_o < 16) ? k_o : 16);
+                uint32_t tg_y = 256u / tg_x;
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)k_o, (NSUInteger)n_walls, 1)
+               threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_radi_wall_in, tg_x, tg_y, 1)];
+            }
+
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "radi3d_sweep");
         }
-
-        // 3. Wavefront sweep across all diagonal planes inside the single encoder!
-        [enc setComputePipelineState:g_pso_radi_slice];
-        [enc setBuffer:c->buf_il_oct       offset:0 atIndex:0];
-        [enc setBuffer:c->buf_cell_ilw_oct offset:0 atIndex:1];
-        [enc setBuffer:c->buf_slice_ijk    offset:0 atIndex:2];
-        [enc setBuffer:c->buf_cell_index   offset:0 atIndex:3];
-        [enc setBuffer:c->buf_cell_solid   offset:0 atIndex:4];
-        [enc setBuffer:c->buf_dx           offset:0 atIndex:5];
-        [enc setBuffer:c->buf_dy           offset:0 atIndex:6];
-        [enc setBuffer:c->buf_dz           offset:0 atIndex:7];
-        [enc setBuffer:c->buf_extcoe       offset:0 atIndex:8];
-        [enc setBuffer:c->buf_rte_src      offset:0 atIndex:9];
-        [enc setBuffer:c->buf_ang_params   offset:0 atIndex:10];
-        [enc setBytes:&rp length:sizeof(rp)         atIndex:11];
-
-        for (int s = 0; s < c->n_slices; ++s) {
-            uint32_t off = (uint32_t)c->slice_ptr[s];
-            uint32_t len = (uint32_t)(c->slice_ptr[s + 1] - c->slice_ptr[s]);
-            if (len == 0) continue;
-            struct { uint32_t off, len; } sp = { off, len };
-            [enc setBytes:&sp length:sizeof(sp) atIndex:12];
-            NSUInteger nthreads = (NSUInteger)len * (NSUInteger)k_o;
-            NSUInteger tgs = (nthreads < 256UL) ? ((nthreads + 31UL) & ~31UL) : 256UL;
-            if (tgs == 0) tgs = 32UL;
-            [enc dispatchThreads:MTLSizeMake(nthreads, 1, 1)
-           threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
-            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-        }
-
-        // 4. Accumulate UIID + gather incoming wall intensities
-        [enc setComputePipelineState:g_pso_radi_accum_uiid];
-        [enc setBuffer:c->buf_il_oct     offset:0 atIndex:0];
-        [enc setBuffer:c->buf_uiid       offset:0 atIndex:1];
-        [enc setBuffer:c->buf_ang_params offset:0 atIndex:2];
-        [enc setBytes:&rp length:sizeof(rp)       atIndex:3];
-        [enc dispatchThreads:MTLSizeMake(n_tot, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-
-        if (n_walls > 0) {
-            [enc setComputePipelineState:g_pso_radi_wall_in];
-            [enc setBuffer:c->buf_il_oct      offset:0 atIndex:0];
-            [enc setBuffer:c->buf_wall_info   offset:0 atIndex:1];
-            [enc setBuffer:c->buf_wall_il_gas offset:0 atIndex:2];
-            [enc setBytes:&rp length:sizeof(rp)        atIndex:3];
-            uint32_t tg_x = (uint32_t)((k_o < 16) ? k_o : 16);
-            uint32_t tg_y = 256u / tg_x;
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)k_o, (NSUInteger)n_walls, 1)
-           threadsPerThreadgroup:MTLSizeMake(tg_x, tg_y, 1)];
-        }
-
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
     }
     fesetenv(&saved_fenv);
+    if (!cb_ok) return 0;
 
     if (n_walls > 0 && wall_il_gas_out && wall_il_gas_out != c->wall_il_gas) {
         memcpy(wall_il_gas_out, c->wall_il_gas, (size_t)n_walls * (size_t)k_o * sizeof(float));
@@ -5206,10 +5426,26 @@ static void free_ht1d_mesh_cache(Ht1dMeshCache *c) {
 }
 
 static id<MTLBuffer> wrap_shared_buf(void *ptr, size_t aligned_sz) {
+    if (!ptr || !g_device || aligned_sz == 0UL) return nil;
+    if (aligned_sz > (size_t)[g_device maxBufferLength]) return nil;
     return [g_device newBufferWithBytesNoCopy:ptr
                                        length:aligned_sz
                                       options:MTLResourceStorageModeShared
                                   deallocator:nil];
+}
+
+static id<MTLBuffer> wrap_shared_buf_owned(void *ptr, size_t aligned_sz) {
+    if (!ptr || !g_device || aligned_sz == 0UL || aligned_sz > (size_t)[g_device maxBufferLength]) {
+        free(ptr);
+        return nil;
+    }
+    return [g_device newBufferWithBytesNoCopy:ptr
+                                       length:aligned_sz
+                                      options:MTLResourceStorageModeShared
+                                  deallocator:^(void *p, NSUInteger len) {
+                                      (void)len;
+                                      free(p);
+                                  }];
 }
 
 int fds_apple_ht1d_upload_materials(int n_matl, int i_max_temp,
@@ -5223,16 +5459,25 @@ int fds_apple_ht1d_upload_materials(int n_matl, int i_max_temp,
     }
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
+        // Owned by ARC deallocator block — prevents external UAF if metal_ext_kernels retains a ref (GPU-H9)
         g_ht1d_matl.buf_mat_k_s = nil;
         g_ht1d_matl.buf_mat_c_s = nil;
-        free(g_ht1d_matl.mat_k_s);
-        free(g_ht1d_matl.mat_c_s);
+        g_ht1d_matl.mat_k_s = NULL;
+        g_ht1d_matl.mat_c_s = NULL;
         size_t total = (size_t)n_matl * (size_t)(i_max_temp + 1);
         size_t sz = 0;
         g_ht1d_matl.mat_k_s = (float *)aligned_shared_alloc(total * sizeof(float), &sz);
-        g_ht1d_matl.buf_mat_k_s = wrap_shared_buf(g_ht1d_matl.mat_k_s, sz);
+        g_ht1d_matl.buf_mat_k_s = wrap_shared_buf_owned(g_ht1d_matl.mat_k_s, sz);
         g_ht1d_matl.mat_c_s = (float *)aligned_shared_alloc(total * sizeof(float), &sz);
-        g_ht1d_matl.buf_mat_c_s = wrap_shared_buf(g_ht1d_matl.mat_c_s, sz);
+        g_ht1d_matl.buf_mat_c_s = wrap_shared_buf_owned(g_ht1d_matl.mat_c_s, sz);
+        if (!g_ht1d_matl.buf_mat_k_s || !g_ht1d_matl.buf_mat_c_s) {
+            g_ht1d_matl.buf_mat_k_s = nil; g_ht1d_matl.mat_k_s = NULL;
+            g_ht1d_matl.buf_mat_c_s = nil; g_ht1d_matl.mat_c_s = NULL;
+            g_ht1d_matl.ready = 0;
+            fesetenv(&saved);
+            pthread_mutex_unlock(&g_ht1d_lock);
+            return 0;
+        }
         fast_f64_to_f32(mat_k_s64, g_ht1d_matl.mat_k_s, total);
         fast_f64_to_f32(mat_c_s64, g_ht1d_matl.mat_c_s, total);
         g_ht1d_matl.n_matl = n_matl;
@@ -5338,35 +5583,40 @@ int fds_apple_ht1d_solve_batch(
         (float)dt_bc, (float)sigma, (float)tmp_min, (float)tmp_max
     };
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:g_pso_ht1d_cn];
-        [enc setBuffer:c->buf_tmp_all            offset:0 atIndex:0];
-        [enc setBuffer:c->buf_dtmp_all           offset:0 atIndex:1];
-        [enc setBuffer:c->buf_line_dyn           offset:0 atIndex:2];
-        [enc setBuffer:c->buf_line_meta          offset:0 atIndex:3];
-        [enc setBuffer:c->buf_surf_uint          offset:0 atIndex:4];
-        [enc setBuffer:c->buf_surf_flt           offset:0 atIndex:5];
-        [enc setBuffer:c->buf_surf_rdx           offset:0 atIndex:6];
-        [enc setBuffer:c->buf_surf_rdxn          offset:0 atIndex:7];
-        [enc setBuffer:c->buf_surf_dxwgt         offset:0 atIndex:8];
-        [enc setBuffer:c->buf_node_mat_ptr       offset:0 atIndex:9];
-        [enc setBuffer:c->buf_mat_idx_arr        offset:0 atIndex:10];
-        [enc setBuffer:c->buf_mat_rho_arr        offset:0 atIndex:11];
-        [enc setBuffer:c->buf_mat_vfrac_arr      offset:0 atIndex:12];
-        [enc setBuffer:g_ht1d_matl.buf_mat_k_s   offset:0 atIndex:13];
-        [enc setBuffer:g_ht1d_matl.buf_mat_c_s   offset:0 atIndex:14];
-        [enc setBytes:&hp length:sizeof(hp)               atIndex:15];
-        NSUInteger tgs = (n_lines < 128) ? 64UL : 128UL;
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_lines, 1, 1)
-       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_ht1d_cn];
+            [enc setBuffer:c->buf_tmp_all            offset:0 atIndex:0];
+            [enc setBuffer:c->buf_dtmp_all           offset:0 atIndex:1];
+            [enc setBuffer:c->buf_line_dyn           offset:0 atIndex:2];
+            [enc setBuffer:c->buf_line_meta          offset:0 atIndex:3];
+            [enc setBuffer:c->buf_surf_uint          offset:0 atIndex:4];
+            [enc setBuffer:c->buf_surf_flt           offset:0 atIndex:5];
+            [enc setBuffer:c->buf_surf_rdx           offset:0 atIndex:6];
+            [enc setBuffer:c->buf_surf_rdxn          offset:0 atIndex:7];
+            [enc setBuffer:c->buf_surf_dxwgt         offset:0 atIndex:8];
+            [enc setBuffer:c->buf_node_mat_ptr       offset:0 atIndex:9];
+            [enc setBuffer:c->buf_mat_idx_arr        offset:0 atIndex:10];
+            [enc setBuffer:c->buf_mat_rho_arr        offset:0 atIndex:11];
+            [enc setBuffer:c->buf_mat_vfrac_arr      offset:0 atIndex:12];
+            [enc setBuffer:g_ht1d_matl.buf_mat_k_s   offset:0 atIndex:13];
+            [enc setBuffer:g_ht1d_matl.buf_mat_c_s   offset:0 atIndex:14];
+            [enc setBytes:&hp length:sizeof(hp)               atIndex:15];
+            NSUInteger tgs = fds_metal_clamp_tgs_1d(g_pso_ht1d_cn, (n_lines < 128) ? 64UL : 128UL);
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_lines, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "ht1d_cn");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     memcpy(tmp_all_io,   c->tmp_all,  (size_t)total_tmp_len * sizeof(float));
     memcpy(dtmp_all_out, c->dtmp_all, (size_t)total_tmp_len * sizeof(float));
@@ -5757,24 +6007,41 @@ int fds_apple_set_thermo_tables(
         size_t n_trk  = stride * (size_t)n_tracked_species;
         size_t sz = 0;
         #define UPLOAD_TAB(p, b, cnt, src64) do { \
-            g_thermo.b = nil; free(g_thermo.p); \
+            g_thermo.b = nil; free(g_thermo.p); g_thermo.p = NULL; \
             size_t c_ = ((cnt) > 0) ? (cnt) : 1UL; \
             g_thermo.p = (float *)aligned_shared_alloc(c_ * sizeof(float), &sz); \
             g_thermo.b = wrap_shared_buf(g_thermo.p, sz); \
-            if ((cnt) > 0 && (src64)) fast_f64_to_f32((src64), g_thermo.p, (cnt)); \
+            if (!g_thermo.p || !g_thermo.b) upload_ok = 0; \
+            else if ((cnt) > 0 && (src64)) fast_f64_to_f32((src64), g_thermo.p, (cnt)); \
         } while (0)
+        #define UPLOAD_TAB_OWNED(p, b, cnt, src64) do { \
+            g_thermo.b = nil; g_thermo.p = NULL; \
+            size_t c_ = ((cnt) > 0) ? (cnt) : 1UL; \
+            g_thermo.p = (float *)aligned_shared_alloc(c_ * sizeof(float), &sz); \
+            g_thermo.b = wrap_shared_buf_owned(g_thermo.p, sz); \
+            if (!g_thermo.b) { g_thermo.p = NULL; upload_ok = 0; } \
+            else if ((cnt) > 0 && (src64)) fast_f64_to_f32((src64), g_thermo.p, (cnt)); \
+        } while (0)
+        int upload_ok = 1;
 
-        UPLOAD_TAB(dz_tab,      buf_dz_tab,      n_tab,                      dz_tab64);
-        UPLOAD_TAB(hsens_tab,   buf_hsens_tab,   n_tab,                      hsens_tab64);
-        UPLOAD_TAB(cpz_tab,     buf_cpz_tab,     n_tab,                      cpz_tab64);
-        UPLOAD_TAB(cpbar_tab,   buf_cpbar_tab,   n_trk,                      cpbar_tab64);
-        UPLOAD_TAB(krsqmw_tab,  buf_krsqmw_tab,  n_tab,                      krsqmw_tab64);
-        UPLOAD_TAB(mursqmw_tab, buf_mursqmw_tab, n_tab,                      mursqmw_tab64);
-        UPLOAD_TAB(rsq_mw,      buf_rsq_mw,      (size_t)n_tracked_species,  rsq_mw64);
-        UPLOAD_TAB(mwr_z,       buf_mwr_z,       (size_t)n_tracked_species,  mwr_z64);
-        UPLOAD_TAB(sct_fac,     buf_sct_fac,     (size_t)n_total_scalars,    sct_fac64);
+        UPLOAD_TAB(dz_tab,            buf_dz_tab,      n_tab,                      dz_tab64);
+        UPLOAD_TAB(hsens_tab,         buf_hsens_tab,   n_tab,                      hsens_tab64);
+        UPLOAD_TAB(cpz_tab,           buf_cpz_tab,     n_tab,                      cpz_tab64);
+        UPLOAD_TAB(cpbar_tab,         buf_cpbar_tab,   n_trk,                      cpbar_tab64);
+        UPLOAD_TAB(krsqmw_tab,        buf_krsqmw_tab,  n_tab,                      krsqmw_tab64);
+        UPLOAD_TAB_OWNED(mursqmw_tab, buf_mursqmw_tab, n_tab,                      mursqmw_tab64);
+        UPLOAD_TAB_OWNED(rsq_mw,      buf_rsq_mw,      (size_t)n_tracked_species,  rsq_mw64);
+        UPLOAD_TAB(mwr_z,             buf_mwr_z,       (size_t)n_tracked_species,  mwr_z64);
+        UPLOAD_TAB(sct_fac,           buf_sct_fac,     (size_t)n_total_scalars,    sct_fac64);
         #undef UPLOAD_TAB
+        #undef UPLOAD_TAB_OWNED
 
+        if (!upload_ok) {
+            g_thermo.ready = 0;
+            fesetenv(&saved);
+            pthread_mutex_unlock(&g_trans_lock);
+            return 0;
+        }
         g_thermo.i_max_temp        = i_max_temp;
         g_thermo.n_total_scalars   = n_total_scalars;
         g_thermo.n_tracked_species = n_tracked_species;
@@ -5912,50 +6179,55 @@ int fds_apple_mass_flux_3d(
     tp.mw_corr  = (uint32_t)(mw_corr ? 1 : 0);
     tp.limiter  = (uint32_t)limiter;
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-
-        [enc setComputePipelineState:g_pso_trans_build_rhoz];
-        [enc setBuffer:c->buf_rho          offset:0 atIndex:0];
-        [enc setBuffer:c->buf_zz           offset:0 atIndex:1];
-        [enc setBuffer:g_thermo.buf_mwr_z  offset:0 atIndex:2];
-        [enc setBuffer:c->buf_scalar_pad   offset:0 atIndex:3];
-        [enc setBytes:&tp length:sizeof(tp)         atIndex:4];
-        [enc dispatchThreads:MTLSizeMake(n_pad, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-        [enc setComputePipelineState:g_pso_trans_flux_lim];
-        [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
-        [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
-        [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
-        [enc setBuffer:c->buf_scalar_pad        offset:0 atIndex:3];
-        [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
-        [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
-        [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
-        [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
-        [enc setBytes:&tp length:sizeof(tp)              atIndex:8];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)((kbar + 1) * (int)n_fields))
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-
-        if (mw_corr) {
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_trans_build_rhoz];
+            [enc setBuffer:c->buf_rho          offset:0 atIndex:0];
+            [enc setBuffer:c->buf_zz           offset:0 atIndex:1];
+            [enc setBuffer:g_thermo.buf_mwr_z  offset:0 atIndex:2];
+            [enc setBuffer:c->buf_scalar_pad   offset:0 atIndex:3];
+            [enc setBytes:&tp length:sizeof(tp)         atIndex:4];
+            [enc dispatchThreads:MTLSizeMake(n_pad, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_trans_build_rhoz, 256), 1, 1)];
             [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-            [enc setComputePipelineState:g_pso_trans_mw_corr];
-            [enc setBuffer:c->buf_fx          offset:0 atIndex:0];
-            [enc setBuffer:c->buf_fy          offset:0 atIndex:1];
-            [enc setBuffer:c->buf_fz          offset:0 atIndex:2];
-            [enc setBuffer:g_thermo.buf_mwr_z offset:0 atIndex:3];
-            [enc setBytes:&tp length:sizeof(tp)        atIndex:4];
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
-           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        }
 
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+            [enc setComputePipelineState:g_pso_trans_flux_lim];
+            [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
+            [enc setBuffer:c->buf_scalar_pad        offset:0 atIndex:3];
+            [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
+            [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
+            [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
+            [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
+            [enc setBytes:&tp length:sizeof(tp)              atIndex:8];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)((kbar + 1) * (int)n_fields))
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_trans_flux_lim, 8, 8, 4)];
+
+            if (mw_corr) {
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                [enc setComputePipelineState:g_pso_trans_mw_corr];
+                [enc setBuffer:c->buf_fx          offset:0 atIndex:0];
+                [enc setBuffer:c->buf_fy          offset:0 atIndex:1];
+                [enc setBuffer:c->buf_fz          offset:0 atIndex:2];
+                [enc setBuffer:g_thermo.buf_mwr_z offset:0 atIndex:3];
+                [enc setBytes:&tp length:sizeof(tp)        atIndex:4];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+               threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_trans_mw_corr, 8, 8, 4)];
+            }
+
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "mass_flux");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     if (zero_copy_out) {
         if (out_fx_ptr) *out_fx_ptr = c->fx;
@@ -6020,10 +6292,14 @@ int fds_apple_divg_diff_thermal_3d(
         c->res_mudns_valid = allow_reuse ? 1 : 0;
     }
 
-    // Upload newly updated (RHOP, TMP, ZZP) from DENSITY + WALL_BC
+    // Upload newly updated (RHOP, TMP, ZZP) from DENSITY + WALL_BC and update residency tags (GPU-C3)
     fast_f64_to_f32(rho64, c->rho_f32, n_pad);
     fast_f64_to_f32(tmp64, c->tmp_f32, n_pad);
     fast_f64_to_f32(zz64,  c->zz_f32,  n_pad * n_sc);
+    c->res_rho = rho64;
+    c->res_zz  = zz64;
+    c->res_rho_valid = allow_reuse ? 1 : 0;
+    c->res_zz_valid  = allow_reuse ? 1 : 0;
     c->divg_enth_ready = 0;
     c->divg_spec_ready = 0;
 
@@ -6043,198 +6319,203 @@ int fds_apple_divg_diff_thermal_3d(
     int do_gpu_spec = (!const_gamma && limiter >= 0) ? 1 : 0;
     int do_fused    = (fused_int && (!compute_enthalpy || do_gpu_enth)) ? 1 : 0;
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-
-        // Pass 1: RHO_D, CP, R_H_G, KP, D_Z_MAX, and RHO_H_S_P
-        [enc setComputePipelineState:g_pso_divg_diff_props];
-        [enc setBuffer:c->buf_rho              offset:0 atIndex:0];
-        [enc setBuffer:c->buf_tmp              offset:0 atIndex:1];
-        [enc setBuffer:c->buf_zz               offset:0 atIndex:2];
-        [enc setBuffer:c->buf_mu               offset:0 atIndex:3];
-        [enc setBuffer:c->buf_mu_dns           offset:0 atIndex:4];
-        [enc setBuffer:c->buf_cell_index       offset:0 atIndex:5];
-        [enc setBuffer:c->buf_cell_solid       offset:0 atIndex:6];
-        [enc setBuffer:g_thermo.buf_dz_tab     offset:0 atIndex:7];
-        [enc setBuffer:g_thermo.buf_hsens_tab  offset:0 atIndex:8];
-        [enc setBuffer:g_thermo.buf_cpz_tab    offset:0 atIndex:9];
-        [enc setBuffer:g_thermo.buf_krsqmw_tab offset:0 atIndex:10];
-        [enc setBuffer:g_thermo.buf_rsq_mw     offset:0 atIndex:11];
-        [enc setBuffer:g_thermo.buf_sct_fac    offset:0 atIndex:12];
-        [enc setBuffer:c->buf_rho_d            offset:0 atIndex:13];
-        [enc setBuffer:c->buf_cp               offset:0 atIndex:14];
-        [enc setBuffer:c->buf_rhg              offset:0 atIndex:15];
-        [enc setBuffer:c->buf_kp               offset:0 atIndex:16];
-        [enc setBuffer:c->buf_dzmax            offset:0 atIndex:17];
-        [enc setBuffer:c->buf_rho_hs_pad       offset:0 atIndex:18];
-        [enc setBytes:&tp length:sizeof(tp)             atIndex:19];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)c->nx_p, (NSUInteger)c->ny_p, (NSUInteger)c->nz_p)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-        // Pass 2: External boundary KP ghost copy (DNS/LES)
-        if ((sim_mode == 0 || sim_mode == 1) && n_ext_walls > 0) {
-            [enc setComputePipelineState:g_pso_divg_kp_bc];
-            [enc setBuffer:c->buf_kp        offset:0 atIndex:0];
-            [enc setBuffer:c->buf_ext_pairs offset:0 atIndex:1];
-            [enc setBytes:&tp length:sizeof(tp)      atIndex:2];
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_ext_walls, 1, 1)
-           threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            // Pass 1: RHO_D, CP, R_H_G, KP, D_Z_MAX, and RHO_H_S_P
+            [enc setComputePipelineState:g_pso_divg_diff_props];
+            [enc setBuffer:c->buf_rho              offset:0 atIndex:0];
+            [enc setBuffer:c->buf_tmp              offset:0 atIndex:1];
+            [enc setBuffer:c->buf_zz               offset:0 atIndex:2];
+            [enc setBuffer:c->buf_mu               offset:0 atIndex:3];
+            [enc setBuffer:c->buf_mu_dns           offset:0 atIndex:4];
+            [enc setBuffer:c->buf_cell_index       offset:0 atIndex:5];
+            [enc setBuffer:c->buf_cell_solid       offset:0 atIndex:6];
+            [enc setBuffer:g_thermo.buf_dz_tab     offset:0 atIndex:7];
+            [enc setBuffer:g_thermo.buf_hsens_tab  offset:0 atIndex:8];
+            [enc setBuffer:g_thermo.buf_cpz_tab    offset:0 atIndex:9];
+            [enc setBuffer:g_thermo.buf_krsqmw_tab offset:0 atIndex:10];
+            [enc setBuffer:g_thermo.buf_rsq_mw     offset:0 atIndex:11];
+            [enc setBuffer:g_thermo.buf_sct_fac    offset:0 atIndex:12];
+            [enc setBuffer:c->buf_rho_d            offset:0 atIndex:13];
+            [enc setBuffer:c->buf_cp               offset:0 atIndex:14];
+            [enc setBuffer:c->buf_rhg              offset:0 atIndex:15];
+            [enc setBuffer:c->buf_kp               offset:0 atIndex:16];
+            [enc setBuffer:c->buf_dzmax            offset:0 atIndex:17];
+            [enc setBuffer:c->buf_rho_hs_pad       offset:0 atIndex:18];
+            [enc setBytes:&tp length:sizeof(tp)             atIndex:19];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)c->nx_p, (NSUInteger)c->ny_p, (NSUInteger)c->nz_p)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_divg_diff_props, 8, 8, 4)];
             [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-        }
 
-        // Pass 3: RHO_D_DZDX/Y/Z (+ in-register MAXLOC zero-sum!) and KDTDX/Y/Z
-        [enc setComputePipelineState:g_pso_divg_fluxes];
-        [enc setBuffer:c->buf_tmp      offset:0 atIndex:0];
-        [enc setBuffer:c->buf_zz       offset:0 atIndex:1];
-        [enc setBuffer:c->buf_rho_d    offset:0 atIndex:2];
-        [enc setBuffer:c->buf_kp       offset:0 atIndex:3];
-        [enc setBuffer:c->buf_rdxn     offset:0 atIndex:4];
-        [enc setBuffer:c->buf_rdyn     offset:0 atIndex:5];
-        [enc setBuffer:c->buf_rdzn     offset:0 atIndex:6];
-        [enc setBuffer:c->buf_rd_dzdx  offset:0 atIndex:7];
-        [enc setBuffer:c->buf_rd_dzdy  offset:0 atIndex:8];
-        [enc setBuffer:c->buf_rd_dzdz  offset:0 atIndex:9];
-        [enc setBuffer:c->buf_kdtdx    offset:0 atIndex:10];
-        [enc setBuffer:c->buf_kdtdy    offset:0 atIndex:11];
-        [enc setBuffer:c->buf_kdtdz    offset:0 atIndex:12];
-        [enc setBytes:&tp length:sizeof(tp)     atIndex:13];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+            // Pass 2: External boundary KP ghost copy (DNS/LES)
+            if ((sim_mode == 0 || sim_mode == 1) && n_ext_walls > 0) {
+                [enc setComputePipelineState:g_pso_divg_kp_bc];
+                [enc setBuffer:c->buf_kp        offset:0 atIndex:0];
+                [enc setBuffer:c->buf_ext_pairs offset:0 atIndex:1];
+                [enc setBytes:&tp length:sizeof(tp)      atIndex:2];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)n_ext_walls, 1, 1)
+               threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_divg_kp_bc, 128), 1, 1)];
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            }
 
-        // Pass 4: Fused Enthalpy Advection Flux Limiter + Interior Divergence (ZERO FX/FY/FZ readback!)
-        if (do_gpu_enth) {
-            TransParamsC tp_e = tp;
-            tp_e.n_fields = 1u;
-            tp_e.limiter  = (uint32_t)limiter;
-            [enc setComputePipelineState:g_pso_trans_flux_lim];
-            [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
-            [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
-            [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
-            [enc setBuffer:c->buf_rho_hs_pad        offset:0 atIndex:3];
-            [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
-            [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
-            [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
-            [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
-            [enc setBytes:&tp_e length:sizeof(tp_e)          atIndex:8];
+            // Pass 3: RHO_D_DZDX/Y/Z (+ in-register MAXLOC zero-sum!) and KDTDX/Y/Z
+            [enc setComputePipelineState:g_pso_divg_fluxes];
+            [enc setBuffer:c->buf_tmp      offset:0 atIndex:0];
+            [enc setBuffer:c->buf_zz       offset:0 atIndex:1];
+            [enc setBuffer:c->buf_rho_d    offset:0 atIndex:2];
+            [enc setBuffer:c->buf_kp       offset:0 atIndex:3];
+            [enc setBuffer:c->buf_rdxn     offset:0 atIndex:4];
+            [enc setBuffer:c->buf_rdyn     offset:0 atIndex:5];
+            [enc setBuffer:c->buf_rdzn     offset:0 atIndex:6];
+            [enc setBuffer:c->buf_rd_dzdx  offset:0 atIndex:7];
+            [enc setBuffer:c->buf_rd_dzdy  offset:0 atIndex:8];
+            [enc setBuffer:c->buf_rd_dzdz  offset:0 atIndex:9];
+            [enc setBuffer:c->buf_kdtdx    offset:0 atIndex:10];
+            [enc setBuffer:c->buf_kdtdy    offset:0 atIndex:11];
+            [enc setBuffer:c->buf_kdtdz    offset:0 atIndex:12];
+            [enc setBytes:&tp length:sizeof(tp)     atIndex:13];
             [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
-           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_divg_fluxes, 8, 8, 4)];
 
-            [enc setComputePipelineState:g_pso_divg_enthalpy_div];
-            [enc setBuffer:c->buf_u              offset:0 atIndex:0];
-            [enc setBuffer:c->buf_v              offset:0 atIndex:1];
-            [enc setBuffer:c->buf_w              offset:0 atIndex:2];
-            [enc setBuffer:c->buf_rho_hs_pad     offset:0 atIndex:3];
-            [enc setBuffer:c->buf_fx             offset:0 atIndex:4];
-            [enc setBuffer:c->buf_fy             offset:0 atIndex:5];
-            [enc setBuffer:c->buf_fz             offset:0 atIndex:6];
-            [enc setBuffer:c->buf_cell_wall_mask offset:0 atIndex:7];
-            [enc setBuffer:c->buf_geom_1d        offset:0 atIndex:8];
-            [enc setBuffer:c->buf_u_dot_del_hs   offset:0 atIndex:9];
-            [enc setBytes:&tp_e length:sizeof(tp_e)       atIndex:10];
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
-           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        }
-
-        // Pass 5: Fused Species Advection + MW Correction + Interior DP Contribution (1 readback instead of 12!)
-        if (do_gpu_spec) {
+            // Pass 4: Fused Enthalpy Advection Flux Limiter + Interior Divergence (ZERO FX/FY/FZ readback!)
             if (do_gpu_enth) {
-                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-            }
-            uint32_t n_fields = (uint32_t)(n_total_scalars + (mw_corr ? 1 : 0));
-            TransParamsC tp_s = tp;
-            tp_s.n_fields = n_fields;
-            tp_s.mw_corr  = (uint32_t)(mw_corr ? 1 : 0);
-            tp_s.limiter  = (uint32_t)limiter;
-
-            [enc setComputePipelineState:g_pso_trans_build_rhoz];
-            [enc setBuffer:c->buf_rho          offset:0 atIndex:0];
-            [enc setBuffer:c->buf_zz           offset:0 atIndex:1];
-            [enc setBuffer:g_thermo.buf_mwr_z  offset:0 atIndex:2];
-            [enc setBuffer:c->buf_scalar_pad   offset:0 atIndex:3];
-            [enc setBytes:&tp_s length:sizeof(tp_s)     atIndex:4];
-            [enc dispatchThreads:MTLSizeMake(n_pad, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-            [enc setComputePipelineState:g_pso_trans_flux_lim];
-            [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
-            [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
-            [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
-            [enc setBuffer:c->buf_scalar_pad        offset:0 atIndex:3];
-            [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
-            [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
-            [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
-            [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
-            [enc setBytes:&tp_s length:sizeof(tp_s)          atIndex:8];
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)((kbar + 1) * (int)n_fields))
-           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-            if (mw_corr) {
-                [enc setComputePipelineState:g_pso_trans_mw_corr];
-                [enc setBuffer:c->buf_fx          offset:0 atIndex:0];
-                [enc setBuffer:c->buf_fy          offset:0 atIndex:1];
-                [enc setBuffer:c->buf_fz          offset:0 atIndex:2];
-                [enc setBuffer:g_thermo.buf_mwr_z offset:0 atIndex:3];
-                [enc setBytes:&tp_s length:sizeof(tp_s)    atIndex:4];
+                TransParamsC tp_e = tp;
+                tp_e.n_fields = 1u;
+                tp_e.limiter  = (uint32_t)limiter;
+                [enc setComputePipelineState:g_pso_trans_flux_lim];
+                [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
+                [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
+                [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
+                [enc setBuffer:c->buf_rho_hs_pad        offset:0 atIndex:3];
+                [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
+                [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
+                [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
+                [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
+                [enc setBytes:&tp_e length:sizeof(tp_e)          atIndex:8];
                 [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
-               threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
+               threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_trans_flux_lim, 8, 8, 4)];
                 [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+                [enc setComputePipelineState:g_pso_divg_enthalpy_div];
+                [enc setBuffer:c->buf_u              offset:0 atIndex:0];
+                [enc setBuffer:c->buf_v              offset:0 atIndex:1];
+                [enc setBuffer:c->buf_w              offset:0 atIndex:2];
+                [enc setBuffer:c->buf_rho_hs_pad     offset:0 atIndex:3];
+                [enc setBuffer:c->buf_fx             offset:0 atIndex:4];
+                [enc setBuffer:c->buf_fy             offset:0 atIndex:5];
+                [enc setBuffer:c->buf_fz             offset:0 atIndex:6];
+                [enc setBuffer:c->buf_cell_wall_mask offset:0 atIndex:7];
+                [enc setBuffer:c->buf_geom_1d        offset:0 atIndex:8];
+                [enc setBuffer:c->buf_u_dot_del_hs   offset:0 atIndex:9];
+                [enc setBytes:&tp_e length:sizeof(tp_e)       atIndex:10];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+               threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_divg_enthalpy_div, 8, 8, 4)];
             }
 
-            [enc setComputePipelineState:g_pso_divg_species_adv_dp];
-            [enc setBuffer:c->buf_u              offset:0 atIndex:0];
-            [enc setBuffer:c->buf_v              offset:0 atIndex:1];
-            [enc setBuffer:c->buf_w              offset:0 atIndex:2];
-            [enc setBuffer:c->buf_rho            offset:0 atIndex:3];
-            [enc setBuffer:c->buf_tmp            offset:0 atIndex:4];
-            [enc setBuffer:c->buf_zz             offset:0 atIndex:5];
-            [enc setBuffer:c->buf_rhg            offset:0 atIndex:6];
-            [enc setBuffer:c->buf_fx             offset:0 atIndex:7];
-            [enc setBuffer:c->buf_fy             offset:0 atIndex:8];
-            [enc setBuffer:c->buf_fz             offset:0 atIndex:9];
-            [enc setBuffer:c->buf_cell_wall_mask offset:0 atIndex:10];
-            [enc setBuffer:c->buf_geom_1d        offset:0 atIndex:11];
-            [enc setBuffer:g_thermo.buf_hsens_tab offset:0 atIndex:12];
-            [enc setBuffer:g_thermo.buf_mwr_z    offset:0 atIndex:13];
-            [enc setBuffer:c->buf_dp_spec_adv    offset:0 atIndex:14];
-            [enc setBytes:&tp_s length:sizeof(tp_s)       atIndex:15];
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
-           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        }
+            // Pass 5: Fused Species Advection + MW Correction + Interior DP Contribution (1 readback instead of 12!)
+            if (do_gpu_spec) {
+                if (do_gpu_enth) {
+                    [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                }
+                uint32_t n_fields = (uint32_t)(n_total_scalars + (mw_corr ? 1 : 0));
+                TransParamsC tp_s = tp;
+                tp_s.n_fields = n_fields;
+                tp_s.mw_corr  = (uint32_t)(mw_corr ? 1 : 0);
+                tp_s.limiter  = (uint32_t)limiter;
 
-        // Pass 6: Fused interior DEL_RHO_D_DEL_Z + DIV_DIFF_HEAT_FLUX + DELKDELT - U_DOT_DEL_RHO_H_S
-        if (do_fused) {
-            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-            TransParamsC tp_f = tp;
-            tp_f.compute_enthalpy = (uint32_t)do_gpu_enth;
-            [enc setComputePipelineState:g_pso_divg_fused_int];
-            [enc setBuffer:c->buf_tmp             offset:0 atIndex:0];
-            [enc setBuffer:c->buf_rd_dzdx         offset:0 atIndex:1];
-            [enc setBuffer:c->buf_rd_dzdy         offset:0 atIndex:2];
-            [enc setBuffer:c->buf_rd_dzdz         offset:0 atIndex:3];
-            [enc setBuffer:c->buf_kdtdx           offset:0 atIndex:4];
-            [enc setBuffer:c->buf_kdtdy           offset:0 atIndex:5];
-            [enc setBuffer:c->buf_kdtdz           offset:0 atIndex:6];
-            [enc setBuffer:c->buf_u_dot_del_hs    offset:0 atIndex:7];
-            [enc setBuffer:c->buf_divg_zero_mask  offset:0 atIndex:8];
-            [enc setBuffer:c->buf_geom_1d         offset:0 atIndex:9];
-            [enc setBuffer:g_thermo.buf_hsens_tab offset:0 atIndex:10];
-            [enc setBuffer:c->buf_del_rho_d_del_z offset:0 atIndex:11];
-            [enc setBuffer:c->buf_dp_heat_comb    offset:0 atIndex:12];
-            [enc setBytes:&tp_f length:sizeof(tp_f)        atIndex:13];
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
-           threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        }
+                [enc setComputePipelineState:g_pso_trans_build_rhoz];
+                [enc setBuffer:c->buf_rho          offset:0 atIndex:0];
+                [enc setBuffer:c->buf_zz           offset:0 atIndex:1];
+                [enc setBuffer:g_thermo.buf_mwr_z  offset:0 atIndex:2];
+                [enc setBuffer:c->buf_scalar_pad   offset:0 atIndex:3];
+                [enc setBytes:&tp_s length:sizeof(tp_s)     atIndex:4];
+                [enc dispatchThreads:MTLSizeMake(n_pad, 1, 1)
+               threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_trans_build_rhoz, 256), 1, 1)];
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+                [enc setComputePipelineState:g_pso_trans_flux_lim];
+                [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
+                [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
+                [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
+                [enc setBuffer:c->buf_scalar_pad        offset:0 atIndex:3];
+                [enc setBuffer:c->buf_fx                offset:0 atIndex:4];
+                [enc setBuffer:c->buf_fy                offset:0 atIndex:5];
+                [enc setBuffer:c->buf_fz                offset:0 atIndex:6];
+                [enc setBuffer:c->buf_cell_offwall_mask offset:0 atIndex:7];
+                [enc setBytes:&tp_s length:sizeof(tp_s)          atIndex:8];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)((kbar + 1) * (int)n_fields))
+               threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_trans_flux_lim, 8, 8, 4)];
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+                if (mw_corr) {
+                    [enc setComputePipelineState:g_pso_trans_mw_corr];
+                    [enc setBuffer:c->buf_fx          offset:0 atIndex:0];
+                    [enc setBuffer:c->buf_fy          offset:0 atIndex:1];
+                    [enc setBuffer:c->buf_fz          offset:0 atIndex:2];
+                    [enc setBuffer:g_thermo.buf_mwr_z offset:0 atIndex:3];
+                    [enc setBytes:&tp_s length:sizeof(tp_s)    atIndex:4];
+                    [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+                   threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_trans_mw_corr, 8, 8, 4)];
+                    [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                }
+
+                [enc setComputePipelineState:g_pso_divg_species_adv_dp];
+                [enc setBuffer:c->buf_u              offset:0 atIndex:0];
+                [enc setBuffer:c->buf_v              offset:0 atIndex:1];
+                [enc setBuffer:c->buf_w              offset:0 atIndex:2];
+                [enc setBuffer:c->buf_rho            offset:0 atIndex:3];
+                [enc setBuffer:c->buf_tmp            offset:0 atIndex:4];
+                [enc setBuffer:c->buf_zz             offset:0 atIndex:5];
+                [enc setBuffer:c->buf_rhg            offset:0 atIndex:6];
+                [enc setBuffer:c->buf_fx             offset:0 atIndex:7];
+                [enc setBuffer:c->buf_fy             offset:0 atIndex:8];
+                [enc setBuffer:c->buf_fz             offset:0 atIndex:9];
+                [enc setBuffer:c->buf_cell_wall_mask offset:0 atIndex:10];
+                [enc setBuffer:c->buf_geom_1d        offset:0 atIndex:11];
+                [enc setBuffer:g_thermo.buf_hsens_tab offset:0 atIndex:12];
+                [enc setBuffer:g_thermo.buf_mwr_z    offset:0 atIndex:13];
+                [enc setBuffer:c->buf_dp_spec_adv    offset:0 atIndex:14];
+                [enc setBytes:&tp_s length:sizeof(tp_s)       atIndex:15];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+               threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_divg_species_adv_dp, 8, 8, 4)];
+            }
+
+            // Pass 6: Fused interior DEL_RHO_D_DEL_Z + DIV_DIFF_HEAT_FLUX + DELKDELT - U_DOT_DEL_RHO_H_S
+            if (do_fused) {
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                TransParamsC tp_f = tp;
+                tp_f.compute_enthalpy = (uint32_t)do_gpu_enth;
+                [enc setComputePipelineState:g_pso_divg_fused_int];
+                [enc setBuffer:c->buf_tmp             offset:0 atIndex:0];
+                [enc setBuffer:c->buf_rd_dzdx         offset:0 atIndex:1];
+                [enc setBuffer:c->buf_rd_dzdy         offset:0 atIndex:2];
+                [enc setBuffer:c->buf_rd_dzdz         offset:0 atIndex:3];
+                [enc setBuffer:c->buf_kdtdx           offset:0 atIndex:4];
+                [enc setBuffer:c->buf_kdtdy           offset:0 atIndex:5];
+                [enc setBuffer:c->buf_kdtdz           offset:0 atIndex:6];
+                [enc setBuffer:c->buf_u_dot_del_hs    offset:0 atIndex:7];
+                [enc setBuffer:c->buf_divg_zero_mask  offset:0 atIndex:8];
+                [enc setBuffer:c->buf_geom_1d         offset:0 atIndex:9];
+                [enc setBuffer:g_thermo.buf_hsens_tab offset:0 atIndex:10];
+                [enc setBuffer:c->buf_del_rho_d_del_z offset:0 atIndex:11];
+                [enc setBuffer:c->buf_dp_heat_comb    offset:0 atIndex:12];
+                [enc setBytes:&tp_f length:sizeof(tp_f)        atIndex:13];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+               threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_divg_fused_int, 8, 8, 4)];
+            }
+
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "divg_diff_thermal");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     if (do_fused) {
         if (out_dp_heat_ptr) *out_dp_heat_ptr = c->dp_heat_comb;
@@ -6329,14 +6610,17 @@ int fds_apple_velo_deardorff_3d(
     fast_f64_to_f32(mu64,      c->mu_f32,     n_reg);
 
     // Publish Unified Memory residency tags for zero-upload MASS, VELOCITY_FLUX & DIVERGENCE_PART_1!
+    // GPU-C2: NEVER mark res_mu_valid here because CPU COMPUTE_VISCOSITY immediately mutates M%MU
+    // in place for near-wall turbulence (WALE/CONSMAG/MU_DNS), wall ghost mirroring & 12 edges.
+    // fds_apple_velo_flux_3d will upload post-BC M%MU and publish res_mu_valid for DIVERGENCE_PART_1.
     c->res_u = u64; c->res_v = v64; c->res_w = w64;
     c->res_rho = rho64; c->res_zz = zz64;
-    c->res_mu = mu64; c->res_mu_dns = mu_dns64;
+    c->res_mu = NULL; c->res_mu_dns = mu_dns64;
     c->res_uvw_valid   = allow_reuse ? 1 : 0;
     c->res_rho_valid   = allow_reuse ? 1 : 0;
     c->res_zz_valid    = allow_reuse ? 1 : 0;
     c->res_mudns_valid = allow_reuse ? 1 : 0;
-    c->res_mu_valid    = (allow_reuse && !has_interp_ext) ? 1 : 0;
+    c->res_mu_valid    = 0;
 
     int n_ext_walls = c->n_ext_walls_cur;
     if (has_interp_ext && n_ext_walls > 0) {
@@ -6353,84 +6637,88 @@ int fds_apple_velo_deardorff_3d(
     if (jbar > max_dim) max_dim = jbar;
     if (kbar > max_dim) max_dim = kbar;
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-
-        // 1. MU_DNS + UC0 interior
-        [enc setComputePipelineState:g_pso_velo_mudns_uc];
-        [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
-        [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
-        [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
-        [enc setBuffer:c->buf_tmp               offset:0 atIndex:3];
-        [enc setBuffer:c->buf_zz                offset:0 atIndex:4];
-        [enc setBuffer:c->buf_cell_index        offset:0 atIndex:5];
-        [enc setBuffer:c->buf_cell_solid        offset:0 atIndex:6];
-        [enc setBuffer:g_thermo.buf_mursqmw_tab offset:0 atIndex:7];
-        [enc setBuffer:g_thermo.buf_rsq_mw      offset:0 atIndex:8];
-        [enc setBuffer:c->buf_mu_dns            offset:0 atIndex:9];
-        [enc setBuffer:c->buf_uc0               offset:0 atIndex:10];
-        [enc setBytes:&tp length:sizeof(tp)              atIndex:11];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)c->nx_g, (NSUInteger)c->ny_g, (NSUInteger)c->nz_g)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-        // 2. External mesh boundary ghost fill
-        if (n_ext_walls > 0) {
-            [enc setComputePipelineState:g_pso_velo_uc_bc];
-            [enc setBuffer:c->buf_uc0     offset:0 atIndex:0];
-            [enc setBuffer:c->buf_ext_bc  offset:0 atIndex:1];
-            [enc setBuffer:c->buf_ext_uvw offset:0 atIndex:2];
-            [enc setBytes:&tp length:sizeof(tp)    atIndex:3];
-            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_ext_walls, 1, 1)
-           threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            // 1. MU_DNS + UC0 interior
+            [enc setComputePipelineState:g_pso_velo_mudns_uc];
+            [enc setBuffer:c->buf_u                 offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v                 offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w                 offset:0 atIndex:2];
+            [enc setBuffer:c->buf_tmp               offset:0 atIndex:3];
+            [enc setBuffer:c->buf_zz                offset:0 atIndex:4];
+            [enc setBuffer:c->buf_cell_index        offset:0 atIndex:5];
+            [enc setBuffer:c->buf_cell_solid        offset:0 atIndex:6];
+            [enc setBuffer:g_thermo.buf_mursqmw_tab offset:0 atIndex:7];
+            [enc setBuffer:g_thermo.buf_rsq_mw      offset:0 atIndex:8];
+            [enc setBuffer:c->buf_mu_dns            offset:0 atIndex:9];
+            [enc setBuffer:c->buf_uc0               offset:0 atIndex:10];
+            [enc setBytes:&tp length:sizeof(tp)              atIndex:11];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)c->nx_g, (NSUInteger)c->ny_g, (NSUInteger)c->nz_g)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_velo_mudns_uc, 8, 8, 4)];
             [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            // 2. External mesh boundary ghost fill
+            if (n_ext_walls > 0) {
+                [enc setComputePipelineState:g_pso_velo_uc_bc];
+                [enc setBuffer:c->buf_uc0     offset:0 atIndex:0];
+                [enc setBuffer:c->buf_ext_bc  offset:0 atIndex:1];
+                [enc setBuffer:c->buf_ext_uvw offset:0 atIndex:2];
+                [enc setBytes:&tp length:sizeof(tp)    atIndex:3];
+                [enc dispatchThreads:MTLSizeMake((NSUInteger)n_ext_walls, 1, 1)
+               threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_velo_uc_bc, 128), 1, 1)];
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            }
+
+            // 3. FILL_EDGES (12 edges + 8 corners)
+            [enc setComputePipelineState:g_pso_velo_uc_edges];
+            [enc setBuffer:c->buf_uc0 offset:0 atIndex:0];
+            [enc setBytes:&tp length:sizeof(tp) atIndex:1];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)max_dim, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_velo_uc_edges, (max_dim < 64) ? 32UL : 64UL), 1, 1)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            // 4. Separable 1D X test filter (float4)
+            [enc setComputePipelineState:g_pso_velo_tf_x];
+            [enc setBuffer:c->buf_uc0 offset:0 atIndex:0];
+            [enc setBuffer:c->buf_uc1 offset:0 atIndex:1];
+            [enc setBytes:&tp length:sizeof(tp) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)c->ny_g, (NSUInteger)c->nz_g)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_velo_tf_x, 8, 8, 4)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            // 5. Separable 1D Y test filter (float4)
+            [enc setComputePipelineState:g_pso_velo_tf_y];
+            [enc setBuffer:c->buf_uc1 offset:0 atIndex:0];
+            [enc setBuffer:c->buf_uc2 offset:0 atIndex:1];
+            [enc setBytes:&tp length:sizeof(tp) atIndex:2];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)c->nz_g)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_velo_tf_y, 8, 8, 4)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            // 6. Separable 1D Z test filter + Deardorff KSGS & MU
+            [enc setComputePipelineState:g_pso_velo_tf_z_deardorff];
+            [enc setBuffer:c->buf_uc0       offset:0 atIndex:0];
+            [enc setBuffer:c->buf_uc2       offset:0 atIndex:1];
+            [enc setBuffer:c->buf_rho       offset:0 atIndex:2];
+            [enc setBuffer:c->buf_mu_dns    offset:0 atIndex:3];
+            [enc setBuffer:c->buf_les_delta offset:0 atIndex:4];
+            [enc setBuffer:c->buf_mu        offset:0 atIndex:5];
+            [enc setBytes:&tp length:sizeof(tp)      atIndex:6];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_velo_tf_z_deardorff, 8, 8, 4)];
+
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "velo_deardorff");
         }
-
-        // 3. FILL_EDGES (12 edges + 8 corners)
-        [enc setComputePipelineState:g_pso_velo_uc_edges];
-        [enc setBuffer:c->buf_uc0 offset:0 atIndex:0];
-        [enc setBytes:&tp length:sizeof(tp) atIndex:1];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)max_dim, 1, 1)
-       threadsPerThreadgroup:MTLSizeMake((max_dim < 64) ? 32UL : 64UL, 1, 1)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-        // 4. Separable 1D X test filter (float4)
-        [enc setComputePipelineState:g_pso_velo_tf_x];
-        [enc setBuffer:c->buf_uc0 offset:0 atIndex:0];
-        [enc setBuffer:c->buf_uc1 offset:0 atIndex:1];
-        [enc setBytes:&tp length:sizeof(tp) atIndex:2];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)c->ny_g, (NSUInteger)c->nz_g)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-        // 5. Separable 1D Y test filter (float4)
-        [enc setComputePipelineState:g_pso_velo_tf_y];
-        [enc setBuffer:c->buf_uc1 offset:0 atIndex:0];
-        [enc setBuffer:c->buf_uc2 offset:0 atIndex:1];
-        [enc setBytes:&tp length:sizeof(tp) atIndex:2];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)c->nz_g)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-
-        // 6. Separable 1D Z test filter + Deardorff KSGS & MU
-        [enc setComputePipelineState:g_pso_velo_tf_z_deardorff];
-        [enc setBuffer:c->buf_uc0       offset:0 atIndex:0];
-        [enc setBuffer:c->buf_uc2       offset:0 atIndex:1];
-        [enc setBuffer:c->buf_rho       offset:0 atIndex:2];
-        [enc setBuffer:c->buf_mu_dns    offset:0 atIndex:3];
-        [enc setBuffer:c->buf_les_delta offset:0 atIndex:4];
-        [enc setBuffer:c->buf_mu        offset:0 atIndex:5];
-        [enc setBytes:&tp length:sizeof(tp)      atIndex:6];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     fast_f32_to_f64(c->mu_dns_f32, mu_dns64, n_reg);
     fast_f32_to_f64(c->mu_f32,     mu64,     n_reg);
@@ -6503,62 +6791,66 @@ int fds_apple_velo_flux_3d(
     tp.n_edges    = (uint32_t)n_edges;
     tp.foth       = (float)foth;
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            // Pass 1: Vorticity & Stress Tensor (GPU-resident only!)
+            [enc setComputePipelineState:g_pso_velo_vort_stress];
+            [enc setBuffer:c->buf_u    offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v    offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w    offset:0 atIndex:2];
+            [enc setBuffer:c->buf_mu   offset:0 atIndex:3];
+            [enc setBuffer:c->buf_rdxn offset:0 atIndex:4];
+            [enc setBuffer:c->buf_rdyn offset:0 atIndex:5];
+            [enc setBuffer:c->buf_rdzn offset:0 atIndex:6];
+            [enc setBuffer:c->buf_omx  offset:0 atIndex:7];
+            [enc setBuffer:c->buf_omy  offset:0 atIndex:8];
+            [enc setBuffer:c->buf_omz  offset:0 atIndex:9];
+            [enc setBuffer:c->buf_txy  offset:0 atIndex:10];
+            [enc setBuffer:c->buf_txz  offset:0 atIndex:11];
+            [enc setBuffer:c->buf_tyz  offset:0 atIndex:12];
+            [enc setBytes:&tp length:sizeof(tp) atIndex:13];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_velo_vort_stress, 8, 8, 4)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-        // Pass 1: Vorticity & Stress Tensor (GPU-resident only!)
-        [enc setComputePipelineState:g_pso_velo_vort_stress];
-        [enc setBuffer:c->buf_u    offset:0 atIndex:0];
-        [enc setBuffer:c->buf_v    offset:0 atIndex:1];
-        [enc setBuffer:c->buf_w    offset:0 atIndex:2];
-        [enc setBuffer:c->buf_mu   offset:0 atIndex:3];
-        [enc setBuffer:c->buf_rdxn offset:0 atIndex:4];
-        [enc setBuffer:c->buf_rdyn offset:0 atIndex:5];
-        [enc setBuffer:c->buf_rdzn offset:0 atIndex:6];
-        [enc setBuffer:c->buf_omx  offset:0 atIndex:7];
-        [enc setBuffer:c->buf_omy  offset:0 atIndex:8];
-        [enc setBuffer:c->buf_omz  offset:0 atIndex:9];
-        [enc setBuffer:c->buf_txy  offset:0 atIndex:10];
-        [enc setBuffer:c->buf_txz  offset:0 atIndex:11];
-        [enc setBuffer:c->buf_tyz  offset:0 atIndex:12];
-        [enc setBytes:&tp length:sizeof(tp) atIndex:13];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            // Pass 2: FVX, FVY, FVZ
+            [enc setComputePipelineState:g_pso_velo_flux_xyz];
+            [enc setBuffer:c->buf_u          offset:0 atIndex:0];
+            [enc setBuffer:c->buf_v          offset:0 atIndex:1];
+            [enc setBuffer:c->buf_w          offset:0 atIndex:2];
+            [enc setBuffer:c->buf_rho        offset:0 atIndex:3];
+            [enc setBuffer:c->buf_mu         offset:0 atIndex:4];
+            [enc setBuffer:c->buf_dp         offset:0 atIndex:5];
+            [enc setBuffer:c->buf_omx        offset:0 atIndex:6];
+            [enc setBuffer:c->buf_omy        offset:0 atIndex:7];
+            [enc setBuffer:c->buf_omz        offset:0 atIndex:8];
+            [enc setBuffer:c->buf_txy        offset:0 atIndex:9];
+            [enc setBuffer:c->buf_txz        offset:0 atIndex:10];
+            [enc setBuffer:c->buf_tyz        offset:0 atIndex:11];
+            [enc setBuffer:c->buf_cell_index offset:0 atIndex:12];
+            [enc setBuffer:c->buf_cell_edge  offset:0 atIndex:13];
+            [enc setBuffer:c->buf_edge_omega offset:0 atIndex:14];
+            [enc setBuffer:c->buf_edge_tau   offset:0 atIndex:15];
+            [enc setBuffer:c->buf_geom_1d    offset:0 atIndex:16];
+            [enc setBuffer:c->buf_fvx        offset:0 atIndex:17];
+            [enc setBuffer:c->buf_fvy        offset:0 atIndex:18];
+            [enc setBuffer:c->buf_fvz        offset:0 atIndex:19];
+            [enc setBytes:&tp length:sizeof(tp)       atIndex:20];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_velo_flux_xyz, 8, 8, 4)];
 
-        // Pass 2: FVX, FVY, FVZ
-        [enc setComputePipelineState:g_pso_velo_flux_xyz];
-        [enc setBuffer:c->buf_u          offset:0 atIndex:0];
-        [enc setBuffer:c->buf_v          offset:0 atIndex:1];
-        [enc setBuffer:c->buf_w          offset:0 atIndex:2];
-        [enc setBuffer:c->buf_rho        offset:0 atIndex:3];
-        [enc setBuffer:c->buf_mu         offset:0 atIndex:4];
-        [enc setBuffer:c->buf_dp         offset:0 atIndex:5];
-        [enc setBuffer:c->buf_omx        offset:0 atIndex:6];
-        [enc setBuffer:c->buf_omy        offset:0 atIndex:7];
-        [enc setBuffer:c->buf_omz        offset:0 atIndex:8];
-        [enc setBuffer:c->buf_txy        offset:0 atIndex:9];
-        [enc setBuffer:c->buf_txz        offset:0 atIndex:10];
-        [enc setBuffer:c->buf_tyz        offset:0 atIndex:11];
-        [enc setBuffer:c->buf_cell_index offset:0 atIndex:12];
-        [enc setBuffer:c->buf_cell_edge  offset:0 atIndex:13];
-        [enc setBuffer:c->buf_edge_omega offset:0 atIndex:14];
-        [enc setBuffer:c->buf_edge_tau   offset:0 atIndex:15];
-        [enc setBuffer:c->buf_geom_1d    offset:0 atIndex:16];
-        [enc setBuffer:c->buf_fvx        offset:0 atIndex:17];
-        [enc setBuffer:c->buf_fvy        offset:0 atIndex:18];
-        [enc setBuffer:c->buf_fvz        offset:0 atIndex:19];
-        [enc setBytes:&tp length:sizeof(tp)       atIndex:20];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)(ibar + 1), (NSUInteger)(jbar + 1), (NSUInteger)(kbar + 1))
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "velo_flux");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     fast_f32_to_f64(c->fvx, fvx64, n_reg);
     fast_f32_to_f64(c->fvy, fvy64, n_reg);
@@ -6608,6 +6900,7 @@ typedef struct {
     float r1_cft;
     float r1_y_o2_min;
     float r1_chi_r_t;
+    float reac_chi_r_t[FIRE_MAX_REAC_C];
 } FireParamsC;
 
 typedef struct {
@@ -6791,17 +7084,16 @@ int fds_apple_fire_solve_mesh(
     FireMeshCache *fc = get_or_init_fire_cache(nm, max_cells, out_stride);
     if (!fc) return 0;
 
-    // Update per-step chi_r_t ramp values in reaction buffer (tiny <= 8 entries)
-    for (int nr = 0; nr < g_fire_global.n_reactions; ++nr) {
-        g_fire_global.reacs[nr].chi_r_t = (float)reac_chi_r_t[nr];
-    }
-
     size_t n_pad = (size_t)c->nx_p * (size_t)c->ny_p * (size_t)c->nz_p;
     size_t n_reg = (size_t)c->nx_g * (size_t)c->ny_g * (size_t)c->nz_g;
     fast_f64_to_f32(rho64, c->rho_f32, n_pad);
     fast_f64_to_f32(tmp64, c->tmp_f32, n_pad);
     fast_f64_to_f32(zz64,  c->zz_f32,  n_pad * (size_t)n_tracked_species);
     fast_f64_to_f32(mu64,  c->mu_f32,  n_reg);
+    // GPU-C3: c->rho_f32/zz_f32/mu_f32 overwritten (and zz_f32 only partial n_tracked_species)
+    c->res_rho_valid = 0;
+    c->res_zz_valid  = 0;
+    c->res_mu_valid  = 0;
 
     fc->active_cnt[0] = 0u;
     fc->indirect_args[0] = 0u;
@@ -6844,59 +7136,66 @@ int fds_apple_fire_solve_mesh(
     fp.r1_cft            = g_fire_global.r1_cft;
     fp.r1_y_o2_min       = g_fire_global.r1_y_o2_min;
     fp.r1_chi_r_t        = (float)reac_chi_r_t[0];
+    for (int nr = 0; nr < g_fire_global.n_reactions && nr < FIRE_MAX_REAC_C; ++nr) {
+        fp.reac_chi_r_t[nr] = (float)reac_chi_r_t[nr];
+    }
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            // Pass 1: Compact active reacting cells on GPU
+            [enc setComputePipelineState:g_pso_fire_compact];
+            [enc setBuffer:c->buf_zz               offset:0 atIndex:0];
+            [enc setBuffer:c->buf_cell_wall_mask   offset:0 atIndex:1];
+            [enc setBuffer:g_fire_global.buf_reacs offset:0 atIndex:2];
+            [enc setBuffer:fc->buf_active_cnt      offset:0 atIndex:3];
+            [enc setBuffer:fc->buf_active_ijk      offset:0 atIndex:4];
+            [enc setBytes:&fp length:sizeof(fp)             atIndex:5];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
+           threadsPerThreadgroup:fds_metal_clamp_tgs_3d(g_pso_fire_compact, 8, 8, 4)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-        // Pass 1: Compact active reacting cells on GPU
-        [enc setComputePipelineState:g_pso_fire_compact];
-        [enc setBuffer:c->buf_zz               offset:0 atIndex:0];
-        [enc setBuffer:c->buf_cell_wall_mask   offset:0 atIndex:1];
-        [enc setBuffer:g_fire_global.buf_reacs offset:0 atIndex:2];
-        [enc setBuffer:fc->buf_active_cnt      offset:0 atIndex:3];
-        [enc setBuffer:fc->buf_active_ijk      offset:0 atIndex:4];
-        [enc setBytes:&fp length:sizeof(fp)             atIndex:5];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)ibar, (NSUInteger)jbar, (NSUInteger)kbar)
-       threadsPerThreadgroup:MTLSizeMake(8, 8, 4)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            // Pass 2: Build indirect dispatch arguments (1 thread, zero CPU sync!)
+            [enc setComputePipelineState:g_pso_fire_prep_indirect];
+            [enc setBuffer:fc->buf_active_cnt    offset:0 atIndex:0];
+            [enc setBuffer:fc->buf_indirect_args offset:0 atIndex:1];
+            [enc dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-        // Pass 2: Build indirect dispatch arguments (1 thread, zero CPU sync!)
-        [enc setComputePipelineState:g_pso_fire_prep_indirect];
-        [enc setBuffer:fc->buf_active_cnt    offset:0 atIndex:0];
-        [enc setBuffer:fc->buf_indirect_args offset:0 atIndex:1];
-        [enc dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            // Pass 3: Indirect-dispatched compacted Fast-Chemistry EDC + Source Terms
+            [enc setComputePipelineState:g_pso_fire_edc];
+            [enc setBuffer:fc->buf_active_cnt      offset:0 atIndex:0];
+            [enc setBuffer:fc->buf_active_ijk      offset:0 atIndex:1];
+            [enc setBuffer:c->buf_zz               offset:0 atIndex:2];
+            [enc setBuffer:c->buf_rho              offset:0 atIndex:3];
+            [enc setBuffer:c->buf_tmp              offset:0 atIndex:4];
+            [enc setBuffer:c->buf_mu               offset:0 atIndex:5];
+            [enc setBuffer:c->buf_les_delta        offset:0 atIndex:6];
+            [enc setBuffer:c->buf_geom_1d          offset:0 atIndex:7];
+            [enc setBuffer:g_thermo.buf_dz_tab     offset:0 atIndex:8];
+            [enc setBuffer:g_thermo.buf_hsens_tab  offset:0 atIndex:9];
+            [enc setBuffer:g_thermo.buf_cpz_tab    offset:0 atIndex:10];
+            [enc setBuffer:g_thermo.buf_cpbar_tab  offset:0 atIndex:11];
+            [enc setBuffer:g_fire_global.buf_reacs offset:0 atIndex:12];
+            [enc setBuffer:g_fire_global.buf_sinfo offset:0 atIndex:13];
+            [enc setBuffer:fc->buf_out_gi          offset:0 atIndex:14];
+            [enc setBuffer:fc->buf_out_vals        offset:0 atIndex:15];
+            [enc setBytes:&fp length:sizeof(fp)             atIndex:16];
+            [enc dispatchThreadgroupsWithIndirectBuffer:fc->buf_indirect_args
+                                   indirectBufferOffset:0
+                                  threadsPerThreadgroup:MTLSizeMake(fds_metal_clamp_tgs_1d(g_pso_fire_edc, 64), 1, 1)];
 
-        // Pass 3: Indirect-dispatched compacted Fast-Chemistry EDC + Source Terms
-        [enc setComputePipelineState:g_pso_fire_edc];
-        [enc setBuffer:fc->buf_active_cnt      offset:0 atIndex:0];
-        [enc setBuffer:fc->buf_active_ijk      offset:0 atIndex:1];
-        [enc setBuffer:c->buf_zz               offset:0 atIndex:2];
-        [enc setBuffer:c->buf_rho              offset:0 atIndex:3];
-        [enc setBuffer:c->buf_tmp              offset:0 atIndex:4];
-        [enc setBuffer:c->buf_mu               offset:0 atIndex:5];
-        [enc setBuffer:c->buf_les_delta        offset:0 atIndex:6];
-        [enc setBuffer:c->buf_geom_1d          offset:0 atIndex:7];
-        [enc setBuffer:g_thermo.buf_dz_tab     offset:0 atIndex:8];
-        [enc setBuffer:g_thermo.buf_hsens_tab  offset:0 atIndex:9];
-        [enc setBuffer:g_thermo.buf_cpz_tab    offset:0 atIndex:10];
-        [enc setBuffer:g_thermo.buf_cpbar_tab  offset:0 atIndex:11];
-        [enc setBuffer:g_fire_global.buf_reacs offset:0 atIndex:12];
-        [enc setBuffer:g_fire_global.buf_sinfo offset:0 atIndex:13];
-        [enc setBuffer:fc->buf_out_gi          offset:0 atIndex:14];
-        [enc setBuffer:fc->buf_out_vals        offset:0 atIndex:15];
-        [enc setBytes:&fp length:sizeof(fp)             atIndex:16];
-        [enc dispatchThreadgroupsWithIndirectBuffer:fc->buf_indirect_args
-                               indirectBufferOffset:0
-                              threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
-
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "fire_edc");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     *out_n_active = (int)fc->active_cnt[0];
     *out_gi_ptr   = (void *)fc->out_gi;
@@ -7248,41 +7547,45 @@ int fds_apple_ht1d_pyro_solve_batch(
     pp.tmp_min           = (float)tmp_min;
     pp.tmp_max           = (float)tmp_max;
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        id<MTLComputePipelineState> pso = (pc->max_nwp <= 16) ? g_pso_ht1d_pyro_16 : g_pso_ht1d_pyro_64;
-        [enc setComputePipelineState:pso];
-        [enc setBuffer:pc->buf_tmp_all            offset:0 atIndex:0];
-        [enc setBuffer:pc->buf_dtmp_all           offset:0 atIndex:1];
-        [enc setBuffer:pc->buf_rho_all            offset:0 atIndex:2];
-        [enc setBuffer:pc->buf_rho_dot_all        offset:0 atIndex:3];
-        [enc setBuffer:pc->buf_x_all              offset:0 atIndex:4];
-        [enc setBuffer:pc->buf_dx_old_all         offset:0 atIndex:5];
-        [enc setBuffer:pc->buf_line_dyn           offset:0 atIndex:6];
-        [enc setBuffer:pc->buf_layer_flt          offset:0 atIndex:7];
-        [enc setBuffer:pc->buf_layer_int          offset:0 atIndex:8];
-        [enc setBuffer:pc->buf_out_flux           offset:0 atIndex:9];
-        [enc setBuffer:pc->buf_ks_all             offset:0 atIndex:10];
-        [enc setBuffer:pc->buf_rcs_all            offset:0 atIndex:11];
-        [enc setBuffer:pc->buf_line_meta          offset:0 atIndex:12];
-        [enc setBuffer:pc->buf_surf_info          offset:0 atIndex:13];
-        [enc setBuffer:g_pyro_matl.buf_matls      offset:0 atIndex:14];
-        [enc setBuffer:g_ht1d_matl.buf_mat_k_s    offset:0 atIndex:15];
-        [enc setBuffer:g_ht1d_matl.buf_mat_c_s    offset:0 atIndex:16];
-        [enc setBuffer:g_pyro_matl.buf_mat_h_r    offset:0 atIndex:17];
-        [enc setBuffer:g_pyro_matl.buf_spec_h_g   offset:0 atIndex:18];
-        [enc setBytes:&pp length:sizeof(pp)                atIndex:19];
-        NSUInteger tgs = (n_lines < 64) ? 32UL : 64UL;
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_lines, 1, 1)
-       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            id<MTLComputePipelineState> pso = (pc->max_nwp <= 16) ? g_pso_ht1d_pyro_16 : g_pso_ht1d_pyro_64;
+            [enc setComputePipelineState:pso];
+            [enc setBuffer:pc->buf_tmp_all            offset:0 atIndex:0];
+            [enc setBuffer:pc->buf_dtmp_all           offset:0 atIndex:1];
+            [enc setBuffer:pc->buf_rho_all            offset:0 atIndex:2];
+            [enc setBuffer:pc->buf_rho_dot_all        offset:0 atIndex:3];
+            [enc setBuffer:pc->buf_x_all              offset:0 atIndex:4];
+            [enc setBuffer:pc->buf_dx_old_all         offset:0 atIndex:5];
+            [enc setBuffer:pc->buf_line_dyn           offset:0 atIndex:6];
+            [enc setBuffer:pc->buf_layer_flt          offset:0 atIndex:7];
+            [enc setBuffer:pc->buf_layer_int          offset:0 atIndex:8];
+            [enc setBuffer:pc->buf_out_flux           offset:0 atIndex:9];
+            [enc setBuffer:pc->buf_ks_all             offset:0 atIndex:10];
+            [enc setBuffer:pc->buf_rcs_all            offset:0 atIndex:11];
+            [enc setBuffer:pc->buf_line_meta          offset:0 atIndex:12];
+            [enc setBuffer:pc->buf_surf_info          offset:0 atIndex:13];
+            [enc setBuffer:g_pyro_matl.buf_matls      offset:0 atIndex:14];
+            [enc setBuffer:g_ht1d_matl.buf_mat_k_s    offset:0 atIndex:15];
+            [enc setBuffer:g_ht1d_matl.buf_mat_c_s    offset:0 atIndex:16];
+            [enc setBuffer:g_pyro_matl.buf_mat_h_r    offset:0 atIndex:17];
+            [enc setBuffer:g_pyro_matl.buf_spec_h_g   offset:0 atIndex:18];
+            [enc setBytes:&pp length:sizeof(pp)                atIndex:19];
+            NSUInteger tgs = fds_metal_clamp_tgs_1d(pso, (n_lines < 64) ? 32UL : 64UL);
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_lines, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "ht1d_pyro");
+        }
     }
     fesetenv(&saved);
-    return 1;
+    return cb_ok;
 }
 
 // ============================================================================
@@ -7657,17 +7960,22 @@ int fds_apple_part_ensure_move_bufs(
     int nm, int n_elig,
     void **out_pflt, void **out_pint, void **out_pout, void **out_pstat)
 {
-    if (!g_part_cache || nm >= g_part_cap || !g_part_cache[nm] || !g_part_cache[nm]->ready) return 0;
+    if (nm < 0 || n_elig <= 0) return 0;
+    pthread_mutex_lock(&g_part_lock);
+    if (!g_part_cache || nm >= g_part_cap || !g_part_cache[nm] || !g_part_cache[nm]->ready) {
+        pthread_mutex_unlock(&g_part_lock);
+        return 0;
+    }
     PartMeshCache *pm = g_part_cache[nm];
     if (n_elig > pm->move_cap) {
         int new_cap = (pm->move_cap > 0) ? pm->move_cap : 4096;
         while (new_cap < n_elig) new_cap *= 2;
         fenv_t saved; feholdexcept(&saved);
         @autoreleasepool {
-            pm->buf_p_flt = nil;  free(pm->p_flt);
-            pm->buf_p_int = nil;  free(pm->p_int);
-            pm->buf_p_out = nil;  free(pm->p_out);
-            pm->buf_p_stat = nil; free(pm->p_stat);
+            pm->buf_p_flt = nil;  free(pm->p_flt);  pm->p_flt = NULL;
+            pm->buf_p_int = nil;  free(pm->p_int);  pm->p_int = NULL;
+            pm->buf_p_out = nil;  free(pm->p_out);  pm->p_out = NULL;
+            pm->buf_p_stat = nil; free(pm->p_stat); pm->p_stat = NULL;
             size_t sz = 0;
             pm->p_flt  = (float *)aligned_shared_alloc((size_t)new_cap * 12UL * sizeof(float), &sz);
             pm->buf_p_flt  = wrap_shared_buf(pm->p_flt, sz);
@@ -7677,6 +7985,12 @@ int fds_apple_part_ensure_move_bufs(
             pm->buf_p_out  = wrap_shared_buf(pm->p_out, sz);
             pm->p_stat = (int32_t *)aligned_shared_alloc((size_t)new_cap * sizeof(int32_t), &sz);
             pm->buf_p_stat = wrap_shared_buf(pm->p_stat, sz);
+            if (!pm->buf_p_flt || !pm->buf_p_int || !pm->buf_p_out || !pm->buf_p_stat) {
+                pm->move_cap = 0;
+                fesetenv(&saved);
+                pthread_mutex_unlock(&g_part_lock);
+                return 0;
+            }
             pm->move_cap = new_cap;
         }
         fesetenv(&saved);
@@ -7685,6 +7999,7 @@ int fds_apple_part_ensure_move_bufs(
     *out_pint  = (void *)pm->p_int;
     *out_pout  = (void *)pm->p_out;
     *out_pstat = (void *)pm->p_stat;
+    pthread_mutex_unlock(&g_part_lock);
     return 1;
 }
 
@@ -7720,17 +8035,20 @@ int fds_apple_part_move_solve(
 
     fast_f64_to_f32(pbar64, pm->pbar, (size_t)pm->nz_g * (size_t)(pm->n_zone + 1));
     if (n_lp_arr > 0 && g_part_global.any_wake) {
+        pthread_mutex_lock(&g_part_lock);
         if (n_lp_arr > pm->n_lp_arr_cap) {
             fenv_t s2; feholdexcept(&s2);
             @autoreleasepool {
-                pm->buf_avg_drop_den = nil; free(pm->avg_drop_den);
+                pm->buf_avg_drop_den = nil; free(pm->avg_drop_den); pm->avg_drop_den = NULL;
                 size_t sz = 0;
                 pm->avg_drop_den = (float *)aligned_shared_alloc(n_tot * (size_t)n_lp_arr * sizeof(float), &sz);
                 pm->buf_avg_drop_den = wrap_shared_buf(pm->avg_drop_den, sz);
-                pm->n_lp_arr_cap = n_lp_arr;
+                pm->n_lp_arr_cap = pm->buf_avg_drop_den ? n_lp_arr : 0;
             }
             fesetenv(&s2);
         }
+        pthread_mutex_unlock(&g_part_lock);
+        if (!pm->buf_avg_drop_den) return 0;
         fast_f64_to_f32(avg_drop_den64, pm->avg_drop_den, n_tot * (size_t)n_lp_arr);
     }
 
@@ -7780,42 +8098,47 @@ int fds_apple_part_move_solve(
     mp.gx = (float)gx; mp.gy = (float)gy; mp.gz = (float)gz;
     mp.tmp_min = (float)tmp_min;
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:g_pso_part_move_gas];
-        [enc setBuffer:pm->buf_p_flt             offset:0 atIndex:0];
-        [enc setBuffer:pm->buf_p_int             offset:0 atIndex:1];
-        [enc setBuffer:pm->buf_p_out             offset:0 atIndex:2];
-        [enc setBuffer:pm->buf_p_stat            offset:0 atIndex:3];
-        [enc setBuffer:pm->buf_fvx_d             offset:0 atIndex:4];
-        [enc setBuffer:pm->buf_fvy_d             offset:0 atIndex:5];
-        [enc setBuffer:pm->buf_fvz_d             offset:0 atIndex:6];
-        [enc setBuffer:tc->buf_u                 offset:0 atIndex:7];
-        [enc setBuffer:tc->buf_v                 offset:0 atIndex:8];
-        [enc setBuffer:tc->buf_w                 offset:0 atIndex:9];
-        [enc setBuffer:tc->buf_rho               offset:0 atIndex:10];
-        [enc setBuffer:tc->buf_tmp               offset:0 atIndex:11];
-        [enc setBuffer:tc->buf_zz                offset:0 atIndex:12];
-        [enc setBuffer:g_thermo.buf_mursqmw_tab  offset:0 atIndex:13];
-        [enc setBuffer:g_thermo.buf_rsq_mw       offset:0 atIndex:14];
-        [enc setBuffer:pm->buf_grid_flt          offset:0 atIndex:15];
-        [enc setBuffer:pm->buf_cell_index        offset:0 atIndex:16];
-        [enc setBuffer:pm->buf_wall_mask         offset:0 atIndex:17];
-        [enc setBuffer:pm->buf_pzone             offset:0 atIndex:18];
-        [enc setBuffer:pm->buf_pbar              offset:0 atIndex:19];
-        [enc setBuffer:pm->buf_avg_drop_den      offset:0 atIndex:20];
-        [enc setBuffer:g_part_global.buf_lpc     offset:0 atIndex:21];
-        [enc setBytes:&mp length:sizeof(mp)               atIndex:22];
-        NSUInteger tgs = (n_elig < 64) ? 32UL : 64UL;
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_elig, 1, 1)
-       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_part_move_gas];
+            [enc setBuffer:pm->buf_p_flt             offset:0 atIndex:0];
+            [enc setBuffer:pm->buf_p_int             offset:0 atIndex:1];
+            [enc setBuffer:pm->buf_p_out             offset:0 atIndex:2];
+            [enc setBuffer:pm->buf_p_stat            offset:0 atIndex:3];
+            [enc setBuffer:pm->buf_fvx_d             offset:0 atIndex:4];
+            [enc setBuffer:pm->buf_fvy_d             offset:0 atIndex:5];
+            [enc setBuffer:pm->buf_fvz_d             offset:0 atIndex:6];
+            [enc setBuffer:tc->buf_u                 offset:0 atIndex:7];
+            [enc setBuffer:tc->buf_v                 offset:0 atIndex:8];
+            [enc setBuffer:tc->buf_w                 offset:0 atIndex:9];
+            [enc setBuffer:tc->buf_rho               offset:0 atIndex:10];
+            [enc setBuffer:tc->buf_tmp               offset:0 atIndex:11];
+            [enc setBuffer:tc->buf_zz                offset:0 atIndex:12];
+            [enc setBuffer:g_thermo.buf_mursqmw_tab  offset:0 atIndex:13];
+            [enc setBuffer:g_thermo.buf_rsq_mw       offset:0 atIndex:14];
+            [enc setBuffer:pm->buf_grid_flt          offset:0 atIndex:15];
+            [enc setBuffer:pm->buf_cell_index        offset:0 atIndex:16];
+            [enc setBuffer:pm->buf_wall_mask         offset:0 atIndex:17];
+            [enc setBuffer:pm->buf_pzone             offset:0 atIndex:18];
+            [enc setBuffer:pm->buf_pbar              offset:0 atIndex:19];
+            [enc setBuffer:pm->buf_avg_drop_den      offset:0 atIndex:20];
+            [enc setBuffer:g_part_global.buf_lpc     offset:0 atIndex:21];
+            [enc setBytes:&mp length:sizeof(mp)               atIndex:22];
+            NSUInteger tgs = fds_metal_clamp_tgs_1d(g_pso_part_move_gas, (n_elig < 64) ? 32UL : 64UL);
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_elig, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "part_move");
+        }
     }
     fesetenv(&saved);
+    if (!cb_ok) return 0;
 
     *out_fvxd = (void *)pm->fvx_d;
     *out_fvyd = (void *)pm->fvy_d;
@@ -7925,44 +8248,48 @@ int fds_apple_part_evap_solve(
     ep.sphere_film_fac   = (float)sphere_film_fac;
     ep.dy_min_blow       = (float)dy_min_blow;
 
+    int cb_ok = 0;
     fenv_t saved; feholdexcept(&saved);
     @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:g_pso_part_evap_cell];
-        [enc setBuffer:pm->buf_c_in                   offset:0 atIndex:0];
-        [enc setBuffer:pm->buf_c_zz                   offset:0 atIndex:1];
-        [enc setBuffer:pm->buf_c_ptr                  offset:0 atIndex:2];
-        [enc setBuffer:pm->buf_c_out                  offset:0 atIndex:3];
-        [enc setBuffer:pm->buf_c_stat                 offset:0 atIndex:4];
-        [enc setBuffer:pm->buf_d_in                   offset:0 atIndex:5];
-        [enc setBuffer:pm->buf_d_int                  offset:0 atIndex:6];
-        [enc setBuffer:pm->buf_d_out                  offset:0 atIndex:7];
-        [enc setBuffer:g_thermo.buf_dz_tab            offset:0 atIndex:8];
-        [enc setBuffer:g_thermo.buf_hsens_tab         offset:0 atIndex:9];
-        [enc setBuffer:g_thermo.buf_cpz_tab           offset:0 atIndex:10];
-        [enc setBuffer:g_thermo.buf_cpbar_tab         offset:0 atIndex:11];
-        [enc setBuffer:g_thermo.buf_krsqmw_tab        offset:0 atIndex:12];
-        [enc setBuffer:g_thermo.buf_mursqmw_tab       offset:0 atIndex:13];
-        [enc setBuffer:g_thermo.buf_rsq_mw            offset:0 atIndex:14];
-        [enc setBuffer:g_thermo.buf_mwr_z             offset:0 atIndex:15];
-        [enc setBuffer:g_part_global.buf_hv_tabs      offset:0 atIndex:16];
-        [enc setBuffer:g_part_global.buf_cpl_tabs     offset:0 atIndex:17];
-        [enc setBuffer:g_part_global.buf_cpl_cumsum   offset:0 atIndex:18];
-        [enc setBuffer:g_part_global.buf_cplbar_tabs  offset:0 atIndex:19];
-        [enc setBuffer:g_part_global.buf_lpc          offset:0 atIndex:20];
-        [enc setBuffer:g_part_global.buf_spec         offset:0 atIndex:21];
-        [enc setBuffer:g_part_global.buf_evap         offset:0 atIndex:22];
-        [enc setBytes:&ep length:sizeof(ep)                    atIndex:23];
-        NSUInteger tgs = (n_occ < 64) ? 32UL : 64UL;
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)n_occ, 1, 1)
-       threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (enc) {
+            [enc setComputePipelineState:g_pso_part_evap_cell];
+            [enc setBuffer:pm->buf_c_in                   offset:0 atIndex:0];
+            [enc setBuffer:pm->buf_c_zz                   offset:0 atIndex:1];
+            [enc setBuffer:pm->buf_c_ptr                  offset:0 atIndex:2];
+            [enc setBuffer:pm->buf_c_out                  offset:0 atIndex:3];
+            [enc setBuffer:pm->buf_c_stat                 offset:0 atIndex:4];
+            [enc setBuffer:pm->buf_d_in                   offset:0 atIndex:5];
+            [enc setBuffer:pm->buf_d_int                  offset:0 atIndex:6];
+            [enc setBuffer:pm->buf_d_out                  offset:0 atIndex:7];
+            [enc setBuffer:g_thermo.buf_dz_tab            offset:0 atIndex:8];
+            [enc setBuffer:g_thermo.buf_hsens_tab         offset:0 atIndex:9];
+            [enc setBuffer:g_thermo.buf_cpz_tab           offset:0 atIndex:10];
+            [enc setBuffer:g_thermo.buf_cpbar_tab         offset:0 atIndex:11];
+            [enc setBuffer:g_thermo.buf_krsqmw_tab        offset:0 atIndex:12];
+            [enc setBuffer:g_thermo.buf_mursqmw_tab       offset:0 atIndex:13];
+            [enc setBuffer:g_thermo.buf_rsq_mw            offset:0 atIndex:14];
+            [enc setBuffer:g_thermo.buf_mwr_z             offset:0 atIndex:15];
+            [enc setBuffer:g_part_global.buf_hv_tabs      offset:0 atIndex:16];
+            [enc setBuffer:g_part_global.buf_cpl_tabs     offset:0 atIndex:17];
+            [enc setBuffer:g_part_global.buf_cpl_cumsum   offset:0 atIndex:18];
+            [enc setBuffer:g_part_global.buf_cplbar_tabs  offset:0 atIndex:19];
+            [enc setBuffer:g_part_global.buf_lpc          offset:0 atIndex:20];
+            [enc setBuffer:g_part_global.buf_spec         offset:0 atIndex:21];
+            [enc setBuffer:g_part_global.buf_evap         offset:0 atIndex:22];
+            [enc setBytes:&ep length:sizeof(ep)                    atIndex:23];
+            NSUInteger tgs = fds_metal_clamp_tgs_1d(g_pso_part_evap_cell, (n_occ < 64) ? 32UL : 64UL);
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)n_occ, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(tgs, 1, 1)];
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "part_evap");
+        }
     }
     fesetenv(&saved);
-    return 1;
+    return cb_ok;
 }
 
 // ============================================================================
@@ -7991,6 +8318,10 @@ id<MTLBuffer> fds_metal_wrap_shared_buf(void *ptr, size_t aligned_bytes) {
     return wrap_shared_buf(ptr, aligned_bytes);
 }
 
+id<MTLBuffer> fds_metal_wrap_shared_buf_owned(void *ptr, size_t aligned_bytes) {
+    return wrap_shared_buf_owned(ptr, aligned_bytes);
+}
+
 void fds_metal_fast_f64_to_f32(const double *src, float *dst, size_t n) {
     fast_f64_to_f32(src, dst, n);
 }
@@ -8000,26 +8331,36 @@ void fds_metal_fast_f32_to_f64(const float *src, double *dst, size_t n) {
 }
 
 int fds_metal_get_thermo_mu_bufs(
-    id<MTLBuffer> *out_mursqmw, id<MTLBuffer> *out_rsq_mw,
+    id<MTLBuffer> __strong *out_mursqmw, id<MTLBuffer> __strong *out_rsq_mw,
     int *out_i_max_temp, int *out_n_tracked)
 {
-    if (!g_thermo.ready) return 0;
+    pthread_mutex_lock(&g_trans_lock);
+    if (!g_thermo.ready || !g_thermo.buf_mursqmw_tab || !g_thermo.buf_rsq_mw) {
+        pthread_mutex_unlock(&g_trans_lock);
+        return 0;
+    }
     if (out_mursqmw)    *out_mursqmw    = g_thermo.buf_mursqmw_tab;
     if (out_rsq_mw)     *out_rsq_mw     = g_thermo.buf_rsq_mw;
     if (out_i_max_temp) *out_i_max_temp = g_thermo.i_max_temp;
     if (out_n_tracked)  *out_n_tracked  = g_thermo.n_tracked_species;
+    pthread_mutex_unlock(&g_trans_lock);
     return 1;
 }
 
 int fds_metal_get_ht1d_matl_bufs(
-    id<MTLBuffer> *out_mat_k_s, id<MTLBuffer> *out_mat_c_s,
+    id<MTLBuffer> __strong *out_mat_k_s, id<MTLBuffer> __strong *out_mat_c_s,
     int *out_i_max_temp, int *out_n_matl)
 {
-    if (!g_ht1d_matl.ready) return 0;
+    pthread_mutex_lock(&g_ht1d_lock);
+    if (!g_ht1d_matl.ready || !g_ht1d_matl.buf_mat_k_s || !g_ht1d_matl.buf_mat_c_s) {
+        pthread_mutex_unlock(&g_ht1d_lock);
+        return 0;
+    }
     if (out_mat_k_s)    *out_mat_k_s    = g_ht1d_matl.buf_mat_k_s;
     if (out_mat_c_s)    *out_mat_c_s    = g_ht1d_matl.buf_mat_c_s;
     if (out_i_max_temp) *out_i_max_temp = g_ht1d_matl.i_max_temp;
     if (out_n_matl)     *out_n_matl     = g_ht1d_matl.n_matl;
+    pthread_mutex_unlock(&g_ht1d_lock);
     return 1;
 }
 
@@ -8030,7 +8371,8 @@ int fds_metal_spectral_pois3d(
     double dx, double dy, double dz,
     double *rhs_inout)
 {
-    if (L < 3 || M < 3 || N < 3 || !rhs_inout) return 0;
+    resolve_env_backend_once();
+    if (slot_id < 0 || L < 3 || M < 3 || N < 3 || !rhs_inout) return 0;
     double save_f[16];
     memset(save_f, 0, sizeof(save_f));
     save_f[1 + 3]  = 0.0;
@@ -8049,8 +8391,9 @@ int fds_metal_spectral_pois3d(
     if (!hx_f) return 0;
     for (int i = 0; i < L + 2; ++i) hx_f[i] = 1.0;
 
-    int cache_nm = 2000 + slot_id;
-    PoisMeshCache *c = get_pois_cache(cache_nm, L, M, N, L, save_f, hx_f);
+    // GPU-H1: Dedicated spectral cache table (zero collision with Fishpak mesh NM!)
+    PoisMeshCache *c = get_pois_cache_table(&g_spec_pois_cache, &g_spec_pois_cap,
+                                            slot_id, L, M, N, L, save_f, hx_f);
     free(hx_f);
     if (!c) return 0;
 
@@ -8058,15 +8401,8 @@ int fds_metal_spectral_pois3d(
     int singular = ((lbc == 0 || lbc == 3) && (mbc == 0 || mbc == 3) && (nbc == 0 || nbc == 3));
     if (singular) subtract_hx_weighted_mean(c, rhs_inout);
 
-    size_t min_metal_cells = 1000000UL;
-    const char *fmc = getenv("FDS_METAL_POIS_MIN_CELLS");
-    if (fmc && atol(fmc) > 0) min_metal_cells = (size_t)atol(fmc);
-    int force_metal = 0;
-    const char *fmp = getenv("FDS_METAL_POIS_FORCE");
-    if (fmp && atoi(fmp) != 0) force_metal = 1;
-
     // For a preconditioner pass, single-pass FP32 Metal (when >= threshold) or FP64 Accelerate AMX is ideal
-    if (g_backend_mode == FDS_BACKEND_METAL && c->metal_ready && (LMN >= min_metal_cells || force_metal)) {
+    if (g_backend_mode == FDS_BACKEND_METAL && c->metal_ready && (LMN >= g_min_metal_pois_cells || g_force_metal_pois)) {
         double max_b = 0.0;
         for (size_t idx = 0; idx < LMN; ++idx) {
             double av = fabs(rhs_inout[idx]);
@@ -8075,8 +8411,11 @@ int fds_metal_spectral_pois3d(
         if (max_b > 0.0) {
             double inv_b = 1.0 / max_b;
             for (size_t idx = 0; idx < LMN; ++idx) c->rhs_f32[idx] = (float)(rhs_inout[idx] * inv_b);
-            run_metal_pois_pass(c);
-            for (size_t idx = 0; idx < LMN; ++idx) rhs_inout[idx] = (double)c->rhs_f32[idx] * max_b;
+            if (run_metal_pois_pass(c)) {
+                for (size_t idx = 0; idx < LMN; ++idx) rhs_inout[idx] = (double)c->rhs_f32[idx] * max_b;
+            } else {
+                run_accel_pois_fp64(c, rhs_inout);
+            }
         } else {
             memset(rhs_inout, 0, LMN * sizeof(double));
         }
@@ -8089,7 +8428,42 @@ int fds_metal_spectral_pois3d(
 }
 
 void fds_metal_spectral_pois3d_free(int slot_id) {
-    (void)slot_id; // Cache reused safely across zones/solves
+    if (slot_id < 0) return;
+    pthread_mutex_lock(&g_pois_lock);
+    if (g_spec_pois_cache && slot_id < g_spec_pois_cap && g_spec_pois_cache[slot_id]) {
+        free_pois_cache_contents(g_spec_pois_cache[slot_id]);
+        free(g_spec_pois_cache[slot_id]);
+        g_spec_pois_cache[slot_id] = NULL;
+    }
+    pthread_mutex_unlock(&g_pois_lock);
+}
+
+void fds_apple_shutdown(void) {
+    @autoreleasepool {
+        fds_apple_geom_pres_shutdown();
+        fds_apple_ext_shutdown();
+
+        pthread_mutex_lock(&g_pois_lock);
+        if (g_pois_cache) {
+            for (int i = 0; i < g_pois_cap; ++i) {
+                if (g_pois_cache[i]) {
+                    free_pois_cache_contents(g_pois_cache[i]);
+                    free(g_pois_cache[i]);
+                }
+            }
+            free(g_pois_cache); g_pois_cache = NULL; g_pois_cap = 0;
+        }
+        if (g_spec_pois_cache) {
+            for (int i = 0; i < g_spec_pois_cap; ++i) {
+                if (g_spec_pois_cache[i]) {
+                    free_pois_cache_contents(g_spec_pois_cache[i]);
+                    free(g_spec_pois_cache[i]);
+                }
+            }
+            free(g_spec_pois_cache); g_spec_pois_cache = NULL; g_spec_pois_cap = 0;
+        }
+        pthread_mutex_unlock(&g_pois_lock);
+    }
 }
 
 #endif // WITH_APPLE_SILICON
