@@ -175,6 +175,9 @@ velo.o: FFLAGS += $(FOPENMPFLAGS)
 radi.o: FFLAGS += $(FOPENMPFLAGS)
 wall.o: FFLAGS += $(FOPENMPFLAGS)
 main.o: FFLAGS += $(FOPENMPFLAGS)
+init.o: FFLAGS += $(FOPENMPFLAGS) # [HOOK:io-init]
+dump.o: FFLAGS += $(FOPENMPFLAGS) # [HOOK:io-init]
+smvv.o: FFLAGS += $(FOPENMPFLAGS) # [HOOK:io-init]
 
 ccib.obj: FFLAGS += $(FOPENMPFLAGS)
 divg.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -186,6 +189,9 @@ velo.obj: FFLAGS += $(FOPENMPFLAGS)
 radi.obj: FFLAGS += $(FOPENMPFLAGS)
 wall.obj: FFLAGS += $(FOPENMPFLAGS)
 main.obj: FFLAGS += $(FOPENMPFLAGS)
+init.obj: FFLAGS += $(FOPENMPFLAGS) # [HOOK:io-init]
+dump.obj: FFLAGS += $(FOPENMPFLAGS) # [HOOK:io-init]
+smvv.obj: FFLAGS += $(FOPENMPFLAGS) # [HOOK:io-init]
 
 # Windows Intel Fortran Compiler and Intel MPI
 #*** Note: the script, Build\Scripts\setup_intel_compilers.bat, must be run before running make with this target

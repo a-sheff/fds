@@ -3,6 +3,7 @@
 
 MODULE BOXTETRA_ROUTINES
 USE PRECISION_PARAMETERS
+USE ISO_FORTRAN_ENV, ONLY: INT64
 USE MATH_FUNCTIONS, ONLY: CROSS_PRODUCT
 IMPLICIT NONE (TYPE,EXTERNAL)
 
@@ -152,6 +153,16 @@ CALL CROSS_PRODUCT(ACROSSB,AMC, BMC)
 TETRAHEDRON_VOLUME = DOT_PRODUCT(ACROSSB,DMC)/6.0_EB
 END FUNCTION TETRAHEDRON_VOLUME
 
+! ---------------------------- SPATIAL_HASH_3D_G ----------------------------------------
+
+PURE INTEGER FUNCTION SPATIAL_HASH_3D_G(CX, CY, CZ, HT_MASK)
+INTEGER(INT64), INTENT(IN) :: CX, CY, CZ, HT_MASK
+INTEGER(INT64) :: H
+H = IEOR(IEOR(CX * 73856093_INT64, CY * 19349663_INT64), CZ * 83492791_INT64)
+H = IEOR(H, ISHFT(H, -16))
+SPATIAL_HASH_3D_G = INT(IAND(H, HT_MASK))
+END FUNCTION SPATIAL_HASH_3D_G
+
 ! ---------------------------- REMOVE_DUPLICATE_VERTS ----------------------------------------
 
 SUBROUTINE REMOVE_DUPLICATE_VERTS(N_VERTS,N_FACES,N_VOLUS,&
@@ -166,51 +177,100 @@ REAL(EB), TARGET, INTENT(INOUT) :: VERTS(3*MAX_VERTS)
 INTEGER, TARGET, INTENT(INOUT) :: FACES(3*MAX_FACES)
 REAL(EB), INTENT(IN) :: VERT_EPS
 
-REAL(EB), POINTER, DIMENSION(:) :: VI, VJ
-REAL(EB), DIMENSION(3) :: VIMVJ
-REAL(EB) :: NORM_VI, NORM_VJ, NORM_VIMVJ
+REAL(EB) :: VX, VY, VZ, NORM_V, NORM_K, NORM_DIFF, MAX_NORM, CELL_SIZE, INV_CELL
+REAL(EB) :: FX, FY, FZ
+INTEGER, ALLOCATABLE, DIMENSION(:) :: MAPVERTS, HT_HEAD, HT_NEXT
+INTEGER :: I, K, ITO, IMATCH, H, HT_SIZE, OFFSET, DX_I, DY_I, DZ_I, IDX_OLD
+INTEGER(INT64) :: IX, IY, IZ, OX(2), OY(2), OZ(2), HT_MASK
 
-INTEGER :: I, J, K
-INTEGER :: OFFSET
+IF (N_VERTS <= 1) RETURN
 
-OFFSET = 1-FIRST_FACE_INDEX
-I = 1
-DO WHILE (I<=N_VERTS)
-   VI=>VERTS(3*I-2:3*I)
-   NORM_VI = MAX(ABS(VI(1)),ABS(VI(2)),ABS(VI(3)))
-   J = I+1
-   DO WHILE (J<=N_VERTS)
-      VJ=>VERTS(3*J-2:3*J)
-      VIMVJ = VI-VJ
-      NORM_VJ = MAX(ABS(VJ(1)),ABS(VJ(2)),ABS(VJ(3)))
-      NORM_VIMVJ = MAX(ABS(VIMVJ(1)),ABS(VIMVJ(2)),ABS(VIMVJ(3)))
-      IF (NORM_VIMVJ <= MAX(1.0_EB,NORM_VI,NORM_VJ)*VERT_EPS) THEN
-         ! vertex I and J are the same
-         ! first copy index J -> I in face list
-         ! next copy index N_VERTS -> J in face list
-         ! finally reduce N_VERTS by 1
-
-         DO K = 1, 3*N_FACES
-           IF (FACES(K)==J-OFFSET)FACES(K)=I-OFFSET
-         ENDDO
-         DO K = 1, 4*N_VOLUS
-           IF (VOLUS(K)==J-OFFSET)VOLUS(K)=I-OFFSET
-         ENDDO
-         VJ(1:3)=VERTS(3*N_VERTS-2:3*N_VERTS)
-
-         DO K = 1, 3*N_FACES
-           IF (FACES(K)==N_VERTS-OFFSET)FACES(K)=J-OFFSET
-         ENDDO
-         DO K = 1, 4*N_VOLUS
-           IF (VOLUS(K)==N_VERTS-OFFSET)VOLUS(K)=J-OFFSET
-         ENDDO
-         N_VERTS=N_VERTS-1
-         CYCLE
-      ENDIF
-      J=J+1
-   ENDDO
-   I=I+1
+OFFSET = 1 - FIRST_FACE_INDEX
+MAX_NORM = 1.0_EB
+DO I = 1, 3*N_VERTS
+   MAX_NORM = MAX(MAX_NORM, ABS(VERTS(I)))
 ENDDO
+CELL_SIZE = MAX(2.0_EB * MAX_NORM * MAX(VERT_EPS, 0.0_EB), MAX_NORM * 1.0E-12_EB)
+INV_CELL  = 1.0_EB / CELL_SIZE
+
+HT_SIZE = 16
+DO WHILE (HT_SIZE < 2 * N_VERTS .AND. HT_SIZE < 1073741824)
+   HT_SIZE = HT_SIZE * 2
+ENDDO
+HT_MASK = INT(HT_SIZE - 1, INT64)
+
+ALLOCATE(MAPVERTS(N_VERTS))
+ALLOCATE(HT_HEAD(0:HT_SIZE-1))
+ALLOCATE(HT_NEXT(N_VERTS))
+HT_HEAD = 0
+HT_NEXT = 0
+
+ITO = 0
+DO I = 1, N_VERTS
+   VX = VERTS(3*I-2)
+   VY = VERTS(3*I-1)
+   VZ = VERTS(3*I)
+   NORM_V = MAX(ABS(VX), ABS(VY), ABS(VZ))
+   FX = VX * INV_CELL
+   FY = VY * INV_CELL
+   FZ = VZ * INV_CELL
+   IX = FLOOR(FX, INT64)
+   IY = FLOOR(FY, INT64)
+   IZ = FLOOR(FZ, INT64)
+
+   OX(1) = IX ; OX(2) = MERGE(IX - 1_INT64, IX + 1_INT64, (FX - REAL(IX, EB)) < 0.5_EB)
+   OY(1) = IY ; OY(2) = MERGE(IY - 1_INT64, IY + 1_INT64, (FY - REAL(IY, EB)) < 0.5_EB)
+   OZ(1) = IZ ; OZ(2) = MERGE(IZ - 1_INT64, IZ + 1_INT64, (FZ - REAL(IZ, EB)) < 0.5_EB)
+
+   IMATCH = N_VERTS + 1
+   DO DZ_I = 1, 2
+      DO DY_I = 1, 2
+         DO DX_I = 1, 2
+            H = SPATIAL_HASH_3D_G(OX(DX_I), OY(DY_I), OZ(DZ_I), HT_MASK)
+            K = HT_HEAD(H)
+            DO WHILE (K > 0)
+               IF (K < IMATCH) THEN
+                  NORM_K    = MAX(ABS(VERTS(3*K-2)), ABS(VERTS(3*K-1)), ABS(VERTS(3*K)))
+                  NORM_DIFF = MAX(ABS(VX - VERTS(3*K-2)), ABS(VY - VERTS(3*K-1)), ABS(VZ - VERTS(3*K)))
+                  IF (NORM_DIFF <= MAX(1.0_EB, NORM_V, NORM_K) * VERT_EPS) THEN
+                     IMATCH = K
+                  ENDIF
+               ENDIF
+               K = HT_NEXT(K)
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDDO
+
+   IF (IMATCH <= N_VERTS) THEN
+      MAPVERTS(I) = IMATCH
+   ELSE
+      ITO = ITO + 1
+      MAPVERTS(I) = ITO
+      IF (ITO /= I) THEN
+         VERTS(3*ITO-2) = VX
+         VERTS(3*ITO-1) = VY
+         VERTS(3*ITO)   = VZ
+      ENDIF
+      H = SPATIAL_HASH_3D_G(IX, IY, IZ, HT_MASK)
+      HT_NEXT(ITO) = HT_HEAD(H)
+      HT_HEAD(H)   = ITO
+   ENDIF
+ENDDO
+
+IF (ITO < N_VERTS) THEN
+   DO K = 1, 3*N_FACES
+      IDX_OLD = FACES(K) + OFFSET
+      IF (IDX_OLD >= 1 .AND. IDX_OLD <= N_VERTS) FACES(K) = MAPVERTS(IDX_OLD) - OFFSET
+   ENDDO
+   DO K = 1, 4*N_VOLUS
+      IDX_OLD = VOLUS(K) + OFFSET
+      IF (IDX_OLD >= 1 .AND. IDX_OLD <= N_VERTS) VOLUS(K) = MAPVERTS(IDX_OLD) - OFFSET
+   ENDDO
+   N_VERTS = ITO
+ENDIF
+
+DEALLOCATE(MAPVERTS, HT_HEAD, HT_NEXT)
 END SUBROUTINE REMOVE_DUPLICATE_VERTS
 
 !  ------------------ IN_BOX3 ------------------------
@@ -253,13 +313,13 @@ INTEGER, INTENT(IN), DIMENSION(3*NTRIANGLES), TARGET :: TRIANGLES
 
 ! exterior vertices (connected to a blockage or mesh boundary) won't be moved or deleted
 
-INTEGER, ALLOCATABLE, DIMENSION(:) :: VERT_COUNT, TRIANGLE_COUNT
-INTEGER :: I, J, K, VERTJ_INDEX, TRIJ_INDEX, MAXCOUNT, VERTK_INDEX
+INTEGER, ALLOCATABLE, DIMENSION(:) :: VERT_COUNT, TRIANGLE_COUNT, VERT_STAMP, NB_LIST
+INTEGER :: I, J, K, VERTJ_INDEX, TRIJ_INDEX, MAXCOUNT, VERTK_INDEX, N_NB
 INTEGER, POINTER, DIMENSION(:) :: TRII
 INTEGER, DIMENSION(:,:), ALLOCATABLE :: VERT_TRILIST
 
 IF (NVERTS<=0 .OR. NTRIANGLES<=0) RETURN
-ALLOCATE(VERT_COUNT(NVERTS), TRIANGLE_COUNT(NVERTS))
+ALLOCATE(VERT_COUNT(NVERTS), TRIANGLE_COUNT(NVERTS), VERT_STAMP(NVERTS))
 
 ! count number of triangles connected to each vertex
 
@@ -282,6 +342,7 @@ END DO
 ! VERT_TRILIST(I,2-> ) contains the triangle indices
 
 ALLOCATE(VERT_TRILIST(NVERTS,MAXCOUNT+1))
+ALLOCATE(NB_LIST(MAX(1, 2*MAXCOUNT)))
 VERT_TRILIST(1:NVERTS,1)=0
 DO I = 1, NTRIANGLES
    TRII=>TRIANGLES(3*I-2:3*I)
@@ -295,28 +356,39 @@ DO I = 1, NTRIANGLES
    END DO
 END DO
 
-! count vertices connected to each vertex
+! count vertices connected to each vertex in O(N) time using a stamp array
 
+VERT_STAMP = 0
+VERT_COUNT = 0
 VERT_TYPE(1:NVERTS) = 1
 OUTER: DO I = 1, NVERTS
-  VERT_COUNT(1:NVERTS) = 0
+  N_NB = 0
   DO J = 1, VERT_TRILIST(I,1) ! loop over triangles connected to vertex I
     TRIJ_INDEX = VERT_TRILIST(I,1+J)
     DO K = 1, 3 ! loop over vertices of triangle J
       VERTK_INDEX = TRIANGLES(3*TRIJ_INDEX-3+K)
-      IF(VERTK_INDEX/=I)VERT_COUNT(VERTK_INDEX) = VERT_COUNT(VERTK_INDEX) + 1
+      IF (VERTK_INDEX /= I .AND. VERTK_INDEX >= 1 .AND. VERTK_INDEX <= NVERTS) THEN
+         IF (VERT_STAMP(VERTK_INDEX) /= I) THEN
+            VERT_STAMP(VERTK_INDEX) = I
+            VERT_COUNT(VERTK_INDEX) = 1
+            N_NB = N_NB + 1
+            NB_LIST(N_NB) = VERTK_INDEX
+         ELSE
+            VERT_COUNT(VERTK_INDEX) = VERT_COUNT(VERTK_INDEX) + 1
+         ENDIF
+      ENDIF
     END DO
   END DO
-  DO J = 1, NVERTS
-    IF(VERT_COUNT(J)==1)THEN ! consider all vertices that are connected to vertex I
-      VERT_TYPE(I) = 0       ! if all of these neighbors have two neighbors among this set then I is interior
-      CYCLE OUTER            ! if at least one of these neighbors has only one neigbor among this set then I is on the exterior
+  DO J = 1, N_NB
+    IF (VERT_COUNT(NB_LIST(J)) == 1) THEN
+      VERT_TYPE(I) = 0
+      CYCLE OUTER
     ENDIF
   END DO
 END DO OUTER
 
-DEALLOCATE(VERT_TRILIST)
-DEALLOCATE(VERT_COUNT, TRIANGLE_COUNT)
+DEALLOCATE(VERT_TRILIST, NB_LIST)
+DEALLOCATE(VERT_COUNT, TRIANGLE_COUNT, VERT_STAMP)
 
 END SUBROUTINE GET_VERTTYPE
 
