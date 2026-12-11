@@ -331,7 +331,34 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
          ENDIF
          B1%RHO_D_DZDN_F(N) = RHO_D_DZDN
 
-         IF (WC%THIN .AND. BC%IOR<0) CYCLE WALL_LOOP_2  ! Avoid OpenMP race condition by processing only one side of thin OBST
+         IF (WC%THIN) THEN
+            IF (BC%IOR>0) THEN
+               IF (STORE_SPECIES_FLUX) THEN
+                  IF (CORRECTOR) THEN
+                     SELECT CASE(BC%IOR)
+                        CASE( 1) ; DIF_FXS(BC%IIG-1,BC%JJG  ,BC%KKG  ,N) = -RHO_D_DZDN
+                        CASE( 2) ; DIF_FYS(BC%IIG  ,BC%JJG-1,BC%KKG  ,N) = -RHO_D_DZDN
+                        CASE( 3) ; DIF_FZS(BC%IIG  ,BC%JJG  ,BC%KKG-1,N) = -RHO_D_DZDN
+                     END SELECT
+                  ELSE
+                     SELECT CASE(BC%IOR)
+                        CASE( 1) ; DIF_FX(BC%IIG-1,BC%JJG  ,BC%KKG  ,N) = 0.5_EB*(DIF_FXS(BC%IIG-1,BC%JJG  ,BC%KKG  ,N)-RHO_D_DZDN)
+                        CASE( 2) ; DIF_FY(BC%IIG  ,BC%JJG-1,BC%KKG  ,N) = 0.5_EB*(DIF_FYS(BC%IIG  ,BC%JJG-1,BC%KKG  ,N)-RHO_D_DZDN)
+                        CASE( 3) ; DIF_FZ(BC%IIG  ,BC%JJG  ,BC%KKG-1,N) = 0.5_EB*(DIF_FZS(BC%IIG  ,BC%JJG  ,BC%KKG-1,N)-RHO_D_DZDN)
+                     END SELECT
+                  ENDIF
+               ENDIF
+               SELECT CASE(BC%IOR)
+                  CASE( 1) ; RHO_D_DZDX(BC%IIG-1,BC%JJG  ,BC%KKG  ,N) = 0._EB
+                           H_RHO_D_DZDX(BC%IIG-1,BC%JJG  ,BC%KKG    ) = 0._EB
+                  CASE( 2) ; RHO_D_DZDY(BC%IIG  ,BC%JJG-1,BC%KKG  ,N) = 0._EB
+                           H_RHO_D_DZDY(BC%IIG  ,BC%JJG-1,BC%KKG    ) = 0._EB
+                  CASE( 3) ; RHO_D_DZDZ(BC%IIG  ,BC%JJG  ,BC%KKG-1,N) = 0._EB
+                           H_RHO_D_DZDZ(BC%IIG  ,BC%JJG  ,BC%KKG-1  ) = 0._EB
+               END SELECT
+            ENDIF
+            CYCLE WALL_LOOP_2
+         ENDIF
 
          IF (STORE_SPECIES_FLUX) THEN
             IF (CORRECTOR) THEN
@@ -416,6 +443,50 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
       ENDDO
       !$OMP END DO
 
+      ! Apply each side of thin obstructions independently to its own gas cell (prevents cross-wall species/enthalpy leakage)
+
+      !$OMP SINGLE
+      WALL_LOOP_THIN: DO IW=N_EXTERNAL_WALL_CELLS+1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         IF (.NOT.WC%THIN) CYCLE WALL_LOOP_THIN
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. &
+             WC%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. &
+             WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE WALL_LOOP_THIN
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         RHO_D_DZDN = B1%RHO_D_DZDN_F(N)
+         IF (PREDICTOR) THEN
+            UN_P = B1%U_NORMAL_S
+         ELSE
+            UN_P = B1%U_NORMAL
+         ENDIF
+         IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. UN_P>0._EB) THEN
+            TMP_F_GAS = TMP(BC%IIG,BC%JJG,BC%KKG)
+         ELSE
+            TMP_F_GAS = B1%TMP_F
+         ENDIF
+         CALL GET_SENSIBLE_ENTHALPY_Z(N,TMP_F_GAS,H_S)
+         SELECT CASE(BC%IOR)
+            CASE( 1)
+               DEL_RHO_D_DEL_Z(BC%IIG,BC%JJG,BC%KKG,N) = DEL_RHO_D_DEL_Z(BC%IIG,BC%JJG,BC%KKG,N) - &
+                                                         R(BC%IIG-1)*RHO_D_DZDN*RDX(BC%IIG)*RRN(BC%IIG)
+               DP(BC%IIG,BC%JJG,BC%KKG) = DP(BC%IIG,BC%JJG,BC%KKG) - &
+                                          R(BC%IIG-1)*RHO_D_DZDN*H_S*RDX(BC%IIG)*RRN(BC%IIG)
+            CASE(-1)
+               DEL_RHO_D_DEL_Z(BC%IIG,BC%JJG,BC%KKG,N) = DEL_RHO_D_DEL_Z(BC%IIG,BC%JJG,BC%KKG,N) - &
+                                                         R(BC%IIG)*RHO_D_DZDN*RDX(BC%IIG)*RRN(BC%IIG)
+               DP(BC%IIG,BC%JJG,BC%KKG) = DP(BC%IIG,BC%JJG,BC%KKG) - &
+                                          R(BC%IIG)*RHO_D_DZDN*H_S*RDX(BC%IIG)*RRN(BC%IIG)
+            CASE( 2,-2)
+               DEL_RHO_D_DEL_Z(BC%IIG,BC%JJG,BC%KKG,N) = DEL_RHO_D_DEL_Z(BC%IIG,BC%JJG,BC%KKG,N) - RHO_D_DZDN*RDY(BC%JJG)
+               DP(BC%IIG,BC%JJG,BC%KKG)                = DP(BC%IIG,BC%JJG,BC%KKG)                - RHO_D_DZDN*H_S*RDY(BC%JJG)
+            CASE( 3,-3)
+               DEL_RHO_D_DEL_Z(BC%IIG,BC%JJG,BC%KKG,N) = DEL_RHO_D_DEL_Z(BC%IIG,BC%JJG,BC%KKG,N) - RHO_D_DZDN*RDZ(BC%KKG)
+               DP(BC%IIG,BC%JJG,BC%KKG)                = DP(BC%IIG,BC%JJG,BC%KKG)                - RHO_D_DZDN*H_S*RDZ(BC%KKG)
+         END SELECT
+      ENDDO WALL_LOOP_THIN
+      !$OMP END SINGLE
+
       !$OMP END PARALLEL
 
    ENDDO SPECIES_LOOP
@@ -495,6 +566,7 @@ K_DNS_OR_LES: IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
       IF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE BOUNDARY_LOOP
       BC => BOUNDARY_COORD(WC%BC_INDEX)
       KP(BC%II,BC%JJ,BC%KK) = KP(BC%IIG,BC%JJG,BC%KKG)
+      IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) CP(BC%II,BC%JJ,BC%KK) = CP(BC%IIG,BC%JJG,BC%KKG)
    ENDDO BOUNDARY_LOOP
 
 ELSE K_DNS_OR_LES
@@ -896,7 +968,7 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
             ! ///   II   ///  II+1  |  II+2  | ...
             !                       ^ WALL_INDEX(II+1,+1)
             IF ((UU(BC%II+1,BC%JJ,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
-               Z_TEMP(0:2,1,1) = (/RHO_H_S_P(BC%II+1,BC%JJ,BC%KK),RHO_H_S_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
+               Z_TEMP(0:3,1,1) = (/RHO_H_S_P(BC%II+1,BC%JJ,BC%KK),RHO_H_S_P(BC%II+1:BC%II+3,BC%JJ,BC%KK)/)
                U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
                CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
                FX_H_S(BC%II+1,BC%JJ,BC%KK) = F_TEMP(1,1,1)
@@ -906,35 +978,35 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
             ! ... |  II-2  |  II-1  ///   II   ///
             !              ^ WALL_INDEX(II-1,-1)
             IF ((UU(BC%II-2,BC%JJ,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
-               Z_TEMP(1:3,1,1) = (/RHO_H_S_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_H_S_P(BC%II-1,BC%JJ,BC%KK)/)
+               Z_TEMP(0:3,1,1) = (/RHO_H_S_P(BC%II-3:BC%II-1,BC%JJ,BC%KK),RHO_H_S_P(BC%II-1,BC%JJ,BC%KK)/)
                U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
                CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
                FX_H_S(BC%II-2,BC%JJ,BC%KK) = F_TEMP(1,1,1)
             ENDIF
          CASE( 2) OFF_WALL_SELECT_1
             IF ((VV(BC%II,BC%JJ+1,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
-               Z_TEMP(1,0:2,1) = (/RHO_H_S_P(BC%II,BC%JJ+1,BC%KK),RHO_H_S_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
+               Z_TEMP(1,0:3,1) = (/RHO_H_S_P(BC%II,BC%JJ+1,BC%KK),RHO_H_S_P(BC%II,BC%JJ+1:BC%JJ+3,BC%KK)/)
                U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
                CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
                FY_H_S(BC%II,BC%JJ+1,BC%KK) = F_TEMP(1,1,1)
             ENDIF
          CASE(-2) OFF_WALL_SELECT_1
             IF ((VV(BC%II,BC%JJ-2,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
-               Z_TEMP(1,1:3,1) = (/RHO_H_S_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_H_S_P(BC%II,BC%JJ-1,BC%KK)/)
+               Z_TEMP(1,0:3,1) = (/RHO_H_S_P(BC%II,BC%JJ-3:BC%JJ-1,BC%KK),RHO_H_S_P(BC%II,BC%JJ-1,BC%KK)/)
                U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
                CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
                FY_H_S(BC%II,BC%JJ-2,BC%KK) = F_TEMP(1,1,1)
             ENDIF
          CASE( 3) OFF_WALL_SELECT_1
             IF ((WW(BC%II,BC%JJ,BC%KK+1)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
-               Z_TEMP(1,1,0:2) = (/RHO_H_S_P(BC%II,BC%JJ,BC%KK+1),RHO_H_S_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
+               Z_TEMP(1,1,0:3) = (/RHO_H_S_P(BC%II,BC%JJ,BC%KK+1),RHO_H_S_P(BC%II,BC%JJ,BC%KK+1:BC%KK+3)/)
                U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
                CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
                FZ_H_S(BC%II,BC%JJ,BC%KK+1) = F_TEMP(1,1,1)
             ENDIF
          CASE(-3) OFF_WALL_SELECT_1
             IF ((WW(BC%II,BC%JJ,BC%KK-2)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
-               Z_TEMP(1,1,1:3) = (/RHO_H_S_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_H_S_P(BC%II,BC%JJ,BC%KK-1)/)
+               Z_TEMP(1,1,0:3) = (/RHO_H_S_P(BC%II,BC%JJ,BC%KK-3:BC%KK-1),RHO_H_S_P(BC%II,BC%JJ,BC%KK-1)/)
                U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
                CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
                FZ_H_S(BC%II,BC%JJ,BC%KK-2) = F_TEMP(1,1,1)
@@ -1059,7 +1131,7 @@ SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
                ! ///   II   ///  II+1  |  II+2  | ...
                !                       ^ WALL_INDEX(II+1,+1)
                IF ((UU(BC%II+1,BC%JJ,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
-                  Z_TEMP(0:2,1,1) = (/RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
+                  Z_TEMP(0:3,1,1) = (/RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1:BC%II+3,BC%JJ,BC%KK)/)
                   U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
                   FX_ZZ(BC%II+1,BC%JJ,BC%KK,N) = F_TEMP(1,1,1)
@@ -1069,35 +1141,35 @@ SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
                ! ... |  II-2  |  II-1  ///   II   ///
                !              ^ WALL_INDEX(II-1,-1)
                IF ((UU(BC%II-2,BC%JJ,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
-                  Z_TEMP(1:3,1,1) = (/RHO_Z_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK)/)
+                  Z_TEMP(0:3,1,1) = (/RHO_Z_P(BC%II-3:BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK)/)
                   U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
                   FX_ZZ(BC%II-2,BC%JJ,BC%KK,N) = F_TEMP(1,1,1)
                ENDIF
             CASE( 2) OFF_WALL_SELECT_2
                IF ((VV(BC%II,BC%JJ+1,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
-                  Z_TEMP(1,0:2,1) = (/RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
+                  Z_TEMP(1,0:3,1) = (/RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1:BC%JJ+3,BC%KK)/)
                   U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
                   FY_ZZ(BC%II,BC%JJ+1,BC%KK,N) = F_TEMP(1,1,1)
                ENDIF
             CASE(-2) OFF_WALL_SELECT_2
                IF ((VV(BC%II,BC%JJ-2,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
-                  Z_TEMP(1,1:3,1) = (/RHO_Z_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK)/)
+                  Z_TEMP(1,0:3,1) = (/RHO_Z_P(BC%II,BC%JJ-3:BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK)/)
                   U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
                   FY_ZZ(BC%II,BC%JJ-2,BC%KK,N) = F_TEMP(1,1,1)
                ENDIF
             CASE( 3) OFF_WALL_SELECT_2
                IF ((WW(BC%II,BC%JJ,BC%KK+1)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
-                  Z_TEMP(1,1,0:2) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
+                  Z_TEMP(1,1,0:3) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1:BC%KK+3)/)
                   U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
                   FZ_ZZ(BC%II,BC%JJ,BC%KK+1,N) = F_TEMP(1,1,1)
                ENDIF
             CASE(-3) OFF_WALL_SELECT_2
                IF ((WW(BC%II,BC%JJ,BC%KK-2)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
-                  Z_TEMP(1,1,1:3) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1)/)
+                  Z_TEMP(1,1,0:3) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK-3:BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1)/)
                   U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
                   FZ_ZZ(BC%II,BC%JJ,BC%KK-2,N) = F_TEMP(1,1,1)
@@ -1158,7 +1230,7 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
                ! ///   II   ///  II+1  |  II+2  | ...
                !                       ^ WALL_INDEX(II+1,+1)
                IF ((UU(BC%II+1,BC%JJ,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
-                  Z_TEMP(0:2,1,1) = (/RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
+                  Z_TEMP(0:3,1,1) = (/RHO_RMW(BC%II+1,BC%JJ,BC%KK),RHO_RMW(BC%II+1:BC%II+3,BC%JJ,BC%KK)/)
                   U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
                   FX_ZZ(BC%II+1,BC%JJ,BC%KK,0) = F_TEMP(1,1,1)
@@ -1168,35 +1240,35 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
                ! ... |  II-2  |  II-1  ///   II   ///
                !              ^ WALL_INDEX(II-1,-1)
                IF ((UU(BC%II-2,BC%JJ,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
-                  Z_TEMP(1:3,1,1) = (/RHO_Z_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK)/)
+                  Z_TEMP(0:3,1,1) = (/RHO_RMW(BC%II-3:BC%II-1,BC%JJ,BC%KK),RHO_RMW(BC%II-1,BC%JJ,BC%KK)/)
                   U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
                   FX_ZZ(BC%II-2,BC%JJ,BC%KK,0) = F_TEMP(1,1,1)
                ENDIF
             CASE( 2) OFF_WALL_SELECT_3
                IF ((VV(BC%II,BC%JJ+1,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
-                  Z_TEMP(1,0:2,1) = (/RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
+                  Z_TEMP(1,0:3,1) = (/RHO_RMW(BC%II,BC%JJ+1,BC%KK),RHO_RMW(BC%II,BC%JJ+1:BC%JJ+3,BC%KK)/)
                   U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
                   FY_ZZ(BC%II,BC%JJ+1,BC%KK,0) = F_TEMP(1,1,1)
                ENDIF
             CASE(-2) OFF_WALL_SELECT_3
                IF ((VV(BC%II,BC%JJ-2,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
-                  Z_TEMP(1,1:3,1) = (/RHO_Z_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK)/)
+                  Z_TEMP(1,0:3,1) = (/RHO_RMW(BC%II,BC%JJ-3:BC%JJ-1,BC%KK),RHO_RMW(BC%II,BC%JJ-1,BC%KK)/)
                   U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
                   FY_ZZ(BC%II,BC%JJ-2,BC%KK,0) = F_TEMP(1,1,1)
                ENDIF
             CASE( 3) OFF_WALL_SELECT_3
                IF ((WW(BC%II,BC%JJ,BC%KK+1)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
-                  Z_TEMP(1,1,0:2) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
+                  Z_TEMP(1,1,0:3) = (/RHO_RMW(BC%II,BC%JJ,BC%KK+1),RHO_RMW(BC%II,BC%JJ,BC%KK+1:BC%KK+3)/)
                   U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
                   FZ_ZZ(BC%II,BC%JJ,BC%KK+1,0) = F_TEMP(1,1,1)
                ENDIF
             CASE(-3) OFF_WALL_SELECT_3
                IF ((WW(BC%II,BC%JJ,BC%KK-2)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
-                  Z_TEMP(1,1,1:3) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1)/)
+                  Z_TEMP(1,1,0:3) = (/RHO_RMW(BC%II,BC%JJ,BC%KK-3:BC%KK-1),RHO_RMW(BC%II,BC%JJ,BC%KK-1)/)
                   U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
                   CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
                   FZ_ZZ(BC%II,BC%JJ,BC%KK-2,0) = F_TEMP(1,1,1)
@@ -1401,12 +1473,12 @@ PREDICT_NORMALS: IF (PREDICTOR) THEN
          ! Special Cases
          NEUMANN_IF: IF (SF%SPECIFIED_NORMAL_GRADIENT) THEN
             SELECT CASE(BC%IOR)
-               CASE( 1); B1%U_NORMAL_S =-(U(BC%IIG,BC%JJG,BC%KKG)   + SF%VEL_GRAD*B1%RDN)
-               CASE(-1); B1%U_NORMAL_S = (U(BC%IIG-1,BC%JJG,BC%KKG) + SF%VEL_GRAD*B1%RDN)
-               CASE( 2); B1%U_NORMAL_S =-(V(BC%IIG,BC%JJG,BC%KKG)   + SF%VEL_GRAD*B1%RDN)
-               CASE(-2); B1%U_NORMAL_S = (V(BC%IIG,BC%JJG-1,BC%KKG) + SF%VEL_GRAD*B1%RDN)
-               CASE( 3); B1%U_NORMAL_S =-(W(BC%IIG,BC%JJG,BC%KKG)   + SF%VEL_GRAD*B1%RDN)
-               CASE(-3); B1%U_NORMAL_S = (W(BC%IIG,BC%JJG,BC%KKG-1) + SF%VEL_GRAD*B1%RDN)
+               CASE( 1); B1%U_NORMAL_S =-(U(BC%IIG,BC%JJG,BC%KKG)   + SF%VEL_GRAD/B1%RDN)
+               CASE(-1); B1%U_NORMAL_S = (U(BC%IIG-1,BC%JJG,BC%KKG) + SF%VEL_GRAD/B1%RDN)
+               CASE( 2); B1%U_NORMAL_S =-(V(BC%IIG,BC%JJG,BC%KKG)   + SF%VEL_GRAD/B1%RDN)
+               CASE(-2); B1%U_NORMAL_S = (V(BC%IIG,BC%JJG-1,BC%KKG) + SF%VEL_GRAD/B1%RDN)
+               CASE( 3); B1%U_NORMAL_S =-(W(BC%IIG,BC%JJG,BC%KKG)   + SF%VEL_GRAD/B1%RDN)
+               CASE(-3); B1%U_NORMAL_S = (W(BC%IIG,BC%JJG,BC%KKG-1) + SF%VEL_GRAD/B1%RDN)
             END SELECT
          ENDIF NEUMANN_IF
          IF (ABS(SURFACE(WC%SURF_INDEX)%MASS_FLUX_TOTAL)>=TWENTY_EPSILON_EB) B1%U_NORMAL_S = &
@@ -1530,7 +1602,7 @@ DO IPZ=1,N_ZONE
    IF (OPEN_ZONE) THEN
       P_EQ          = P_0(1)
       USUM_ADD(IPZ) = PSUM(IPZ)*(PBAR_P(1,IPZ)-P_EQ)/PRESSURE_RELAX_TIME + DSUM(IPZ) - USUM(IPZ)
-   ELSE
+   ELSEIF (ABS(SUM_PSUM)>TWENTY_EPSILON_EB) THEN
       P_EQ          = SUM_P_PSUM/SUM_PSUM
       USUM_ADD(IPZ) = PSUM(IPZ)*(PBAR_P(1,IPZ)-P_EQ)/PRESSURE_RELAX_TIME + DSUM(IPZ) - USUM(IPZ) - &
                       PSUM(IPZ)*(SUM_DSUM-SUM_USUM)/SUM_PSUM

@@ -1158,12 +1158,14 @@ RETURN
 
 IERR=0
 #ifdef WITH_HYPRE
-
-CALL HYPRE_INITIALIZE(IERR)
-IF (IERR==1) THEN
-   WRITE(LU_ERR,'(A)') 'Error: HYPRE pressure solver initialization error.'
-   STOP_STATUS = SETUP_STOP
-   RETURN
+IF (.NOT.HYPRE_IS_INITIALIZED) THEN
+   CALL HYPRE_INITIALIZE(IERR)
+   IF (IERR==1) THEN
+      WRITE(LU_ERR,'(A)') 'Error: HYPRE pressure solver initialization error.'
+      STOP_STATUS = SETUP_STOP
+      RETURN
+   ENDIF
+   HYPRE_IS_INITIALIZED = .TRUE.
 ENDIF
 #endif
 
@@ -1614,26 +1616,26 @@ WALL_CELL_LOOP_1 : DO IW=1,N_EXTERNAL_WALL_CELLS
             IROW = CUT_CELL(ICC)%UNKH(1)
          ENDIF
       ENDIF
-      ! Define cell size, normal to WC:
+      ! Define cell size, normal to WC (undo computational-grid stretching factor HX/HY/HZ on Neumann BCs):
       SELECT CASE (IOR)
       CASE(-1) ! -IAXIS oriented, high face of IIG cell.
          AF  =  ((1._EB-CYL_FCT)*DY(JJG) + CYL_FCT*R(IIG  )) * DZ(KKG)
-         VAL = -BXF(JJG,KKG)*AF
+         VAL = -(BXF(JJG,KKG)/HX(IBP1))*AF
       CASE( 1) ! +IAXIS oriented, low face of IIG cell.
          AF  =  ((1._EB-CYL_FCT)*DY(JJG) + CYL_FCT*R(IIG-1)) * DZ(KKG)
-         VAL =  BXS(JJG,KKG)*AF
+         VAL =  (BXS(JJG,KKG)/HX(0))*AF
       CASE(-2) ! -JAXIS oriented, high face of JJG cell.
          AF  =  DX(IIG)*DZ(KKG)
-         VAL = -BYF(IIG,KKG)*AF
+         VAL = -(BYF(IIG,KKG)/HY(JBP1))*AF
       CASE( 2) ! +JAXIS oriented, low face of JJG cell.
          AF  =  DX(IIG)*DZ(KKG)
-         VAL =  BYS(IIG,KKG)*AF
+         VAL =  (BYS(IIG,KKG)/HY(0))*AF
       CASE(-3) ! -KAXIS oriented, high face of KKG cell.
          AF  =  ((1._EB-CYL_FCT)*DY(JJG) + CYL_FCT*RC(IIG  ))* DX(IIG)
-         VAL = -BZF(IIG,JJG)*AF
+         VAL = -(BZF(IIG,JJG)/HZ(KBP1))*AF
       CASE( 3) ! +KAXIS oriented, low face of KKG cell.
          AF  =  ((1._EB-CYL_FCT)*DY(JJG) + CYL_FCT*RC(IIG  ))* DX(IIG)
-         VAL =  BZS(IIG,JJG)*AF
+         VAL =  (BZS(IIG,JJG)/HZ(0))*AF
       END SELECT
       ! Add to F_H:
       ZM%F_H(IROW) = ZM%F_H(IROW) + VAL
@@ -1804,20 +1806,20 @@ WALL_CELL_LOOP_2 : DO IW=1,N_EXTERNAL_WALL_CELLS
    ! NEUMANN boundaries:
    IF_NEUMANN_2 : IF (EWC%PRESSURE_BC_TYPE==NEUMANN) THEN
       I   = BC%II;  J   = BC%JJ;  K   = BC%KK
-      ! Define cell size, normal to WC:
+      ! Define cell size, normal to WC (BXS..BZF are scaled by HX/HY/HZ = DXN/DXI):
       SELECT CASE (IOR)
          CASE(-1) ! -IAXIS oriented, high face of IIG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) + DXN(IIG)*BXF(J,K)
+            HP(I,J,K) = HP(IIG,JJG,KKG) + DXI*BXF(J,K)
          CASE( 1) ! +IAXIS oriented, low face of IIG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) - DXN(IIG-1)*BXS(J,K)
+            HP(I,J,K) = HP(IIG,JJG,KKG) - DXI*BXS(J,K)
          CASE(-2) ! -JAXIS oriented, high face of JJG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) + DYN(JJG)*BYF(I,K)
+            HP(I,J,K) = HP(IIG,JJG,KKG) + DETA*BYF(I,K)
          CASE( 2) ! +JAXIS oriented, low face of JJG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) - DYN(JJG-1)*BYS(I,K)
+            HP(I,J,K) = HP(IIG,JJG,KKG) - DETA*BYS(I,K)
          CASE(-3) ! -KAXIS oriented, high face of KKG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) + DZN(KKG)*BZF(I,J)
+            HP(I,J,K) = HP(IIG,JJG,KKG) + DZETA*BZF(I,J)
          CASE( 3) ! +KAXIS oriented, low face of KKG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) - DZN(KKG-1)*BZS(I,J)
+            HP(I,J,K) = HP(IIG,JJG,KKG) - DZETA*BZS(I,J)
       END SELECT
    ENDIF IF_NEUMANN_2
 
@@ -2933,21 +2935,28 @@ RETURN
 END SUBROUTINE ULMAT_H_MATRIX_SOLVER_SETUP
 
 
-SUBROUTINE FINISH_ULMAT_SOLVER(NM)
+SUBROUTINE FINISH_ULMAT_SOLVER(NM,FINALIZE_HYPRE)
 #ifdef WITH_HYPRE
-USE HYPRE_INTERFACE, ONLY: HYPRE_FINALIZE, HYPRE_IERR
+USE HYPRE_INTERFACE, ONLY: HYPRE_FINALIZE, HYPRE_IERR, HYPRE_IS_INITIALIZED, &
+                           HYPRE_PARCSRPCGDESTROY, HYPRE_BOOMERAMGDESTROY, &
+                           HYPRE_IJMATRIXDESTROY, HYPRE_IJVECTORDESTROY
 #endif
 
 INTEGER, INTENT(IN) :: NM
+LOGICAL, INTENT(IN), OPTIONAL :: FINALIZE_HYPRE
 
 ! Local variables:
 INTEGER :: IPZ,MAXFCT,MNUM,NRHS,ERROR,MSGLVL
+LOGICAL :: DO_FINALIZE_HYPRE
 TYPE(ZONE_MESH_TYPE), POINTER :: ZM
 #ifdef WITH_MKL
 INTEGER :: PHASE,PERM(1)
 #endif
 
 IF (FREEZE_VELOCITY .OR. SOLID_PHASE_ONLY) RETURN
+
+DO_FINALIZE_HYPRE = .FALSE.
+IF (PRESENT(FINALIZE_HYPRE)) DO_FINALIZE_HYPRE = FINALIZE_HYPRE
 
 ! Solve:
 NRHS   =  1
@@ -2958,16 +2967,38 @@ MSGLVL =  0 ! print statistical information
 
 CALL POINT_TO_MESH(NM)
 
-! Loop over zones within MESH NM and deallocate ZONE_MESH Pardiso internal arrays.
+! Loop over zones within MESH NM and deallocate ZONE_MESH Pardiso/HYPRE internal arrays.
 ZONE_MESH_LOOP: DO IPZ=0,N_ZONE
    ZM=>ZONE_MESH(IPZ)
-   IF(ZM%USE_FFT .OR. .NOT.ALLOCATED(ZM%PT_H)) CYCLE ZONE_MESH_LOOP
+   IF(ZM%USE_FFT) CYCLE ZONE_MESH_LOOP
    ! Finalize Pardiso:
    IF (ULMAT_SOLVER_LIBRARY==MKL_PARDISO_FLAG) THEN
 #ifdef WITH_MKL
-      PHASE = -1 ! Free memory.
-      CALL PARDISO(ZM%PT_H, MAXFCT, MNUM, ZM%MTYPE, PHASE, ZM%NUNKH, &
-                   ZM%A_H, ZM%IA_H, ZM%JA_H, PERM, NRHS, IPARM, MSGLVL, ZM%F_H, ZM%X_H, ERROR)
+      IF (ALLOCATED(ZM%PT_H)) THEN
+         PHASE = -1 ! Free memory.
+         CALL PARDISO(ZM%PT_H, MAXFCT, MNUM, ZM%MTYPE, PHASE, ZM%NUNKH, &
+                      ZM%A_H, ZM%IA_H, ZM%JA_H, PERM, NRHS, IPARM, MSGLVL, ZM%F_H, ZM%X_H, ERROR)
+      ENDIF
+#endif
+   ELSEIF (ULMAT_SOLVER_LIBRARY==HYPRE_FLAG) THEN
+#ifdef WITH_HYPRE
+      IF (ZM%HYPRE_ZM%SOLVER /= 0) THEN
+         CALL HYPRE_PARCSRPCGDESTROY(ZM%HYPRE_ZM%SOLVER,HYPRE_IERR); ZM%HYPRE_ZM%SOLVER = 0
+      ENDIF
+      IF (ZM%HYPRE_ZM%PRECOND /= 0) THEN
+         CALL HYPRE_BOOMERAMGDESTROY(ZM%HYPRE_ZM%PRECOND,HYPRE_IERR); ZM%HYPRE_ZM%PRECOND = 0
+      ENDIF
+      IF (ZM%HYPRE_ZM%A_H /= 0) THEN
+         CALL HYPRE_IJMATRIXDESTROY(ZM%HYPRE_ZM%A_H,HYPRE_IERR); ZM%HYPRE_ZM%A_H = 0
+      ENDIF
+      IF (ZM%HYPRE_ZM%F_H /= 0) THEN
+         CALL HYPRE_IJVECTORDESTROY(ZM%HYPRE_ZM%F_H,HYPRE_IERR); ZM%HYPRE_ZM%F_H = 0
+      ENDIF
+      IF (ZM%HYPRE_ZM%X_H /= 0) THEN
+         CALL HYPRE_IJVECTORDESTROY(ZM%HYPRE_ZM%X_H,HYPRE_IERR); ZM%HYPRE_ZM%X_H = 0
+      ENDIF
+      ZM%HYPRE_ZM%PARCSR_A_H = 0; ZM%HYPRE_ZM%PAR_F_H = 0; ZM%HYPRE_ZM%PAR_X_H = 0
+      IF (ALLOCATED(ZM%HYPRE_ZM%INDICES)) DEALLOCATE(ZM%HYPRE_ZM%INDICES)
 #endif
    ENDIF
    IF (ALLOCATED(ZM%A_H))  DEALLOCATE(ZM%A_H)
@@ -2977,9 +3008,12 @@ ZONE_MESH_LOOP: DO IPZ=0,N_ZONE
    IF (ALLOCATED(ZM%F_H))  DEALLOCATE(ZM%F_H)
 ENDDO ZONE_MESH_LOOP
 
-IF (ULMAT_SOLVER_LIBRARY==HYPRE_FLAG) THEN
+IF (ULMAT_SOLVER_LIBRARY==HYPRE_FLAG .AND. DO_FINALIZE_HYPRE) THEN
 #ifdef WITH_HYPRE
-   CALL HYPRE_FINALIZE(HYPRE_IERR)
+   IF (HYPRE_IS_INITIALIZED) THEN
+      CALL HYPRE_FINALIZE(HYPRE_IERR)
+      HYPRE_IS_INITIALIZED = .FALSE.
+   ENDIF
 #endif
 ENDIF
 
@@ -3393,22 +3427,22 @@ IF (ERROR /= 0 .AND. MY_RANK==0) WRITE(LU_ERR,*) 'GLMAT_SOLVER: The following ER
          IF (ZONE_SOLVE(PRESSURE_ZONE(IIG,JJG,KKG))%CONNECTED_ZONE_PARENT/=IPZ) CYCLE
          I = BC%II; J = BC%JJ; K = BC%KK; IOR = BC%IOR
 
-         ! NEUMANN boundaries:
+         ! NEUMANN boundaries (BXS..BZF are scaled by HX/HY/HZ = DXN/DXI):
          IF_NEUMANN2: IF (EWC%PRESSURE_BC_TYPE==NEUMANN) THEN
             ! Define cell size, normal to WC:
             SELECT CASE (IOR)
                CASE(-1) ! -IAXIS oriented, high face of IIG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) + DXN(IIG)*BXF(J,K)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) + DXI*BXF(J,K)
                CASE( 1) ! +IAXIS oriented, low face of IIG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) - DXN(IIG-1)*BXS(J,K)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) - DXI*BXS(J,K)
                CASE(-2) ! -JAXIS oriented, high face of JJG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) + DYN(JJG)*BYF(I,K)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) + DETA*BYF(I,K)
                CASE( 2) ! +JAXIS oriented, low face of JJG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) - DYN(JJG-1)*BYS(I,K)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) - DETA*BYS(I,K)
                CASE(-3) ! -KAXIS oriented, high face of KKG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) + DZN(KKG)*BZF(I,J)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) + DZETA*BZF(I,J)
                CASE( 3) ! +KAXIS oriented, low face of KKG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) - DZN(KKG-1)*BZS(I,J)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) - DZETA*BZS(I,J)
             END SELECT
          ENDIF IF_NEUMANN2
 
@@ -4203,13 +4237,20 @@ CASE(MKL_CPARDISO_FLAG)
 #endif
 CASE(HYPRE_FLAG)
 #ifdef WITH_HYPRE
-   CALL HYPRE_INITIALIZE(IERR)
-   IF (IERR==1) THEN
-      IF(MY_RANK==0) WRITE(LU_ERR,'(A)') 'Error: HYPRE pressure solver initialization error.'
-      STOP_STATUS = SETUP_STOP
-      RETURN
+   IF (.NOT.HYPRE_IS_INITIALIZED) THEN
+      CALL HYPRE_INITIALIZE(IERR)
+      IF (IERR==1) THEN
+         IF(MY_RANK==0) WRITE(LU_ERR,'(A)') 'Error: HYPRE pressure solver initialization error.'
+         STOP_STATUS = SETUP_STOP
+         RETURN
+      ENDIF
+      HYPRE_IS_INITIALIZED = .TRUE.
    ENDIF
+   IF (ALLOCATED(ZSL_COMM)) DEALLOCATE(ZSL_COMM)
    ALLOCATE(ZSL_COMM(0:N_ZONE_GLOBMAT))
+   DO IPZ=0,N_ZONE_GLOBMAT
+      ZSL_COMM(IPZ)%COMM = MPI_COMM_NULL
+   ENDDO
 #endif
 END SELECT
 
@@ -5731,7 +5772,7 @@ END FUNCTION GRADIENT_WEIGHT
 
 ! --------------------------- FINISH_GLMAT_SOLVER --------------------------------
 
-SUBROUTINE FINISH_GLMAT_SOLVER
+SUBROUTINE FINISH_GLMAT_SOLVER(FINALIZE_HYPRE)
 
 USE MPI_F08
 USE CC_SCALARS, ONLY: RELEASE_FV_L2_PRESSURE_ROWS
@@ -5739,13 +5780,19 @@ USE CC_SCALARS, ONLY: RELEASE_FV_L2_PRESSURE_ROWS
 USE HYPRE_INTERFACE
 #endif
 
+LOGICAL, INTENT(IN), OPTIONAL :: FINALIZE_HYPRE
+
 ! Local variables:
-INTEGER :: MAXFCT, MNUM, PHASE, NRHS, ERROR, MSGLVL, NOM
+INTEGER :: MAXFCT, MNUM, PHASE, NRHS, ERROR, MSGLVL, NOM, NM, IERR
+LOGICAL :: DO_FINALIZE_HYPRE
 #ifdef WITH_MKL
 INTEGER :: PERM(1)
 #endif
 
 IF (SOLID_PHASE_ONLY .OR. FREEZE_VELOCITY) RETURN
+
+DO_FINALIZE_HYPRE = .FALSE.
+IF (PRESENT(FINALIZE_HYPRE)) DO_FINALIZE_HYPRE = FINALIZE_HYPRE
 
 ! Solve:
 NRHS   =  1
@@ -5754,7 +5801,7 @@ MNUM   =  1
 ERROR  =  0 ! initialize error flag
 MSGLVL =  0 ! print statistical information
 
-! Finalize Pardiso:
+! Finalize Pardiso / HYPRE objects:
 PHASE = -1
 
 DO IPZ=0,N_ZONE_GLOBMAT
@@ -5762,24 +5809,62 @@ DO IPZ=0,N_ZONE_GLOBMAT
    ! Finalize Cluster Sparse Solver:
    IF (UGLMAT_SOLVER_LIBRARY==MKL_CPARDISO_FLAG) THEN
 #ifdef WITH_MKL
-   CALL CLUSTER_SPARSE_SOLVER(ZSL%PT_H, MAXFCT, MNUM, ZSL%MTYPE, PHASE, ZSL%NUNKH_TOTAL, &
-   ZSL%A_H, ZSL%IA_H, ZSL%JA_H, PERM, NRHS, IPARM, MSGLVL, ZSL%F_H, ZSL%X_H, MPI_COMM_WORLD, ERROR)
+      IF (ALLOCATED(ZSL%PT_H)) THEN
+         CALL CLUSTER_SPARSE_SOLVER(ZSL%PT_H, MAXFCT, MNUM, ZSL%MTYPE, PHASE, ZSL%NUNKH_TOTAL, &
+         ZSL%A_H, ZSL%IA_H, ZSL%JA_H, PERM, NRHS, IPARM, MSGLVL, ZSL%F_H, ZSL%X_H, MPI_COMM_WORLD, ERROR)
+      ENDIF
 #endif /* WITH_MKL */
+   ELSEIF (UGLMAT_SOLVER_LIBRARY==HYPRE_FLAG) THEN
+#ifdef WITH_HYPRE
+      IF (ZSL%NUNKH_LOCAL>0) THEN
+         IF (ZSL%HYPRE_ZSL%SOLVER /= 0) THEN
+            CALL HYPRE_PARCSRPCGDESTROY(ZSL%HYPRE_ZSL%SOLVER,HYPRE_IERR); ZSL%HYPRE_ZSL%SOLVER = 0
+         ENDIF
+         IF (ZSL%HYPRE_ZSL%PRECOND /= 0) THEN
+            CALL HYPRE_BOOMERAMGDESTROY(ZSL%HYPRE_ZSL%PRECOND,HYPRE_IERR); ZSL%HYPRE_ZSL%PRECOND = 0
+         ENDIF
+         IF (ZSL%HYPRE_ZSL%A_H /= 0) THEN
+            CALL HYPRE_IJMATRIXDESTROY(ZSL%HYPRE_ZSL%A_H,HYPRE_IERR); ZSL%HYPRE_ZSL%A_H = 0
+         ENDIF
+         IF (ZSL%HYPRE_ZSL%F_H /= 0) THEN
+            CALL HYPRE_IJVECTORDESTROY(ZSL%HYPRE_ZSL%F_H,HYPRE_IERR); ZSL%HYPRE_ZSL%F_H = 0
+         ENDIF
+         IF (ZSL%HYPRE_ZSL%X_H /= 0) THEN
+            CALL HYPRE_IJVECTORDESTROY(ZSL%HYPRE_ZSL%X_H,HYPRE_IERR); ZSL%HYPRE_ZSL%X_H = 0
+         ENDIF
+         ZSL%HYPRE_ZSL%PARCSR_A_H = 0; ZSL%HYPRE_ZSL%PAR_F_H = 0; ZSL%HYPRE_ZSL%PAR_X_H = 0
+         IF (ALLOCATED(ZSL%HYPRE_ZSL%INDICES)) DEALLOCATE(ZSL%HYPRE_ZSL%INDICES)
+      ENDIF
+#endif
    ENDIF
 ENDDO
 
 IF (UGLMAT_SOLVER_LIBRARY==HYPRE_FLAG) THEN
 #ifdef WITH_HYPRE
-   CALL HYPRE_FINALIZE(HYPRE_IERR)
-   DEALLOCATE(ZSL_COMM)
+   IF (ALLOCATED(ZSL_COMM)) THEN
+      DO IPZ=0,N_ZONE_GLOBMAT
+         IF (ZSL_COMM(IPZ)%COMM /= MPI_COMM_NULL) THEN
+            CALL MPI_COMM_FREE(ZSL_COMM(IPZ)%COMM, IERR)
+            ZSL_COMM(IPZ)%COMM = MPI_COMM_NULL
+         ENDIF
+      ENDDO
+      DEALLOCATE(ZSL_COMM)
+   ENDIF
+   IF (DO_FINALIZE_HYPRE .AND. HYPRE_IS_INITIALIZED) THEN
+      CALL HYPRE_FINALIZE(HYPRE_IERR)
+      HYPRE_IS_INITIALIZED = .FALSE.
+   ENDIF
 #endif
 ENDIF
 
-! Deallocate OMESH arrays used for grid refinement:
-DO NOM=1,NMESHES
-   IF (ALLOCATED(OMESH(NOM)%GSCH)) DEALLOCATE(OMESH(NOM)%GSCH)
-   IF (ALLOCATED(OMESH(NOM)%MUNKH)) DEALLOCATE(OMESH(NOM)%MUNKH)
-   IF (ALLOCATED(OMESH(NOM)%EWC_TYPE)) DEALLOCATE(OMESH(NOM)%EWC_TYPE)
+! Deallocate OMESH arrays used for grid refinement across all local meshes:
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   CALL POINT_TO_MESH(NM)
+   DO NOM=1,NMESHES
+      IF (ALLOCATED(OMESH(NOM)%GSCH)) DEALLOCATE(OMESH(NOM)%GSCH)
+      IF (ALLOCATED(OMESH(NOM)%MUNKH)) DEALLOCATE(OMESH(NOM)%MUNKH)
+      IF (ALLOCATED(OMESH(NOM)%EWC_TYPE)) DEALLOCATE(OMESH(NOM)%EWC_TYPE)
+   ENDDO
 ENDDO
 
 CALL RELEASE_FV_L2_PRESSURE_ROWS
