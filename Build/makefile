@@ -230,9 +230,10 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
 endif
 
 obj_c = fds_fft_backend.o fds_platform_sys.o $(OBJ_AIO_C)
+obj_metal = metal_solver.o metal_geom_pres.o metal_ext_kernels.o
 objwin_c = fds_fft_backend.obj fds_platform_sys.obj $(OBJ_AIO_WIN_C)
 
-obj_mpi = vers.o prec.o cons.o aio_mod.o chem.o prop.o devc.o type.o data.o mesh.o func.o m_fds_accel.o gsmv.o smvv.o rcal.o turb.o soot.o \
+obj_mpi = vers.o prec.o cons.o aio_mod.o chem.o prop.o devc.o type.o data.o mesh.o func.o m_apple_gpu.o m_fds_accel.o gsmv.o smvv.o rcal.o turb.o soot.o \
           pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
           wall.o fire.o velo.o pres.o init.o dump.o read.o divg.o main.o
 
@@ -250,7 +251,9 @@ setup:
 setup_win:
 %.obj : %.mod
 
-.SUFFIXES: .f90 .c .o .obj
+.SUFFIXES: .f90 .c .m .o .obj
+
+OBJCFLAGS ?= -O3 -mcpu=native -fobjc-arc -Wall -Wextra
 
 .f90.o:
 	$(FCOMPL) -c $(FFLAGS) $<
@@ -260,6 +263,8 @@ setup_win:
 	$(CCOMPL) -c $(CFLAGS) $(CFLAGS_AIO_EXTRA) $< -o $@
 .c.obj:
 	$(CCOMPL) /c $(CFLAGS) $< /Fo$@
+.m.o:
+	clang $(OBJCFLAGS) -mmacosx-version-min=$(shell sw_vers -productVersion | cut -d. -f1).0 -DWITH_APPLE_SILICON -c $< -o $@
 
 aio_mod.o: FFLAGS += $(FFLAGS_AIO)
 aio_mod.obj: FFLAGS += $(FFLAGS_AIO_WIN)
@@ -273,6 +278,7 @@ dump.o: FFLAGS += $(FOPENMPFLAGS)
 fire.o: FFLAGS += $(FOPENMPFLAGS)
 func.o: FFLAGS += $(FOPENMPFLAGS)
 init.o: FFLAGS += $(FOPENMPFLAGS)
+m_apple_gpu.o: FFLAGS += $(FOPENMPFLAGS)
 m_fds_accel.o: FFLAGS += $(FOPENMPFLAGS)
 main.o: FFLAGS += $(FOPENMPFLAGS)
 mass.o: FFLAGS += $(FOPENMPFLAGS)
@@ -294,6 +300,7 @@ dump.obj: FFLAGS += $(FOPENMPFLAGS)
 fire.obj: FFLAGS += $(FOPENMPFLAGS)
 func.obj: FFLAGS += $(FOPENMPFLAGS)
 init.obj: FFLAGS += $(FOPENMPFLAGS)
+m_apple_gpu.obj: FFLAGS += $(FOPENMPFLAGS)
 m_fds_accel.obj: FFLAGS += $(FOPENMPFLAGS)
 main.obj: FFLAGS += $(FOPENMPFLAGS)
 mass.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -708,49 +715,53 @@ ompi_gnu_osx_dv : obj = fds_ompi_gnu_osx_dv
 ompi_gnu_osx_dv : setup $(obj_c) $(obj_mpi)
 	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL) $(LFLAGS)
 
-ompi_gnu_osx_arm64 : FFLAGS = -O3 -mcpu=native $(LTO_FLAGS) $(SAFE_GNU_OPT_FLAGS) -funroll-loops -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) $(FFLAGS_AMREX_PFFT)
+ompi_gnu_osx_arm64 : FFLAGS = -O3 -mcpu=native $(LTO_FLAGS) $(SAFE_GNU_OPT_FLAGS) -funroll-loops -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics -DWITH_APPLE_SILICON $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) $(FFLAGS_AMREX_PFFT)
 ompi_gnu_osx_arm64 : CFLAGS = -O3 -mcpu=native $(SAFE_GNU_OPT_FLAGS) $(GNU_C_LTO_OMP_REL) $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_osx_arm64 : OBJCFLAGS = -O3 -mcpu=native -fobjc-arc -Wall -Wextra
 ompi_gnu_osx_arm64 : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_AMREX_PFFT) $(LFLAGS_AIO)
-ompi_gnu_osx_arm64 : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
+ompi_gnu_osx_arm64 : LFLAGS = -static-libgfortran $(QUADMATH_OSX) -framework Accelerate -framework Metal -framework Foundation
 ompi_gnu_osx_arm64 : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_arm64 : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_osx_arm64 : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_arm64 : obj = fds_ompi_gnu_osx_arm64
-ompi_gnu_osx_arm64 : setup $(obj_c) $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_arm64 : setup $(obj_c) $(obj_metal) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(obj_metal) $(LFLAGSMKL) $(LFLAGS)
 
-ompi_gnu_osx_arm64_db : FFLAGS = -O0 -std=f2018 -ggdb -finit-real=snan -finit-integer=-999999 -Wall -Werror -Wunused-parameter -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics -fbounds-check $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_gnu_osx_arm64_db : FFLAGS = -O0 -std=f2018 -ggdb -finit-real=snan -finit-integer=-999999 -Wall -Werror -Wunused-parameter -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics -fbounds-check -DWITH_APPLE_SILICON $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
 ompi_gnu_osx_arm64_db : CFLAGS = -O0 -g -Wall -Wextra $(GNU_C_OMP_DBG) $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_osx_arm64_db : OBJCFLAGS = -O0 -g -fobjc-arc -Wall -Wextra
 ompi_gnu_osx_arm64_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_AIO)
-ompi_gnu_osx_arm64_db : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
+ompi_gnu_osx_arm64_db : LFLAGS = -static-libgfortran $(QUADMATH_OSX) -framework Accelerate -framework Metal -framework Foundation
 ompi_gnu_osx_arm64_db : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_arm64_db : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_osx_arm64_db : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_arm64_db : obj = fds_ompi_gnu_osx_arm64_db
-ompi_gnu_osx_arm64_db : setup $(obj_c) $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_arm64_db : setup $(obj_c) $(obj_metal) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(obj_metal) $(LFLAGSMKL) $(LFLAGS)
 
-ompi_gnu_osx_arm64_pgo_gen : FFLAGS = -O3 -mcpu=native $(LTO_FLAGS) $(SAFE_GNU_OPT_FLAGS) -funroll-loops -fprofile-generate=pgo_data -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) $(FFLAGS_AMREX_PFFT)
+ompi_gnu_osx_arm64_pgo_gen : FFLAGS = -O3 -mcpu=native $(LTO_FLAGS) $(SAFE_GNU_OPT_FLAGS) -funroll-loops -fprofile-generate=pgo_data -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics -DWITH_APPLE_SILICON $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) $(FFLAGS_AMREX_PFFT)
 ompi_gnu_osx_arm64_pgo_gen : CFLAGS = -O3 -mcpu=native $(SAFE_GNU_OPT_FLAGS) $(GNU_C_LTO_OMP_REL) -fprofile-generate=pgo_data $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_osx_arm64_pgo_gen : OBJCFLAGS = -O3 -mcpu=native -fobjc-arc -Wall -Wextra
 ompi_gnu_osx_arm64_pgo_gen : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_AMREX_PFFT) $(LFLAGS_AIO)
-ompi_gnu_osx_arm64_pgo_gen : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
+ompi_gnu_osx_arm64_pgo_gen : LFLAGS = -static-libgfortran $(QUADMATH_OSX) -framework Accelerate -framework Metal -framework Foundation
 ompi_gnu_osx_arm64_pgo_gen : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_arm64_pgo_gen : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_osx_arm64_pgo_gen : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_arm64_pgo_gen : obj = fds_ompi_gnu_osx_arm64_pgo_gen
-ompi_gnu_osx_arm64_pgo_gen : setup $(obj_c) $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_arm64_pgo_gen : setup $(obj_c) $(obj_metal) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(obj_metal) $(LFLAGSMKL) $(LFLAGS)
 
-ompi_gnu_osx_arm64_pgo_use : FFLAGS = -O3 -mcpu=native $(LTO_FLAGS) $(SAFE_GNU_OPT_FLAGS) -funroll-loops -fprofile-use=pgo_data -fprofile-correction -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) $(FFLAGS_AMREX_PFFT)
+ompi_gnu_osx_arm64_pgo_use : FFLAGS = -O3 -mcpu=native $(LTO_FLAGS) $(SAFE_GNU_OPT_FLAGS) -funroll-loops -fprofile-use=pgo_data -fprofile-correction -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics -DWITH_APPLE_SILICON $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) $(FFLAGS_AMREX_PFFT)
 ompi_gnu_osx_arm64_pgo_use : CFLAGS = -O3 -mcpu=native $(SAFE_GNU_OPT_FLAGS) $(GNU_C_LTO_OMP_REL) -fprofile-use=pgo_data -fprofile-correction $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_osx_arm64_pgo_use : OBJCFLAGS = -O3 -mcpu=native -fobjc-arc -Wall -Wextra
 ompi_gnu_osx_arm64_pgo_use : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_AMREX_PFFT) $(LFLAGS_AIO)
-ompi_gnu_osx_arm64_pgo_use : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
+ompi_gnu_osx_arm64_pgo_use : LFLAGS = -static-libgfortran $(QUADMATH_OSX) -framework Accelerate -framework Metal -framework Foundation
 ompi_gnu_osx_arm64_pgo_use : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_arm64_pgo_use : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_osx_arm64_pgo_use : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_arm64_pgo_use : obj = fds_ompi_gnu_osx_arm64_pgo
-ompi_gnu_osx_arm64_pgo_use : setup $(obj_c) $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_arm64_pgo_use : setup $(obj_c) $(obj_metal) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(obj_metal) $(LFLAGSMKL) $(LFLAGS)
 
 
 # *** Object Dependencies ***
@@ -772,29 +783,31 @@ data.o : prec.o func.o cons.o prop.o
 rcal.o : func.o prec.o cons.o
 mesh.o : prec.o type.o
 func.o : prec.o prop.o cons.o type.o mesh.o devc.o
-m_fds_accel.o : prec.o
+m_apple_gpu.o : prec.o cons.o type.o mesh.o func.o devc.o
+metal_solver.o metal_geom_pres.o metal_ext_kernels.o : metal_solver_shared.h
+m_fds_accel.o : prec.o m_apple_gpu.o
 gsmv.o : prec.o func.o cons.o mesh.o
 smvv.o : geom.o prec.o func.o cons.o data.o aio_mod.o
-turb.o : prec.o func.o cons.o mesh.o
+turb.o : prec.o func.o cons.o mesh.o m_apple_gpu.o
 soot.o : prec.o mesh.o cons.o func.o turb.o
 pois.o : prec.o cons.o
 geom.o : gsmv.o func.o prec.o cons.o type.o mesh.o turb.o imkl.o data.o
 ccib.o : gsmv.o func.o prec.o cons.o type.o mesh.o turb.o geom.o
-radi.o : func.o prec.o cons.o type.o mesh.o rcal.o geom.o ccib.o
-part.o : func.o prec.o cons.o type.o mesh.o devc.o data.o geom.o soot.o ccib.o
+radi.o : func.o prec.o cons.o type.o mesh.o rcal.o geom.o ccib.o m_apple_gpu.o
+part.o : func.o prec.o cons.o type.o mesh.o devc.o data.o geom.o soot.o ccib.o m_apple_gpu.o
 vege.o : func.o prec.o cons.o type.o mesh.o geom.o
 ctrl.o : prec.o cons.o type.o mesh.o func.o
 hvac.o : func.o prec.o cons.o type.o mesh.o ctrl.o data.o geom.o
-mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o
-wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o
-fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o
-velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o
-pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o m_fds_accel.o
+mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o m_apple_gpu.o
+wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o m_apple_gpu.o
+fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o m_apple_gpu.o
+velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o m_apple_gpu.o
+pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o m_fds_accel.o m_apple_gpu.o
 init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o
 dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o aio_mod.o
 read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o
-divg.o : func.o prec.o cons.o type.o mesh.o mass.o ccib.o
-main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o m_fds_accel.o aio_mod.o
+divg.o : func.o prec.o cons.o type.o mesh.o mass.o ccib.o m_apple_gpu.o
+main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o m_fds_accel.o aio_mod.o m_apple_gpu.o
 
 aio.obj :
 fds_io_uring.obj :
@@ -813,29 +826,30 @@ data.obj : prec.obj func.obj cons.obj prop.obj
 rcal.obj : func.obj prec.obj cons.obj
 mesh.obj : prec.obj type.obj
 func.obj : prec.obj prop.obj cons.obj type.obj mesh.obj devc.obj
-m_fds_accel.obj : prec.obj
+m_apple_gpu.obj : prec.obj cons.obj type.obj mesh.obj func.obj devc.obj
+m_fds_accel.obj : prec.obj m_apple_gpu.obj
 gsmv.obj : prec.obj func.obj cons.obj mesh.obj
 smvv.obj : geom.obj prec.obj func.obj cons.obj data.obj aio_mod.obj
-turb.obj : prec.obj func.obj cons.obj mesh.obj
+turb.obj : prec.obj func.obj cons.obj mesh.obj m_apple_gpu.obj
 soot.obj : prec.obj mesh.obj cons.obj func.obj turb.obj
 pois.obj : prec.obj cons.obj
 geom.obj : gsmv.obj func.obj prec.obj cons.obj type.obj mesh.obj turb.obj imkl.obj data.obj
 ccib.obj : gsmv.obj func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj
-radi.obj : func.obj prec.obj cons.obj type.obj mesh.obj rcal.obj geom.obj ccib.obj
-part.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj data.obj geom.obj soot.obj ccib.obj
+radi.obj : func.obj prec.obj cons.obj type.obj mesh.obj rcal.obj geom.obj ccib.obj m_apple_gpu.obj
+part.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj data.obj geom.obj soot.obj ccib.obj m_apple_gpu.obj
 vege.obj : func.obj prec.obj cons.obj type.obj mesh.obj geom.obj
 ctrl.obj : prec.obj cons.obj type.obj mesh.obj func.obj
 hvac.obj : func.obj prec.obj cons.obj type.obj mesh.obj ctrl.obj data.obj geom.obj
-mass.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj soot.obj geom.obj ccib.obj
-wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj
-fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj
-velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj
-pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj m_fds_accel.obj
+mass.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj soot.obj geom.obj ccib.obj m_apple_gpu.obj
+wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj m_apple_gpu.obj
+fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj m_apple_gpu.obj
+velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj m_apple_gpu.obj
+pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj m_fds_accel.obj m_apple_gpu.obj
 init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj
 dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj aio_mod.obj
 read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj
-divg.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj ccib.obj
-main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj m_fds_accel.obj aio_mod.obj
+divg.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj ccib.obj m_apple_gpu.obj
+main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj m_fds_accel.obj aio_mod.obj m_apple_gpu.obj
 
 #*** Clean Target to remove Object and Module files ***
 

@@ -4578,6 +4578,7 @@ static void resolve_env_backend_once(void) {
         pthread_mutex_lock(&g_init_lock);
         if (!g_backend_explicit) {
             const char *env = getenv("FDS_BACKEND");
+            const char *env_gpu = getenv("FDS_APPLE_GPU");
             if (env && env[0] != '\0') {
                 if (strcasecmp(env, "cpu") == 0 || strcmp(env, "0") == 0) {
                     g_backend_mode = FDS_BACKEND_CPU;
@@ -4586,6 +4587,18 @@ static void resolve_env_backend_once(void) {
                     g_backend_mode = FDS_BACKEND_ACCEL;
                     g_backend_source = "env";
                 } else if (strcasecmp(env, "gpu") == 0 || strcasecmp(env, "metal") == 0 || strcmp(env, "2") == 0) {
+                    g_backend_mode = FDS_BACKEND_METAL;
+                    g_backend_source = "env";
+                }
+            } else if (env_gpu && env_gpu[0] != '\0') {
+                if (strcmp(env_gpu, "0") == 0 || strcasecmp(env_gpu, "false") == 0 ||
+                    strcasecmp(env_gpu, "off") == 0 || strcasecmp(env_gpu, "no") == 0 ||
+                    strcasecmp(env_gpu, "cpu") == 0) {
+                    g_backend_mode = FDS_BACKEND_CPU;
+                    g_backend_source = "env";
+                } else if (strcmp(env_gpu, "1") == 0 || strcasecmp(env_gpu, "true") == 0 ||
+                           strcasecmp(env_gpu, "on") == 0 || strcasecmp(env_gpu, "yes") == 0 ||
+                           strcasecmp(env_gpu, "gpu") == 0 || strcasecmp(env_gpu, "metal") == 0) {
                     g_backend_mode = FDS_BACKEND_METAL;
                     g_backend_source = "env";
                 }

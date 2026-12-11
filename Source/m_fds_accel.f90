@@ -7,17 +7,22 @@
 !>       * macOS Apple Silicon OpenMP QoS elevation (pthread_set_qos_class_self_np)
 !>       * Linux Transparent Huge Pages madvise(MADV_HUGEPAGE)
 !>       * Windows large-page / sequential-scan helpers
-!>   - Clean dispatch extension points for future Metal / CUDA / HIP / SYCL backends
-!>     without scattering #ifdef guards across FDS solver source files.
+!>   - Apple Silicon Metal GPU / Accelerate AMX dispatch (when built with WITH_APPLE_SILICON),
+!>     cleanly coexisting with FFTW3/oneMKL FP64 (FDS_APPLE_GPU=0 or FDS_FFT_BACKEND=fftw).
 
 MODULE FDS_ACCEL
 
 USE ISO_C_BINDING, ONLY: C_INT, C_DOUBLE, C_SIZE_T, C_PTR, C_LOC
 USE ISO_FORTRAN_ENV, ONLY: INT64
 USE PRECISION_PARAMETERS, ONLY: EB
+USE APPLE_GPU, ONLY: APPLE_INIT_SUMMARY, APPLE_H3CZSS
 IMPLICIT NONE (TYPE,EXTERNAL)
 
 PRIVATE
+
+LOGICAL :: FFT_ENV_CHECKED   = .FALSE.
+LOGICAL :: FFT_PREFER_FFTW   = .FALSE.
+LOGICAL :: FFT_FORCE_FISHPAK = .FALSE.
 
 PUBLIC :: FDS_ACCEL_INIT_RUNTIME, &
           FDS_ACCEL_FINALIZE,     &
@@ -75,12 +80,37 @@ CALL C_FDS_SYS_PIN_THREAD_QOS()
 !$OMP END PARALLEL
 END SUBROUTINE FDS_ACCEL_PIN_OMP_QOS
 
-!> \brief Initialize platform runtime hints (QoS + topology log)
+!> \brief Parse FDS_FFT_BACKEND once to honor explicit FFTW3 or Crayfishpak selection
+SUBROUTINE CHECK_FFT_DISPATCH_ENV()
+CHARACTER(LEN=32) :: VAL
+INTEGER :: LEN_V, STAT, I, IC
+IF (FFT_ENV_CHECKED) RETURN
+FFT_ENV_CHECKED   = .TRUE.
+FFT_PREFER_FFTW   = .FALSE.
+FFT_FORCE_FISHPAK = .FALSE.
+VAL = ' '
+CALL GET_ENVIRONMENT_VARIABLE('FDS_FFT_BACKEND', VAL, LENGTH=LEN_V, STATUS=STAT)
+IF (STAT /= 0 .OR. LEN_V <= 0) RETURN
+DO I = 1, MIN(LEN_V, LEN(VAL))
+   IC = IACHAR(VAL(I:I))
+   IF (IC >= IACHAR('A') .AND. IC <= IACHAR('Z')) VAL(I:I) = ACHAR(IC + 32)
+ENDDO
+SELECT CASE (TRIM(ADJUSTL(VAL)))
+   CASE ('fftw', 'fftw3', 'mkl')
+      FFT_PREFER_FFTW = .TRUE.
+   CASE ('fishpak', 'off', '0', 'none')
+      FFT_FORCE_FISHPAK = .TRUE.
+END SELECT
+END SUBROUTINE CHECK_FFT_DISPATCH_ENV
+
+!> \brief Initialize platform runtime hints (QoS + Apple Silicon GPU/AMX summary + topology log)
 SUBROUTINE FDS_ACCEL_INIT_RUNTIME(MY_RANK)
 INTEGER, INTENT(IN) :: MY_RANK
 INTEGER(C_INT) :: FFT_KIND
 
 CALL FDS_ACCEL_PIN_OMP_QOS()
+CALL CHECK_FFT_DISPATCH_ENV()
+CALL APPLE_INIT_SUMMARY(MY_RANK)
 FFT_KIND = C_FDS_FFT_BACKEND_KIND()
 CALL C_FDS_SYS_LOG_TOPOLOGY(INT(MY_RANK, C_INT), FFT_KIND)
 END SUBROUTINE FDS_ACCEL_INIT_RUNTIME
@@ -100,7 +130,7 @@ NBYTES = INT(SIZE(ARR, KIND=INT64), C_SIZE_T) * INT(STORAGE_SIZE(ARR) / 8, C_SIZ
 CALL C_FDS_SYS_ADVISE_HUGEPAGES(C_LOC(ARR(LBOUND(ARR,1), LBOUND(ARR,2), LBOUND(ARR,3))), NBYTES)
 END SUBROUTINE FDS_ACCEL_ADVISE_HP
 
-!> \brief Dispatch H3CZSS Poisson solve to O(N log N) FP64 FFTW3/oneMKL backend.
+!> \brief Dispatch H3CZSS Poisson solve to Apple Silicon GPU/Accelerate -> FFTW3/oneMKL FP64 -> Crayfishpak.
 !> Returns .TRUE. if solved; .FALSE. indicates caller should run Crayfishpak H3CZSS.
 LOGICAL FUNCTION FDS_ACCEL_H3CZSS(NM, BDXS, BDXF, BDYS, BDYF, BDZS, BDZF, &
                                   LDIMF, MDIMF, F, PERTRB, SAVE1, H) RESULT(SOLVED)
@@ -112,6 +142,12 @@ REAL(EB), INTENT(IN)    :: SAVE1(-3:*), H(0:*)
 INTEGER(C_INT) :: RC
 
 SOLVED = .FALSE.
+IF (.NOT. FFT_ENV_CHECKED) CALL CHECK_FFT_DISPATCH_ENV()
+IF (FFT_FORCE_FISHPAK) RETURN
+IF (.NOT. FFT_PREFER_FFTW) THEN
+   SOLVED = APPLE_H3CZSS(NM, BDXS, BDXF, BDYS, BDYF, BDZS, BDZF, LDIMF, MDIMF, F, PERTRB, SAVE1, H)
+   IF (SOLVED) RETURN
+ENDIF
 IF (C_DOUBLE == EB) THEN
    RC = C_FDS_FFT_H3CZSS(INT(NM, C_INT), BDXS, BDXF, BDYS, BDYF, BDZS, BDZF, &
                          INT(LDIMF, C_INT), INT(MDIMF, C_INT), F, PERTRB, SAVE1, H)

@@ -17,6 +17,7 @@ option(USE_SUNDIALS        "Use the sundials library"                       ON)
 option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system"       OFF)
 
 option(USE_OPENMP          "Use OpenMP"                                     ON)
+option(USE_APPLE_SILICON   "Enable Apple Silicon Accelerate AMX and Metal GPU solvers" ON)
 option(USE_ASYNC_IO        "Enable native background-thread async DUMP I/O" ON)
 option(USE_IO_URING        "Enable Linux io_uring async I/O (Linux >=5.10)" OFF)
 option(USE_FFTW3           "Use FFTW3 O(N log N) FP64 Poisson backend"      ON)
@@ -48,6 +49,7 @@ add_executable(fds
     Source/data.f90
     Source/mesh.f90
     Source/func.f90
+    Source/m_apple_gpu.f90
     Source/m_fds_accel.f90
     Source/fds_fft_backend.c
     Source/fds_platform_sys.c
@@ -134,6 +136,37 @@ if (USE_OPENMP)
             target_link_libraries(fds PRIVATE OpenMP::OpenMP_C)
         endif()
     endif()
+endif()
+
+if (APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64" AND USE_APPLE_SILICON)
+    enable_language(OBJC)
+    set(FDS_METAL_SOURCES
+        Source/metal_solver.m
+        Source/metal_geom_pres.m
+        Source/metal_ext_kernels.m
+    )
+    set(_fds_objc_compile_opts "-fobjc-arc;-mcpu=native;-Wall;-Wextra;$<$<CONFIG:Debug>:-O0;-g>;$<$<NOT:$<CONFIG:Debug>>:-O3>")
+    if (NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        execute_process(
+            COMMAND sw_vers -productVersion
+            OUTPUT_VARIABLE _fds_macos_ver
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+        if (_fds_macos_ver MATCHES "^([0-9]+)")
+            list(APPEND _fds_objc_compile_opts "-mmacosx-version-min=${CMAKE_MATCH_1}.0")
+        endif()
+    endif()
+    target_sources(fds PRIVATE ${FDS_METAL_SOURCES})
+    set_source_files_properties(${FDS_METAL_SOURCES} PROPERTIES
+        LANGUAGE OBJC
+        COMPILE_OPTIONS "${_fds_objc_compile_opts}"
+    )
+    target_compile_definitions(fds PRIVATE WITH_APPLE_SILICON)
+    if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU" AND NOT USE_NATIVE_ARCH)
+        target_compile_options(fds PRIVATE $<$<AND:$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>,$<COMPILE_LANGUAGE:Fortran>>:-mcpu=native>)
+    endif()
+    target_link_libraries(fds PRIVATE "-framework Accelerate" "-framework Metal" "-framework Foundation")
 endif()
 
 if (USE_ASYNC_IO)
@@ -369,6 +402,11 @@ if(USE_HYPRE)
         if (NOT USE_HYPRE_GPU STREQUAL "NONE")
             target_compile_definitions(fds PRIVATE WITH_HYPRE_GPU)
         endif()
+    elseif(DEFINED HYPRE_ROOT AND EXISTS "${HYPRE_ROOT}/lib/libHYPRE.a")
+        message(STATUS "Using static HYPRE library from HYPRE_ROOT: ${HYPRE_ROOT}/lib/libHYPRE.a")
+        target_include_directories(fds PRIVATE "${HYPRE_ROOT}/include")
+        target_link_libraries(fds PRIVATE "${HYPRE_ROOT}/lib/libHYPRE.a" m)
+        target_compile_definitions(fds PRIVATE WITH_HYPRE HYPRE_PP="v3.0.0")
     elseif(DEFINED ENV{HYPRE_HOME} AND EXISTS "$ENV{HYPRE_HOME}/lib/libHYPRE.a")
         target_include_directories(fds PRIVATE "$ENV{HYPRE_HOME}/include")
         target_link_libraries(fds PRIVATE "$ENV{HYPRE_HOME}/lib/libHYPRE.a" m)

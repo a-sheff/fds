@@ -30,6 +30,9 @@ USE MANUFACTURED_SOLUTIONS, ONLY: DIFF_MMS,UF_MMS,WF_MMS,VD2D_MMS_Z_SRC
 USE COMPLEX_GEOMETRY, ONLY : CC_CGSC, CC_UNKZ, CC_SOLID, CC_CUTCFE
 USE CC_SCALARS, ONLY : ADD_CUTCELL_PSUM,ADD_LINKEDCELL_PSUM,SET_EXIMDIFFLX_3D,&
                        CC_DIVERGENCE_PART_1,CC_VELOCITY_FLUX,CFACE_PREDICT_NORMAL_VELOCITY
+USE APPLE_GPU, ONLY : APPLE_DIVG_DIFF_THERMAL_3D,APPLE_DIVG_FETCH_SPECIES_ADV_DP, &
+                      APPLE_DIVG_GET_F32_PTRS
+USE ISO_C_BINDING, ONLY: C_FLOAT
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
@@ -38,17 +41,19 @@ REAL(EB), POINTER, DIMENSION(:,:,:) :: KDTDX,KDTDY,KDTDZ,DP,KP,CP, &
           U_DOT_DEL_RHO_Z,RHO_D_TURB,R_H_G
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: RHO_D_DZDX,RHO_D_DZDY,RHO_D_DZDZ
 REAL(EB), POINTER, DIMENSION(:,:) :: PBAR_P
-REAL(EB) :: DELKDELT,VC,VC1,DTDX,DTDY,DTDZ,TNOW,DZDX,DZDY,DZDZ,TMP_G,DIV_DIFF_HEAT_FLUX,H_S,XHAT,ZHAT,TT,Q_Z,&
+REAL(C_FLOAT), POINTER, DIMENSION(:,:,:) :: DP_HEAT_F32,DP_SPEC_F32,RHG_F32,KP_F32
+REAL(C_FLOAT), POINTER, DIMENSION(:,:,:,:) :: DEL_RDZ_F32,RD_DX_F32,RD_DY_F32,RD_DZ_F32
+REAL(EB) :: DELKDELT,VC,VC1,DTDX,DTDY,DTDZ,TNOW,DZDX,DZDY,DZDZ,TMP_G,DIV_DIFF_HEAT_FLUX,H_S,H_S_G,XHAT,ZHAT,TT,Q_Z,&
             D_Z_TEMP,D_Z_N(0:I_MAX_TEMP),RHO_D_DZDN_GET(1:N_TRACKED_SPECIES),UN_P,TMP_F_GAS,R_PFCT,RHO_D_DZDN, &
-            SCALE_TURB,RHO_D_LOC,VAL
+            SCALE_TURB,RHO_D_LOC,VAL,DP_LOC,UN,DU,FRAC_T,FRAC_W,RHO_G,RSUM_G,RHG_G,RDN_G,RDN_O
 INTEGER, PARAMETER :: N_STK = 512, N_SPEC_STK = 64
 REAL(EB) :: ROW_SUM_STK(0:N_STK),ROW_MAX_STK(0:N_STK),ZZ_STK(N_SPEC_STK)
 INTEGER :: IDX_MAX_STK(0:N_STK)
 REAL(EB), ALLOCATABLE :: ROW_SUM_HEAP(:),ROW_MAX_HEAP(:)
 INTEGER, ALLOCATABLE :: IDX_MAX_HEAP(:)
-LOGICAL :: USE_HEAP,USE_ZZ_HEAP
-INTEGER :: IW,N,M,I,J,K,IPZ,N_ZZ_MAX,ICF
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
+LOGICAL :: USE_HEAP,USE_ZZ_HEAP,GPU_DIVG_DONE,GPU_ZEROSUM_DONE,GPU_SPEC_ADV_DONE,GPU_DIVG_FUSED,COMPUTE_ENTH,HAS_DSRC
+INTEGER :: IW,N,M,I,J,K,II,JJ,KK,IPZ,N_ZZ_MAX,ICF,ITMP,ITG,ITW,IIG,JJG,KKG
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET,RHO_D_DZDN_ARR
 TYPE(SPECIES_MIXTURE_TYPE), POINTER :: SM
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
@@ -117,35 +122,259 @@ RHO_D_DZDZ => SWORK3
 
 IF (CHECK_VN) D_Z_MAX = 0._EB
 
+! Single-command-buffer Apple Silicon Metal GPU pipeline: diffusion, thermal, enthalpy div, species adv DP & fused interior div
+GPU_DIVG_FUSED = .FALSE.
+GPU_DIVG_DONE = APPLE_DIVG_DIFF_THERMAL_3D(NM, PREDICTOR, GPU_ZEROSUM_DONE, FUSED_DONE=GPU_DIVG_FUSED)
+IF (GPU_DIVG_FUSED) THEN
+   GPU_DIVG_FUSED = APPLE_DIVG_GET_F32_PTRS(NM, DP_HEAT_F32, DEL_RDZ_F32, DP_SPEC_F32, &
+                                            RHG_F32, KP_F32, RD_DX_F32, RD_DY_F32, RD_DZ_F32)
+ENDIF
+
+FAST_FUSED_DIVG_IF: IF (GPU_DIVG_FUSED) THEN
+
+   COMPUTE_ENTH = (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO .OR. STRATIFICATION)
+   HAS_DSRC     = (N_REACTIONS > 0 .OR. N_LP_ARRAY_INDICES > 0 .OR. ANY(SPECIES_MIXTURE%DEPOSITING) .OR. &
+                   ANY(SPECIES_MIXTURE%CONDENSATION_SMIX_INDEX > 0))
+   IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) R_H_G => WORK9
+   IF (N_TOTAL_SCALARS > 1) ALLOCATE(RHO_D_DZDN_ARR(1:N_TOTAL_SCALARS))
+
+   ! Pass 1: Scatter GPU fused interior DP_HEAT + Q + QR and DEL_RHO_D_DEL_Z in one OpenMP pass
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            DP(I,J,K) = REAL(DP_HEAT_F32(I,J,K), EB) + Q(I,J,K) + QR(I,J,K)
+            IF (N_TOTAL_SCALARS > 1) THEN
+               DEL_RHO_D_DEL_Z(I,J,K,1:N_TOTAL_SCALARS) = REAL(DEL_RDZ_F32(I,J,K,1:N_TOTAL_SCALARS), EB)
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   ! Pass 2: Combined wall-face boundary corrections (KP, Q_CON_F, Q_LEAK, RHO_D_DZDN, H*RHO_D_DZDN, U*d(rho*h_s)/dn)
+   WALL_LOOP_FUSED: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+      WC => WALL(IW)
+      IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) CYCLE WALL_LOOP_FUSED
+      BC => BOUNDARY_COORD(WC%BC_INDEX)
+      B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+      II  = BC%II;  JJ  = BC%JJ;  KK  = BC%KK
+      IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+
+      IF (WC%BOUNDARY_TYPE == OPEN_BOUNDARY) THEN
+         B1%K_G = 0.5_EB*(REAL(KP_F32(IIG,JJG,KKG),EB) + REAL(KP_F32(II,JJ,KK),EB))
+      ELSEIF (WC%BOUNDARY_TYPE /= INTERPOLATED_BOUNDARY) THEN
+         B1%K_G = REAL(KP_F32(IIG,JJG,KKG), EB)
+         DP(IIG,JJG,KKG) = DP(IIG,JJG,KKG) - ( B1%AREA_ADJUST*B1%Q_CON_F*B1%RDN - B1%Q_LEAK )
+      ENDIF
+
+      IF (N_TOTAL_SCALARS > 1) THEN
+         IF (WC%BOUNDARY_TYPE == OPEN_BOUNDARY .OR. WC%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) THEN
+            SELECT CASE(BC%IOR)
+               CASE( 1); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) =  REAL(RD_DX_F32(IIG-1,JJG  ,KKG  ,1:N_TOTAL_SCALARS), EB)
+               CASE(-1); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) = -REAL(RD_DX_F32(IIG  ,JJG  ,KKG  ,1:N_TOTAL_SCALARS), EB)
+               CASE( 2); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) =  REAL(RD_DY_F32(IIG  ,JJG-1,KKG  ,1:N_TOTAL_SCALARS), EB)
+               CASE(-2); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) = -REAL(RD_DY_F32(IIG  ,JJG  ,KKG  ,1:N_TOTAL_SCALARS), EB)
+               CASE( 3); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) =  REAL(RD_DZ_F32(IIG  ,JJG  ,KKG-1,1:N_TOTAL_SCALARS), EB)
+               CASE(-3); B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) = -REAL(RD_DZ_F32(IIG  ,JJG  ,KKG  ,1:N_TOTAL_SCALARS), EB)
+            END SELECT
+         ELSE
+            N_ZZ_MAX = MAXLOC(B1%ZZ_F(1:N_TRACKED_SPECIES), 1)
+            DO N=1,N_TOTAL_SCALARS
+               RHO_D_DZDN_ARR(N) = 2._EB*B1%RHO_D_F(N)*(ZZP(IIG,JJG,KKG,N)-B1%ZZ_F(N))*B1%RDN
+            ENDDO
+            RHO_D_DZDN_ARR(N_ZZ_MAX) = -(SUM(RHO_D_DZDN_ARR(1:N_TRACKED_SPECIES)) - RHO_D_DZDN_ARR(N_ZZ_MAX))
+            B1%RHO_D_DZDN_F(1:N_TOTAL_SCALARS) = RHO_D_DZDN_ARR(1:N_TOTAL_SCALARS)
+
+            IF (PREDICTOR) THEN
+               UN_P = B1%U_NORMAL_S
+            ELSE
+               UN_P = B1%U_NORMAL
+            ENDIF
+            IF (WC%BOUNDARY_TYPE == SOLID_BOUNDARY .AND. UN_P > 0._EB) THEN
+               TMP_F_GAS = TMP(IIG,JJG,KKG)
+            ELSE
+               TMP_F_GAS = B1%TMP_F
+            ENDIF
+            ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP_F_GAS)))
+            FRAC_T = TMP_F_GAS - REAL(ITMP, EB)
+            SELECT CASE(ABS(BC%IOR))
+               CASE(1); RDN_G = RDX(IIG); RDN_O = RDX(II)
+               CASE(2); RDN_G = RDY(JJG); RDN_O = RDY(JJ)
+               CASE(3); RDN_G = RDZ(KKG); RDN_O = RDZ(KK)
+            END SELECT
+            DO N=1,N_TOTAL_SCALARS
+               RHO_D_DZDN = RHO_D_DZDN_ARR(N)
+               H_S = H_SENS_Z(ITMP,N) + FRAC_T*(H_SENS_Z(ITMP+1,N) - H_SENS_Z(ITMP,N))
+               DEL_RHO_D_DEL_Z(IIG,JJG,KKG,N) = DEL_RHO_D_DEL_Z(IIG,JJG,KKG,N) - RHO_D_DZDN*RDN_G
+               DP(IIG,JJG,KKG)                = DP(IIG,JJG,KKG)                - RHO_D_DZDN*H_S*RDN_G
+               IF (.NOT.WC%THIN .AND. II>=1 .AND. II<=IBAR .AND. JJ>=1 .AND. JJ<=JBAR .AND. KK>=1 .AND. KK<=KBAR) THEN
+                  DEL_RHO_D_DEL_Z(II,JJ,KK,N) = DEL_RHO_D_DEL_Z(II,JJ,KK,N) + RHO_D_DZDN*RDN_O
+                  DP(II,JJ,KK)                = DP(II,JJ,KK)                + RHO_D_DZDN*H_S*RDN_O
+               ENDIF
+            ENDDO
+         ENDIF
+      ENDIF
+
+      IF (COMPUTE_ENTH) THEN
+         SELECT CASE(WC%BOUNDARY_TYPE)
+            CASE DEFAULT
+               SELECT CASE(BC%IOR)
+                  CASE( 1); UN = UU(II  ,JJ  ,KK  )
+                  CASE(-1); UN = UU(II-1,JJ  ,KK  )
+                  CASE( 2); UN = VV(II  ,JJ  ,KK  )
+                  CASE(-2); UN = VV(II  ,JJ-1,KK  )
+                  CASE( 3); UN = WW(II  ,JJ  ,KK  )
+                  CASE(-3); UN = WW(II  ,JJ  ,KK-1)
+               END SELECT
+            CASE(SOLID_BOUNDARY)
+               IF (PREDICTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL_S
+               IF (CORRECTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL
+            CASE(INTERPOLATED_BOUNDARY)
+               UN = UVW_SAVE(IW)
+         END SELECT
+         IF (UN /= 0._EB) THEN
+            IF (PREDICTOR) THEN
+               UN_P = B1%U_NORMAL_S
+            ELSE
+               UN_P = B1%U_NORMAL
+            ENDIF
+            TMP_G = TMP(IIG,JJG,KKG)
+            IF (WC%BOUNDARY_TYPE == SOLID_BOUNDARY .AND. UN_P > 0._EB) THEN
+               TMP_F_GAS = TMP_G
+            ELSE
+               TMP_F_GAS = B1%TMP_F
+            ENDIF
+            ITW    = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP_F_GAS)))
+            ITG    = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP_G)))
+            FRAC_W = TMP_F_GAS - REAL(ITW, EB)
+            FRAC_T = TMP_G     - REAL(ITG, EB)
+            H_S    = 0._EB
+            H_S_G  = 0._EB
+            DO N=1,N_TRACKED_SPECIES
+               H_S   = H_S   + B1%ZZ_F(N)         *(H_SENS_Z(ITW,N) + FRAC_W*(H_SENS_Z(ITW+1,N)-H_SENS_Z(ITW,N)))
+               H_S_G = H_S_G + ZZP(IIG,JJG,KKG,N) *(H_SENS_Z(ITG,N) + FRAC_T*(H_SENS_Z(ITG+1,N)-H_SENS_Z(ITG,N)))
+            ENDDO
+            DU = (B1%RHO_F*H_S - RHOP(IIG,JJG,KKG)*H_S_G)*UN
+            DP(IIG,JJG,KKG) = DP(IIG,JJG,KKG) + SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+         ENDIF
+      ENDIF
+   ENDDO WALL_LOOP_FUSED
+
+   ! Pass 3: Single Fused OpenMP 3D Pass for RTRM, Species Adv+Diff DP, D_SOURCE & Stratification
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+   !$OMP& PRIVATE(I,J,K,IPZ,N,SM,ITMP,FRAC_T,H_S,RHO_G,RSUM_G,RHG_G,DP_LOC)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+               IPZ = PRESSURE_ZONE(I,J,K)
+               RTRM(I,J,K) = GM1OG*R_PBAR(K,IPZ)
+               DP_LOC      = RTRM(I,J,K)*DP(I,J,K)
+            ELSE
+               RHO_G        = RHOP(I,J,K)
+               RHG_G        = REAL(RHG_F32(I,J,K), EB)
+               R_H_G(I,J,K) = RHG_G
+               RTRM(I,J,K)  = RHG_G / RHO_G
+               DP_LOC       = RTRM(I,J,K)*DP(I,J,K)
+               IF (.NOT.CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+                  ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP(I,J,K))))
+                  FRAC_T = TMP(I,J,K) - REAL(ITMP, EB)
+                  RSUM_G = RSUM(I,J,K)
+                  DP_LOC = DP_LOC + REAL(DP_SPEC_F32(I,J,K), EB)
+                  DO N=1,N_TRACKED_SPECIES
+                     SM => SPECIES_MIXTURE(N)
+                     H_S = H_SENS_Z(ITMP,N) + FRAC_T*(H_SENS_Z(ITMP+1,N) - H_SENS_Z(ITMP,N))
+                     DP_LOC = DP_LOC + (SM%RCON/RSUM_G - H_S*RHG_G)*DEL_RHO_D_DEL_Z(I,J,K,N)/RHO_G
+                  ENDDO
+               ENDIF
+            ENDIF
+            IF (HAS_DSRC) DP_LOC = DP_LOC + D_SOURCE(I,J,K)
+            IF (STRATIFICATION) DP_LOC = DP_LOC + RTRM(I,J,K)*0.5_EB*(WW(I,J,K)+WW(I,J,K-1))*RHO_0(K)*GVEC(3)
+            DP(I,J,K) = DP_LOC
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   ! Boundary wall-face species advection contribution to DP
+   IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+      WALL_LOOP_SA_F: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) CYCLE WALL_LOOP_SA_F
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+         IF (CELL(CELL_INDEX(IIG,JJG,KKG))%SOLID) CYCLE WALL_LOOP_SA_F
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         SELECT CASE(WC%BOUNDARY_TYPE)
+            CASE DEFAULT
+               SELECT CASE(BC%IOR)
+                  CASE( 1); UN = UU(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-1); UN = UU(BC%II-1,BC%JJ  ,BC%KK  )
+                  CASE( 2); UN = VV(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-2); UN = VV(BC%II  ,BC%JJ-1,BC%KK  )
+                  CASE( 3); UN = WW(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-3); UN = WW(BC%II  ,BC%JJ  ,BC%KK-1)
+               END SELECT
+            CASE(SOLID_BOUNDARY)
+               IF (PREDICTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL_S
+               IF (CORRECTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL
+            CASE(INTERPOLATED_BOUNDARY)
+               UN = UVW_SAVE(IW)
+         END SELECT
+         IF (UN == 0._EB) CYCLE WALL_LOOP_SA_F
+         ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP(IIG,JJG,KKG))))
+         FRAC_T = TMP(IIG,JJG,KKG) - REAL(ITMP, EB)
+         RHO_G  = RHOP(IIG,JJG,KKG)
+         RSUM_G = RSUM(IIG,JJG,KKG)
+         RHG_G  = R_H_G(IIG,JJG,KKG)
+         DP_LOC = 0._EB
+         DO N=1,N_TRACKED_SPECIES
+            SM => SPECIES_MIXTURE(N)
+            H_S = H_SENS_Z(ITMP,N) + FRAC_T*(H_SENS_Z(ITMP+1,N) - H_SENS_Z(ITMP,N))
+            DU  = (B1%RHO_F*B1%ZZ_F(N) - RHO_G*ZZP(IIG,JJG,KKG,N))*UN
+            DP_LOC = DP_LOC + (SM%RCON/RSUM_G - H_S*RHG_G)*DU
+         ENDDO
+         DP(IIG,JJG,KKG) = DP(IIG,JJG,KKG) + SIGN(1._EB,REAL(BC%IOR,EB))*B1%RDN*DP_LOC/RHO_G
+      ENDDO WALL_LOOP_SA_F
+   ENDIF
+
+   IF (ALLOCATED(RHO_D_DZDN_ARR)) DEALLOCATE(RHO_D_DZDN_ARR)
+
+ELSE FAST_FUSED_DIVG_IF
+
 ! Add species diffusion terms to divergence expression and compute diffusion term for species equations
 
 SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
 
    DEL_RHO_D_DEL_Z = 0._EB
-   RHO_D => WORK4
-   IF (SIM_MODE/=DNS_MODE) THEN
-      IF (SIM_MODE==LES_MODE) THEN
-         RHO_D_TURB => WORK9
-         RHO_D_TURB = MAX(0._EB,MU-MU_DNS)*RSC_T
-      ELSE
-         RHO_D = MAX(0._EB,MU)*RSC_T
-         IF (PERIODIC_TEST==7) RHO_D = DIFF_MMS
-         IF (CHECK_VN) THEN
-            !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
-            DO K=0,KBP1
-               DO J=0,JBP1
-                  DO I=0,IBP1
-                     D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),RHO_D(I,J,K)/(RHOP(I,J,K)+TWENTY_EPSILON_EB))
+   IF (.NOT. GPU_DIVG_DONE) THEN
+      RHO_D => WORK4
+      IF (SIM_MODE/=DNS_MODE) THEN
+         IF (SIM_MODE==LES_MODE) THEN
+            RHO_D_TURB => WORK9
+            RHO_D_TURB = MAX(0._EB,MU-MU_DNS)*RSC_T
+         ELSE
+            RHO_D = MAX(0._EB,MU)*RSC_T
+            IF (PERIODIC_TEST==7) RHO_D = DIFF_MMS
+            IF (CHECK_VN) THEN
+               !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+               DO K=0,KBP1
+                  DO J=0,JBP1
+                     DO I=0,IBP1
+                        D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),RHO_D(I,J,K)/(RHOP(I,J,K)+TWENTY_EPSILON_EB))
+                     ENDDO
                   ENDDO
                ENDDO
-            ENDDO
-            !$OMP END PARALLEL DO
+               !$OMP END PARALLEL DO
+            ENDIF
          ENDIF
       ENDIF
    ENDIF
 
    DIFFUSIVE_FLUX_LOOP: DO N=1,N_TOTAL_SCALARS
 
+      IF (.NOT. GPU_DIVG_DONE) THEN
       IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
          D_Z_N = D_Z(:,N)
          SCALE_TURB = 0._EB
@@ -196,6 +425,7 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
       ! If tensor diffusivity, add turbulent scalar flux to rho*D del Z
 
       IF (TENSOR_DIFFUSIVITY) CALL TENSOR_DIFFUSIVITY_MODEL(NM,N)
+      ENDIF
 
       ! Store rho*D_n grad Z_n at OPEN boundaries, flux match at INTERPOLATED boundaries, zero out otherwise
 
@@ -247,7 +477,7 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
 
    ! Ensure RHO_D terms sum to zero over all species.  Gather error into largest mass fraction present.
 
-   IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE .OR. TENSOR_DIFFUSIVITY) THEN
+   IF ((SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE .OR. TENSOR_DIFFUSIVITY) .AND. .NOT. GPU_ZEROSUM_DONE) THEN
       ! for VLES and SVLES modes, the diffusivity is the same for all species
       ! so, as long as ZZP is realizable, the sum of diffusive fluxes will be zero
       ! and the flux corrections below are not required.
@@ -665,6 +895,7 @@ IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
    CP => WORK5
    R_H_G => WORK9
 ENDIF
+GPU_THERM_IF: IF (.NOT. GPU_DIVG_DONE) THEN
 USE_ZZ_HEAP = (N_TRACKED_SPECIES > N_SPEC_STK)
 
 K_DNS_OR_LES: IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
@@ -835,6 +1066,8 @@ ENDDO
 
 IF (TENSOR_DIFFUSIVITY) CALL TENSOR_DIFFUSIVITY_MODEL(NM)
 
+ENDIF GPU_THERM_IF
+
 ! Correct thermal gradient (k dT/dn) at boundaries
 
 CORRECTION_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
@@ -895,7 +1128,7 @@ END SELECT CYLINDER3
 
 CONST_GAMMA_IF_1: IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO .OR. STRATIFICATION) THEN
 
-   CALL ENTHALPY_ADVECTION_NEW(DP) ! Compute u dot grad rho h_s and subtract directly from DP
+   CALL ENTHALPY_ADVECTION_NEW(NM,GPU_DIVG_DONE,DP) ! Compute u dot grad rho h_s and subtract directly from DP
 
 ENDIF CONST_GAMMA_IF_1
 
@@ -935,22 +1168,93 @@ ENDIF
 
 CONST_GAMMA_IF_2: IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
 
-   CALL SPECIES_ADVECTION_PART_1_NEW ! Compute and store face values of (rho Z_n)
+   GPU_SPEC_ADV_DONE = GPU_DIVG_DONE .AND. APPLE_DIVG_FETCH_SPECIES_ADV_DP(NM, WORK7)
 
-   U_DOT_DEL_RHO_Z => WORK7
-   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
+   IF (GPU_SPEC_ADV_DONE) THEN
+
+      ! Fused GPU interior species advection DP (WORK7) + diffusive DEL_RHO_D_DEL_Z term in one 3D pass
+      !$OMP PARALLEL DO PRIVATE(I,J,K,N,SM,ITMP,FRAC_T,H_S,DP_LOC,RHO_G,RSUM_G,RHG_G) SCHEDULE(STATIC)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP(I,J,K))))
+               FRAC_T = TMP(I,J,K) - REAL(ITMP,EB)
+               RHO_G  = RHOP(I,J,K)
+               RSUM_G = RSUM(I,J,K)
+               RHG_G  = R_H_G(I,J,K)
+               DP_LOC = WORK7(I,J,K)
+               DO N=1,N_TRACKED_SPECIES
+                  SM => SPECIES_MIXTURE(N)
+                  H_S = H_SENS_Z(ITMP,N) + FRAC_T*(H_SENS_Z(ITMP+1,N)-H_SENS_Z(ITMP,N))
+                  DP_LOC = DP_LOC + (SM%RCON/RSUM_G - H_S*RHG_G)*DEL_RHO_D_DEL_Z(I,J,K,N)/RHO_G
+               ENDDO
+               DP(I,J,K) = DP(I,J,K) + DP_LOC
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END PARALLEL DO
+      !$OMP END PARALLEL DO
 
-   DO N=1,N_TRACKED_SPECIES
-      CALL SPECIES_ADVECTION_PART_2(N,DP,R_H_G,U_DOT_DEL_RHO_Z) ! Fused u dot grad rho Z_n + DP update
-   ENDDO
+      ! Add boundary wall-face species advection contribution directly to DP(IIG,JJG,KKG)
+      WALL_LOOP_SA: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP_SA
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+         IF (CELL(CELL_INDEX(IIG,JJG,KKG))%SOLID) CYCLE WALL_LOOP_SA
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         SELECT CASE(WC%BOUNDARY_TYPE)
+            CASE DEFAULT
+               SELECT CASE(BC%IOR)
+                  CASE( 1); UN = UU(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-1); UN = UU(BC%II-1,BC%JJ  ,BC%KK  )
+                  CASE( 2); UN = VV(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-2); UN = VV(BC%II  ,BC%JJ-1,BC%KK  )
+                  CASE( 3); UN = WW(BC%II  ,BC%JJ  ,BC%KK  )
+                  CASE(-3); UN = WW(BC%II  ,BC%JJ  ,BC%KK-1)
+               END SELECT
+            CASE(SOLID_BOUNDARY)
+               IF (PREDICTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL_S
+               IF (CORRECTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL
+            CASE(INTERPOLATED_BOUNDARY)
+               UN = UVW_SAVE(IW)
+         END SELECT
+         IF (UN == 0._EB) CYCLE WALL_LOOP_SA
+         ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP(IIG,JJG,KKG))))
+         FRAC_T = TMP(IIG,JJG,KKG) - REAL(ITMP,EB)
+         RHO_G  = RHOP(IIG,JJG,KKG)
+         RSUM_G = RSUM(IIG,JJG,KKG)
+         RHG_G  = R_H_G(IIG,JJG,KKG)
+         DP_LOC = 0._EB
+         DO N=1,N_TRACKED_SPECIES
+            SM => SPECIES_MIXTURE(N)
+            H_S = H_SENS_Z(ITMP,N) + FRAC_T*(H_SENS_Z(ITMP+1,N)-H_SENS_Z(ITMP,N))
+            DU  = (B1%RHO_F*B1%ZZ_F(N) - RHO_G*ZZP(IIG,JJG,KKG,N))*UN
+            DP_LOC = DP_LOC + (SM%RCON/RSUM_G - H_S*RHG_G)*DU
+         ENDDO
+         DP(IIG,JJG,KKG) = DP(IIG,JJG,KKG) + SIGN(1._EB,REAL(BC%IOR,EB))*B1%RDN*DP_LOC/RHO_G
+      ENDDO WALL_LOOP_SA
+
+   ELSE
+
+      CALL SPECIES_ADVECTION_PART_1_NEW ! Compute and store face values of (rho Z_n)
+
+      U_DOT_DEL_RHO_Z => WORK7
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+
+      DO N=1,N_TRACKED_SPECIES
+         CALL SPECIES_ADVECTION_PART_2(N,DP,R_H_G,U_DOT_DEL_RHO_Z) ! Fused u dot grad rho Z_n + DP update
+      ENDDO
+
+   ENDIF
 
 ENDIF CONST_GAMMA_IF_2
 
@@ -1017,6 +1321,8 @@ IF (CC_IBM) THEN
    TNOW=CURRENT_TIME()
 ENDIF
 
+ENDIF FAST_FUSED_DIVG_IF
+
 ! Calculate pressure rise in each of the pressure zones by summing divergence expression over each zone
 
 IF_PRESSURE_ZONES: IF (N_ZONE>0) THEN
@@ -1080,19 +1386,22 @@ T_USED(2)=T_USED(2)+CURRENT_TIME()-TNOW
 END SUBROUTINE DIVERGENCE_PART_1
 
 
-SUBROUTINE ENTHALPY_ADVECTION_NEW(DP)
+SUBROUTINE ENTHALPY_ADVECTION_NEW(NM,GPU_DIVG_DONE,DP)
 
 USE PHYSICAL_FUNCTIONS, ONLY: GET_SENSIBLE_ENTHALPY
 USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
+USE APPLE_GPU, ONLY: APPLE_DIVG_FETCH_ENTHALPY_DIV
+INTEGER, INTENT(IN) :: NM
+LOGICAL, INTENT(IN) :: GPU_DIVG_DONE
 REAL(EB), POINTER, DIMENSION(:,:,:) :: DP,FX_H_S,FY_H_S,FZ_H_S,RHO_H_S_P,U_DOT_DEL_RHO_H_S
 INTEGER, PARAMETER :: N_SPEC_STK = 64
-REAL(EB) :: UN,UN_P,TMP_F_GAS,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,H_S,RHO_H_S_F,ZZ_STK(N_SPEC_STK)
+REAL(EB) :: UN,UN_P,TMP_F_GAS,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,H_S,H_S_G,TMP_G,FRAC_W,FRAC_G,RHO_H_S_F,ZZ_STK(N_SPEC_STK)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 LOGICAL :: USE_ZZ_HEAP
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP
-INTEGER :: IC,I,J,K,IW
+INTEGER :: IC,I,J,K,IW,M,ITW,ITG
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
@@ -1102,6 +1411,67 @@ FX_H_S=>WORK2
 FY_H_S=>WORK3
 FZ_H_S=>WORK4
 U_DOT_DEL_RHO_H_S=>WORK6
+
+! Zero-dispatch fetch of precomputed GPU interior enthalpy advection divergence
+IF (GPU_DIVG_DONE .AND. APPLE_DIVG_FETCH_ENTHALPY_DIV(NM, U_DOT_DEL_RHO_H_S)) THEN
+   WALL_LOOP_GPU: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+      WC=>WALL(IW)
+      IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP_GPU
+      BC => BOUNDARY_COORD(WC%BC_INDEX)
+      B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+      SELECT CASE(WC%BOUNDARY_TYPE)
+         CASE DEFAULT
+            SELECT CASE(BC%IOR)
+               CASE( 1); UN = UU(BC%II  ,BC%JJ  ,BC%KK  )
+               CASE(-1); UN = UU(BC%II-1,BC%JJ  ,BC%KK  )
+               CASE( 2); UN = VV(BC%II  ,BC%JJ  ,BC%KK  )
+               CASE(-2); UN = VV(BC%II  ,BC%JJ-1,BC%KK  )
+               CASE( 3); UN = WW(BC%II  ,BC%JJ  ,BC%KK  )
+               CASE(-3); UN = WW(BC%II  ,BC%JJ  ,BC%KK-1)
+            END SELECT
+         CASE(SOLID_BOUNDARY)
+            IF (PREDICTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL_S
+            IF (CORRECTOR) UN = -SIGN(1._EB,REAL(BC%IOR,EB))*B1%U_NORMAL
+         CASE(INTERPOLATED_BOUNDARY)
+            UN = UVW_SAVE(IW)
+      END SELECT
+      IF (UN == 0._EB) CYCLE WALL_LOOP_GPU
+      IF (PREDICTOR) THEN
+         UN_P = B1%U_NORMAL_S
+      ELSE
+         UN_P = B1%U_NORMAL
+      ENDIF
+      TMP_G = TMP(BC%IIG,BC%JJG,BC%KKG)
+      IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. UN_P>0._EB) THEN
+         TMP_F_GAS = TMP_G
+      ELSE
+         TMP_F_GAS = B1%TMP_F
+      ENDIF
+      ITW = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP_F_GAS)))
+      ITG = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP_G)))
+      FRAC_W = TMP_F_GAS - REAL(ITW,EB)
+      FRAC_G = TMP_G     - REAL(ITG,EB)
+      H_S   = 0._EB
+      H_S_G = 0._EB
+      DO M=1,N_TRACKED_SPECIES
+         H_S   = H_S   + B1%ZZ_F(M)*(H_SENS_Z(ITW,M) + FRAC_W*(H_SENS_Z(ITW+1,M)-H_SENS_Z(ITW,M)))
+         H_S_G = H_S_G + ZZP(BC%IIG,BC%JJG,BC%KKG,M)*(H_SENS_Z(ITG,M) + FRAC_G*(H_SENS_Z(ITG+1,M)-H_SENS_Z(ITG,M)))
+      ENDDO
+      DU = (B1%RHO_F*H_S - RHOP(BC%IIG,BC%JJG,BC%KKG)*H_S_G)*UN
+      U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) - SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+   ENDDO WALL_LOOP_GPU
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            DP(I,J,K) = DP(I,J,K) - U_DOT_DEL_RHO_H_S(I,J,K)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+   RETURN
+ENDIF
+
 USE_ZZ_HEAP = (N_TRACKED_SPECIES > N_SPEC_STK)
 
 ! Compute and store rho*h_s and zero interior boundary-accumulation buffer in parallel

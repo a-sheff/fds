@@ -21,6 +21,8 @@ SUBROUTINE MASS_FINITE_DIFFERENCES(NM)
 
 USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
 USE PHYSICAL_FUNCTIONS, ONLY: GET_MOLECULAR_WEIGHT
+USE APPLE_GPU, ONLY: APPLE_MASS_FLUX_3D, APPLE_MASS_GET_F32_FLUX
+USE ISO_C_BINDING, ONLY: C_FLOAT
 
 INTEGER, INTENT(IN) :: NM
 INTEGER, PARAMETER :: N_STK = 512
@@ -29,11 +31,12 @@ REAL(EB) :: ROW_SUM_STK(0:N_STK),ROW_MAX_STK(0:N_STK)
 INTEGER :: IDX_MAX_STK(0:N_STK)
 REAL(EB), ALLOCATABLE :: ROW_SUM_HEAP(:),ROW_MAX_HEAP(:)
 INTEGER, ALLOCATABLE :: IDX_MAX_HEAP(:)
-LOGICAL :: USE_HEAP
+LOGICAL :: USE_HEAP,GPU_FLUX_DONE,USE_ZERO_COPY,F32_ACTIVE
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP,FX_P,FY_P,FZ_P
-INTEGER  :: I,J,K,N,M,IOR,IW,IIG,JJG,KKG,II,JJ,KK,IC
+REAL(C_FLOAT), POINTER, DIMENSION(:,:,:,:) :: FX_F32,FY_F32,FZ_F32
+INTEGER  :: I,J,K,N,M,IOR,IW,IW_OPP,IIG,JJG,KKG,II,JJ,KK,IC
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW,RHOP
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHO_Z_P,RHO_RMW
@@ -66,6 +69,126 @@ ENDIF
 IF (PREDICTOR) DT_RESTRICT_COUNT = 0
 
 ! Species face values
+
+USE_ZERO_COPY = (.NOT. STORE_SPECIES_FLUX .AND. .NOT. CC_IBM .AND. NMESHES == 1 .AND. &
+                 .NOT. (ANY(SPECIES_MIXTURE%DEPOSITING) .AND. (GRAVITATIONAL_SETTLING .OR. THERMOPHORETIC_SETTLING)))
+GPU_FLUX_DONE = APPLE_MASS_FLUX_3D(NM, PREDICTOR, USE_ZERO_COPY)
+
+IF (GPU_FLUX_DONE) THEN
+
+   F32_ACTIVE = .FALSE.
+   IF (USE_ZERO_COPY) F32_ACTIVE = APPLE_MASS_GET_F32_FLUX(NM, FX_F32, FY_F32, FZ_F32)
+
+   ! GPU already computed 3-axis flux-limited faces with off-wall clamp & MW correction.
+   ! Apply boundary face values directly in one parallel wall pass.
+   IF (F32_ACTIVE) THEN
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IW,IW_OPP,WC,BC,B1,II,JJ,KK,IIG,JJG,KKG,IOR,IC,N)
+      WALL_LOOP_GPU_F32: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC=>WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP_GPU_F32
+         BC=>BOUNDARY_COORD(WC%BC_INDEX)
+         B1=>BOUNDARY_PROP1(WC%B1_INDEX)
+         II  = BC%II;  JJ  = BC%JJ;  KK  = BC%KK
+         IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+         IOR = BC%IOR
+         IC  = CELL_INDEX(II,JJ,KK)
+
+         IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. .NOT.CELL(IC)%SOLID .AND. .NOT.CELL(IC)%EXTERIOR) THEN
+            ! Avoid duplicate concurrent writes to the shared face of a thin obstruction
+            IF (IOR < 0) THEN
+               IW_OPP = CELL(IC)%WALL_INDEX(-IOR)
+               IF (IW_OPP > 0) THEN
+                  IF (WALL(IW_OPP)%BOUNDARY_TYPE == SOLID_BOUNDARY) CYCLE WALL_LOOP_GPU_F32
+               ENDIF
+            ENDIF
+            SELECT CASE(IOR)
+               CASE( 1); FX_F32(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS) = 0._C_FLOAT
+               CASE(-1); FX_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._C_FLOAT
+               CASE( 2); FY_F32(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS) = 0._C_FLOAT
+               CASE(-2); FY_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._C_FLOAT
+               CASE( 3); FZ_F32(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS) = 0._C_FLOAT
+               CASE(-3); FZ_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._C_FLOAT
+            END SELECT
+         ELSEIF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
+            ! WALL_BC reads FX/FY/FZ at interpolated boundaries
+            SELECT CASE(IOR)
+               CASE( 1); FX(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS) = REAL(FX_F32(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS), EB)
+               CASE(-1); FX(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = REAL(FX_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS),   EB)
+               CASE( 2); FY(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS) = REAL(FY_F32(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS), EB)
+               CASE(-2); FY(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = REAL(FY_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS),   EB)
+               CASE( 3); FZ(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS) = REAL(FZ_F32(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS), EB)
+               CASE(-3); FZ(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = REAL(FZ_F32(IIG,JJG,KKG,1:N_TOTAL_SCALARS),   EB)
+            END SELECT
+         ELSE
+            SELECT CASE(IOR)
+               CASE( 1)
+                  DO N=1,N_TOTAL_SCALARS; FX_F32(IIG-1,JJG,KKG,N) = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE(-1)
+                  DO N=1,N_TOTAL_SCALARS; FX_F32(IIG,JJG,KKG,N)   = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE( 2)
+                  DO N=1,N_TOTAL_SCALARS; FY_F32(IIG,JJG-1,KKG,N) = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE(-2)
+                  DO N=1,N_TOTAL_SCALARS; FY_F32(IIG,JJG,KKG,N)   = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE( 3)
+                  DO N=1,N_TOTAL_SCALARS; FZ_F32(IIG,JJG,KKG-1,N) = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+               CASE(-3)
+                  DO N=1,N_TOTAL_SCALARS; FZ_F32(IIG,JJG,KKG,N)   = REAL(B1%RHO_F*B1%ZZ_F(N), C_FLOAT); ENDDO
+            END SELECT
+         ENDIF
+      ENDDO WALL_LOOP_GPU_F32
+      !$OMP END PARALLEL DO
+   ELSE
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IW,IW_OPP,WC,BC,B1,II,JJ,KK,IIG,JJG,KKG,IOR,IC,N)
+      WALL_LOOP_GPU: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC=>WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP_GPU
+         BC=>BOUNDARY_COORD(WC%BC_INDEX)
+         B1=>BOUNDARY_PROP1(WC%B1_INDEX)
+         II  = BC%II;  JJ  = BC%JJ;  KK  = BC%KK
+         IIG = BC%IIG; JJG = BC%JJG; KKG = BC%KKG
+         IOR = BC%IOR
+         IC  = CELL_INDEX(II,JJ,KK)
+
+         IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. .NOT.CELL(IC)%SOLID .AND. .NOT.CELL(IC)%EXTERIOR) THEN
+            ! Avoid duplicate concurrent writes to the shared face of a thin obstruction
+            IF (IOR < 0) THEN
+               IW_OPP = CELL(IC)%WALL_INDEX(-IOR)
+               IF (IW_OPP > 0) THEN
+                  IF (WALL(IW_OPP)%BOUNDARY_TYPE == SOLID_BOUNDARY) CYCLE WALL_LOOP_GPU
+               ENDIF
+            ENDIF
+            SELECT CASE(IOR)
+               CASE( 1); FX(IIG-1,JJG,KKG,1:N_TOTAL_SCALARS) = 0._EB
+               CASE(-1); FX(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
+               CASE( 2); FY(IIG,JJG-1,KKG,1:N_TOTAL_SCALARS) = 0._EB
+               CASE(-2); FY(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
+               CASE( 3); FZ(IIG,JJG,KKG-1,1:N_TOTAL_SCALARS) = 0._EB
+               CASE(-3); FZ(IIG,JJG,KKG,1:N_TOTAL_SCALARS)   = 0._EB
+            END SELECT
+         ELSEIF (WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
+            SELECT CASE(IOR)
+               CASE( 1)
+                  DO N=1,N_TOTAL_SCALARS; FX(IIG-1,JJG,KKG,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE(-1)
+                  DO N=1,N_TOTAL_SCALARS; FX(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE( 2)
+                  DO N=1,N_TOTAL_SCALARS; FY(IIG,JJG-1,KKG,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE(-2)
+                  DO N=1,N_TOTAL_SCALARS; FY(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE( 3)
+                  DO N=1,N_TOTAL_SCALARS; FZ(IIG,JJG,KKG-1,N) = B1%RHO_F*B1%ZZ_F(N); ENDDO
+               CASE(-3)
+                  DO N=1,N_TOTAL_SCALARS; FZ(IIG,JJG,KKG,N)   = B1%RHO_F*B1%ZZ_F(N); ENDDO
+            END SELECT
+         ENDIF
+      ENDDO WALL_LOOP_GPU
+      !$OMP END PARALLEL DO
+   ENDIF
+
+   T_USED(3)=T_USED(3)+CURRENT_TIME()-TNOW
+   RETURN
+
+ENDIF
 
 SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
 
@@ -541,14 +664,17 @@ SUBROUTINE DENSITY(T,DT,NM)
 USE MANUFACTURED_SOLUTIONS, ONLY: VD2D_MMS_Z_OF_RHO,VD2D_MMS_Z_SRC,UF_MMS,WF_MMS,VD2D_MMS_RHO_OF_Z,VD2D_MMS_Z_SRC
 USE SOOT_ROUTINES, ONLY: SETTLING_VELOCITY
 USE CC_SCALARS, ONLY : ROTATED_CUBE_RHS_ZZ
+USE APPLE_GPU, ONLY: APPLE_MASS_GET_F32_FLUX
+USE ISO_C_BINDING, ONLY: C_FLOAT
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
 REAL(EB) :: TNOW,RHS,Q_Z,XHAT,ZHAT,RSUM_LOC,RRHO,RHOP_LOC,ZZ_VAL
-LOGICAL :: NEED_CLIP
+LOGICAL :: NEED_CLIP,USE_F32_FLUX
 INTEGER :: I,J,K,N,IW
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: DEL_RHO_D_DEL_Z__0
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW
+REAL(C_FLOAT), POINTER, DIMENSION(:,:,:,:) :: FX_F32,FY_F32,FZ_F32
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -573,6 +699,9 @@ UU=>WORK_U
 VV=>WORK_V
 WW=>WORK_W
 DEL_RHO_D_DEL_Z__0=>SWORK4
+USE_F32_FLUX = (.NOT. STORE_SPECIES_FLUX .AND. .NOT. CC_IBM .AND. NMESHES == 1 .AND. &
+                .NOT. (ANY(SPECIES_MIXTURE%DEPOSITING) .AND. (GRAVITATIONAL_SETTLING .OR. THERMOPHORETIC_SETTLING)))
+IF (USE_F32_FLUX) USE_F32_FLUX = APPLE_MASS_GET_F32_FLUX(NM, FX_F32, FY_F32, FZ_F32)
 
 PREDICTOR_STEP: SELECT CASE (PREDICTOR)
 
@@ -611,22 +740,41 @@ CASE(.TRUE.) PREDICTOR_STEP
 
    ! Predictor step for mass density
 
-   !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
-   DO N=1,N_TOTAL_SCALARS
-      DO K=1,KBAR
-         DO J=1,JBAR
-            DO I=1,IBAR
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-               RHS = - DEL_RHO_D_DEL_Z__0(I,J,K,N) &
-                   + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
-                   + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
-                   + (FZ(I,J,K,N)*WW(I,J,K)      - FZ(I,J,K-1,N)*WW(I,J,K-1)       )*RDZ(K)
-               ZZS(I,J,K,N) = RHO(I,J,K)*ZZ(I,J,K,N) - DT*RHS
+   IF (USE_F32_FLUX) THEN
+      !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  RHS = - DEL_RHO_D_DEL_Z__0(I,J,K,N) &
+                      + (REAL(FX_F32(I,J,K,N),EB)*UU(I,J,K)*R(I) - REAL(FX_F32(I-1,J,K,N),EB)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                      + (REAL(FY_F32(I,J,K,N),EB)*VV(I,J,K)      - REAL(FY_F32(I,J-1,K,N),EB)*VV(I,J-1,K)       )*RDY(J)        &
+                      + (REAL(FZ_F32(I,J,K,N),EB)*WW(I,J,K)      - REAL(FZ_F32(I,J,K-1,N),EB)*WW(I,J,K-1)       )*RDZ(K)
+                  ZZS(I,J,K,N) = RHO(I,J,K)*ZZ(I,J,K,N) - DT*RHS
+               ENDDO
             ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
+   ELSE
+      !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  RHS = - DEL_RHO_D_DEL_Z__0(I,J,K,N) &
+                      + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                      + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
+                      + (FZ(I,J,K,N)*WW(I,J,K)      - FZ(I,J,K-1,N)*WW(I,J,K-1)       )*RDZ(K)
+                  ZZS(I,J,K,N) = RHO(I,J,K)*ZZ(I,J,K,N) - DT*RHS
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
+   ENDIF
 
    !$OMP END PARALLEL
 
@@ -773,22 +921,41 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
 
    ! Compute species mass density at the next time step
 
-   !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
-   DO N=1,N_TOTAL_SCALARS
-      DO K=1,KBAR
-         DO J=1,JBAR
-            DO I=1,IBAR
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-               RHS = - DEL_RHO_D_DEL_Z(I,J,K,N) &
-                   + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
-                   + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
-                   + (FZ(I,J,K,N)*WW(I,J,K)      - FZ(I,J,K-1,N)*WW(I,J,K-1)       )*RDZ(K)
-               ZZ(I,J,K,N) = .5_EB*( RHO(I,J,K)*ZZ(I,J,K,N) + RHOS(I,J,K)*ZZS(I,J,K,N) - DT*RHS )
+   IF (USE_F32_FLUX) THEN
+      !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  RHS = - DEL_RHO_D_DEL_Z(I,J,K,N) &
+                      + (REAL(FX_F32(I,J,K,N),EB)*UU(I,J,K)*R(I) - REAL(FX_F32(I-1,J,K,N),EB)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                      + (REAL(FY_F32(I,J,K,N),EB)*VV(I,J,K)      - REAL(FY_F32(I,J-1,K,N),EB)*VV(I,J-1,K)       )*RDY(J)        &
+                      + (REAL(FZ_F32(I,J,K,N),EB)*WW(I,J,K)      - REAL(FZ_F32(I,J,K-1,N),EB)*WW(I,J,K-1)       )*RDZ(K)
+                  ZZ(I,J,K,N) = .5_EB*( RHO(I,J,K)*ZZ(I,J,K,N) + RHOS(I,J,K)*ZZS(I,J,K,N) - DT*RHS )
+               ENDDO
             ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
+   ELSE
+      !$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(N,I,J,K,RHS)
+      DO N=1,N_TOTAL_SCALARS
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  RHS = - DEL_RHO_D_DEL_Z(I,J,K,N) &
+                      + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                      + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
+                      + (FZ(I,J,K,N)*WW(I,J,K)      - FZ(I,J,K-1,N)*WW(I,J,K-1)       )*RDZ(K)
+                  ZZ(I,J,K,N) = .5_EB*( RHO(I,J,K)*ZZ(I,J,K,N) + RHOS(I,J,K)*ZZS(I,J,K,N) - DT*RHS )
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
+   ENDIF
 
    !$OMP END PARALLEL
 
