@@ -4047,9 +4047,13 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                   ! Incropera and Dewitt, Fundamentals of Heat and Mass Transfer, 7th Edition
 
                   LENGTH   = 1._EB
-                  RE_L     = RHO_G*VEL*LENGTH/MU_FILM
+                  RE_L     = RHO_FILM*VEL*LENGTH/MU_FILM
                   CALL FORCED_CONVECTION_MODEL(NUSSELT,RE_L,PR_FILM**ONTH,SURF_CARTESIAN)
-                  H_HEAT   = NUSSELT*K_FILM/LENGTH
+                  IF (Y_DROP > Y_GAS .AND. LPC%EVAP_MODEL /= RM_NO_B .AND. LP_B1%B_NUMBER > TWENTY_EPSILON_EB) THEN
+                     H_HEAT = NUSSELT*K_FILM/LENGTH * LOG(1._EB+LP_B1%B_NUMBER)/LP_B1%B_NUMBER
+                  ELSE
+                     H_HEAT = NUSSELT*K_FILM/LENGTH
+                  ENDIF
 
                   ! Compute mass transfer coefficient
 
@@ -4062,10 +4066,10 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                         CASE(RM_NO_B)
                            H_MASS   = SHERWOOD*D_FILM/LENGTH
                         CASE(RM_B,RM_LEWIS_B) !Sazhin M0 - M1
-                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/LP_B1%B_NUMBER
+                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/(Y_DROP-Y_GAS)
                         CASE(RM_FL_LEWIS_B) !Sazhin M2
                            H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/ &
-                                     (LP_B1%B_NUMBER*F_B(LP_B1%B_NUMBER))
+                                     ((Y_DROP-Y_GAS)*F_B(LP_B1%B_NUMBER))
                      END SELECT
                   ENDIF
 
@@ -4207,7 +4211,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                ENDIF EVAP_ALL
 
                IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) &
-                  TMP_WALL_NEW=TMP_WALL-Q_CON_WALL/MCBAR
+                  TMP_WALL_NEW=TMP_WALL-WGT*Q_CON_WALL/MCBAR
                M_DROP = M_DROP - M_VAP
 
                ! Add fuel evaporation rate to running counter and adjust mass of evaporated fuel to account for different
@@ -4362,9 +4366,9 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
          ENDIF KILL_RADIUS_CHECK
 
-         ! Get out of the loop if the PARTICLE has evaporated completely
+         ! Get out of the substep loop if the PARTICLE has evaporated completely (still accumulate surface cooling!)
 
-         IF (LP%RADIUS<=LPC%KILL_RADIUS) CYCLE PARTICLE_LOOP
+         IF (LP%RADIUS<=LPC%KILL_RADIUS) EXIT TIME_ITERATION_LOOP
 
          DT_SUM = DT_SUM + DT_SUBSTEP
          DT_SUBSTEP = MIN(DT-DT_SUM,DT_SUBSTEP * 1.5_EB)
@@ -4374,11 +4378,13 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
       ! Compute surface cooling
 
       IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
-         R_DROP = LP%RADIUS
-         A_DROP = WGT*PI*R_DROP**2
-         B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX) + A_DROP*0.5_EB*(TMP_DROP+TMP_DROP_NEW)
+         IF (LP%RADIUS>LPC%KILL_RADIUS) THEN
+            R_DROP = LP%RADIUS
+            A_DROP = WGT*PI*R_DROP**2
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX) + A_DROP*0.5_EB*(TMP_DROP+TMP_DROP_NEW)
+         ENDIF
          B2%LP_CPUA(LPC%ARRAY_INDEX) = B2%LP_CPUA(LPC%ARRAY_INDEX) + &
-                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*WGT*Q_CON_WALL/(B1%AREA*DT)
+                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*WGT*Q_CON_SUM/(B1%AREA*DT)
       ENDIF
 
    ENDDO PARTICLE_LOOP
