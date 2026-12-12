@@ -1,6 +1,7 @@
 MODULE DIVG
 
 USE PRECISION_PARAMETERS
+USE ISO_FORTRAN_ENV, ONLY: INT8
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
 
@@ -274,7 +275,7 @@ FAST_FUSED_DIVG_IF: IF (GPU_DIVG_FUSED) THEN
                R_H_G(I,J,K) = RHG_G
                RTRM(I,J,K)  = RHG_G / RHO_G
                DP_LOC       = RTRM(I,J,K)*DP(I,J,K)
-               IF (.NOT.CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+               IF (SOLID_CELL(I,J,K)==0_INT8) THEN
                   ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP(I,J,K))))
                   FRAC_T = TMP(I,J,K) - REAL(ITMP, EB)
                   RSUM_G = RSUM(I,J,K)
@@ -724,7 +725,7 @@ K_DNS_OR_LES: IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
             ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
             CALL GET_CONDUCTIVITY(ZZ_GET,KP(I,J,K),TMP(I,J,K))
          ENDDO
@@ -927,7 +928,7 @@ CONST_GAMMA_IF_2: IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
       DO K=1,KBAR
          DO J=1,JBAR
             DO I=1,IBAR
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                ITMP   = MAX(0, MIN(I_MAX_TEMP-1, INT(TMP(I,J,K))))
                FRAC_T = TMP(I,J,K) - REAL(ITMP,EB)
                RHO_G  = RHOP(I,J,K)
@@ -998,7 +999,7 @@ CONST_GAMMA_IF_2: IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                   ITMP = MIN(I_MAX_TEMP-1,INT(TMP(I,J,K)))
                   H_S = H_SENS_Z(ITMP,N)+(TMP(I,J,K)-REAL(ITMP,EB))*(H_SENS_Z(ITMP+1,N)-H_SENS_Z(ITMP,N))
                   DP(I,J,K) = DP(I,J,K) + (SM%RCON/RSUM(I,J,K) - H_S*R_H_G(I,J,K))* &
@@ -1093,7 +1094,7 @@ IF_PRESSURE_ZONES: IF (N_ZONE>0) THEN
                IF (INTERPOLATED_MESH(I,J,K)>0) CYCLE
                IPZ = PRESSURE_ZONE(I,J,K)
                IF (IPZ<1) CYCLE
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                VC = DX(I)*RC(I)*VC1
                DSUM(IPZ) = DSUM(IPZ) + VC*DP(I,J,K)
                PSUM(IPZ) = PSUM(IPZ) + VC*(R_PBAR(K,IPZ) - RTRM(I,J,K))
@@ -1109,7 +1110,7 @@ IF_PRESSURE_ZONES: IF (N_ZONE>0) THEN
                IF (INTERPOLATED_MESH(I,J,K)>0) CYCLE
                IPZ = PRESSURE_ZONE(I,J,K)
                IF (IPZ<1) CYCLE
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                VC = DX(I)*RC(I)*VC1
                DSUM(IPZ) = DSUM(IPZ) + VC*DP(I,J,K)
                R_PFCT = 1._EB
@@ -1974,7 +1975,7 @@ IF_PRESSURE_ZONES: IF (N_ZONE>0) THEN
             DO I=1,IBAR
                IPZ = PRESSURE_ZONE(I,J,K)
                IF (IPZ<1) CYCLE
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                DP(I,J,K) = DP(I,J,K) - (R_PBAR(K,IPZ)-RTRM(I,J,K))*D_PBAR_DT_P(IPZ)
             ENDDO
          ENDDO
@@ -2137,7 +2138,7 @@ KMX    = 0
 DO K=1,KBAR
    DO J=1,JBAR
       LOOP1: DO I=1,IBAR
-         IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE LOOP1
+         IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE LOOP1
          SELECT CASE(CYLINDRICAL)
             CASE(.FALSE.)
                DIV = (UU(I,J,K)-UU(I-1,J,K))*RDX(I) + &

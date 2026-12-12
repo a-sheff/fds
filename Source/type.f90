@@ -178,12 +178,6 @@ TYPE MATL_COMP_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: RHO            !< (1:NWP) Solid density (kg/m3)
 END TYPE MATL_COMP_TYPE
 
-!> \brief Radiation intensity at a boundary for a given wavelength band
-
-TYPE BAND_TYPE
-   REAL(EB), ALLOCATABLE, DIMENSION(:) :: ILW !< (1:NRA) Radiation intensity (W/m2/sr)
-END TYPE BAND_TYPE
-
 !> \brief Coordinate variables associated with a WALL, CFACE, or PARTICLE
 
 TYPE BOUNDARY_COORD_TYPE
@@ -376,14 +370,6 @@ TYPE BOUNDARY_PROP2_TYPE
 END TYPE BOUNDARY_PROP2_TYPE
 
 
-!> \brief Angular radiation intensities associated with a WALL, CFACE, or LAGRANGIAN_PARTICLE
-
-TYPE BOUNDARY_RADIA_TYPE
-   REAL(EB), ALLOCATABLE, DIMENSION(:) :: IL              !< (1:NSB) Radiance (W/m2/sr); output only
-   TYPE(BAND_TYPE), ALLOCATABLE, DIMENSION(:) :: BAND     !< (1:NSB) Radiation wavelength band
-END TYPE BOUNDARY_RADIA_TYPE
-
-
 !> \brief Variables associated with a single Lagrangian particle
 
 TYPE LAGRANGIAN_PARTICLE_TYPE
@@ -427,6 +413,47 @@ TYPE LAGRANGIAN_PARTICLE_TYPE
    REAL(EB) :: RVC=-1._EB           !< Reciprocal of cell volume containing particle (1/m3)
 
 END TYPE LAGRANGIAN_PARTICLE_TYPE
+
+
+TYPE WALL_ACTIVE_LIST_TYPE
+   LOGICAL :: READY = .FALSE.
+   INTEGER :: N_WALL_CACHED = -1
+   INTEGER :: N_SOLID_WALLS = 0
+   INTEGER :: N_OPEN_WALLS = 0
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: SOLID_WALL_IDX  !< Compact list of active SOLID_BOUNDARY wall indices
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: OPEN_WALL_IDX   !< Compact list of active OPEN_BOUNDARY wall indices
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: IOR_PTR         !< (1:7) CSR pointer into IOR_WALL_IDX for IOR = -3,-2,-1,1,2,3
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: IOR_WALL_IDX    !< Active non-NULL wall indices grouped by IOR
+END TYPE WALL_ACTIVE_LIST_TYPE
+
+
+!> \brief Single monolithic SURF-bucketed wall-major 1-D solid wall temperature & metadata slab
+
+TYPE HT1D_FLAT_TYPE
+   LOGICAL :: READY = .FALSE.
+   LOGICAL :: HOST_DIRTY = .FALSE.
+   INTEGER :: N_WALLS_CACHED = -1
+   INTEGER :: N_BUCKETS = 0
+   INTEGER :: N_LINES = 0
+   INTEGER :: TOTAL_TMP_LEN = 0
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: BUCKET_SURF      !< (1:N_BUCKETS) SURFACE index
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: BUCKET_BACKING   !< (1:N_BUCKETS) 0=INSULATED, 1=VOID, 2=EXPOSED
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: BUCKET_NWP       !< (1:N_BUCKETS) Active solid node count
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: BUCKET_LINE_OFF  !< (1:N_BUCKETS+1) 1-based range in LINE_* arrays
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: BUCKET_TMP_OFF   !< (1:N_BUCKETS+1) 1-based range in TMP_ALL/DELTA_TMP_ALL
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: LINE_WALL_IDX    !< (1:N_LINES) WALL index IW
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: LINE_BACK_WALL   !< (1:N_LINES) Back-side WALL index
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: LINE_BACK_MESH   !< (1:N_LINES) Back-side MESH index
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: WALL_TO_LINE     !< (1:N_WALLS) Line index (0 if not in flat slab)
+   ! Single contiguous wall-major temperature buffers:
+   ! Bucket B (M_B lines, NWP_B nodes), local wall w (1..M_B), depth i (0..NWP_B+1):
+   !   IDX = BUCKET_TMP_OFF(B) + i * M_B + (w - 1)  --> unit stride across walls w!
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: TMP_ALL
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: DELTA_TMP_ALL
+   ! Flat surface-temperature & emissivity mirror for SIMD radiation/BC kernels
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: WALL_TMP_F
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: WALL_EMISSIVITY
+END TYPE HT1D_FLAT_TYPE
 
 
 !> \brief Variables associated with a WALL cell

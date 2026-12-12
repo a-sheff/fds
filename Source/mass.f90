@@ -3,6 +3,7 @@
 MODULE MASS
 
 USE PRECISION_PARAMETERS
+USE ISO_FORTRAN_ENV, ONLY: INT8
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
 USE COMP_FUNCTIONS, ONLY: CURRENT_TIME
@@ -589,7 +590,7 @@ CASE(.TRUE.) PREDICTOR_STEP
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                   RHS = - DEL_RHO_D_DEL_Z__0(I,J,K,N) &
                       + (REAL(FX_F32(I,J,K,N),EB)*UU(I,J,K)*R(I) - REAL(FX_F32(I-1,J,K,N),EB)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
                       + (REAL(FY_F32(I,J,K,N),EB)*VV(I,J,K)      - REAL(FY_F32(I,J-1,K,N),EB)*VV(I,J-1,K)       )*RDY(J)        &
@@ -606,7 +607,7 @@ CASE(.TRUE.) PREDICTOR_STEP
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                   RHS = - DEL_RHO_D_DEL_Z__0(I,J,K,N) &
                       + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
                       + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
@@ -674,7 +675,7 @@ CASE(.TRUE.) PREDICTOR_STEP
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
             RHOS(I,J,K) = SUM(ZZS(I,J,K,1:N_TRACKED_SPECIES))
          ENDDO
       ENDDO
@@ -694,7 +695,7 @@ CASE(.TRUE.) PREDICTOR_STEP
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
             ZZS(I,J,K,1:N_TOTAL_SCALARS) = ZZS(I,J,K,1:N_TOTAL_SCALARS)/RHOS(I,J,K)
          ENDDO
       ENDDO
@@ -723,7 +724,7 @@ CASE(.TRUE.) PREDICTOR_STEP
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
             RSUM_LOC = 0._EB
             DO M=1,N_TRACKED_SPECIES
                RSUM_LOC = RSUM_LOC + MWR_Z(M)*ZZS(I,J,K,M)
@@ -787,7 +788,7 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                   RHS = - DEL_RHO_D_DEL_Z(I,J,K,N) &
                       + (REAL(FX_F32(I,J,K,N),EB)*UU(I,J,K)*R(I) - REAL(FX_F32(I-1,J,K,N),EB)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
                       + (REAL(FY_F32(I,J,K,N),EB)*VV(I,J,K)      - REAL(FY_F32(I,J-1,K,N),EB)*VV(I,J-1,K)       )*RDY(J)        &
@@ -804,7 +805,7 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                   RHS = - DEL_RHO_D_DEL_Z(I,J,K,N) &
                       + (FX(I,J,K,N)*UU(I,J,K)*R(I) - FX(I-1,J,K,N)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
                       + (FY(I,J,K,N)*VV(I,J,K)      - FY(I,J-1,K,N)*VV(I,J-1,K)       )*RDY(J)        &
@@ -886,7 +887,7 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
             RHO(I,J,K) = SUM(ZZ(I,J,K,1:N_TRACKED_SPECIES))
          ENDDO
       ENDDO
@@ -906,7 +907,7 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
             ZZ(I,J,K,1:N_TOTAL_SCALARS) = ZZ(I,J,K,1:N_TOTAL_SCALARS)/RHO(I,J,K)
          ENDDO
       ENDDO
@@ -935,7 +936,7 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
             RSUM_LOC = 0._EB
             DO M=1,N_TRACKED_SPECIES
                RSUM_LOC = RSUM_LOC + MWR_Z(M)*ZZ(I,J,K,M)

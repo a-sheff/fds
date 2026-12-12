@@ -3609,7 +3609,7 @@ INTEGER :: IDX(NUMBER_RADIATION_ANGLES,N_INTP)
 REAL(EB) :: W(NUMBER_RADIATION_ANGLES,N_INTP)
 REAL(EB) :: DIST,WSUM
 TYPE(WALL_TYPE), POINTER :: WC
-TYPE(BOUNDARY_RADIA_TYPE), POINTER :: BR
+INTEGER :: BR_IDX
 REAL(EB) :: ILW_OLD(NUMBER_RADIATION_ANGLES)
 TYPE (OMESH_TYPE), POINTER :: M2
 TYPE(CFACE_TYPE), POINTER :: CFA
@@ -3650,28 +3650,30 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ! Interpolate intensity
    DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
       WC => WALL(IW)
-      BR => BOUNDARY_RADIA(WC%BR_INDEX)
+      BR_IDX = WC%BR_INDEX
       DO IBND = 1,NUMBER_SPECTRAL_BANDS
-         ILW_OLD = BR%BAND(IBND)%ILW(:)
-         BR%BAND(IBND)%ILW(:) = 0._EB
+         ILW_OLD = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND)
+         BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = 0._EB
          DO I_INTP=1,N_INTP
-            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+            BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) + &
+                                                W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
          ENDDO
-         BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
+         BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND)/RSA(:)
       ENDDO
    ENDDO
 
    ! Cut-cells
    DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
       CFA => CFACE(ICF)
-      BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
+      BR_IDX = CFA%BR_INDEX
       DO IBND = 1,NUMBER_SPECTRAL_BANDS
-         ILW_OLD = BR%BAND(IBND)%ILW(:)
-         BR%BAND(IBND)%ILW(:) = 0._EB
+         ILW_OLD = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND)
+         BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = 0._EB
          DO I_INTP=1,N_INTP
-            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+            BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) + &
+                                                W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
          ENDDO
-         BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
+         BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND)/RSA(:)
       ENDDO
    ENDDO
 
@@ -3681,14 +3683,15 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
       IF (LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET) THEN
          IF (LP%ORIENTATION_INDEX>0) THEN
-            BR => BOUNDARY_RADIA(LP%BR_INDEX)
+            BR_IDX = LP%BR_INDEX
             DO IBND=1,NUMBER_SPECTRAL_BANDS
-               ILW_OLD = BR%BAND(IBND)%ILW(:)
-               BR%BAND(IBND)%ILW(:) = 0._EB
+               ILW_OLD = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND)
+               BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = 0._EB
                DO I_INTP=1,N_INTP
-                  BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+                  BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) + &
+                                                      W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
                ENDDO
-               BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
+               BOUNDARY_RADIA_ILW(BR_IDX,:,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,:,IBND)/RSA(:)
             ENDDO
          ENDIF
       ENDIF
@@ -3779,16 +3782,20 @@ USE COMPLEX_GEOMETRY, ONLY : CC_CGSC,CC_SOLID
 USE CC_SCALARS, ONLY : GET_CFACE_RAD_NVEC
 USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
 USE APPLE_GPU, ONLY : APPLE_RADIATION_FVM_3D
+USE ISO_FORTRAN_ENV, ONLY : INT8
+USE MEMORY_FUNCTIONS, ONLY : ENSURE_WALL_ACTIVE_LISTS
 REAL(EB) :: RAP, AX, AXU, AXD, AY, AYU, AYD, AZ, AZU, AZD, VC, RU, RD, RP, AFD, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
-            AIU_SUM,A_SUM,VOL,VC1,AY1,AZ1,DLO,COS_DLO,AILFU, &
+            AIU_SUM,A_SUM,VOL,VC1,AY1,AZ1,DLO,COS_DLO,AILFU,DLN_VAL, &
             RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3)
 
 INTEGER  :: N,NN,IIG,JJG,KKG,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
             KSTART, KEND, KSTEP, NSTART, NEND, NSTEP, &
             I_UIID, N_UPDATES, IBND, NOM, ARRAY_INDEX,NRA, &
-            IMIN, JMIN, KMIN, IMAX, JMAX, KMAX, N_SLICE, M_IJK, IJK, LL,IO
+            IMIN, JMIN, KMIN, IMAX, JMAX, KMAX, N_SLICE, M_IJK, IJK, LL,IO, &
+            IIW, N_SOL_W, N_OPN_W, IBIN, IBIN_1, IBIN_2
+INTEGER, PARAMETER :: IOR_BIN(6) = (/-3,-2,-1,1,2,3/)
 INTEGER  :: IADD,IFACE,INDCF,N_FWD_SLICES,SLICE_I0,SLICE_I1,IFWD,JFWD,KFWD
 INTEGER, ALLOCATABLE :: FWD_SLICE_IJK(:,:),FWD_SLICE_PTR(:)
 LOGICAL  :: GPU_RAD_DONE, CAN_GPU_ORIENT
@@ -3807,10 +3814,11 @@ TYPE(RAD_FILE_TYPE), POINTER :: RF
 TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 TYPE(WALL_TYPE), POINTER :: WC
+TYPE(WALL_ACTIVE_LIST_TYPE), POINTER :: WL
 TYPE(CC_CUTFACE_TYPE), POINTER :: CF
 TYPE(CFACE_TYPE), POINTER :: CFA
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
-TYPE(BOUNDARY_RADIA_TYPE), POINTER :: BR,BR_UP,BR_DOWN
+INTEGER :: BR_IDX,BR_UP_IDX,BR_DOWN_IDX
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(INITIALIZATION_TYPE), POINTER :: IN
 CHARACTER(20) :: FORMT
@@ -3874,6 +3882,11 @@ IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
 ENDIF
 
 ! Zero out radiation flux to wall, particles, facets if the intensity is to be updated
+
+CALL ENSURE_WALL_ACTIVE_LISTS(NM)
+WL => MESHES(NM)%WALL_LISTS
+N_SOL_W = WL%N_SOLID_WALLS
+N_OPN_W = WL%N_OPEN_WALLS
 
 IF (UPDATE_INTENSITY) THEN
    DO IW=1,N_INTERNAL_WALL_CELLS+N_EXTERNAL_WALL_CELLS
@@ -4043,7 +4056,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       DO K=1,KBAR
          DO J=1,JBAR
             DO I=1,IBAR
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                IF (CC_IBM) THEN
                   ALPHA_CC = 1._EB
                   IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
@@ -4091,7 +4104,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE
                   IF (CC_IBM) THEN
                      ALPHA_CC = 1._EB
                      IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
@@ -4253,26 +4266,33 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       ! Compute boundary condition term incoming radiation integral
 
-      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IW,WC,BC,BR)
-      DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-         WC => WALL(IW)
-         IF (WC%BOUNDARY_TYPE/=SOLID_BOUNDARY) CYCLE
-         BC => BOUNDARY_COORD(WC%BC_INDEX)
-         BR => BOUNDARY_RADIA(WC%BR_INDEX)
-         INRAD_W(IW) = SUM(-DLN(BC%IOR,:)*BR%BAND(IBND)%ILW(:), 1, DLN(BC%IOR,:)<0._EB)
+      INRAD_W = 0._EB
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,IIW,IW,WC,BC,BR_IDX,N)
+      DO I = 1, N_SOL_W, 256
+         DO N = 1, NRA
+            DO IIW = I, MIN(I+255, N_SOL_W)
+               IW = WL%SOLID_WALL_IDX(IIW)
+               WC => WALL(IW)
+               BC => BOUNDARY_COORD(WC%BC_INDEX)
+               IF (DLN(BC%IOR,N) < 0._EB) THEN
+                  BR_IDX = WC%BR_INDEX
+                  INRAD_W(IW) = INRAD_W(IW) - DLN(BC%IOR,N)*BOUNDARY_RADIA_ILW(BR_IDX,N,IBND)
+               ENDIF
+            ENDDO
+         ENDDO
       ENDDO
       !$OMP END PARALLEL DO
 
       DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
          CFA => CFACE(ICF)
-         BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
+         BR_IDX = CFA%BR_INDEX
          BC  => BOUNDARY_COORD(CFA%BC_INDEX)
          NVECL = GET_CFACE_RAD_NVEC(CFA)
          INRAD_F(ICF) = 0._EB
          DO N=1,NRA
             DLA = (/DLX(N),DLY(N),DLZ(N)/)
             DLF = DOT_PRODUCT(NVECL,DLA) ! face normal * radiation angle
-            IF (DLF<0._EB) INRAD_F(ICF) = INRAD_F(ICF) - DLF*BR%BAND(IBND)%ILW(N)
+            IF (DLF<0._EB) INRAD_F(ICF) = INRAD_F(ICF) - DLF*BOUNDARY_RADIA_ILW(BR_IDX,N,IBND)
          ENDDO
       ENDDO
 
@@ -4340,11 +4360,10 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             UIID(:,:,:,ANGLE_INC_COUNTER) = 0._EB
          ENDIF
 
-         DO IW=1,N_EXTERNAL_WALL_CELLS
+         DO IIW=1,N_OPN_W
+            IW = WL%OPEN_WALL_IDX(IIW)
             WC => WALL(IW)
-            IF (WC%BOUNDARY_TYPE/=OPEN_BOUNDARY) CYCLE
-            BR => BOUNDARY_RADIA(WC%BR_INDEX)
-            BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) = 0._EB
+            BOUNDARY_RADIA_ILW(WC%BR_INDEX,ANGLE_INC_COUNTER,IBND) = 0._EB
          ENDDO
 
          ! Set the bounds and increment for the angleloop. Step downdard because in cylindrical case the Nth angle
@@ -4362,63 +4381,70 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             ! Boundary conditions: Intensities leaving the boundaries.
 
-            !$OMP PARALLEL DO PRIVATE(WC,BC,BR,B1,IOR,II,JJ,KK,LL,NOM,VT,TSI,TMP_EXTERIOR,IC) SCHEDULE(GUIDED)
-            WALL_LOOP1: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-               WC => WALL(IW)
-               IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP1
-               BC => BOUNDARY_COORD(WC%BC_INDEX)
-               BR => BOUNDARY_RADIA(WC%BR_INDEX)
-               B1 => BOUNDARY_PROP1(WC%B1_INDEX)
-               IOR = BC%IOR
-               IF (DLN(IOR,N) < 0._EB) CYCLE WALL_LOOP1
-               II  = BC%II
-               JJ  = BC%JJ
-               KK  = BC%KK
-               IF (.NOT.TWO_D .OR. ABS(IOR)/=2) THEN
-                  SELECT CASE (WC%BOUNDARY_TYPE)
-                     CASE (OPEN_BOUNDARY)
-                        VT => VENTS(WC%VENT_INDEX)
-                        IF (VT%TMP_EXTERIOR>0._EB) THEN
-                           TSI = T - T_BEGIN
-                           TMP_EXTERIOR = TMP_0(KK)+EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(KK))
-                           IL(II,JJ,KK) = BBFA*RPI_SIGMA*TMP_EXTERIOR**4
-                        ELSE
-                           IL(II,JJ,KK) = BBFA*RPI_SIGMA*TMPA4
-                        ENDIF
-                     CASE (MIRROR_BOUNDARY)
-                        BR%BAND(IBND)%ILW(N) = BR%BAND(IBND)%ILW(DLM(N,ABS(IOR)))
-                        IL(II,JJ,KK) = BR%BAND(IBND)%ILW(N)
-                     CASE (INTERPOLATED_BOUNDARY)
-                        ! IL_R holds the intensities from mesh NOM in the ghost cells of mesh NM.
-                        ! IL(II,JJ,KK) is the average of the intensities from the other mesh.
-                        NOM = EXTERNAL_WALL(IW)%NOM
-                        IL(II,JJ,KK) = 0._EB
-                        DO LL=EXTERNAL_WALL(IW)%NIC_MIN,EXTERNAL_WALL(IW)%NIC_MAX
-                           IL(II,JJ,KK) = IL(II,JJ,KK) + OMESH(NOM)%IL_R(LL,N,IBND)
-                        ENDDO
-                        IL(II,JJ,KK) = IL(II,JJ,KK)/REAL(EXTERNAL_WALL(IW)%NIC_MAX-EXTERNAL_WALL(IW)%NIC_MIN+1,EB)
-                     CASE DEFAULT ! solid wall
-                        BR%BAND(IBND)%ILW(N) = OUTRAD_W(IW) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_W(IW)
-                        IC = CELL_INDEX(BC%IIG,BC%JJG,BC%KKG)
-                        CELL_ILW(IC,ABS(IOR)) = BR%BAND(IBND)%ILW(N)
-                  END SELECT
-               ELSEIF (CYLINDRICAL) THEN
-                  IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) CYCLE WALL_LOOP1
-                  IL(II,JJ,KK) = BR%BAND(IBND)%ILW(N)
-               ENDIF
-            ENDDO WALL_LOOP1
-            !$OMP END PARALLEL DO
+            !$OMP PARALLEL PRIVATE(IBIN,IOR,IBIN_1,IBIN_2,IIW,IW,WC,BC,BR_IDX,B1,II,JJ,KK,LL,NOM,VT,TSI,TMP_EXTERIOR,IC)
+            DO IBIN = 1, 6
+               IOR = IOR_BIN(IBIN)
+               IF (DLN(IOR,N) < 0._EB) CYCLE
+               IBIN_1 = WL%IOR_PTR(IBIN)
+               IBIN_2 = WL%IOR_PTR(IBIN+1) - 1
+               IF (IBIN_2 < IBIN_1) CYCLE
+               !$OMP DO SCHEDULE(STATIC)
+               WALL_LOOP1: DO IIW = IBIN_1, IBIN_2
+                  IW = WL%IOR_WALL_IDX(IIW)
+                  WC => WALL(IW)
+                  BC => BOUNDARY_COORD(WC%BC_INDEX)
+                  BR_IDX = WC%BR_INDEX
+                  B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+                  II  = BC%II
+                  JJ  = BC%JJ
+                  KK  = BC%KK
+                  IF (.NOT.TWO_D .OR. ABS(IOR)/=2) THEN
+                     SELECT CASE (WC%BOUNDARY_TYPE)
+                        CASE (OPEN_BOUNDARY)
+                           VT => VENTS(WC%VENT_INDEX)
+                           IF (VT%TMP_EXTERIOR>0._EB) THEN
+                              TSI = T - T_BEGIN
+                              TMP_EXTERIOR = TMP_0(KK)+EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(KK))
+                              IL(II,JJ,KK) = BBFA*RPI_SIGMA*TMP_EXTERIOR**4
+                           ELSE
+                              IL(II,JJ,KK) = BBFA*RPI_SIGMA*TMPA4
+                           ENDIF
+                        CASE (MIRROR_BOUNDARY)
+                           BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,DLM(N,ABS(IOR)),IBND)
+                           IL(II,JJ,KK) = BOUNDARY_RADIA_ILW(BR_IDX,N,IBND)
+                        CASE (INTERPOLATED_BOUNDARY)
+                           ! IL_R holds the intensities from mesh NOM in the ghost cells of mesh NM.
+                           ! IL(II,JJ,KK) is the average of the intensities from the other mesh.
+                           NOM = EXTERNAL_WALL(IW)%NOM
+                           IL(II,JJ,KK) = 0._EB
+                           DO LL=EXTERNAL_WALL(IW)%NIC_MIN,EXTERNAL_WALL(IW)%NIC_MAX
+                              IL(II,JJ,KK) = IL(II,JJ,KK) + OMESH(NOM)%IL_R(LL,N,IBND)
+                           ENDDO
+                           IL(II,JJ,KK) = IL(II,JJ,KK)/REAL(EXTERNAL_WALL(IW)%NIC_MAX-EXTERNAL_WALL(IW)%NIC_MIN+1,EB)
+                        CASE DEFAULT ! solid wall
+                           BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) = OUTRAD_W(IW) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_W(IW)
+                           IC = CELL_INDEX(BC%IIG,BC%JJG,BC%KKG)
+                           CELL_ILW(IC,ABS(IOR)) = BOUNDARY_RADIA_ILW(BR_IDX,N,IBND)
+                     END SELECT
+                  ELSEIF (CYLINDRICAL) THEN
+                     IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) CYCLE WALL_LOOP1
+                     IL(II,JJ,KK) = BOUNDARY_RADIA_ILW(BR_IDX,N,IBND)
+                  ENDIF
+               ENDDO WALL_LOOP1
+               !$OMP END DO NOWAIT
+            ENDDO
+            !$OMP END PARALLEL
 
             DLA = (/DLX(N),DLY(N),DLZ(N)/)
             CFACE_LOOP1: DO ICF=INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
                CFA => CFACE(ICF)
                IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE CFACE_LOOP1
-               BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
+               BR_IDX = CFA%BR_INDEX
                BC => BOUNDARY_COORD(CFA%BC_INDEX)
                B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
                DLF = DOT_PRODUCT(GET_CFACE_RAD_NVEC(CFA),DLA) ! face normal * radiation angle
                IF (DLF<0._EB) CYCLE CFACE_LOOP1
-               BR%BAND(IBND)%ILW(N) = OUTRAD_F(ICF) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_F(ICF)
+               BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) = OUTRAD_F(ICF) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_F(ICF)
             ENDDO CFACE_LOOP1
 
             ! Determine sweep direction in physical space
@@ -4528,7 +4554,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                !$OMP PARALLEL PRIVATE(N_SLICE, SLICE_I0, SLICE_I1, M_IJK, IJK, IFWD, JFWD, KFWD, &
                !$OMP& I, J, K, AY1, AX, VC1, AZ1, IC, ILXU, ILYU, AILFU, &
                !$OMP& ILZU, VC, AY, AZ, AXU, AYU, AZU, AXD, AYD, AZD, AFD, &
-               !$OMP& IW, WC, BR, CF, CFA, BC, DLF, A_SUM, AIU_SUM, RAP, &
+               !$OMP& IW, WC, BR_IDX, CF, CFA, BC, DLF, A_SUM, AIU_SUM, RAP, &
                !$OMP& ICF, INDCF, IADD, IFACE)
 
                IPROP_LOOP: DO N_SLICE = 1, N_FWD_SLICES
@@ -4545,6 +4571,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         I = MERGE(IFWD, IBAR + 1 - IFWD, ISTEP > 0)
                         J = MERGE(JFWD, JBAR + 1 - JFWD, JSTEP > 0)
                         K = MERGE(KFWD, KBAR + 1 - KFWD, KSTEP > 0)
+                        IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE SLICE_LOOP
 
                         AY1 = DZ(K) * ABS(DLY(N))
                         AX  = DY(J) * DZ(K) * ABS(DLX(N))
@@ -4555,7 +4582,6 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         ILZU  = IL(I,J,K-KSTEP)
                         IC = CELL_INDEX(I,J,K)
                         IF (IC/=0) THEN
-                           IF (CELL(IC)%SOLID) CYCLE SLICE_LOOP
                            IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
                            IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
                            IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
@@ -4583,8 +4609,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                                  BC => BOUNDARY_COORD(CFA%BC_INDEX)
                                  DLF = DOT_PRODUCT(FACE%NVEC_RAD(IAXIS:KAXIS,CF%FC(IFACE)),DLA)
                                  IF (DLF>0._EB) THEN ! upwind
-                                    BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
-                                    AILFU = AILFU + DLF*CFA%AREA*BR%BAND(IBND)%ILW(N)
+                                    AILFU = AILFU + DLF*CFA%AREA*BOUNDARY_RADIA_ILW(CFA%BR_INDEX,N,IBND)
                                  ELSEIF (DLF<0._EB) THEN ! downwind
                                     AFD = AFD + ABS(DLF)*CFA%AREA
                                  ENDIF
@@ -4645,6 +4670,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         I = MERGE(IFWD, IBAR + 1 - IFWD, ISTEP > 0)
                         J = MERGE(JFWD, JBAR + 1 - JFWD, JSTEP > 0)
                         K = MERGE(KFWD, KBAR + 1 - KFWD, KSTEP > 0)
+                        IF (SOLID_CELL(I,J,K)/=0_INT8) CYCLE SLICE_LOOP_SMALL
 
                         AY1 = DZ(K) * ABS(DLY(N))
                         AX  = DY(J) * DZ(K) * ABS(DLX(N))
@@ -4655,7 +4681,6 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         ILZU  = IL(I,J,K-KSTEP)
                         IC = CELL_INDEX(I,J,K)
                         IF (IC/=0) THEN
-                           IF (CELL(IC)%SOLID) CYCLE SLICE_LOOP_SMALL
                            IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
                            IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
                            IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
@@ -4679,8 +4704,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                                  BC => BOUNDARY_COORD(CFA%BC_INDEX)
                                  DLF = DOT_PRODUCT(FACE%NVEC_RAD(IAXIS:KAXIS,CF%FC(IFACE)),DLA)
                                  IF (DLF>0._EB) THEN
-                                    BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
-                                    AILFU = AILFU + DLF*CFA%AREA*BR%BAND(IBND)%ILW(N)
+                                    AILFU = AILFU + DLF*CFA%AREA*BOUNDARY_RADIA_ILW(CFA%BR_INDEX,N,IBND)
                                  ELSEIF (DLF<0._EB) THEN
                                     AFD = AFD + ABS(DLF)*CFA%AREA
                                  ENDIF
@@ -4742,12 +4766,12 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   IWUP   = CELL(CELL_INDEX(I,J,K))%WALL_INDEX(-2)
                   IWDOWN = CELL(CELL_INDEX(I,J,K))%WALL_INDEX( 2)
                   IF (IWUP /=0 .AND. IWDOWN /= 0) THEN
-                     BR_UP   => BOUNDARY_RADIA(WALL(IWUP)%BR_INDEX)
-                     BR_DOWN => BOUNDARY_RADIA(WALL(IWDOWN)%BR_INDEX)
+                     BR_UP_IDX   = WALL(IWUP)%BR_INDEX
+                     BR_DOWN_IDX = WALL(IWDOWN)%BR_INDEX
                      IF (MODULO(N,NRP(1))==1) THEN
-                        BR_UP%BAND(IBND)%ILW(N)   = BR_DOWN%BAND(IBND)%ILW(N)
+                        BOUNDARY_RADIA_ILW(BR_UP_IDX,N,IBND)   = BOUNDARY_RADIA_ILW(BR_DOWN_IDX,N,IBND)
                      ELSE
-                        BR_UP%BAND(IBND)%ILW(N-1) = BR_DOWN%BAND(IBND)%ILW(N)
+                        BOUNDARY_RADIA_ILW(BR_UP_IDX,N-1,IBND) = BOUNDARY_RADIA_ILW(BR_DOWN_IDX,N,IBND)
                      ENDIF
                   ENDIF
                ENDDO CILOOP2
@@ -4756,37 +4780,45 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             ! Boundary values: Incoming radiation
 
-            !$OMP PARALLEL PRIVATE(IOR, IIG, JJG, KKG, WC, BC, BR)
-            !$OMP DO SCHEDULE(GUIDED)
-            WALL_LOOP2: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-               WC => WALL(IW)
-               IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP2
-               IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) CYCLE WALL_LOOP2
-               BC => BOUNDARY_COORD(WC%BC_INDEX)
-               BR => BOUNDARY_RADIA(WC%BR_INDEX)
-               IOR = BC%IOR
-               IF (TWO_D .AND. .NOT.CYLINDRICAL  .AND. ABS(IOR)==2) CYCLE WALL_LOOP2  ! 2-D non cylindrical
-               IF (DLN(IOR,N)>=0._EB) CYCLE WALL_LOOP2     ! outgoing
-               IIG = BC%IIG
-               JJG = BC%JJG
-               KKG = BC%KKG
-               INRAD_W(IW) = INRAD_W(IW) + DLN(IOR,N) * BR%BAND(IBND)%ILW(N) ! update incoming rad, step 1
-               BR%BAND(IBND)%ILW(N) = IL(IIG,JJG,KKG)
-               INRAD_W(IW) = INRAD_W(IW) - DLN(IOR,N) * BR%BAND(IBND)%ILW(N) ! update incoming rad, step 2
-            ENDDO WALL_LOOP2
-            !$OMP END DO
+            !$OMP PARALLEL PRIVATE(IBIN,IOR,DLN_VAL,IBIN_1,IBIN_2,IIW,IW,IIG,JJG,KKG,WC,BC,BR_IDX)
+            DO IBIN = 1, 6
+               IOR = IOR_BIN(IBIN)
+               IF (TWO_D .AND. .NOT.CYLINDRICAL .AND. ABS(IOR)==2) CYCLE
+               DLN_VAL = DLN(IOR,N)
+               IF (DLN_VAL>=0._EB) CYCLE     ! outgoing
+               IBIN_1 = WL%IOR_PTR(IBIN)
+               IBIN_2 = WL%IOR_PTR(IBIN+1) - 1
+               IF (IBIN_2 < IBIN_1) CYCLE
+               !$OMP DO SCHEDULE(STATIC)
+               WALL_LOOP2: DO IIW = IBIN_1, IBIN_2
+                  IW = WL%IOR_WALL_IDX(IIW)
+                  WC => WALL(IW)
+                  IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) CYCLE WALL_LOOP2
+                  BC => BOUNDARY_COORD(WC%BC_INDEX)
+                  BR_IDX = WC%BR_INDEX
+                  IIG = BC%IIG
+                  JJG = BC%JJG
+                  KKG = BC%KKG
+                  INRAD_W(IW) = INRAD_W(IW) + DLN_VAL * BOUNDARY_RADIA_ILW(BR_IDX,N,IBND)
+                  BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) = IL(IIG,JJG,KKG)
+                  INRAD_W(IW) = INRAD_W(IW) - DLN_VAL * BOUNDARY_RADIA_ILW(BR_IDX,N,IBND)
+               ENDDO WALL_LOOP2
+               !$OMP END DO NOWAIT
+            ENDDO
 
-            !$OMP DO SCHEDULE(GUIDED)
-            WALL_LOOP3: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-               WC => WALL(IW)
-               IF (WC%BOUNDARY_TYPE/=OPEN_BOUNDARY)   CYCLE WALL_LOOP3
-               BC => BOUNDARY_COORD(WC%BC_INDEX)
-               IF (DLN(BC%IOR,N)>=0._EB) CYCLE WALL_LOOP3     ! outgoing
-               BR => BOUNDARY_RADIA(WC%BR_INDEX)
-               BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) = BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) &
-                                                      - DLN(BC%IOR,N)*IL(BC%IIG,BC%JJG,BC%KKG)
-            ENDDO WALL_LOOP3
-            !$OMP END DO
+            IF (N_OPN_W > 0) THEN
+               !$OMP DO SCHEDULE(STATIC)
+               WALL_LOOP3: DO IIW = 1, N_OPN_W
+                  IW = WL%OPEN_WALL_IDX(IIW)
+                  WC => WALL(IW)
+                  BC => BOUNDARY_COORD(WC%BC_INDEX)
+                  IF (DLN(BC%IOR,N)>=0._EB) CYCLE WALL_LOOP3     ! outgoing
+                  BR_IDX = WC%BR_INDEX
+                  BOUNDARY_RADIA_ILW(BR_IDX,ANGLE_INC_COUNTER,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,ANGLE_INC_COUNTER,IBND) &
+                                                         - DLN(BC%IOR,N)*IL(BC%IIG,BC%JJG,BC%KKG)
+               ENDDO WALL_LOOP3
+               !$OMP END DO NOWAIT
+            ENDIF
             !$OMP END PARALLEL
 
             CFACE_LOOP2: DO ICF=INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
@@ -4795,11 +4827,10 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                BC => BOUNDARY_COORD(CFA%BC_INDEX)
                DLF = DOT_PRODUCT(GET_CFACE_RAD_NVEC(CFA),DLA) ! face normal * radiation angle
                IF (DLF>=0._EB) CYCLE CFACE_LOOP2      ! outgoing
-               BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
-               BC => BOUNDARY_COORD(CFA%BC_INDEX)
-               INRAD_F(ICF) = INRAD_F(ICF) + DLF * BR%BAND(IBND)%ILW(N) ! update incoming rad, step 1
-               BR%BAND(IBND)%ILW(N) = IL(BC%IIG,BC%JJG,BC%KKG)
-               INRAD_F(ICF) = INRAD_F(ICF) - DLF * BR%BAND(IBND)%ILW(N) ! update incoming rad, step 2
+               BR_IDX = CFA%BR_INDEX
+               INRAD_F(ICF) = INRAD_F(ICF) + DLF * BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) ! update incoming rad, step 1
+               BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) = IL(BC%IIG,BC%JJG,BC%KKG)
+               INRAD_F(ICF) = INRAD_F(ICF) - DLF * BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) ! update incoming rad, step 2
             ENDDO CFACE_LOOP2
             CFACE_LOOP3: DO ICF=INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
                CFA => CFACE(ICF)
@@ -4807,9 +4838,9 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                BC => BOUNDARY_COORD(CFA%BC_INDEX)
                DLF = DOT_PRODUCT(GET_CFACE_RAD_NVEC(CFA),DLA) ! face normal * radiation angle
                IF (DLF>=0._EB) CYCLE CFACE_LOOP3      ! outgoing
-               BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
-               BC => BOUNDARY_COORD(CFA%BC_INDEX)
-               BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) = BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) - DLF*IL(BC%IIG,BC%JJG,BC%KKG)
+               BR_IDX = CFA%BR_INDEX
+               BOUNDARY_RADIA_ILW(BR_IDX,ANGLE_INC_COUNTER,IBND) = BOUNDARY_RADIA_ILW(BR_IDX,ANGLE_INC_COUNTER,IBND) &
+                                                                   - DLF*IL(BC%IIG,BC%JJG,BC%KKG)
             ENDDO CFACE_LOOP3
             ! ENDIF
 
@@ -4875,14 +4906,15 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
                   IF (COS_DLO > COS_HALF_VIEW_ANGLE(LP%ORIENTATION_INDEX)) THEN
                      DLO = -(TEMP_ORIENTATION(1)*DLX(N) + TEMP_ORIENTATION(2)*DLY(N) + TEMP_ORIENTATION(3)*DLZ(N))
-                     BR => BOUNDARY_RADIA(LP%BR_INDEX)
+                     BR_IDX = LP%BR_INDEX
                      IF (LPC%MASSLESS_TARGET) THEN
-                        BR%BAND(IBND)%ILW(N) = DLO * IL(BC%IIG,BC%JJG,BC%KKG) * VIEW_ANGLE_FACTOR(LP%ORIENTATION_INDEX)
+                        BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) = DLO * IL(BC%IIG,BC%JJG,BC%KKG) * VIEW_ANGLE_FACTOR(LP%ORIENTATION_INDEX)
                         IF (N==NEAREST_RADIATION_ANGLE(LP%ORIENTATION_INDEX)) &
-                           BR%IL(IBND) = IL(BC%IIG,BC%JJG,BC%KKG)
+                           BOUNDARY_RADIA_IL(BR_IDX,IBND) = IL(BC%IIG,BC%JJG,BC%KKG)
                      ELSE
                         ! IL_UP does not account for the absorption of radiation within the cell occupied by the particle
-                        BR%BAND(IBND)%ILW(N) = DLO * IL_UP(BC%IIG,BC%JJG,BC%KKG) * VIEW_ANGLE_FACTOR(LP%ORIENTATION_INDEX)
+                        BOUNDARY_RADIA_ILW(BR_IDX,N,IBND) = DLO * IL_UP(BC%IIG,BC%JJG,BC%KKG) * &
+                                                            VIEW_ANGLE_FACTOR(LP%ORIENTATION_INDEX)
                      ENDIF
                   ENDIF
                ENDDO PARTICLE_RADIATION_LOOP
@@ -4907,9 +4939,9 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       ENDIF CPU_UPDATE_IF
 
       ! Compute incoming flux on walls and particles
-      DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+      DO IIW=1,N_SOL_W
+         IW = WL%SOLID_WALL_IDX(IIW)
          WC => WALL(IW)
-         IF (WC%BOUNDARY_TYPE/=SOLID_BOUNDARY) CYCLE
          B1 => BOUNDARY_PROP1(WC%B1_INDEX)
          SF => SURFACE(WC%SURF_INDEX)
          IF (SF%TMP_GAS_FRONT>0._EB) CYCLE
@@ -4974,10 +5006,10 @@ IF (UPDATE_INTENSITY) THEN
       WC => WALL(IW)
       IF (WC%BOUNDARY_TYPE/=OPEN_BOUNDARY) CYCLE
       B1 => BOUNDARY_PROP1(WC%B1_INDEX)
-      BR => BOUNDARY_RADIA(WC%BR_INDEX)
+      BR_IDX = WC%BR_INDEX
       B1%Q_RAD_IN = 0._EB
       DO IBND=1,NUMBER_SPECTRAL_BANDS
-         B1%Q_RAD_IN  = B1%Q_RAD_IN + SUM(BR%BAND(IBND)%ILW(1:NUMBER_RADIATION_ANGLES))
+         B1%Q_RAD_IN  = B1%Q_RAD_IN + SUM(BOUNDARY_RADIA_ILW(BR_IDX,1:NUMBER_RADIATION_ANGLES,IBND))
       ENDDO
    ENDDO
 
@@ -5016,7 +5048,7 @@ IF (SOLID_PARTICLES .AND. UPDATE_INTENSITY) THEN
             EFLUX = 0._EB
          ENDIF
          IF (LP%ORIENTATION_INDEX>0) THEN
-            BR => BOUNDARY_RADIA(LP%BR_INDEX)
+            BR_IDX = LP%BR_INDEX
             B1%Q_RAD_IN = 0._EB
             IO = LP%ORIENTATION_INDEX
             IS_PARTICLE_ORIENTATION_RAMP = .FALSE.
@@ -5032,9 +5064,9 @@ IF (SOLID_PARTICLES .AND. UPDATE_INTENSITY) THEN
             ENDIF
             DO IBND=1,NUMBER_SPECTRAL_BANDS
                IF (IS_PARTICLE_ORIENTATION_RAMP) THEN
-                  SUMILW = SUM(BR%BAND(IBND)%ILW,MASK = -COS_DLO_ARR(:) > COS_HALF_VIEW_ANGLE(IO))
+                  SUMILW = SUM(BOUNDARY_RADIA_ILW(BR_IDX,:,IBND),MASK = -COS_DLO_ARR(:) > COS_HALF_VIEW_ANGLE(IO))
                ELSE
-                  SUMILW = SUM(BR%BAND(IBND)%ILW,MASK = -DLO_ORIENTATION(IO,:) > COS_HALF_VIEW_ANGLE(IO))
+                  SUMILW = SUM(BOUNDARY_RADIA_ILW(BR_IDX,:,IBND),MASK = -DLO_ORIENTATION(IO,:) > COS_HALF_VIEW_ANGLE(IO))
                ENDIF
                B1%Q_RAD_IN = B1%Q_RAD_IN + B1%EMISSIVITY*(WEIGH_CYL*SUMILW + EFLUX)
             ENDDO

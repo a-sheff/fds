@@ -487,10 +487,10 @@ static NSString *const kFdsPhase2ShaderSource = @
 "};\n"
 "\n"
 "kernel void ht1d_crank_nicolson(\n"
-"    device float *tmp_all             [[buffer(0)]],\n"
-"    device float *dtmp_all            [[buffer(1)]],\n"
-"    device float *line_dyn            [[buffer(2)]],  // 16 floats/line\n"
-"    device const uint *line_meta      [[buffer(3)]],  // 3 uints/line: surf_slot, tmp_off, backing\n"
+"    device float *tmp_all             [[buffer(0)]],  // SURF-bucketed wall-major: base_idx + i * stride\n"
+"    device float *dtmp_all            [[buffer(1)]],  // SURF-bucketed wall-major: base_idx + i * stride\n"
+"    device float *line_dyn            [[buffer(2)]],  // SoA coalesced: field * n_lines + lid\n"
+"    device const uint *line_meta      [[buffer(3)]],  // 4 uints/line: surf_slot, base_idx, stride, backing\n"
 "    device const uint *surf_uint      [[buffer(4)]],  // 4 uints/surf: nwp, rdx_off, rdxn_off, node_off\n"
 "    device const float *surf_flt      [[buffer(5)]],  // 4 floats/surf: dxf, dxb, delta_tmp_max, time_step_factor\n"
 "    device const float *surf_rdx      [[buffer(6)]],\n"
@@ -506,9 +506,10 @@ static NSString *const kFdsPhase2ShaderSource = @
 "    uint lid                          [[thread_position_in_grid]])\n"
 "{\n"
 "    if (lid >= p.n_lines) return;\n"
-"    uint surf_slot = line_meta[lid * 3u + 0u];\n"
-"    uint tmp_off   = line_meta[lid * 3u + 1u];\n"
-"    uint backing   = line_meta[lid * 3u + 2u]; // 0=INSULATED, 1=VOID, 2=EXPOSED\n"
+"    uint surf_slot = line_meta[lid * 4u + 0u];\n"
+"    uint base_idx  = line_meta[lid * 4u + 1u];\n"
+"    uint stride    = line_meta[lid * 4u + 2u];\n"
+"    uint backing   = line_meta[lid * 4u + 3u]; // 0=INSULATED, 1=VOID, 2=EXPOSED\n"
 "\n"
 "    uint nwp      = surf_uint[surf_slot * 4u + 0u];\n"
 "    uint rdx_off  = surf_uint[surf_slot * 4u + 1u];\n"
@@ -521,33 +522,31 @@ static NSString *const kFdsPhase2ShaderSource = @
 "    float dtmp_max_sf = surf_flt[surf_slot * 4u + 2u];\n"
 "    float ts_factor   = surf_flt[surf_slot * 4u + 3u];\n"
 "\n"
-"    uint db = lid * 16u;\n"
-"    float tmp_g      = line_dyn[db + 0u];\n"
-"    float htcf       = line_dyn[db + 1u];\n"
-"    float q_rad_in   = line_dyn[db + 2u];\n"
-"    float emiss_f    = line_dyn[db + 3u];\n"
-"    float q_liq_f    = line_dyn[db + 4u];\n"
-"    float tmp_gas_b  = line_dyn[db + 5u];\n"
-"    float htcb_in    = line_dyn[db + 6u];\n"
-"    float q_rad_in_b = line_dyn[db + 7u];\n"
-"    float emiss_b    = line_dyn[db + 8u];\n"
-"    float q_liq_b    = line_dyn[db + 9u];\n"
-"    float tmp_f      = line_dyn[db + 10u];\n"
-"    float tmp_b      = line_dyn[db + 11u];\n"
+"    uint nl = p.n_lines;\n"
+"    float tmp_g      = line_dyn[0u  * nl + lid];\n"
+"    float htcf       = line_dyn[1u  * nl + lid];\n"
+"    float q_rad_in   = line_dyn[2u  * nl + lid];\n"
+"    float emiss_f    = line_dyn[3u  * nl + lid];\n"
+"    float q_liq_f    = line_dyn[4u  * nl + lid];\n"
+"    float tmp_gas_b  = line_dyn[5u  * nl + lid];\n"
+"    float htcb_in    = line_dyn[6u  * nl + lid];\n"
+"    float q_rad_in_b = line_dyn[7u  * nl + lid];\n"
+"    float emiss_b    = line_dyn[8u  * nl + lid];\n"
+"    float q_liq_b    = line_dyn[9u  * nl + lid];\n"
+"    float tmp_f      = line_dyn[10u * nl + lid];\n"
+"    float tmp_b      = line_dyn[11u * nl + lid];\n"
 "    float tmp_f_old  = tmp_f;\n"
 "\n"
+"    // Halved register/stack footprint: compute aa/bb/dd/cc on the fly during Thomas sweep,\n"
+"    // and recover dtmp = tmp_l - tmp_all_initial at writeback (eliminates 4 local arrays!).\n"
 "    float tmp_l[66];\n"
-"    float dtmp_acc[66];\n"
 "    float ks[66];\n"
 "    float rcs[64];\n"
-"    float aas[64];\n"
-"    float bbs[64];\n"
-"    float ccs[64];\n"
-"    float ddt[64];\n"
+"    float c_prime[64];\n"
+"    float d_prime[64];\n"
 "\n"
 "    for (uint i = 0u; i <= nwp + 1u; ++i) {\n"
-"        tmp_l[i] = tmp_all[tmp_off + i];\n"
-"        dtmp_acc[i] = 0.0f;\n"
+"        tmp_l[i] = tmp_all[base_idx + i * stride];\n"
 "    }\n"
 "\n"
 "    float t_sub = 0.0f;\n"
@@ -638,20 +637,9 @@ static NSString *const kFdsPhase2ShaderSource = @
 "        }\n"
 "        t_sub += dt_sub;\n"
 "\n"
-"        // 4. Assemble Crank-Nicolson tridiagonal matrix\n"
+"        // 4. Front/Back linearized BCs\n"
 "        float kodxf = ks[0] / dxf;\n"
 "        float kodxb = ks[nwp] / dxb;\n"
-"        for (uint i = 1u; i <= nwp; ++i) {\n"
-"            float inv_rc = 1.0f / rcs[i - 1u];\n"
-"            float rdx_i  = surf_rdx[rdx_off + i];\n"
-"            float bb = -0.5f * dt_sub * ks[i - 1u] * surf_rdxn[rdxn_off + i - 1u] * rdx_i * inv_rc;\n"
-"            float aa = -0.5f * dt_sub * ks[i]      * surf_rdxn[rdxn_off + i]      * rdx_i * inv_rc;\n"
-"            bbs[i - 1u] = bb;\n"
-"            aas[i - 1u] = aa;\n"
-"            ddt[i - 1u] = 1.0f - aa - bb;\n"
-"            ccs[i - 1u] = tmp_l[i] - aa * (tmp_l[i + 1u] - tmp_l[i]) + bb * (tmp_l[i] - tmp_l[i - 1u]);\n"
-"        }\n"
-"\n"
 "        float rfacf, rfacf2, qdxkf;\n"
 "        if (p.radiation == 0u) {\n"
 "            rfacf  = 0.5f * htcf;\n"
@@ -678,34 +666,36 @@ static NSString *const kFdsPhase2ShaderSource = @
 "            qdxkb  = (htcb * tgb + qlb + qrib + 3.0f * em_sig_tb3 * tmp_b) / (kodxb + rfacb);\n"
 "        }\n"
 "\n"
-"        ccs[0]        -= bbs[0] * qdxkf;\n"
-"        ccs[nwp - 1u] -= aas[nwp - 1u] * qdxkb;\n"
-"        ddt[0]        += bbs[0] * rfacf2;\n"
-"        ddt[nwp - 1u] += aas[nwp - 1u] * rfacb2;\n"
-"\n"
-"        // 5. Thomas Tridiagonal Forward + Backward Sweep\n"
-"        for (uint i = 1u; i < nwp; ++i) {\n"
-"            float rr = bbs[i] / ddt[i - 1u];\n"
-"            ddt[i] -= rr * aas[i - 1u];\n"
-"            ccs[i] -= rr * ccs[i - 1u];\n"
+"        // 5. Fused on-the-fly Crank-Nicolson Assembly + Thomas Forward Elimination\n"
+"        float half_dt = -0.5f * dt_sub;\n"
+"        float cp_prev = 0.0f;\n"
+"        float dp_prev = 0.0f;\n"
+"        for (uint i = 1u; i <= nwp; ++i) {\n"
+"            float fac = half_dt * surf_rdx[rdx_off + i] / rcs[i - 1u];\n"
+"            float bb  = fac * ks[i - 1u] * surf_rdxn[rdxn_off + i - 1u];\n"
+"            float aa  = fac * ks[i]      * surf_rdxn[rdxn_off + i];\n"
+"            float dd  = 1.0f - aa - bb;\n"
+"            float cc  = tmp_l[i] - aa * (tmp_l[i + 1u] - tmp_l[i]) + bb * (tmp_l[i] - tmp_l[i - 1u]);\n"
+"            if (i == 1u)   { cc -= bb * qdxkf; dd += bb * rfacf2; }\n"
+"            if (i == nwp)  { cc -= aa * qdxkb; dd += aa * rfacb2; }\n"
+"            float inv_piv = 1.0f / (i == 1u ? dd : fma(-bb, cp_prev, dd));\n"
+"            cp_prev = aa * inv_piv;\n"
+"            dp_prev = (i == 1u ? cc : fma(-bb, dp_prev, cc)) * inv_piv;\n"
+"            c_prime[i - 1u] = cp_prev;\n"
+"            d_prime[i - 1u] = dp_prev;\n"
 "        }\n"
-"        ccs[nwp - 1u] /= ddt[nwp - 1u];\n"
+"\n"
+"        // Division-free backward substitution\n"
 "        for (int i = (int)nwp - 2; i >= 0; --i) {\n"
-"            ccs[i] = (ccs[i] - aas[i] * ccs[i + 1]) / ddt[i];\n"
+"            d_prime[i] = fma(-c_prime[i], d_prime[i + 1], d_prime[i]);\n"
 "        }\n"
 "\n"
 "        // 6. Update temperatures & fluxes\n"
 "        for (uint i = 1u; i <= nwp; ++i) {\n"
-"            float t_new = clamp(ccs[i - 1u], p.tmp_min, p.tmp_max);\n"
-"            dtmp_acc[i] += t_new - tmp_l[i];\n"
-"            tmp_l[i] = t_new;\n"
+"            tmp_l[i] = clamp(d_prime[i - 1u], p.tmp_min, p.tmp_max);\n"
 "        }\n"
-"        float t0_new = max(p.tmp_min, tmp_l[1] * rfacf2 + qdxkf);\n"
-"        dtmp_acc[0] += t0_new - tmp_l[0];\n"
-"        tmp_l[0] = t0_new;\n"
-"        float tn_new = max(p.tmp_min, tmp_l[nwp] * rfacb2 + qdxkb);\n"
-"        dtmp_acc[nwp + 1u] += tn_new - tmp_l[nwp + 1u];\n"
-"        tmp_l[nwp + 1u] = tn_new;\n"
+"        tmp_l[0]        = max(p.tmp_min, tmp_l[1]   * rfacf2 + qdxkf);\n"
+"        tmp_l[nwp + 1u] = max(p.tmp_min, tmp_l[nwp] * rfacb2 + qdxkb);\n"
 "\n"
 "        q_con_acc += htcf * dt_sub * (tmp_g - 0.5f * tmp_f);\n"
 "        tmp_f_old = tmp_f;\n"
@@ -726,16 +716,18 @@ static NSString *const kFdsPhase2ShaderSource = @
 "        n_sub += 1u;\n"
 "    }\n"
 "\n"
+"    // Coalesced wall-major writeback + net dtmp recovery\n"
 "    for (uint i = 0u; i <= nwp + 1u; ++i) {\n"
-"        tmp_all[tmp_off + i]  = tmp_l[i];\n"
-"        dtmp_all[tmp_off + i] = dtmp_acc[i];\n"
+"        uint idx = base_idx + i * stride;\n"
+"        dtmp_all[idx] = tmp_l[i] - tmp_all[idx];\n"
+"        tmp_all[idx]  = tmp_l[i];\n"
 "    }\n"
-"    line_dyn[db + 10u] = tmp_f;\n"
-"    line_dyn[db + 11u] = tmp_b;\n"
-"    line_dyn[db + 12u] = tmp_f_old;\n"
-"    line_dyn[db + 13u] = q_con_acc / p.dt_bc;\n"
-"    line_dyn[db + 14u] = (p.radiation != 0u) ? ((q_rad_acc / p.dt_bc) * p.sigma * emiss_f) : 0.0f;\n"
-"    line_dyn[db + 15u] = (float)n_sub;\n"
+"    line_dyn[10u * nl + lid] = tmp_f;\n"
+"    line_dyn[11u * nl + lid] = tmp_b;\n"
+"    line_dyn[12u * nl + lid] = tmp_f_old;\n"
+"    line_dyn[13u * nl + lid] = q_con_acc / p.dt_bc;\n"
+"    line_dyn[14u * nl + lid] = (p.radiation != 0u) ? ((q_rad_acc / p.dt_bc) * p.sigma * emiss_f) : 0.0f;\n"
+"    line_dyn[15u * nl + lid] = (float)n_sub;\n"
 "}\n"
 "\n"
 "// =========================================================================\n"
@@ -5247,7 +5239,8 @@ int fds_apple_ht1d_prepare_mesh(
     const uint32_t *line_meta_in, const uint32_t *surf_uint_in, const float *surf_flt_in,
     const float *surf_rdx_in, const float *surf_rdxn_in, const float *surf_dxwgt_in,
     const uint32_t *node_mat_ptr_in, const uint32_t *mat_idx_in,
-    const float *mat_rho_in, const float *mat_vfrac_in)
+    const float *mat_rho_in, const float *mat_vfrac_in,
+    void **p_tmp_all_out, void **p_dtmp_all_out, void **p_line_dyn_out)
 {
     if (!ensure_metal_initialized()) return 0;
     if (nm < 0 || n_lines <= 0 || total_tmp_len <= 0 || n_surfs <= 0) return 0;
@@ -5279,7 +5272,7 @@ int fds_apple_ht1d_prepare_mesh(
             if ((count) > 0 && (src) != NULL) memcpy(c->ptr, (src), (size_t)(count) * sizeof(type)); \
         } while (0)
 
-        ALLOC_COPY_BUF(line_meta,     buf_line_meta,     uint32_t, n_lines * 3,    line_meta_in);
+        ALLOC_COPY_BUF(line_meta,     buf_line_meta,     uint32_t, n_lines * 4,    line_meta_in);
         ALLOC_COPY_BUF(surf_uint,     buf_surf_uint,     uint32_t, n_surfs * 4,    surf_uint_in);
         ALLOC_COPY_BUF(surf_flt,      buf_surf_flt,      float,    n_surfs * 4,    surf_flt_in);
         ALLOC_COPY_BUF(surf_rdx,      buf_surf_rdx,      float,    total_rdx,      surf_rdx_in);
@@ -5306,6 +5299,9 @@ int fds_apple_ht1d_prepare_mesh(
         c->total_nodes = total_nodes;
         c->total_nmats = total_nmats;
         c->ready = 1;
+        if (p_tmp_all_out)  *p_tmp_all_out  = (void *)c->tmp_all;
+        if (p_dtmp_all_out) *p_dtmp_all_out = (void *)c->dtmp_all;
+        if (p_line_dyn_out) *p_line_dyn_out = (void *)c->line_dyn;
     }
     fesetenv(&saved);
     pthread_mutex_unlock(&g_ht1d_lock);
@@ -5315,16 +5311,14 @@ int fds_apple_ht1d_prepare_mesh(
 int fds_apple_ht1d_solve_batch(
     int nm, int n_lines, int total_tmp_len,
     int radiation, int check_substep, int wall_inc,
-    double dt_bc, double sigma, double tmp_min, double tmp_max,
-    float *tmp_all_io, float *dtmp_all_out, float *line_dyn_io)
+    double dt_bc, double sigma, double tmp_min, double tmp_max)
 {
     if (!g_ht1d_matl.ready || !g_ht1d_cache || nm >= g_ht1d_cap || !g_ht1d_cache[nm] || !g_ht1d_cache[nm]->ready)
         return 0;
     Ht1dMeshCache *c = g_ht1d_cache[nm];
     if (c->n_lines != n_lines || c->total_tmp_len != total_tmp_len) return 0;
 
-    memcpy(c->tmp_all,  tmp_all_io,  (size_t)total_tmp_len * sizeof(float));
-    memcpy(c->line_dyn, line_dyn_io, (size_t)n_lines * 16UL * sizeof(float));
+    // Zero-copy Unified Memory: c->tmp_all, c->dtmp_all, c->line_dyn are accessed directly by Fortran & Metal!
 
     struct {
         uint32_t n_lines, mat_stride, i_max_temp, radiation, check_substep, wall_inc;
@@ -5365,9 +5359,6 @@ int fds_apple_ht1d_solve_batch(
     }
     fesetenv(&saved);
 
-    memcpy(tmp_all_io,   c->tmp_all,  (size_t)total_tmp_len * sizeof(float));
-    memcpy(dtmp_all_out, c->dtmp_all, (size_t)total_tmp_len * sizeof(float));
-    memcpy(line_dyn_io,  c->line_dyn, (size_t)n_lines * 16UL * sizeof(float));
     return 1;
 }
 

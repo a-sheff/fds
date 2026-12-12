@@ -15,6 +15,7 @@ option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system" OFF)
 
 option(USE_OPENMP          "Use OpenMP"                               ON)
 option(USE_APPLE_SILICON   "Enable Apple Silicon Accelerate AMX and Metal GPU solvers" ON)
+option(USE_AMREX_PFFT      "Enable AMReX distributed FFT (PFFT) pressure solver"       OFF)
 
 # The existing FDS makefile links MKL statically, but this is optional and can
 # be changed to dynamic
@@ -53,6 +54,7 @@ add_executable(fds
     Source/fire.f90
     Source/velo.f90
     Source/pres.f90
+    Source/pfft_amrex.f90
     Source/init.f90
     Source/dump.f90
     Source/read.f90
