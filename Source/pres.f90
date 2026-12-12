@@ -172,14 +172,43 @@ WALL_CELL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
          H0 = 0.5_EB*(U0**2+V0**2+W0**2)
 
          IF (OPEN_WIND_BOUNDARY) THEN
-            SELECT CASE(IOR)
-               CASE( 1); H0 = HP(1,J,K)    + 0.5_EB/(DT*RDXN(0)   )*(U_WIND(K) + VEL_EDDY - UU(0,   J,K))
-               CASE(-1); H0 = HP(IBAR,J,K) - 0.5_EB/(DT*RDXN(IBAR))*(U_WIND(K) + VEL_EDDY - UU(IBAR,J,K))
-               CASE( 2); H0 = HP(I,1,K)    + 0.5_EB/(DT*RDYN(0)   )*(V_WIND(K) + VEL_EDDY - VV(I,0,   K))
-               CASE(-2); H0 = HP(I,JBAR,K) - 0.5_EB/(DT*RDYN(JBAR))*(V_WIND(K) + VEL_EDDY - VV(I,JBAR,K))
-               CASE( 3); H0 = HP(I,J,1)    + 0.5_EB/(DT*RDZN(0)   )*(W_WIND(K) + VEL_EDDY - WW(I,J,0   ))
-               CASE(-3); H0 = HP(I,J,KBAR) - 0.5_EB/(DT*RDZN(KBAR))*(W_WIND(K) + VEL_EDDY - WW(I,J,KBAR))
-            END SELECT
+            IF (PREDICTOR) THEN
+               SELECT CASE(IOR)
+                  CASE( 1)
+                     H0 = HP(1,J,K)    + 0.5_EB/(DT*RDXN(0)   )*(U_WIND(K)+VEL_EDDY-U(0,   J,K)) + 0.5_EB*FVX(0,   J,K)/RDXN(0)
+                  CASE(-1)
+                     H0 = HP(IBAR,J,K) - 0.5_EB/(DT*RDXN(IBAR))*(U_WIND(K)+VEL_EDDY-U(IBAR,J,K)) - 0.5_EB*FVX(IBAR,J,K)/RDXN(IBAR)
+                  CASE( 2)
+                     H0 = HP(I,1,K)    + 0.5_EB/(DT*RDYN(0)   )*(V_WIND(K)+VEL_EDDY-V(I,0,   K)) + 0.5_EB*FVY(I,0,   K)/RDYN(0)
+                  CASE(-2)
+                     H0 = HP(I,JBAR,K) - 0.5_EB/(DT*RDYN(JBAR))*(V_WIND(K)+VEL_EDDY-V(I,JBAR,K)) - 0.5_EB*FVY(I,JBAR,K)/RDYN(JBAR)
+                  CASE( 3)
+                     H0 = HP(I,J,1)    + 0.5_EB/(DT*RDZN(0)   )*(W_WIND(K)+VEL_EDDY-W(I,J,0   )) + 0.5_EB*FVZ(I,J,0   )/RDZN(0)
+                  CASE(-3)
+                     H0 = HP(I,J,KBAR) - 0.5_EB/(DT*RDZN(KBAR))*(W_WIND(K)+VEL_EDDY-W(I,J,KBAR)) - 0.5_EB*FVZ(I,J,KBAR)/RDZN(KBAR)
+               END SELECT
+            ELSE
+               SELECT CASE(IOR)
+                  CASE( 1)
+                     H0 = HP(1,J,K)    + 0.5_EB/(DT*RDXN(0)   )*(2._EB*(U_WIND(K)+VEL_EDDY)-U(0,   J,K)-US(0,   J,K)) &
+                                       + 0.5_EB*FVX(0,   J,K)/RDXN(0)
+                  CASE(-1)
+                     H0 = HP(IBAR,J,K) - 0.5_EB/(DT*RDXN(IBAR))*(2._EB*(U_WIND(K)+VEL_EDDY)-U(IBAR,J,K)-US(IBAR,J,K)) &
+                                       - 0.5_EB*FVX(IBAR,J,K)/RDXN(IBAR)
+                  CASE( 2)
+                     H0 = HP(I,1,K)    + 0.5_EB/(DT*RDYN(0)   )*(2._EB*(V_WIND(K)+VEL_EDDY)-V(I,0,   K)-VS(I,0,   K)) &
+                                       + 0.5_EB*FVY(I,0,   K)/RDYN(0)
+                  CASE(-2)
+                     H0 = HP(I,JBAR,K) - 0.5_EB/(DT*RDYN(JBAR))*(2._EB*(V_WIND(K)+VEL_EDDY)-V(I,JBAR,K)-VS(I,JBAR,K)) &
+                                       - 0.5_EB*FVY(I,JBAR,K)/RDYN(JBAR)
+                  CASE( 3)
+                     H0 = HP(I,J,1)    + 0.5_EB/(DT*RDZN(0)   )*(2._EB*(W_WIND(K)+VEL_EDDY)-W(I,J,0   )-WS(I,J,0   )) &
+                                       + 0.5_EB*FVZ(I,J,0   )/RDZN(0)
+                  CASE(-3)
+                     H0 = HP(I,J,KBAR) - 0.5_EB/(DT*RDZN(KBAR))*(2._EB*(W_WIND(K)+VEL_EDDY)-W(I,J,KBAR)-WS(I,J,KBAR)) &
+                                       - 0.5_EB*FVZ(I,J,KBAR)/RDZN(KBAR)
+               END SELECT
+            ENDIF
          ENDIF
 
          SELECT CASE(IOR)

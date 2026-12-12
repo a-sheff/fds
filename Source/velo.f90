@@ -35,7 +35,8 @@ INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: APPLY_TO_ESTIMATED_VARIABLES
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 REAL(EB) :: NU_EDDY,DELTA,KSGS,U2,V2,W2,AA,A_IJ(3,3),BB,B_IJ(3,3),&
-            DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,VDF,WGT,T_NOW
+            DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,VDF,WGT,T_NOW,&
+            DRHODZ,N2_BV,L_MIX,NU_WM,Y_WALL_CC,S_PLUS_W,VDF_W
 REAL(EB), PARAMETER :: RAPLUS=1._EB/26._EB
 INTEGER :: I,J,K,IIG,JJG,KKG,II,JJ,IW,IC
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP,UP,VP,WP, &
@@ -45,6 +46,7 @@ REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
 INTEGER, POINTER, DIMENSION(:,:,:) :: CELL_COUNTER
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
 TYPE(SURFACE_TYPE), POINTER :: SF
 
@@ -196,13 +198,30 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       CALL TEST_FILTER(VP_HAT,VP)
       CALL TEST_FILTER(WP_HAT,WP)
 
-      !$OMP PARALLEL DO PRIVATE(DELTA, KSGS, NU_EDDY) SCHEDULE(STATIC)
+      !$OMP PARALLEL DO PRIVATE(I,J,K,DELTA,KSGS,NU_EDDY,DRHODZ,N2_BV,L_MIX) SCHEDULE(STATIC)
       DO K=1,KBAR
          DO J=1,JBAR
             DO I=1,IBAR
                DELTA = LES_FILTER_WIDTH(I,J,K)
                KSGS = 0.5_EB*( (UP(I,J,K)-UP_HAT(I,J,K))**2 + (VP(I,J,K)-VP_HAT(I,J,K))**2 + (WP(I,J,K)-WP_HAT(I,J,K))**2 )
-               NU_EDDY = C_DEARDORFF*DELTA*SQRT(KSGS)
+               L_MIX = DELTA
+               ! Deardorff (1980) density-stratification & convective buoyancy SGS scaling
+               IF (GRAV > TWENTY_EPSILON_EB .AND. KBAR > 1) THEN
+                  IF (K==1) THEN
+                     DRHODZ = (RHOP(I,J,2)-RHOP(I,J,1))*RDZN(1)
+                  ELSEIF (K==KBAR) THEN
+                     DRHODZ = (RHOP(I,J,KBAR)-RHOP(I,J,KBAR-1))*RDZN(KBAR-1)
+                  ELSE
+                     DRHODZ = (RHOP(I,J,K+1)-RHOP(I,J,K-1))/MAX(TWENTY_EPSILON_EB,ZC(K+1)-ZC(K-1))
+                  ENDIF
+                  N2_BV = -GRAV*DRHODZ/MAX(TWENTY_EPSILON_EB,RHOP(I,J,K))
+                  IF (N2_BV > TWENTY_EPSILON_EB) THEN
+                     L_MIX = MIN(DELTA, 0.76_EB*SQRT(KSGS + 1.E-12_EB)/SQRT(N2_BV))
+                  ELSEIF (N2_BV < -TWENTY_EPSILON_EB) THEN
+                     KSGS = KSGS + 0.15_EB*DELTA**2*ABS(N2_BV)
+                  ENDIF
+               ENDIF
+               NU_EDDY = C_DEARDORFF*L_MIX*SQRT(KSGS)
                MU(I,J,K) = MU_DNS(I,J,K) + RHOP(I,J,K)*NU_EDDY
             ENDDO
          ENDDO
@@ -352,6 +371,18 @@ WALL_LOOP_1: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
             A_IJ(2,1)=DVDX; A_IJ(2,2)=DVDY; A_IJ(2,3)=DVDZ
             A_IJ(3,1)=DWDX; A_IJ(3,2)=DWDY; A_IJ(3,3)=DWDZ
             CALL WALE_VISCOSITY(NU_EDDY,A_IJ,DELTA)
+            ! Rough-wall / pure-shear wall-model floor preventing WALE collapse (SD2=0) in 1D shear
+            B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+            B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+            Y_WALL_CC = 0.5_EB/B1%RDN
+            S_PLUS_W  = SF%ROUGHNESS*B2%U_TAU*RHOP(IIG,JJG,KKG)/MAX(TWENTY_EPSILON_EB,MU_DNS(IIG,JJG,KKG))
+            IF (S_PLUS_W > 1._EB) THEN
+               VDF_W = 1._EB
+            ELSE
+               VDF_W = 1._EB - EXP(-B2%Y_PLUS*RAPLUS)
+            ENDIF
+            NU_WM = VON_KARMAN_CONSTANT*B2%U_TAU*(Y_WALL_CC + SF%ROUGHNESS)*VDF_W
+            NU_EDDY = MAX(NU_EDDY, NU_WM)
       END SELECT
       IF (CELL_COUNTER(IIG,JJG,KKG)==0) MU(IIG,JJG,KKG) = 0._EB
       CELL_COUNTER(IIG,JJG,KKG) = CELL_COUNTER(IIG,JJG,KKG) + 1
@@ -2382,20 +2413,15 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
                   ! SLIP_COEF = -1, no slip,   VEL_GHOST = 2*VEL_T - VEL_GAS
                   ! SLIP_COEF =  0, half slip, VEL_GHOST = VEL_T
                   ! SLIP_COEF =  1, free slip, VEL_GHOST = VEL_GAS
+                  ! Unified wall-model BC (smoothly recovers no-slip on corners at y+ < 11.81)
 
-                  IF ((IWM==0.OR.IWP==0) .AND. .NOT.ED%EXTERNAL) THEN  ! Special case for a corner
-                     VEL_GHOST = 2._EB*VEL_T - VEL_GAS
-                     DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/DXX(ICD)
-                     MU_DUIDXJ(ICD_SGN) = MUA*DUIDXJ(ICD_SGN)
-                  ELSE
-                     ITMP = MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIGM,JJGM,KKGM)+TMP(IIGP,JJGP,KKGP))))
-                     MU_WALL = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
-                     RHO_WALL = 0.5_EB*( RHOP(IIGM,JJGM,KKGM) + RHOP(IIGP,JJGP,KKGP) )
-                     CALL WALL_MODEL(SLIP_COEF,U_TAU,Y_PLUS,MU_WALL/RHO_WALL,SF%ROUGHNESS,0.5_EB*DXX(ICD),VEL_GAS-VEL_T)
-                     VEL_GHOST = VEL_T + SLIP_COEF*(VEL_GAS-VEL_T)
-                     DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/DXX(ICD)
-                     MU_DUIDXJ(ICD_SGN) = RHO_WALL*U_TAU**2 * SIGN(1._EB,DUIDXJ(ICD_SGN))
-                  ENDIF
+                  ITMP = MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIGM,JJGM,KKGM)+TMP(IIGP,JJGP,KKGP))))
+                  MU_WALL = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+                  RHO_WALL = 0.5_EB*( RHOP(IIGM,JJGM,KKGM) + RHOP(IIGP,JJGP,KKGP) )
+                  CALL WALL_MODEL(SLIP_COEF,U_TAU,Y_PLUS,MU_WALL/RHO_WALL,SF%ROUGHNESS,0.5_EB*DXX(ICD),VEL_GAS-VEL_T)
+                  VEL_GHOST = VEL_T + SLIP_COEF*(VEL_GAS-VEL_T)
+                  DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/DXX(ICD)
+                  MU_DUIDXJ(ICD_SGN) = RHO_WALL*U_TAU**2 * SIGN(1._EB,DUIDXJ(ICD_SGN))
                   ALTERED_GRADIENT(ICD_SGN) = .TRUE.
 
                CASE (BOUNDARY_FUEL_MODEL_BC) BOUNDARY_CONDITION

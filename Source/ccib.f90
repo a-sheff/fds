@@ -13743,16 +13743,10 @@ ORIENTATION_LOOP: DO IS=1,3
             ! SLIP_COEF = -1, no slip,   VEL_GHOST = 2*VEL_T - VEL_GAS
             ! SLIP_COEF =  0, half slip, VEL_GHOST = VEL_T
             ! SLIP_COEF =  1, free slip, VEL_GHOST = VEL_GAS
-            IF (CORNER_EDGE) THEN
-               SLIP_FACTOR = -1._EB ! corner (matches VELOCITY_BC no-slip)
-               VEL_GHOST = 2._EB*VEL_T - VEL_GAS
-               DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/(2._EB*DXN_STRM_UB)
-               MU_DUIDXJ(ICD_SGN) = MUA*DUIDXJ(ICD_SGN)
-            ELSE
-               VEL_GHOST = VEL_T + SLIP_FACTOR*(VEL_GAS-VEL_T)
-               DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/(2._EB*DXN_STRM_UB)
-               MU_DUIDXJ(ICD_SGN) = RHO_FACE*U_TAU**2 * SIGN(1._EB,DUIDXJ(ICD_SGN))
-            ENDIF
+            ! Unified wall-model corner BC matching VELOCITY_BC (recovers no-slip as y+ < 11.81)
+            VEL_GHOST = VEL_T + SLIP_FACTOR*(VEL_GAS-VEL_T)
+            DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/(2._EB*DXN_STRM_UB)
+            MU_DUIDXJ(ICD_SGN) = RHO_FACE*U_TAU**2 * SIGN(1._EB,DUIDXJ(ICD_SGN))
             ALTERED_GRADIENT(ICD_SGN) = .TRUE.
          CASE (BOUNDARY_FUEL_MODEL_BC)
             U1_T = 0._EB; U2_T = 0._EB

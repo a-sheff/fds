@@ -313,6 +313,8 @@ REAL(EB) :: CPOPR                              !< Specific heat divided by the P
 REAL(EB) :: RSC_T                              !< Reciprocal of the turbulent Schmidt number
 REAL(EB) :: RPR_T                              !< Reciprocal of the turbulent Prandtl number
 REAL(EB) :: TMPA                               !< Ambient temperature (K)
+REAL(EB) :: OBUKHOV_LENGTH=0._EB               !< Monin-Obukhov length (m) for ABL stability wall model
+LOGICAL  :: EXTINCTION_MODEL_USER=.FALSE.      !< Flag indicating user explicitly set EXTINCTION_MODEL
 REAL(EB) :: TMPA4                              !< Ambient temperature to the fourth power (K^4)
 REAL(EB) :: RHOA                               !< Ambient density (kg/m3)
 REAL(EB) :: P_INF=101325._EB                   !< Ambient pressure at the ground (Pa)
@@ -475,7 +477,7 @@ CHARACTER(LABEL_LENGTH) :: EXTINCTION_MODEL='null'
 
 LOGICAL, ALLOCATABLE, DIMENSION(:) :: RADIATION_COMPLETED  !< Indicates that the radiation field is completely updated
 
-LOGICAL :: RANDOM_ROTATION=.FALSE.                         !< If TRUE, randomly rotate solid angles each full RTE solve
+LOGICAL :: RANDOM_ROTATION=.TRUE.                          !< If TRUE, randomly rotate solid angles each full RTE solve
 LOGICAL :: ALLOW_RANDOM_RADIATION_ROTATION=.FALSE.         !< A derived variable, to block random rotation fo cyl and 2d cases
 
 INTEGER :: NUMBER_SPECTRAL_BANDS=0                         !< Number of wavelength bands for rad solver (1 for gray gas)

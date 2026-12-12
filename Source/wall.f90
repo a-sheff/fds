@@ -1753,7 +1753,7 @@ REAL(EB), PARAMETER :: CM3=3._EB*CM,CS2=CS*2._EB,CT2=2._EB*CT
 REAL(EB), PARAMETER :: ZZ_MIN_DEP=1.E-14_EB
 REAL(EB) :: U_THERM,U_TURB,MU_G,Y_AEROSOL,ZZ_GET(1:N_TRACKED_SPECIES),YDEP,K_G,TMP_FILM,ALPHA,DTMPDX,&
             TAU_PLUS,U_GRAV,D_SOLID,MW_RATIO,KN,KN_FAC,RSUM_G,ZZ_G(1:N_TRACKED_SPECIES),TAU_PLUS_C,U_NORMAL,&
-            RHO_FILM,U_TG,GRAV_TURB_RATIO
+            RHO_FILM,U_TG,GRAV_TURB_RATIO,NU_FILM,K_PLUS,R_P_PLUS,U_DIFF_PLUS,U_IMP_PLUS,U_ROUGH_PLUS,U_TURB_PLUS
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
@@ -1810,16 +1810,22 @@ SMIX_LOOP: DO N=1,N_TRACKED_SPECIES
 
    IF (TURBULENT_DEPOSITION .AND. SIM_MODE/=DNS_MODE) THEN
       KN = KN_FAC/SM%MEAN_DIAMETER
+      NU_FILM = MU_G/RHO_FILM
       TAU_PLUS_C = SM%DENSITY_SOLID*SM%MEAN_DIAMETER**2*CUNNINGHAM(KN)/18._EB
-      TAU_PLUS = TAU_PLUS_C/MU_G**2*B2%U_TAU**2*B1%RHO_G
-      IF (TAU_PLUS < 0.2_EB) THEN ! Diffusion regime
-         D_SOLID = K_BOLTZMANN*B1%TMP_G*CUNNINGHAM(KN)/(3._EB*PI*MU_G*SM%MEAN_DIAMETER)
-         U_TURB = B2%U_TAU * 0.086_EB*(MU_G/B1%RHO_G/D_SOLID)**(-0.7_EB)
-      ELSEIF (TAU_PLUS >= 0.2_EB .AND. TAU_PLUS < 22.9_EB) THEN ! Diffusion-impaction regime
-         U_TURB = B2%U_TAU * 3.5E-4_EB * TAU_PLUS**2
-      ELSE ! Inertia regime
-         U_TURB = B2%U_TAU * 0.17_EB
+      TAU_PLUS = TAU_PLUS_C/MU_G**2*B2%U_TAU**2*RHO_FILM
+      D_SOLID = K_BOLTZMANN*B1%TMP_G*CUNNINGHAM(KN)/(3._EB*PI*MU_G*SM%MEAN_DIAMETER)
+      U_DIFF_PLUS = 0.086_EB*(NU_FILM/MAX(D_SOLID,TINY_EB))**(-0.7_EB)
+      U_IMP_PLUS  = 3.5E-4_EB * TAU_PLUS**2
+      K_PLUS      = MAX(0._EB,SFD%ROUGHNESS)*B2%U_TAU/NU_FILM
+      R_P_PLUS    = 0.5_EB*SM%MEAN_DIAMETER*B2%U_TAU/NU_FILM
+      IF (K_PLUS > 0.1_EB) THEN
+         ! Wood (1981) / Zhao-Wu (2006) rough-wall interception & eddy-impaction enhancement
+         U_ROUGH_PLUS = 3.5E-3_EB*(K_PLUS/(K_PLUS + 15._EB))*(TAU_PLUS + 0.15_EB*R_P_PLUS)
+      ELSE
+         U_ROUGH_PLUS = 0._EB
       ENDIF
+      U_TURB_PLUS = MIN(0.17_EB, U_DIFF_PLUS + U_IMP_PLUS + U_ROUGH_PLUS)
+      U_TURB = B2%U_TAU * U_TURB_PLUS
    ENDIF
    ! Combine signed gravitational settling and turbulent deposition via Lai & Nazaroff (2000) drift-diffusion
    IF (U_TURB > 1.E-12_EB) THEN
@@ -2394,17 +2400,19 @@ SUB_TIMESTEP_LOOP: DO
             TWO_DX_KAPPA_S(I) = 2._EB*SF%KAPPA_S(LAYER_INDEX(I))/RDX_S(I)
          ENDIF
       ENDDO
-      ! solution inwards
+      ! solution inwards (exact Beer-Lambert exponential attenuation)
       RFLUX_UP = B1%Q_RAD_IN + (1._EB-B1%EMISSIVITY)*Q_RAD_OUT_OLD/(B1%EMISSIVITY+1.0E-10_EB)
       DO I=1,NWP
-         RFLUX_DOWN =  ( RFLUX_UP + TWO_DX_KAPPA_S(I)*SIGMA*ONE_D%TMP(I)**4 ) / (1._EB + TWO_DX_KAPPA_S(I))
+         RFLUX_DOWN = RFLUX_UP*EXP(-MIN(50._EB,TWO_DX_KAPPA_S(I))) + &
+                      (1._EB - EXP(-MIN(50._EB,TWO_DX_KAPPA_S(I))))*SIGMA*ONE_D%TMP(I)**4
          Q_IR(I) = Q_IR(I) + (RFLUX_UP - RFLUX_DOWN)*RDX_S(I)
          RFLUX_UP = RFLUX_DOWN
       ENDDO
       ! solution outwards
       RFLUX_UP = Q_RAD_IN_B + (1._EB-EMISSIVITY_BACK)*RFLUX_UP
       DO I=NWP,1,-1
-         RFLUX_DOWN =  ( RFLUX_UP + TWO_DX_KAPPA_S(I)*SIGMA*ONE_D%TMP(I)**4 ) / (1._EB + TWO_DX_KAPPA_S(I))
+         RFLUX_DOWN = RFLUX_UP*EXP(-MIN(50._EB,TWO_DX_KAPPA_S(I))) + &
+                      (1._EB - EXP(-MIN(50._EB,TWO_DX_KAPPA_S(I))))*SIGMA*ONE_D%TMP(I)**4
          Q_IR(I) = Q_IR(I) + (RFLUX_UP - RFLUX_DOWN)*RDX_S(I)
          RFLUX_UP = RFLUX_DOWN
       ENDDO
@@ -3506,13 +3514,18 @@ IF_DO_EVAPORATION: IF (DO_EVAPORATION) THEN
 
       ELSE
 
+         U2 = 0.5_EB*(U(IIG,JJG,KKG)+U(IIG-1,JJG,KKG))
+         V2 = 0.5_EB*(V(IIG,JJG,KKG)+V(IIG,JJG-1,KKG))
+         W2 = 0.5_EB*(W(IIG,JJG,KKG)+W(IIG,JJG,KKG-1))
          IF (PRESENT(LPU) .AND. PRESENT(LPV) .AND. PRESENT(LPW)) THEN
-            U2 = 0.5_EB*(U(IIG,JJG,KKG)+U(IIG-1,JJG,KKG))
-            V2 = 0.5_EB*(V(IIG,JJG,KKG)+V(IIG,JJG-1,KKG))
-            W2 = 0.5_EB*(W(IIG,JJG,KKG)+W(IIG,JJG,KKG-1))
             VEL = SQRT((U2-LPU)**2+(V2-LPV)**2+(W2-LPW)**2)
          ELSE
-            VEL = SQRT(2._EB*KRES(IIG,JJG,KKG))
+            SELECT CASE(ABS(IOR))
+               CASE(1); VEL = SQRT(V2**2+W2**2)
+               CASE(2); VEL = SQRT(U2**2+W2**2)
+               CASE(3); VEL = SQRT(U2**2+V2**2)
+               CASE DEFAULT; VEL = SQRT(2._EB*KRES(IIG,JJG,KKG))
+            END SELECT
          ENDIF
          IF (PRESENT(R_DROP)) THEN
             LENGTH_SCALE = 2._EB*R_DROP
@@ -3521,9 +3534,13 @@ IF_DO_EVAPORATION: IF (DO_EVAPORATION) THEN
          ENDIF
          RE_L     = RHO_FILM*VEL*LENGTH_SCALE/MU_FILM
          SELECT CASE(SF%GEOMETRY)
-            CASE DEFAULT         ; SHERWOOD = 0.037_EB*SC_FILM**ONTH*RE_L**0.8_EB
-            CASE(SURF_SPHERICAL) ; SHERWOOD = 2._EB + 0.6_EB*SC_FILM**ONTH*SQRT(RE_L)
-         END SELECT        
+            CASE DEFAULT
+               SHERWOOD = MAX(0.0296_EB*SC_FILM**ONTH*RE_L**0.8_EB, &
+                              0.15_EB*(GRAV*ABS(TMP(IIG,JJG,KKG)-TMP_F)*LENGTH_SCALE**3* &
+                              (RHO_FILM/MU_FILM)**2/TMP_FILM*SC_FILM)**ONTH)
+            CASE(SURF_SPHERICAL)
+               SHERWOOD = 2._EB + 0.6_EB*SC_FILM**ONTH*SQRT(RE_L)
+         END SELECT
          H_MASS   = MAX(H_MASS_DNS,SHERWOOD*D_FILM/LENGTH_SCALE)
 
       ENDIF
