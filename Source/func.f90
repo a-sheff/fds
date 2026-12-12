@@ -2599,32 +2599,41 @@ SUBROUTINE MONIN_OBUKHOV_SIMILARITY(Z,Z_0,L,U_STAR,THETA_STAR,THETA_0,U,TMP)
 
 REAL(EB), INTENT(IN) :: Z,Z_0,L,U_STAR,THETA_STAR,THETA_0
 REAL(EB), INTENT(OUT) :: U,TMP
-REAL(EB), PARAMETER :: P_REF=100000._EB,RHO_REF=1.2_EB
-REAL(EB) :: PSI_M,PSI_H,THETA,KAPPA
+REAL(EB) :: PSI_M,PSI_H,THETA,KAPPA,RHO_REF,P_LOC
 
 KAPPA = VON_KARMAN_CONSTANT
 CALL MONIN_OBUKHOV_STABILITY_CORRECTIONS(PSI_M,PSI_H,Z,L)
 U = (U_STAR/KAPPA)*(LOG(Z/Z_0)-PSI_M)
 THETA = THETA_0 + (THETA_STAR/KAPPA)*(LOG(Z/Z_0)-PSI_H)
-TMP = THETA*(P_REF/(P_REF-RHO_REF*GRAV*Z))**(-0.285_EB)
+RHO_REF = P_INF*MW_AIR/(R0*MAX(TMPMIN,THETA_0))
+P_LOC = MAX(0.1_EB*P_INF, P_INF - RHO_REF*GRAV*Z)
+TMP = THETA*(P_LOC/P_INF)**GM1OG
 
 END SUBROUTINE MONIN_OBUKHOV_SIMILARITY
 
 
 SUBROUTINE MONIN_OBUKHOV_STABILITY_CORRECTIONS(PSI_M,PSI_H,Z,L)
 
-! Reference: A.J. Dyer. A review of flux profile relationships. Boundary-Layer Meteorology, 7:363-372, 1974.
+! Reference:
+!   Unstable (L<0): A.J. Dyer, Boundary-Layer Meteorology, 7:363-372, 1974.
+!   Stable   (L>0): A.C.M. Beljaars & A.A.M. Holtslag, J. Appl. Meteorol., 30:327-341, 1991.
 
 REAL(EB), INTENT(IN) :: Z,L
 REAL(EB), INTENT(OUT) :: PSI_M,PSI_H
-REAL(EB) :: ZETA
+REAL(EB), PARAMETER :: A_BH=1._EB, B_BH=TWTH, C_BH=5._EB, D_BH=0.35_EB
+REAL(EB) :: ZETA,EXP_TERM
 
-IF (L>0._EB) THEN
-   ! stable boundary layer
-   PSI_M = -5._EB*Z/L
-   PSI_H = PSI_M
+IF (ABS(L) <= TWENTY_EPSILON_EB) THEN
+   PSI_M = 0._EB
+   PSI_H = 0._EB
+ELSEIF (L > 0._EB) THEN
+   ! stable boundary layer (Beljaars & Holtslag 1991, matches -5*z/L as z/L -> 0)
+   ZETA = MAX(0._EB, Z/L)
+   EXP_TERM = B_BH*(ZETA - C_BH/D_BH)*EXP(-MIN(50._EB, D_BH*ZETA)) + B_BH*C_BH/D_BH
+   PSI_M = -(A_BH*ZETA + EXP_TERM)
+   PSI_H = -((1._EB + TWTH*A_BH*ZETA)**1.5_EB + EXP_TERM - 1._EB)
 ELSE
-   ! unstable boundary layer
+   ! unstable boundary layer (Dyer 1974)
    ZETA = (1._EB-16._EB*Z/L)**0.25_EB
    PSI_M = 2._EB*LOG(0.5_EB*(1._EB+ZETA)) + LOG(0.5_EB*(1._EB+ZETA**2)) - 2._EB*ATAN(ZETA) + 0.5_EB*PI
    PSI_H = 2._EB*LOG(0.5_EB*(1._EB+ZETA**2))
@@ -3277,6 +3286,30 @@ ELSE H_FIXED_IF
             IF (PRESENT(PARTICLE_INDEX_IN)) THEN
                HEAT_TRANSFER_COEFFICIENT = MAX(NUSSELT_FORCED,NUSSELT_FREE)*K_G/CONV_LENGTH
                ! BOUNDARY_PROP2 not allocated for particles
+            ELSEIF (SF%HEAT_TRANSFER_MODEL==DEFAULT_HTC_MODEL .AND. SF%GEOMETRY==SURF_CARTESIAN .AND. &
+                    .NOT.ANY((/SF%NUSSELT_C0,SF%NUSSELT_C1,SF%NUSSELT_C2,SF%NUSSELT_M/)>0._EB)) THEN
+               ! Grid-consistent mixed-convection wall function (closed-form orientation-aware Rayleigh + smooth Kader log-law)
+               IF (SF%ADIABATIC .AND. ABS(TMP_SURF_LOC-B1%TMP_G)<1.E-6_EB) THEN
+                  H_NATURAL = 0._EB
+                  H_FORCED  = 0._EB
+                  ZSTAR     = 0._EB
+               ELSE
+                  CALL GET_SPECIFIC_HEAT(B1%ZZ_G,CP_G,TMP_FILM)
+                  CALL RAYLEIGH_HEAT_FLUX_MODEL(H_NATURAL,ZSTAR,HTR,DN,TMP_SURF_LOC,B1%TMP_G,K_G,B1%RHO_G,CP_G,MU_G,&
+                                                0._EB,IOR_IN=BC%IOR)
+                  IF (B2%U_TAU > 1.E-5_EB .AND. B2%Y_PLUS > 1.E-5_EB) THEN
+                     CALL LOGLAW_HEAT_FLUX_MODEL(H_FORCED,B2%Y_PLUS,B2%U_TAU,K_G,B1%RHO_G,CP_G,MU_G)
+                  ELSE
+                     H_FORCED = NUSSELT_FORCED*K_G/CONV_LENGTH
+                  ENDIF
+               ENDIF
+               HEAT_TRANSFER_COEFFICIENT = MAX((H_NATURAL**3 + H_FORCED**3)**ONTH, 2._EB*K_G/DN)
+               B2%Z_STAR = ZSTAR
+               IF (H_FORCED > H_NATURAL) THEN
+                  B2%HEAT_TRANSFER_REGIME = FORCED
+               ELSE
+                  B2%HEAT_TRANSFER_REGIME = NATURAL
+               ENDIF
             ELSE
                B2%HEAT_TRANSFER_REGIME=MAXLOC((/NUSSELT_FREE,NUSSELT_FORCED,NUSSELT_IMPINGE,2._EB*CONV_LENGTH/DN/),DIM=1)
                SELECT CASE(B2%HEAT_TRANSFER_REGIME)
@@ -3300,7 +3333,8 @@ ELSE H_FIXED_IF
          CASE(RAYLEIGH_HTC_MODEL)
             ! not appropriate for a particle, used with SURF and CFACE only
             CALL GET_SPECIFIC_HEAT(B1%ZZ_G,CP_G,TMP_FILM)
-            CALL RAYLEIGH_HEAT_FLUX_MODEL(H_NATURAL,ZSTAR,HTR,DN,TMP_SURF_LOC,B1%TMP_G,K_G,B1%RHO_G,CP_G,MU_G,B1%U_TANG)
+            CALL RAYLEIGH_HEAT_FLUX_MODEL(H_NATURAL,ZSTAR,HTR,DN,TMP_SURF_LOC,B1%TMP_G,K_G,B1%RHO_G,CP_G,MU_G,&
+                                          B1%U_TANG,IOR_IN=BC%IOR)
             B2%Z_STAR = ZSTAR
             B2%HEAT_TRANSFER_REGIME = HTR
             HEAT_TRANSFER_COEFFICIENT = H_NATURAL
@@ -3439,26 +3473,23 @@ ENDIF
 END SUBROUTINE FORCED_CONVECTION_MODEL
 
 
-SUBROUTINE RAYLEIGH_HEAT_FLUX_MODEL(H,Z_STAR,REGIME,DZ,TMP_W,TMP_G,K_G,RHO_G,CP_G,MU_G,VEL_G)
+SUBROUTINE RAYLEIGH_HEAT_FLUX_MODEL(H,Z_STAR,REGIME,DZ,TMP_W,TMP_G,K_G,RHO_G,CP_G,MU_G,VEL_G,IOR_IN)
 
-!!!!! EXPERIMENTAL !!!!!
-
-! Rayleigh number scaling in nondimensional thermal wall units
-!
-! The formulation is based on the discussion of natural convection systems in
-! J.P. Holman, Heat Transfer, 10th Ed., McGraw-Hill, 2010, Sec. 7-4.
+! Rayleigh number scaling in nondimensional thermal wall units with buoyancy-orientation stability check
 
 REAL(EB), INTENT(OUT) :: H,Z_STAR
 REAL(EB), INTENT(IN) :: DZ,TMP_W,TMP_G,K_G,RHO_G,CP_G,MU_G,VEL_G
+INTEGER, INTENT(IN), OPTIONAL :: IOR_IN
 REAL(EB) :: NUSSELT,Q,ZC,NU_G,ALPHA_G,PR_G,D_STAR_FORCED,D_STAR_NATURAL,THETA_NATURAL,THETA_FORCED,&
-            Q_OLD,ERROR,DTMP !,DTDN(3)
+            Q_OLD,ERROR,DTMP,EXPON_TURB,C_T_LOC,RA_ZC,P_EXP
 INTEGER, INTENT(OUT) :: REGIME
 INTEGER :: ITER
 INTEGER, PARAMETER :: MAX_ITER=10,NATURAL=1,FORCED=2
 REAL(EB), PARAMETER :: EIGHT_NINETHS = 8._EB/9._EB
 
 REAL(EB), PARAMETER :: Z_L_NATURAL = 3.2_EB, Z_T_NATURAL=17._EB
-REAL(EB), PARAMETER :: C_L_NATURAL = Z_L_NATURAL**(-0.8_EB), C_T_NATURAL = C_L_NATURAL*Z_T_NATURAL**(0.8_EB-1._EB)
+REAL(EB), PARAMETER :: C_L_NATURAL = Z_L_NATURAL**(-0.8_EB)
+REAL(EB), PARAMETER :: RA_L_NAT = Z_L_NATURAL**4, RA_T_NAT = (Z_T_NATURAL**3.2_EB)*(Z_L_NATURAL**0.8_EB)
 
 REAL(EB), PARAMETER :: Z_L_FORCED = 8._EB, Z_T_FORCED = 80._EB
 REAL(EB), PARAMETER :: C_L_FORCED = Z_L_FORCED**(-2._EB/3._EB), C_T_FORCED = C_L_FORCED * Z_T_FORCED**(2._EB/3._EB-8._EB/9._EB)
@@ -3478,18 +3509,35 @@ PR_G = NU_G/ALPHA_G
 THETA_NATURAL = 0.5_EB*(TMP_W+TMP_G)*K_G*ALPHA_G*NU_G/(GRAV+TWENTY_EPSILON_EB)
 THETA_FORCED  =     ABS(TMP_W-TMP_G)*K_G*ALPHA_G/(VEL_G+TWENTY_EPSILON_EB)
 
-! ! needed if NATURAL
-! DTDN = (TMP_G-TMP_W)/ZC * NVEC
-! IF (DOT_PRODUCT(DTDN,GVEC) > -TWENTY_EPSILON_EB) THEN
-!    EXPON_TURB=1._EB
-! ELSE
-!    EXPON_TURB=0.8_EB
-! ENDIF
+! Orientation-aware buoyancy stability: stably stratified horizontal surfaces use attenuated exponent
+EXPON_TURB = 1._EB
+IF (PRESENT(IOR_IN)) THEN
+   IF ((IOR_IN==-3 .AND. TMP_W>TMP_G) .OR. (IOR_IN==3 .AND. TMP_W<TMP_G)) EXPON_TURB = 0.6_EB
+ENDIF
+C_T_LOC = C_L_NATURAL * Z_T_NATURAL**(0.8_EB - EXPON_TURB)
+
+DTMP = ABS(TMP_W-TMP_G)
+
+! Fast exact closed-form solution for pure natural convection (VEL_G==0, avoids 10-iteration loop)
+IF (VEL_G <= TWENTY_EPSILON_EB) THEN
+   RA_ZC = K_G*DTMP*(ZC**3)/MAX(THETA_NATURAL,TINY_EB)
+   IF (RA_ZC <= RA_L_NAT) THEN
+      NUSSELT = 1._EB
+   ELSEIF (RA_ZC <= RA_T_NAT) THEN
+      NUSSELT = (RA_ZC/RA_L_NAT)**0.25_EB
+   ELSE
+      P_EXP = 0.25_EB*EXPON_TURB
+      NUSSELT = (C_T_LOC*(RA_ZC**P_EXP))**(1._EB/(1._EB-P_EXP))
+   ENDIF
+   H = NUSSELT*K_G/ZC
+   Z_STAR = (NUSSELT*RA_ZC)**0.25_EB
+   REGIME = NATURAL
+   RETURN
+ENDIF
 
 ! Step 1: assume a heat transfer coefficient
 
 H = K_G/ZC ! initial guess
-DTMP = ABS(TMP_W-TMP_G)
 Q = H*DTMP ! Q > 0. in this routine
 
 Q_LOOP: DO ITER=1,MAX_ITER
@@ -3515,7 +3563,7 @@ Q_LOOP: DO ITER=1,MAX_ITER
          ELSEIF (Z_STAR>Z_L_NATURAL .AND. Z_STAR<=Z_T_NATURAL) THEN
             NUSSELT = C_L_NATURAL * Z_STAR**0.8_EB
          ELSE
-            NUSSELT = C_T_NATURAL * Z_STAR !**EXPON_TURB
+            NUSSELT = C_T_LOC * Z_STAR**EXPON_TURB
          ENDIF
 
       CASE(FORCED)
@@ -3622,28 +3670,23 @@ END SUBROUTINE RAYLEIGH_MASS_FLUX_MODEL
 
 SUBROUTINE LOGLAW_HEAT_FLUX_MODEL(H,YPLUS,U_TAU,K_G,RHO_G,CP_G,MU_G)
 
-! Kiyoung Moon, Yonsei University
-! Ezgi Oztekin, Technology and Manangement International
+! Smooth Kader (1981) thermal wall function (sublayer + buffer + log-law)
 
 REAL(EB), INTENT(OUT) :: H
 REAL(EB), INTENT(IN) :: YPLUS,U_TAU,K_G,RHO_G,CP_G,MU_G
-REAL(EB) :: PR_M,TPLUS,B_T
+REAL(EB) :: PR_M,TPLUS,B_T,GAMMA_K
 REAL(EB), PARAMETER :: RKAPPA=1._EB/0.41_EB
 
 PR_M = CP_G*MU_G/K_G
-
-IF (YPLUS < Y_WERNER_WENGLE) THEN
-   TPLUS = PR_M*YPLUS
-ELSE
-   B_T = (3.85_EB*PR_M**ONTH-1.3_EB)**2 + 2.12_EB*LOG(PR_M) ! Kader, 1981
-   TPLUS = PR_T*RKAPPA*LOG(YPLUS)+B_T
-ENDIF
-
-IF (TPLUS > TWENTY_EPSILON_EB) THEN
-   H = RHO_G*U_TAU*CP_G/TPLUS
-ELSE
+IF (YPLUS <= TWENTY_EPSILON_EB) THEN
    H = 0._EB
+   RETURN
 ENDIF
+GAMMA_K = 0.01_EB*(PR_M*YPLUS)**4 / (1._EB + 5._EB*PR_M**3*YPLUS)
+B_T = (3.85_EB*PR_M**ONTH - 1.3_EB)**2 + 2.12_EB*LOG(MAX(1.E-6_EB,PR_M))
+TPLUS = PR_M*YPLUS*EXP(-MIN(50._EB,GAMMA_K)) + &
+        (PR_T*RKAPPA*LOG(MAX(1._EB,YPLUS)) + B_T)*EXP(-MIN(50._EB,1._EB/MAX(GAMMA_K,1.E-10_EB)))
+H = RHO_G*U_TAU*CP_G/MAX(TPLUS,TWENTY_EPSILON_EB)
 
 END SUBROUTINE LOGLAW_HEAT_FLUX_MODEL
 

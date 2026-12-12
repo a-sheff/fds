@@ -963,38 +963,85 @@ REAL(EB), INTENT(OUT) :: HAT(0:IBP1,0:JBP1,0:KBP1)
 INTEGER :: I, J, K, L, M, N
 REAL(EB), PARAMETER :: K1DM(3)=(/1.0_EB,1.0_EB,1.0_EB/)
 REAL(EB), PARAMETER :: K3DM(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DM(I)*K1DM(J)*K1DM(K)/27._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DT(3)=(/1.0_EB,2.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DT(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DT(I)*K1DT(J)*K1DT(K)/64._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
 REAL(EB), PARAMETER :: K1DS(3)=(/1.0_EB,4.0_EB,1.0_EB/)
 REAL(EB), PARAMETER :: K3DS(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DS(I)*K1DS(J)*K1DS(K)/216._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
+REAL(EB) :: WX(-1:1,1:IBAR),WY(-1:1,1:JBAR),WZ(-1:1,1:KBAR),DM,DP,WYZ
+LOGICAL :: UNIFORM_GRID
 
 ! Traverse bulk of mesh
 
 QUADRATURE_SELECT: SELECT CASE(TEST_FILTER_QUADRATURE)
 
-   CASE(TRAPEZOID_QUADRATURE) ! default
+   CASE(TRAPEZOID_QUADRATURE) ! default: linear-exact metric-weighted trapezoid filter on stretched grids
 
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
+      UNIFORM_GRID = .TRUE.
+      DO I = 1,IBAR
+         DM = MAX(TWENTY_EPSILON_EB, XC(I) - XC(I-1))
+         DP = MAX(TWENTY_EPSILON_EB, XC(I+1) - XC(I))
+         WX(-1,I) = 0.5_EB*DP/(DM+DP)
+         WX( 0,I) = 0.5_EB
+         WX( 1,I) = 0.5_EB*DM/(DM+DP)
+         IF (ABS(WX(-1,I) - 0.25_EB) > 1.E-6_EB) UNIFORM_GRID = .FALSE.
+      ENDDO
+      DO J = 1,JBAR
+         DM = MAX(TWENTY_EPSILON_EB, YC(J) - YC(J-1))
+         DP = MAX(TWENTY_EPSILON_EB, YC(J+1) - YC(J))
+         WY(-1,J) = 0.5_EB*DP/(DM+DP)
+         WY( 0,J) = 0.5_EB
+         WY( 1,J) = 0.5_EB*DM/(DM+DP)
+         IF (ABS(WY(-1,J) - 0.25_EB) > 1.E-6_EB) UNIFORM_GRID = .FALSE.
+      ENDDO
+      DO K = 1,KBAR
+         DM = MAX(TWENTY_EPSILON_EB, ZC(K) - ZC(K-1))
+         DP = MAX(TWENTY_EPSILON_EB, ZC(K+1) - ZC(K))
+         WZ(-1,K) = 0.5_EB*DP/(DM+DP)
+         WZ( 0,K) = 0.5_EB
+         WZ( 1,K) = 0.5_EB*DM/(DM+DP)
+         IF (ABS(WZ(-1,K) - 0.25_EB) > 1.E-6_EB) UNIFORM_GRID = .FALSE.
+      ENDDO
 
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
+      IF (UNIFORM_GRID) THEN
+         ! Fast unit-stride vectorized 3x3x3 trapezoid stencil on uniform grids
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
+         DO K = 1,KBAR
+            DO J = 1,JBAR
+               DO I = 1,IBAR
+                  HAT(I,J,K) = 0.015625_EB*( &
+                     ORIG(I-1,J-1,K-1) + 2._EB*ORIG(I,J-1,K-1) + ORIG(I+1,J-1,K-1) + &
+                     2._EB*(ORIG(I-1,J,K-1) + 2._EB*ORIG(I,J,K-1) + ORIG(I+1,J,K-1)) + &
+                     ORIG(I-1,J+1,K-1) + 2._EB*ORIG(I,J+1,K-1) + ORIG(I+1,J+1,K-1) + &
+                     2._EB*(ORIG(I-1,J-1,K) + 2._EB*ORIG(I,J-1,K) + ORIG(I+1,J-1,K) + &
+                            2._EB*(ORIG(I-1,J,K) + 2._EB*ORIG(I,J,K) + ORIG(I+1,J,K)) + &
+                            ORIG(I-1,J+1,K) + 2._EB*ORIG(I,J+1,K) + ORIG(I+1,J+1,K)) + &
+                     ORIG(I-1,J-1,K+1) + 2._EB*ORIG(I,J-1,K+1) + ORIG(I+1,J-1,K+1) + &
+                     2._EB*(ORIG(I-1,J,K+1) + 2._EB*ORIG(I,J,K+1) + ORIG(I+1,J,K+1)) + &
+                     ORIG(I-1,J+1,K+1) + 2._EB*ORIG(I,J+1,K+1) + ORIG(I+1,J+1,K+1) )
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END PARALLEL DO
+      ELSE
+         ! Linear-exact metric-weighted trapezoid filter on stretched grids (unit-stride I-inner)
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,M,N,WYZ)
+         DO K = 1,KBAR
+            DO J = 1,JBAR
+               DO I = 1,IBAR
+                  HAT(I,J,K) = 0._EB
+               ENDDO
                DO N = -1,1
                   DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DT(L,M,N)
+                     WYZ = WY(M,J)*WZ(N,K)
+                     DO I = 1,IBAR
+                        HAT(I,J,K) = HAT(I,J,K) + WYZ*(WX(-1,I)*ORIG(I-1,J+M,K+N) + &
+                                                       0.5_EB  *ORIG(I  ,J+M,K+N) + &
+                                                       WX( 1,I)*ORIG(I+1,J+M,K+N))
                      ENDDO
                   ENDDO
                ENDDO
-
             ENDDO
          ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
+         !$OMP END PARALLEL DO
+      ENDIF
 
    CASE(SIMPSON_QUADRATURE)
 
@@ -1155,6 +1202,7 @@ END SUBROUTINE WALE_VISCOSITY
 SUBROUTINE WALL_MODEL(SLIP_FACTOR,U_TAU,Y_PLUS,NU,S,Y_EXTERNAL_POINT,U_EXTERNAL_POINT,&
                       Y_FORCING_POINT,U_FORCING_POINT,DUDY_FORCING_POINT)
 
+USE PHYSICAL_FUNCTIONS, ONLY: MONIN_OBUKHOV_STABILITY_CORRECTIONS
 REAL(EB), INTENT(OUT) :: SLIP_FACTOR,U_TAU,Y_PLUS
 ! S is the "sandgrain" roughness length scale (Pope's notation)
 ! Y_EXTERNAL_POINT is the distance from the wall to the "external point"; DN/2 for Cartesian grids
@@ -1168,7 +1216,7 @@ REAL(EB), PARAMETER :: S0=1._EB,S1=5.83_EB,S2=30._EB ! approx piece-wise functio
 REAL(EB), PARAMETER :: EPS=1.E-10_EB
 INTEGER, PARAMETER :: LAMINAR_SMOOTH=1,TURBULENT_SMOOTH=2,TURBULENT_ROUGH=3
 
-REAL(EB) :: U,Y_CELL_CENTER,TAU_W,BTILDE,DELTA_NU,S_PLUS,DUDY,DY,RKAPPA,ROUGHNESS_SHIFT
+REAL(EB) :: U,Y_CELL_CENTER,TAU_W,BTILDE,DELTA_NU,S_PLUS,DUDY,DY,RKAPPA,ROUGHNESS_SHIFT,PSI_M_Y,PSI_H_Y,PSI_M_S,MO_DENOM
 INTEGER :: ITER,BOUNDARY_LAYER_CODE
 
 ! References:
@@ -1196,6 +1244,13 @@ LES_IF: IF (SIM_MODE/=DNS_MODE .AND. ABS(U)>TWO_EPSILON_EB) THEN
    ! NOTE: 2 iterations converges TAU_W to roughly 5 % residual error
    !       3 iterations converges TAU_W to roughly 1 % residual error
 
+   PSI_M_Y = 0._EB
+   PSI_M_S = 0._EB
+   IF (ABS(OBUKHOV_LENGTH) > TWENTY_EPSILON_EB) THEN
+      CALL MONIN_OBUKHOV_STABILITY_CORRECTIONS(PSI_M_Y,PSI_H_Y,Y_CELL_CENTER,OBUKHOV_LENGTH)
+      IF (S > TWENTY_EPSILON_EB) CALL MONIN_OBUKHOV_STABILITY_CORRECTIONS(PSI_M_S,PSI_H_Y,S/30._EB,OBUKHOV_LENGTH)
+   ENDIF
+
    DO ITER=1,3
 
       S_PLUS = S/(DELTA_NU+EPS) ! roughness in viscous units
@@ -1210,8 +1265,9 @@ LES_IF: IF (SIM_MODE/=DNS_MODE .AND. ABS(U)>TWO_EPSILON_EB) THEN
             DUDY = ABS(U)/Y_CELL_CENTER
             BOUNDARY_LAYER_CODE = LAMINAR_SMOOTH
          ELSE
-            ! log layer
-            TAU_W = ( U/(RKAPPA*LOG(Y_PLUS)+B) )**2
+            ! log layer with Monin-Obukhov stability correction when active
+            MO_DENOM = MAX(1._EB, RKAPPA*(LOG(Y_PLUS) - PSI_M_Y) + B)
+            TAU_W = ( U/MO_DENOM )**2
             U_TAU = SQRT(TAU_W)
             DUDY = U_TAU*RKAPPA/Y_CELL_CENTER
             BOUNDARY_LAYER_CODE = TURBULENT_SMOOTH
@@ -1232,7 +1288,8 @@ LES_IF: IF (SIM_MODE/=DNS_MODE .AND. ABS(U)>TWO_EPSILON_EB) THEN
          ELSE
             ROUGHNESS_SHIFT = S/ROUGHNESS_Z0_RATIO
          ENDIF
-         TAU_W = ( U/(RKAPPA*SHIFTED_LOG(Y_CELL_CENTER/ROUGHNESS_SHIFT)) )**2
+         MO_DENOM = MAX(1._EB, RKAPPA*(SHIFTED_LOG(Y_CELL_CENTER/ROUGHNESS_SHIFT) - PSI_M_Y + PSI_M_S))
+         TAU_W = ( U/MO_DENOM )**2  ! Shifted rough-wall log law + MO stability
          U_TAU = SQRT(TAU_W)
          DUDY = U_TAU*RKAPPA/(Y_CELL_CENTER+ROUGHNESS_SHIFT)
          BOUNDARY_LAYER_CODE = TURBULENT_ROUGH
@@ -1790,9 +1847,16 @@ MESH_ADVECT_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       ENDDO
 
       EDDY_LOOP: DO NE=1,VT%N_EDDY
-         VT%X_EDDY(NE) = VT%X_EDDY(NE) + DT*ADV_VEL(1)
-         VT%Y_EDDY(NE) = VT%Y_EDDY(NE) + DT*ADV_VEL(2)
-         VT%Z_EDDY(NE) = VT%Z_EDDY(NE) + DT*ADV_VEL(3)
+         IF (VT%BOUNDARY_TYPE==OPEN_BOUNDARY .AND. OPEN_WIND_BOUNDARY) THEN
+            CALL GET_WIND_AT_HEIGHT(T,VT%Z_EDDY(NE),U1,V1,W1)
+            VT%X_EDDY(NE) = VT%X_EDDY(NE) + DT*U1
+            VT%Y_EDDY(NE) = VT%Y_EDDY(NE) + DT*V1
+            VT%Z_EDDY(NE) = VT%Z_EDDY(NE) + DT*W1
+         ELSE
+            VT%X_EDDY(NE) = VT%X_EDDY(NE) + DT*ADV_VEL(1)
+            VT%Y_EDDY(NE) = VT%Y_EDDY(NE) + DT*ADV_VEL(2)
+            VT%Z_EDDY(NE) = VT%Z_EDDY(NE) + DT*ADV_VEL(3)
+         ENDIF
          IF (VT%X_EDDY(NE)<VT%X_EDDY_MIN .OR. VT%X_EDDY(NE)>VT%X_EDDY_MAX .OR. &
              VT%Y_EDDY(NE)<VT%Y_EDDY_MIN .OR. VT%Y_EDDY(NE)>VT%Y_EDDY_MAX .OR. &
              VT%Z_EDDY(NE)<VT%Z_EDDY_MIN .OR. VT%Z_EDDY(NE)>VT%Z_EDDY_MAX) THEN

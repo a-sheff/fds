@@ -314,6 +314,8 @@ REAL(EB) :: CPOPR                              !< Specific heat divided by the P
 REAL(EB) :: RSC_T                              !< Reciprocal of the turbulent Schmidt number
 REAL(EB) :: RPR_T                              !< Reciprocal of the turbulent Prandtl number
 REAL(EB) :: TMPA                               !< Ambient temperature (K)
+REAL(EB) :: OBUKHOV_LENGTH=0._EB               !< Monin-Obukhov length (m) for ABL stability wall model
+LOGICAL  :: EXTINCTION_MODEL_USER=.FALSE.      !< Flag indicating user explicitly set EXTINCTION_MODEL
 REAL(EB) :: TMPA4                              !< Ambient temperature to the fourth power (K^4)
 REAL(EB) :: RHOA                               !< Ambient density (kg/m3)
 REAL(EB) :: P_INF=101325._EB                   !< Ambient pressure at the ground (Pa)
