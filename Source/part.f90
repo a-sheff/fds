@@ -4079,9 +4079,13 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                   ! Incropera and Dewitt, Fundamentals of Heat and Mass Transfer, 7th Edition
 
                   LENGTH   = 1._EB
-                  RE_L     = RHO_G*VEL*LENGTH/MU_FILM
+                  RE_L     = RHO_FILM*VEL*LENGTH/MU_FILM
                   CALL FORCED_CONVECTION_MODEL(NUSSELT,RE_L,PR_FILM**ONTH,SURF_CARTESIAN)
-                  H_HEAT   = NUSSELT*K_FILM/LENGTH
+                  IF (Y_DROP > Y_GAS .AND. LPC%EVAP_MODEL /= RM_NO_B .AND. LP_B1%B_NUMBER > TWENTY_EPSILON_EB) THEN
+                     H_HEAT = NUSSELT*K_FILM/LENGTH * LOG(1._EB+LP_B1%B_NUMBER)/LP_B1%B_NUMBER
+                  ELSE
+                     H_HEAT = NUSSELT*K_FILM/LENGTH
+                  ENDIF
 
                   ! Compute mass transfer coefficient
 
@@ -4094,10 +4098,10 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                         CASE(RM_NO_B)
                            H_MASS   = SHERWOOD*D_FILM/LENGTH
                         CASE(RM_B,RM_LEWIS_B) !Sazhin M0 - M1
-                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/LP_B1%B_NUMBER
+                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/(Y_DROP-Y_GAS)
                         CASE(RM_FL_LEWIS_B) !Sazhin M2
                            H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/ &
-                                     (LP_B1%B_NUMBER*F_B(LP_B1%B_NUMBER))
+                                     ((Y_DROP-Y_GAS)*F_B(LP_B1%B_NUMBER))
                      END SELECT
                   ENDIF
 

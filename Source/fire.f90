@@ -329,7 +329,11 @@ ELSE CHEM_LOAD_BALANCE_IF
             DZZ = ZZ_GET ! store old ZZ for divergence term
             !***************************************************************************************
             ! Call combustion integration routine for Cartesian cell (I,J,K)
-            X4 = (/PRES,MU(I,J,K),LES_FILTER_WIDTH(I,J,K),DX(I)*DY(J)*DZ(K)/)
+            IF (TEST_NEW_KSGS_MODEL) THEN
+               X4 = (/PRES,MU(I,J,K),LES_FILTER_WIDTH(I,J,K),DX(I)*DY(J)*DZ(K)/)
+            ELSE
+               X4 = (/PRES,MAX(0._EB,MU(I,J,K)-MU_DNS(I,J,K)),LES_FILTER_WIDTH(I,J,K),DX(I)*DY(J)*DZ(K)/)
+            ENDIF
             IF (CC_IBM) CALL CV_INPUTS(NM,2,I,J,K,X4)
             CALL COMBUSTION_MODEL( T,DT,ZZ_GET,Q(I,J,K),MIX_TIME(I,J,K),CHI_R(I,J,K),&
                                    CHEM_SUBIT_TMP,REAC_SOURCE_TERM_TMP,Q_REAC_TMP,&
@@ -357,7 +361,11 @@ ELSE CHEM_LOAD_BALANCE_IF
                DZZ=ZZ_GET
                MYTEMP=GET_CUTCELL_TMP(NM,ICC,JCC)
                MYRHO=GET_CUTCELL_RHOP(NM,ICC,JCC,1._EB)
-               X4 = (/PRES,MU(I,J,K),LES_FILTER_WIDTH(I,J,K),CC%VOLUME(JCC)/)
+               IF (TEST_NEW_KSGS_MODEL) THEN
+                  X4 = (/PRES,MU(I,J,K),LES_FILTER_WIDTH(I,J,K),CC%VOLUME(JCC)/)
+               ELSE
+                  X4 = (/PRES,MAX(0._EB,MU(I,J,K)-MU_DNS(I,J,K)),LES_FILTER_WIDTH(I,J,K),CC%VOLUME(JCC)/)
+               ENDIF
                CALL CV_INPUTS(NM,1,ICC,JCC,0,X4)
                CALL COMBUSTION_MODEL(T,DT,ZZ_GET,CV%Q(CC%IG(JCC)),CV%MIX_TIME(CC%IG(JCC)),CV%CHI_R(CC%IG(JCC)),&
                                      CHEM_SUBIT_TMP,REAC_SOURCE_TERM_TMP,Q_REAC_TMP,MYTEMP,MYRHO,X4(1),X4(2),&
@@ -788,7 +796,11 @@ IF (NCHEM_ACTIVE_CELLS_AND_CC > 0) THEN
          REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+1,INDX) = TMP(I,J,K)
          REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+2,INDX) = RHO(I,J,K)
          REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+3,INDX) = PRES
-         REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+4,INDX) = MU(I,J,K)
+         IF (TEST_NEW_KSGS_MODEL) THEN
+            REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+4,INDX) = MU(I,J,K)
+         ELSE
+            REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+4,INDX) = MAX(0._EB,MU(I,J,K)-MU_DNS(I,J,K))
+         ENDIF
          REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+5,INDX) = LES_FILTER_WIDTH(I,J,K)
          REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+6,INDX) = DX(I)*DY(J)*DZ(K)
          IF (CC_IBM) CALL CV_INPUTS(NM,2,I,J,K,REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+3:N_TRACKED_SPECIES+6,INDX))
@@ -813,7 +825,11 @@ IF (NCHEM_ACTIVE_CELLS_AND_CC > 0) THEN
             REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+6,INDX)=CC%VOLUME(JCC)
             REALS_TO_SEND_ARRAY(1:N_TRACKED_SPECIES,INDX)=ZZ_GET
             REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+3,INDX) = PRES
-            REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+4,INDX) = MU(I,J,K)
+            IF (TEST_NEW_KSGS_MODEL) THEN
+               REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+4,INDX) = MU(I,J,K)
+            ELSE
+               REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+4,INDX) = MAX(0._EB,MU(I,J,K)-MU_DNS(I,J,K))
+            ENDIF
             REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+5,INDX) = LES_FILTER_WIDTH(I,J,K)
             CALL CV_INPUTS(NM,1,ICC,JCC,0,REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+3:N_TRACKED_SPECIES+6,INDX))
             REALS_TO_SEND_ARRAY(N_TRACKED_SPECIES+7,INDX) = REAL(CHEM_ACTIVE_CC(NC,3),EB)
@@ -1614,7 +1630,7 @@ REAL(EB) :: SUM_ZZ,SUM_CFT
 TYPE(REACTION_TYPE), POINTER :: RN
 REAL(EB), PARAMETER :: DELTA_TMP_INF=-425._EB, TMP_EXT_0 = 1700._EB, TAU_CHEM_LOC = 1.45E-3_EB
 
-! Get the weighted average of the critical flame temperature (CFT) based on the relative amounts of fuels of the primary reactions
+! Get the weighted average of the critical flame temperature (CFT) based on the relative amounts of reacting fuels
 
 SUM_CFT = 0._EB
 SUM_ZZ  = 0._EB
@@ -1624,6 +1640,18 @@ DO NR=1,N_REACTIONS
    SUM_CFT = SUM_CFT + ZZ_0(RN%FUEL_SMIX_INDEX)*RN%CRITICAL_FLAME_TEMPERATURE
    SUM_ZZ  = SUM_ZZ  + ZZ_0(RN%FUEL_SMIX_INDEX)
 ENDDO
+
+! If primary PRIORITY==1 fuel is depleted, check active higher-priority reactions (e.g., 2-step CO oxidation)
+IF (SUM_ZZ < TWENTY_EPSILON_EB) THEN
+   DO NR=1,N_REACTIONS
+      RN => REACTION(NR)
+      IF (RN%PRIORITY<=1) CYCLE
+      IF (ZZ_0(RN%FUEL_SMIX_INDEX) > ZZ_IN(RN%FUEL_SMIX_INDEX)) THEN
+         SUM_CFT = SUM_CFT + ZZ_0(RN%FUEL_SMIX_INDEX)*RN%CRITICAL_FLAME_TEMPERATURE
+         SUM_ZZ  = SUM_ZZ  + ZZ_0(RN%FUEL_SMIX_INDEX)
+      ENDIF
+   ENDDO
+ENDIF
 
 IF (SUM_ZZ < TWENTY_EPSILON_EB) THEN
    EXTINCT = .TRUE.
@@ -1658,7 +1686,7 @@ ENDIF
 ! Define the modified pre and post-reaction mixtures (ZZ_HAT_0 and ZZ_HAT) in which excess air and products are excluded.
 
 DO NS=1,N_TRACKED_SPECIES
-   IF (ANY(REACTION(1:N_REACTIONS)%FUEL_SMIX_INDEX==NS)) THEN
+   IF (ANY(REACTION(1:N_REACTIONS)%FUEL_SMIX_INDEX==NS) .AND. ZZ_0(NS)>ZZ_IN(NS)) THEN
       ZZ_HAT_0(NS) = ZZ_0(NS)
       ZZ_HAT(NS)   = ZZ_IN(NS)
    ELSEIF (ANY(REACTION(1:N_REACTIONS)%AIR_SMIX_INDEX==NS)) THEN
