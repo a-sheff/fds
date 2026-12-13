@@ -1876,6 +1876,9 @@ PRESSURE_ITERATION_LOOP: DO
       PRESSURE_ERROR_MAX_OLD = ERR_MAX(2)
    ENDIF
 
+   ! [HOOK:proto/pres-anderson-accel] Opt-in Depth-m Anderson Acceleration (takes precedence over Aitken if both set)
+   CALL APPLY_ANDERSON_PRESSURE_RELAX(PRESSURE_ITERATIONS,ERR_MAX(1))
+
    ! [HOOK:audit/fluid-pres] Opt-in Aitken Delta^2 dynamic relaxation for multi-mesh pressure iterations
    CALL APPLY_AITKEN_PRESSURE_RELAX(PRESSURE_ITERATIONS,ERR_MAX(1))
 
@@ -1948,6 +1951,7 @@ IF (OBST_CREATED_OR_REMOVED) THEN
       CALL REASSIGN_WALL_CELLS(T,NM)
    ENDDO
    CALL APPLE_TOPO_BUMP_EPOCH()
+   CALL INVALIDATE_ANDERSON_PRESSURE_CACHE() ! [HOOK:proto/pres-anderson-accel]
    UPDATE_ALL_ANGLES = .TRUE.  ! Update all radiation angles the next time radiation is updated
 ENDIF
 
