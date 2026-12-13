@@ -1309,7 +1309,7 @@ USE CONTROL_VARIABLES, ONLY: N_CTRL
 INTEGER, INTENT(IN) :: TASK_NUMBER
 TYPE (MPI_REQUEST), ALLOCATABLE, DIMENSION(:) :: REQ0,REQ0DUM
 TYPE (MPI_GROUP) :: GROUP_WORLD,SUBGROUP
-INTEGER :: N_REQ0,SNODE,MEMBERS(0:NMESHES-1),NN,NOM,N_COMMUNICATIONS,NZ
+INTEGER :: N_REQ0,SNODE,MEMBERS(0:NMESHES-1),NN,NOM,N_COMMUNICATIONS
 CHARACTER(50) :: DUMMY_STRING
 
 SELECT CASE(TASK_NUMBER)
@@ -1605,14 +1605,10 @@ SELECT CASE(TASK_NUMBER)
 
    CASE(6)
 
-      ! CONNECTED_ZONES is a matrix of 0's and 1's such that if two zones are connected, then
-      ! CONNECTED_ZONES(NZ1,NZ2)=CONNECTED_ZONES(NZ2,NZ1)=1. The diagonal is always 1, as in a zone is always connected to itself.
+      ! CONNECTED_ZONE_PARENT/CONNECTED_ZONE_COUNT store connected pressure zones as a 1D
+      ! disjoint-set forest whose canonical root is the minimum zone index in each component.
 
-      ALLOCATE(CONNECTED_ZONES(0:N_ZONE,0:N_ZONE),STAT=IZERO) ; CALL ChkMemErr('INIT','CONNECTED_ZONES',IZERO) 
-      CONNECTED_ZONES = 0
-      DO NZ=0,N_ZONE
-         CONNECTED_ZONES(NZ,NZ) = 1
-      ENDDO
+      CALL RESET_CONNECTED_ZONES(N_ZONE,IZERO) ; CALL ChkMemErr('INIT','CONNECTED_ZONE_PARENT',IZERO)
 
       ! DSUM, PSUM, USUM are summations of different parts of the divergence expression
 
@@ -1870,7 +1866,7 @@ END SUBROUTINE CREATE_OR_REMOVE_OBSTRUCTIONS
 
 !> \brief Reassign global matrices
 !> \details Global or local connected zone matrices potentially need to be reassigned after
-!> CREATE_OR_REMOVE_OBSTRUCTIONS or CONNECTED_ZONES has been updated.  Zone connections are established
+!> CREATE_OR_REMOVE_OBSTRUCTIONS or connected-zone membership has been updated.  Zone connections are established
 !> in DIVERGENCE_PART_1, so global reassignment must follow.
 
 SUBROUTINE GLOBAL_MATRIX_REASSIGN(FORCE_REASSIGN)
@@ -2071,18 +2067,11 @@ END SUBROUTINE END_FDS
 
 SUBROUTINE INITIALIZE_DIVERGENCE_INTEGRALS
 
-INTEGER :: IPZ
-
 USUM = 0._EB
 PSUM = 0._EB
 DSUM = 0._EB
 
-IF (OBST_CREATED_OR_REMOVED) THEN
-   CONNECTED_ZONES = 0
-   DO IPZ=0,N_ZONE
-      CONNECTED_ZONES(IPZ,IPZ) = 1
-   ENDDO
-ENDIF
+IF (OBST_CREATED_OR_REMOVED) CALL RESET_CONNECTED_ZONES(N_ZONE)
 
 END SUBROUTINE INITIALIZE_DIVERGENCE_INTEGRALS
 
@@ -2092,12 +2081,15 @@ END SUBROUTINE INITIALIZE_DIVERGENCE_INTEGRALS
 
 SUBROUTINE EXCHANGE_DIVERGENCE_INFO
 
-INTEGER :: IPZ,IOPZ
+USE MEMORY_FUNCTIONS, ONLY: ChkMemErr
+INTEGER :: IPZ
+INTEGER, ALLOCATABLE, DIMENSION(:) :: ZONE_SYNC_BUF
+LOGICAL :: CONVERGED
 REAL(EB) :: TNOW,DIV_BUF(3*N_ZONE)
 
 TNOW = CURRENT_TIME()
 
-! Sum up the divergence integrals and zone connection matrix over the MPI processes
+! Sum up the divergence integrals over the MPI processes
 
 IF (N_MPI_PROCESSES>1) THEN
    DIV_BUF(1:N_ZONE)            = DSUM(1:N_ZONE)
@@ -2109,15 +2101,29 @@ IF (N_MPI_PROCESSES>1) THEN
    USUM(1:N_ZONE) = DIV_BUF(2*N_ZONE+1:3*N_ZONE)
 ENDIF
 
-! Connect zones to others which are not directly connected: two zones that are both connected to zone IPZ are connected
+! Synchronize connected-zone disjoint-set forest across MPI ranks and flatten to canonical minimum roots
 
 IF (OBST_CREATED_OR_REMOVED) THEN
-   IF (N_MPI_PROCESSES>1) CALL MPI_ALLREDUCE(MPI_IN_PLACE,CONNECTED_ZONES,(N_ZONE+1)**2,MPI_INTEGER,MPI_MAX,MPI_COMM_WORLD,IERR)
-   DO IPZ=0,N_ZONE
-      DO IOPZ=0,N_ZONE
-         IF (CONNECTED_ZONES(IPZ,IOPZ)==1) CONNECTED_ZONES(:,IOPZ) = MAX(CONNECTED_ZONES(:,IOPZ),CONNECTED_ZONES(:,IPZ))
+   IF (N_MPI_PROCESSES>1) THEN
+      ALLOCATE(ZONE_SYNC_BUF(0:2*N_ZONE+1),STAT=IZERO) ; CALL ChkMemErr('MAIN','ZONE_SYNC_BUF',IZERO)
+      DO
+         CALL FLATTEN_CONNECTED_ZONES()
+         ZONE_SYNC_BUF(0:N_ZONE)            =  CONNECTED_ZONE_PARENT(0:N_ZONE)
+         ZONE_SYNC_BUF(N_ZONE+1:2*N_ZONE+1) = -CONNECTED_ZONE_PARENT(0:N_ZONE)
+         CALL MPI_ALLREDUCE(MPI_IN_PLACE,ZONE_SYNC_BUF,2*(N_ZONE+1),MPI_INTEGER,MPI_MIN,MPI_COMM_WORLD,IERR)
+         CONVERGED = .TRUE.
+         DO IPZ=0,N_ZONE
+            IF (ZONE_SYNC_BUF(IPZ)/=-ZONE_SYNC_BUF(N_ZONE+1+IPZ)) THEN
+               CONVERGED = .FALSE.
+               IF (ZONE_SYNC_BUF(IPZ)<CONNECTED_ZONE_PARENT(IPZ)) CALL UNION_CONNECTED_ZONES(IPZ,ZONE_SYNC_BUF(IPZ))
+            ENDIF
+         ENDDO
+         IF (CONVERGED) EXIT
       ENDDO
-   ENDDO
+      DEALLOCATE(ZONE_SYNC_BUF)
+   ELSE
+      CALL FLATTEN_CONNECTED_ZONES()
+   ENDIF
 ENDIF
 
 T_USED(11)=T_USED(11) + CURRENT_TIME() - TNOW
