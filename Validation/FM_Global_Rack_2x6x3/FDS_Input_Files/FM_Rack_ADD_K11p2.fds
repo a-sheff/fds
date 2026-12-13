@@ -1,0 +1,95 @@
+! FM Global 2x6x3 Rack Storage Suppression Series (Wang et al., 11th IAFSS 2014; Zhou et al., 2012 / p15169)
+! Run: Stage 2 Actual Delivered Density (ADD) Plume Penetration — K11.2 upright sprinkler @ 1.31 bar opposing a 2 MW
+! convective heptane plume under 7.62 m ceiling (experimental ADD: 5.85 L/min/m2 inner, 6.41 L/min/m2 intermediate).
+! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, clean RAMP precision, diagnostic SLCFs.
+
+&HEAD CHID='FM_Rack_ADD_K11p2', TITLE='FM Global 2x6x3 Rack - Stage 2 ADD Plume Penetration (K11.2 @ 1.31 bar)' /
+
+&TIME T_END=120.0 /
+&DUMP NFRAMES=90, DT_DEVC=2.0, DT_HRR=2.0, SIG_FIGS=4, SIG_FIGS_EXP=2 /
+&MISC SIMULATION_MODE='LES', TMPA=20.0, HUMIDITY=45.0 /
+
+! Domain: 8.0 m x 8.0 m x 7.6 m (dx=0.10 m production, 4 MPI ranks)
+&MESH ID='M01', IJK=40,40,76, XB=-4.0,0.0,-4.0,0.0,0.0,7.6, MPI_PROCESS=0 /
+&MESH ID='M02', IJK=40,40,76, XB= 0.0,4.0,-4.0,0.0,0.0,7.6, MPI_PROCESS=1 /
+&MESH ID='M03', IJK=40,40,76, XB=-4.0,0.0, 0.0,4.0,0.0,7.6, MPI_PROCESS=2 /
+&MESH ID='M04', IJK=40,40,76, XB= 0.0,4.0, 0.0,4.0,0.0,7.6, MPI_PROCESS=3 /
+
+&SPEC ID='WATER VAPOR' /
+&REAC ID='HEPTANE_PLUME',
+      FUEL='N-HEPTANE',
+      HEAT_OF_COMBUSTION=44560.0,
+      IDEAL=.TRUE.,
+      CO_YIELD=0.010,
+      SOOT_YIELD=0.037,
+      RADIATIVE_FRACTION=0.35 /
+
+&MATL ID='CONCRETE', DENSITY=2200.0, CONDUCTIVITY=1.40, SPECIFIC_HEAT=0.88 /
+&MATL ID='STEEL',    DENSITY=7850.0, CONDUCTIVITY=45.8, SPECIFIC_HEAT=0.46 /
+&SURF ID='FLOOR',   MATL_ID='CONCRETE', THICKNESS=0.15, COLOR='GRAY 60' /
+&SURF ID='CEILING', MATL_ID='CONCRETE', THICKNESS=0.15, COLOR='GRAY 80' /
+&SURF ID='PAN_COLL', MATL_ID='STEEL',   THICKNESS=0.003, COLOR='BLUE' /
+
+! 2.0 MW convective-equivalent heptane fire plume source (Q_total ~ 2.9 MW -> Q_conv ~ 2.0 MW over 1.2x1.2 m burner)
+&SURF ID='PLUME_BURNER',
+      SPEC_ID='N-HEPTANE',
+      HRRPUA=2014.0,
+      RAMP_Q='PLUME_RAMP',
+      COLOR='ORANGE' /
+
+&RAMP ID='PLUME_RAMP', T=  0.0, F=0.00 /
+&RAMP ID='PLUME_RAMP', T= 10.0, F=1.00 /
+&RAMP ID='PLUME_RAMP', T=120.0, F=1.00 /
+
+! K11.2 (161 L/min/bar^0.5) upright sprinkler @ 1.31 bar -> Q = 161*sqrt(1.31) = 184.3 L/min
+&PART ID='WATER_K11p2',
+      SPEC_ID='WATER VAPOR',
+      DIAMETER=900.0,
+      DISTRIBUTION='ROSIN-RAMMLER-LOGNORMAL',
+      GAMMA_D=2.4,
+      SAMPLING_FACTOR=2 /
+
+&PROP ID='K11p2_UPRIGHT',
+      PART_ID='WATER_K11p2',
+      FLOW_RATE=183.0,
+      PARTICLE_VELOCITY=8.5,
+      SPRAY_ANGLE=25.0,82.0,
+      PARTICLES_PER_SECOND=8000,
+      OFFSET=0.10,
+      SMOKEVIEW_ID='sprinkler_upright' /
+
+! Sprinkler mounted at z=7.40 m centered above ADD collector rack top (z=4.50 m, 3.05 m clearance)
+&DEVC ID='SPRK_ADD', XYZ=0.0,0.0,7.40, PROP_ID='K11p2_UPRIGHT', QUANTITY='TIME', SETPOINT=20.0 /
+
+&OBST ID='PLUME_BASE', XB=-0.6,0.6,-0.6,0.6,0.0,0.4, SURF_IDS='PLUME_BURNER','PAN_COLL','PAN_COLL' /
+
+! ADD Collector platform at rack top (z=4.50 m) with 15 cm flue gap over plume center
+&OBST ID='COLL_INNER_W', XB=-1.2,-0.2,-1.2,1.2,4.4,4.5, SURF_ID='PAN_COLL' /
+&OBST ID='COLL_INNER_E', XB= 0.2, 1.2,-1.2,1.2,4.4,4.5, SURF_ID='PAN_COLL' /
+&OBST ID='COLL_MID_W',   XB=-2.4,-1.2,-1.2,1.2,4.4,4.5, SURF_ID='PAN_COLL' /
+&OBST ID='COLL_MID_E',   XB= 1.2, 2.4,-1.2,1.2,4.4,4.5, SURF_ID='PAN_COLL' /
+&OBST ID='COLL_OUT_W',   XB=-3.6,-2.4,-1.2,1.2,4.4,4.5, SURF_ID='PAN_COLL' /
+&OBST ID='COLL_OUT_E',   XB= 2.4, 3.6,-1.2,1.2,4.4,4.5, SURF_ID='PAN_COLL' /
+
+&VENT MB='ZMIN', SURF_ID='FLOOR' /
+&VENT MB='ZMAX', SURF_ID='CEILING' /
+&VENT MB='XMIN', SURF_ID='OPEN' /
+&VENT MB='XMAX', SURF_ID='OPEN' /
+&VENT MB='YMIN', SURF_ID='OPEN' /
+&VENT MB='YMAX', SURF_ID='OPEN' /
+
+! Measured ADD water flux on inner, intermediate, and outer columns:
+! AMPUA = cumulative collected water mass (kg/m2); PARTICLE FLUX Z * (-60) = direct downward ADD flux in L/(min*m2)
+&DEVC ID='ADD_INNER_M', QUANTITY='AMPUA', PART_ID='WATER_K11p2', XB=-1.2, 1.2,-1.2,1.2,4.45,4.55, SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='ADD_MID_M',   QUANTITY='AMPUA', PART_ID='WATER_K11p2', XB= 1.2, 2.4,-1.2,1.2,4.45,4.55, SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='ADD_OUT_M',   QUANTITY='AMPUA', PART_ID='WATER_K11p2', XB= 2.4, 3.6,-1.2,1.2,4.45,4.55, SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='ADD_INNER_F', QUANTITY='PARTICLE FLUX Z', PART_ID='WATER_K11p2', XB=-1.2, 1.2,-1.2,1.2,4.60,4.60, SPATIAL_STATISTIC='MEAN', CONVERSION_FACTOR=-60.0, UNITS='L/min/m2' /
+&DEVC ID='ADD_MID_F',   QUANTITY='PARTICLE FLUX Z', PART_ID='WATER_K11p2', XB= 1.2, 2.4,-1.2,1.2,4.60,4.60, SPATIAL_STATISTIC='MEAN', CONVERSION_FACTOR=-60.0, UNITS='L/min/m2' /
+&DEVC ID='ADD_OUT_F',   QUANTITY='PARTICLE FLUX Z', PART_ID='WATER_K11p2', XB= 2.4, 3.6,-1.2,1.2,4.60,4.60, SPATIAL_STATISTIC='MEAN', CONVERSION_FACTOR=-60.0, UNITS='L/min/m2' /
+&DEVC ID='W_PLUME',   QUANTITY='W-VELOCITY', XYZ=0.0,0.0,4.50 /
+&DEVC ID='T_PLUME',   QUANTITY='THERMOCOUPLE', XYZ=0.0,0.0,7.40 /
+
+&SLCF PBY=0.0, QUANTITY='TEMPERATURE', VECTOR=.TRUE. /
+&SLCF PBY=0.0, QUANTITY='W-VELOCITY', CELL_CENTERED=.TRUE. /
+
+&TAIL /

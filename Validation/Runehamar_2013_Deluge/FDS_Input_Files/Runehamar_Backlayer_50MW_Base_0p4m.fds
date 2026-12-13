@@ -1,0 +1,56 @@
+! FHWA-HIF-24-005 (2024) & GitHub Issue #11495 — 50 MW Highway Tunnel Smoke Backlayering Grid-Refinement Benchmark
+! Run: 50 MW prescribed fire under 2.5 m/s longitudinal flow at dx=0.40 m (Baseline Deardorff turbulence).
+! Reproduces grid-refinement backlayering divergence (12 m @ 0.4 m -> 34 m @ 0.2 m -> 55 m @ 0.1 m) vs P6 refinement.
+! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, clean RAMPs, diagnostic SLCFs.
+
+&HEAD CHID='Runehamar_Backlayer_50MW_Base_0p4m', TITLE='Runehamar / FHWA 50 MW Tunnel Backlayering - Baseline dx=0.40 m' /
+
+&TIME T_END=300.0 /
+&DUMP NFRAMES=90, DT_DEVC=5.0, DT_HRR=5.0, SIG_FIGS=4, SIG_FIGS_EXP=2 /
+&MISC SIMULATION_MODE='LES', TMPA=15.0, HUMIDITY=60.0 /
+&PRES TUNNEL_PRECONDITIONER=.TRUE., MAX_PRESSURE_ITERATIONS=100 /
+
+! 160 m tunnel (x=-80..80 m), exact Issue #11495 Comment #26 10.0 m wide x 5.0 m tall @ 2.25 m/s, dx=0.40 m (2 MPI ranks)
+&MESH ID='Tun_Up',   IJK=200,25,13, XB=-80.0, 0.0,-5.0,5.0,0.0,5.2, MPI_PROCESS=0 /
+&MESH ID='Tun_Down', IJK=200,25,13, XB=  0.0,80.0,-5.0,5.0,0.0,5.2, MPI_PROCESS=1 /
+
+&REAC ID='PROPANE_50MW',
+      FUEL='PROPANE',
+      HEAT_OF_COMBUSTION=46350.0,
+      IDEAL=.TRUE.,
+      CO_YIELD=0.015,
+      SOOT_YIELD=0.024,
+      RADIATIVE_FRACTION=0.30 /
+
+&MATL ID='CONCRETE', DENSITY=2300.0, CONDUCTIVITY=1.60, SPECIFIC_HEAT=0.88, EMISSIVITY=0.90 /
+&SURF ID='TUNNEL_WALL', DEFAULT=.TRUE., MATL_ID='CONCRETE', THICKNESS=0.30, ROUGHNESS=0.02, COLOR='GRAY 60' /
+
+&SURF ID='INFLOW_2p5', VEL=-2.25, RAMP_V='WIND_RAMP', COLOR='BLUE' /
+&RAMP ID='WIND_RAMP', T=  0.0, F=0.00 /
+&RAMP ID='WIND_RAMP', T= 15.0, F=1.00 /
+&RAMP ID='WIND_RAMP', T=300.0, F=1.00 /
+
+! 50 MW fire source over 8.0 m x 2.4 m burner (19.2 m2 -> HRRPUA = 2604.2 kW/m2)
+&SURF ID='FIRE_50MW', SPEC_ID='PROPANE', HRRPUA=2604.2, RAMP_Q='FIRE_RAMP', COLOR='ORANGE' /
+&RAMP ID='FIRE_RAMP', T=  0.0, F=0.00 /
+&RAMP ID='FIRE_RAMP', T= 20.0, F=1.00 /
+&RAMP ID='FIRE_RAMP', T=300.0, F=1.00 /
+
+&OBST ID='BURNER_50MW', XB=-4.0,4.0,-1.2,1.2,0.0,0.8, SURF_IDS='FIRE_50MW','TUNNEL_WALL','TUNNEL_WALL' /
+
+&VENT MB='XMIN', SURF_ID='INFLOW_2p5' /
+&VENT MB='XMAX', SURF_ID='OPEN' /
+
+! Upstream ceiling-jet T & U profiles (x=-76..0 m, z=5.80 m) to measure backlayering length & peak ceiling-jet velocity
+&DEVC ID='T_CEIL_UP', QUANTITY='TEMPERATURE', XB=-76.0,0.0,0.0,0.0,5.00,5.00, POINTS=77, STATISTICS_START=120.0, X_ID='x_up' /
+&DEVC ID='U_CEIL_UP', QUANTITY='U-VELOCITY',  XB=-76.0,0.0,0.0,0.0,5.00,5.00, POINTS=77, STATISTICS_START=120.0, HIDE_COORDINATES=.TRUE. /
+&DEVC ID='U_CEIL_M10', QUANTITY='U-VELOCITY',  XYZ=-10.0,0.0,5.00 /
+&DEVC ID='T_CEIL_M10', QUANTITY='TEMPERATURE', XYZ=-10.0,0.0,5.00 /
+&DEVC ID='T_CEIL_M25', QUANTITY='TEMPERATURE', XYZ=-25.0,0.0,5.00 /
+&DEVC ID='T_CEIL_M45', QUANTITY='TEMPERATURE', XYZ=-45.0,0.0,5.00 /
+&DEVC ID='U_INFLOW',   QUANTITY='U-VELOCITY',  XYZ=-70.0,0.0,2.50 /
+
+&SLCF PBY=0.0, QUANTITY='TEMPERATURE', VECTOR=.TRUE. /
+&SLCF PBY=0.0, QUANTITY='U-VELOCITY', CELL_CENTERED=.TRUE. /
+
+&TAIL /
