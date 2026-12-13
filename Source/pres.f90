@@ -1614,26 +1614,26 @@ WALL_CELL_LOOP_1 : DO IW=1,N_EXTERNAL_WALL_CELLS
             IROW = CUT_CELL(ICC)%UNKH(1)
          ENDIF
       ENDIF
-      ! Define cell size, normal to WC:
+      ! Define cell size, normal to WC (divide out boundary stretching HX/HY/HZ from Neumann BCs):
       SELECT CASE (IOR)
       CASE(-1) ! -IAXIS oriented, high face of IIG cell.
          AF  =  ((1._EB-CYL_FCT)*DY(JJG) + CYL_FCT*R(IIG  )) * DZ(KKG)
-         VAL = -BXF(JJG,KKG)*AF
+         VAL = -(BXF(JJG,KKG)/HX(IBP1))*AF
       CASE( 1) ! +IAXIS oriented, low face of IIG cell.
          AF  =  ((1._EB-CYL_FCT)*DY(JJG) + CYL_FCT*R(IIG-1)) * DZ(KKG)
-         VAL =  BXS(JJG,KKG)*AF
+         VAL =  (BXS(JJG,KKG)/HX(0))*AF
       CASE(-2) ! -JAXIS oriented, high face of JJG cell.
          AF  =  DX(IIG)*DZ(KKG)
-         VAL = -BYF(IIG,KKG)*AF
+         VAL = -(BYF(IIG,KKG)/HY(JBP1))*AF
       CASE( 2) ! +JAXIS oriented, low face of JJG cell.
          AF  =  DX(IIG)*DZ(KKG)
-         VAL =  BYS(IIG,KKG)*AF
+         VAL =  (BYS(IIG,KKG)/HY(0))*AF
       CASE(-3) ! -KAXIS oriented, high face of KKG cell.
          AF  =  ((1._EB-CYL_FCT)*DY(JJG) + CYL_FCT*RC(IIG  ))* DX(IIG)
-         VAL = -BZF(IIG,JJG)*AF
+         VAL = -(BZF(IIG,JJG)/HZ(KBP1))*AF
       CASE( 3) ! +KAXIS oriented, low face of KKG cell.
          AF  =  ((1._EB-CYL_FCT)*DY(JJG) + CYL_FCT*RC(IIG  ))* DX(IIG)
-         VAL =  BZS(IIG,JJG)*AF
+         VAL =  (BZS(IIG,JJG)/HZ(0))*AF
       END SELECT
       ! Add to F_H:
       ZM%F_H(IROW) = ZM%F_H(IROW) + VAL
@@ -1804,20 +1804,20 @@ WALL_CELL_LOOP_2 : DO IW=1,N_EXTERNAL_WALL_CELLS
    ! NEUMANN boundaries:
    IF_NEUMANN_2 : IF (EWC%PRESSURE_BC_TYPE==NEUMANN) THEN
       I   = BC%II;  J   = BC%JJ;  K   = BC%KK
-      ! Define cell size, normal to WC:
+      ! Define cell size, normal to WC (BXS..BZF are scaled by HX/HY/HZ = DXN/DXI):
       SELECT CASE (IOR)
          CASE(-1) ! -IAXIS oriented, high face of IIG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) + DXN(IIG)*BXF(J,K)
+            HP(I,J,K) = HP(IIG,JJG,KKG) + DXI*BXF(J,K)
          CASE( 1) ! +IAXIS oriented, low face of IIG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) - DXN(IIG-1)*BXS(J,K)
+            HP(I,J,K) = HP(IIG,JJG,KKG) - DXI*BXS(J,K)
          CASE(-2) ! -JAXIS oriented, high face of JJG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) + DYN(JJG)*BYF(I,K)
+            HP(I,J,K) = HP(IIG,JJG,KKG) + DETA*BYF(I,K)
          CASE( 2) ! +JAXIS oriented, low face of JJG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) - DYN(JJG-1)*BYS(I,K)
+            HP(I,J,K) = HP(IIG,JJG,KKG) - DETA*BYS(I,K)
          CASE(-3) ! -KAXIS oriented, high face of KKG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) + DZN(KKG)*BZF(I,J)
+            HP(I,J,K) = HP(IIG,JJG,KKG) + DZETA*BZF(I,J)
          CASE( 3) ! +KAXIS oriented, low face of KKG cell.
-            HP(I,J,K) = HP(IIG,JJG,KKG) - DZN(KKG-1)*BZS(I,J)
+            HP(I,J,K) = HP(IIG,JJG,KKG) - DZETA*BZS(I,J)
       END SELECT
    ENDIF IF_NEUMANN_2
 
@@ -3393,22 +3393,22 @@ IF (ERROR /= 0 .AND. MY_RANK==0) WRITE(LU_ERR,*) 'GLMAT_SOLVER: The following ER
          IF (ZONE_SOLVE(PRESSURE_ZONE(IIG,JJG,KKG))%CONNECTED_ZONE_PARENT/=IPZ) CYCLE
          I = BC%II; J = BC%JJ; K = BC%KK; IOR = BC%IOR
 
-         ! NEUMANN boundaries:
+         ! NEUMANN boundaries (BXS..BZF are scaled by HX/HY/HZ = DXN/DXI):
          IF_NEUMANN2: IF (EWC%PRESSURE_BC_TYPE==NEUMANN) THEN
             ! Define cell size, normal to WC:
             SELECT CASE (IOR)
                CASE(-1) ! -IAXIS oriented, high face of IIG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) + DXN(IIG)*BXF(J,K)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) + DXI*BXF(J,K)
                CASE( 1) ! +IAXIS oriented, low face of IIG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) - DXN(IIG-1)*BXS(J,K)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) - DXI*BXS(J,K)
                CASE(-2) ! -JAXIS oriented, high face of JJG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) + DYN(JJG)*BYF(I,K)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) + DETA*BYF(I,K)
                CASE( 2) ! +JAXIS oriented, low face of JJG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) - DYN(JJG-1)*BYS(I,K)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) - DETA*BYS(I,K)
                CASE(-3) ! -KAXIS oriented, high face of KKG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) + DZN(KKG)*BZF(I,J)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) + DZETA*BZF(I,J)
                CASE( 3) ! +KAXIS oriented, low face of KKG cell.
-                  HP(I,J,K) = HP(IIG,JJG,KKG) - DZN(KKG-1)*BZS(I,J)
+                  HP(I,J,K) = HP(IIG,JJG,KKG) - DZETA*BZS(I,J)
             END SELECT
          ENDIF IF_NEUMANN2
 
