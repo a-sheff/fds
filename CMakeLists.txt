@@ -3,9 +3,10 @@ cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 project(
     fds
     VERSION 6.11.2
-    LANGUAGES Fortran
+    LANGUAGES Fortran C
 )
 enable_language(Fortran)
+enable_language(C)
 
 option(USE_HYPRE           "Use the hypre library"                    ON)
 option(USE_SYSTEM_HYPRE    "Use the hypre library from the system"    OFF)
@@ -17,6 +18,7 @@ option(USE_OPENMP          "Use OpenMP"                               ON)
 option(USE_WIN_IPO         "Enable /Qipo IPO for Windows Intel Release builds" OFF)
 set(GNU_LINUX_ARCH "-march=x86-64-v3" CACHE STRING "Architecture flag for x86_64 Linux GNU Release builds")
 set(LTO_FLAGS "-flto=auto" CACHE STRING "LTO flags for Linux GNU Release builds")
+option(USE_FFTW3           "Use FFTW3 O(N log N) FP64 Poisson backend" OFF)
 
 # The existing FDS makefile links MKL statically, but this is optional and can
 # be changed to dynamic
@@ -35,6 +37,8 @@ add_executable(fds
     Source/data.f90
     Source/mesh.f90
     Source/func.f90
+    Source/m_fds_accel.f90
+    Source/fds_fft_backend.c
     Source/gsmv.f90
     Source/smvv.f90
     Source/rcal.f90
@@ -132,14 +136,38 @@ endif()
 
 if (USE_OPENMP)
     # Use OpenMP
-    find_package(OpenMP REQUIRED)
+    find_package(OpenMP REQUIRED COMPONENTS Fortran)
     target_link_libraries(fds PUBLIC OpenMP::OpenMP_Fortran)
+    if (CMAKE_C_COMPILER_ID STREQUAL CMAKE_Fortran_COMPILER_ID)
+        find_package(OpenMP QUIET COMPONENTS C)
+        if (OpenMP_C_FOUND)
+            target_link_libraries(fds PRIVATE OpenMP::OpenMP_C)
+        endif()
+    endif()
+endif()
+
+# Optional FFTW3 O(N log N) FP64 Poisson backend
+if (USE_FFTW3)
+    find_path(FFTW3_INCLUDE_DIR NAMES fftw3.h
+        HINTS ENV FFTW_ROOT /opt/homebrew/opt/fftw /usr/local/opt/fftw /usr
+        PATH_SUFFIXES include)
+    find_library(FFTW3_LIBRARY NAMES fftw3 libfftw3-3
+        HINTS ENV FFTW_ROOT /opt/homebrew/opt/fftw /usr/local/opt/fftw /usr
+        PATH_SUFFIXES lib lib64)
+    if (FFTW3_INCLUDE_DIR AND FFTW3_LIBRARY)
+        message(STATUS "FDS FFTW3 backend enabled: ${FFTW3_LIBRARY}")
+        target_compile_definitions(fds PRIVATE WITH_FFTW3)
+        target_include_directories(fds PRIVATE ${FFTW3_INCLUDE_DIR})
+        target_link_libraries(fds PRIVATE ${FFTW3_LIBRARY})
+    else()
+        message(STATUS "FFTW3 not found; falling back to oneMKL FFTW3 (if WITH_MKL) or Crayfishpak")
+    endif()
 endif()
 
 # Set compiler flags for various compilers
 set(_is_release "$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>")
 if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(fds PRIVATE -cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics)
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics>)
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT GNU_LINUX_ARCH STREQUAL "")
             separate_arguments(_fds_gnu_linux_arch_list NATIVE_COMMAND "${GNU_LINUX_ARCH}")
@@ -157,7 +185,7 @@ if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
         endif()
     endif()
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
-    target_compile_options(fds PRIVATE -fpp )
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fpp>)
     # When compiling with Intel on Linux, enable the IFPORT library
     if (LINUX)
         target_compile_definitions(fds PRIVATE USE_IFPORT)
@@ -170,21 +198,21 @@ elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID S
         endif()
     else()
         # When compiling with Intel and not on Windows apply -no-wrap-margin.
-        target_compile_options(fds PRIVATE -no-wrap-margin)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-no-wrap-margin>)
     endif()
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC")
-    target_compile_options(fds PRIVATE -Mpreprocess -Mrecursive)
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-Mpreprocess -Mrecursive>)
     # nvfortran does not support the F2018 IMPLICIT NONE (TYPE,EXTERNAL); the preprocessor turns it into IMPLICIT NONE.
-    target_compile_options(fds PRIVATE "-DNONE(T,E)=NONE")
+    target_compile_options(fds PRIVATE "$<$<COMPILE_LANGUAGE:Fortran>:-DNONE(T,E)=NONE>")
 endif()
 
 # If we are using the old Intel Fortran compiler (ifort) suppress the warning
 # that this is an old compiler.
 if(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" )
     if(WIN32)
-        target_compile_options(fds PRIVATE /Qdiag-disable:10448)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:/Qdiag-disable:10448>)
     else()
-        target_compile_options(fds PRIVATE -diag-disable=10448)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-diag-disable=10448>)
     endif()
 endif()
 
