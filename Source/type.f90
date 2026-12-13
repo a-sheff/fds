@@ -373,6 +373,14 @@ TYPE BOUNDARY_PROP2_TYPE
    INTEGER :: Y_O2_ITER=0            !< Number of iterations for surface O2 solve
    INTEGER :: I_ASH_DEPTH=1          !< Index of solid cell where char formation starts
 
+   ! P4: Edge-Shaded Glazing Thermo-Mechanical Fracture & Fallout state
+
+   REAL(EB) :: GLASS_STRESS=0._EB    !< Edge thermal tensile stress (Pa)
+   REAL(EB) :: GLASS_TMP_0=0._EB     !< Initial pane reference temperature (K)
+   REAL(EB) :: GLASS_TMP_EDGE=0._EB  !< Shaded edge temperature (K)
+   REAL(EB) :: GLASS_T_CRACK=-1._EB  !< Time of crack initiation (s)
+   INTEGER  :: GLASS_STATE=0         !< 0=intact, 1=cracked, 2=fallen out
+
 END TYPE BOUNDARY_PROP2_TYPE
 
 
@@ -1028,6 +1036,36 @@ TYPE SURFACE_TYPE
                VEG_LSET_CHAR_FRACTION,VEG_LSET_WIND_HEIGHT, &
                B_ROTH,C_ROTH,BETA_ROTH
    INTEGER :: VEG_LSET_FUEL_INDEX,I_RAMP_LS_WIND=-1
+
+   ! P2: Sub-Sonic Notional-Nozzle Choked Blowdown Boundary
+
+   LOGICAL :: NOTIONAL_NOZZLE=.FALSE.                  !< Enable choked notional-nozzle pseudo-source boundary
+   INTEGER :: NOTIONAL_MODEL_INDEX=1                   !< 1=BIRCH87, 2=MOLKOV, 3=YUCEIL
+   INTEGER :: RAMP_P_STAG_INDEX=0                      !< Optional time ramp index multiplying STAGNATION_PRESSURE
+   REAL(EB) :: STAGNATION_PRESSURE=-1._EB              !< Reservoir stagnation pressure (Pa)
+   REAL(EB) :: STAGNATION_TEMPERATURE=-1._EB           !< Reservoir stagnation temperature (K)
+   REAL(EB) :: ORIFICE_DIAMETER=-1._EB                 !< Physical orifice diameter (m)
+   REAL(EB) :: DISCHARGE_COEFFICIENT=0.85_EB           !< Orifice discharge coefficient (-)
+   REAL(EB) :: COVOLUME=-1._EB                         !< Abel-Noble real-gas covolume b (m3/kg)
+   REAL(EB) :: NOTIONAL_MDOT_0=0._EB                   !< Initial choked/subsonic mass flow rate (kg/s)
+   REAL(EB) :: NOTIONAL_RHOEFF_0=0._EB                 !< Initial notional exit density (kg/m3)
+   REAL(EB) :: NOTIONAL_TEFF_0=0._EB                   !< Initial notional exit temperature (K)
+   REAL(EB) :: NOTIONAL_UEFF_0=0._EB                   !< Initial notional exit velocity (m/s)
+   REAL(EB) :: NOTIONAL_DEFF_0=0._EB                   !< Initial notional exit diameter (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: NOTIONAL_SPEC_FRAC !< Injected species mass fractions for notional nozzle
+
+   ! P4: Edge-Shaded Glazing Thermo-Mechanical Fracture & Fallout
+
+   LOGICAL  :: GLASS_FRACTURE=.FALSE.                  !< Enable edge-shaded thermal glass fracture model
+   LOGICAL  :: GLASS_TEMPERED=.FALSE.                  !< Tempered glass (80 MPa default, instant fallout)
+   REAL(EB) :: GLASS_MODULUS=7.0E10_EB                 !< Young's modulus E (Pa)
+   REAL(EB) :: GLASS_EXPANSION=8.5E-6_EB               !< Linear thermal expansion coefficient alpha (1/K)
+   REAL(EB) :: GLASS_POISSON=0.22_EB                   !< Poisson's ratio nu (-)
+   REAL(EB) :: GLASS_FRACTURE_STRESS=3.3E7_EB          !< Critical edge tensile fracture stress (Pa)
+   REAL(EB) :: GLASS_EDGE_SHADING_FACTOR=0.20_EB       !< Ratio of shaded-edge dT to exposed pane-center dT (-)
+   REAL(EB) :: GLASS_EDGE_TAU=-1._EB                   !< Optional first-order thermal lag time constant for edge (s)
+   REAL(EB) :: GLASS_FALLOUT_DELAY=1.0_EB              !< Fallout delay after cracking for tempered glass (s)
+   REAL(EB) :: GLASS_FALLOUT_TMP=720.15_EB             !< Float glass fallout pane temperature (K, default 447 C)
 
 END TYPE SURFACE_TYPE
 
