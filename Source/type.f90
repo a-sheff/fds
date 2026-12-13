@@ -543,6 +543,8 @@ TYPE SPECIES_TYPE
    REAL(EB) :: K_LIQUID                           !< Conductivity of the liquid (W/m/K)
    REAL(EB) :: PR_LIQUID                          !< Prandtl number of the liquid
    REAL(EB) :: THERMOPHORETIC_DIAMETER=0.03E-6_EB !< For use in aerosol deposition (m)
+   REAL(EB) :: FRACTAL_DIMENSION=-1._EB           !< Aerosol aggregate fractal dimension Df (1.8 for soot, 3.0 compact sphere)
+   REAL(EB) :: FRACTAL_PREFACTOR=1.3_EB           !< Aerosol aggregate fractal prefactor kf (Sorensen 2011)
    REAL(EB) :: ODE_ABS_ERROR                      !< Absolute error for finite rate chemistry
    REAL(EB) :: ODE_REL_ERROR                      !< Relative error for finite rate chemistry
    REAL(EB) :: POLYNOMIAL_TEMP(4)                 !< Temperature bands for user polynomial
@@ -609,6 +611,8 @@ TYPE SPECIES_MIXTURE_TYPE
    REAL(EB) :: SPECIFIC_HEAT=-1._EB                !< Specific heat (J/kg/K)
    REAL(EB) :: REFERENCE_ENTHALPY=-1.E30_EB        !< Enthalpy at REFERENCE_TEMPERATURE (J/kg)
    REAL(EB) :: THERMOPHORETIC_DIAMETER             !< Diameter (m) to use in thermophoretic calculation
+   REAL(EB) :: FRACTAL_DIMENSION=3._EB             !< Aerosol aggregate fractal dimension Df
+   REAL(EB) :: FRACTAL_PREFACTOR=1.3_EB            !< Aerosol aggregate fractal prefactor kf
    REAL(EB) :: REFERENCE_TEMPERATURE               !< Reference temperature of mixture (K)
    REAL(EB) :: MU_USER=-1._EB                      !< User-specified viscosity (kg/m/s)
    REAL(EB) :: K_USER=-1._EB                       !< User-specified thermal conductivity (W/m/K)
