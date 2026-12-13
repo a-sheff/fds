@@ -167,7 +167,8 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
                 "USE_SAFE_OPT_FLAGS": "ON",
-                "USE_LTO": "ON",
+                "USE_LTO": "OFF",
+                "USE_WIN_IPO": "OFF",
                 "USE_AVX512": "OFF"
             },
             "condition": {
@@ -188,7 +189,8 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
                 "USE_SAFE_OPT_FLAGS": "ON",
-                "USE_LTO": "ON",
+                "USE_LTO": "OFF",
+                "USE_WIN_IPO": "OFF",
                 "USE_AVX512": "ON"
             },
             "condition": {
