@@ -1,0 +1,74 @@
+! Shields, Silcock & Flood Enclosure Glazing Breakage Campaign (AOSFST 11 Paper 25 / Fire & Materials)
+! Run: ISO-scale enclosure fire exposing 6 mm single float glazing window assembly (Pre-crack baseline — intact pane,
+! no thermo-mechanical edge-shading fracture or pane fallout).
+! Paired with Shields_Silcock_Float_P4.fds & Shields_Silcock_Tempered_P4.fds (P4 GLASS_FRACTURE automatic pane fallout).
+! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, 1 cm extended HOLEs, 2-3 decimal RAMPs, diagnostic SLCFs.
+
+&HEAD CHID='Shields_Silcock_Float_Base', TITLE='Shields-Silcock Glazing - 6 mm Float Glass Enclosure (Pre-Crack Baseline)' /
+
+&TIME T_END=300.0 /
+&DUMP NFRAMES=90, DT_DEVC=2.0, DT_HRR=2.0, SIG_FIGS=4, SIG_FIGS_EXP=2 /
+&MISC SIMULATION_MODE='LES', TMPA=20.0, HUMIDITY=45.0 /
+
+! 3.6 m (X) x 2.4 m (Y) x 2.4 m (Z) enclosure + 1.2 m exterior plenum (dx=0.10 m, 2 MPI ranks — fast full fidelity)
+&MESH ID='Room_Int', IJK=36,24,24, XB=0.0,3.6,0.0,2.4,0.0,2.4, MPI_PROCESS=0 /
+&MESH ID='Ext_Plen', IJK=12,24,24, XB=3.6,4.8,0.0,2.4,0.0,2.4, MPI_PROCESS=1 /
+
+&REAC ID='HEPTANE_PAN',
+      FUEL='N-HEPTANE',
+      HEAT_OF_COMBUSTION=44560.0,
+      IDEAL=.TRUE.,
+      CO_YIELD=0.015,
+      SOOT_YIELD=0.037,
+      RADIATIVE_FRACTION=0.38 /
+
+&MATL ID='GYPSUM',     DENSITY=780.0,  CONDUCTIVITY=0.20, SPECIFIC_HEAT=1.09, EMISSIVITY=0.90 /
+&MATL ID='CONCRETE',   DENSITY=2200.0, CONDUCTIVITY=1.40, SPECIFIC_HEAT=0.88, EMISSIVITY=0.90 /
+&MATL ID='FLOAT_GLASS', DENSITY=2500.0, CONDUCTIVITY=0.95, SPECIFIC_HEAT=0.82, EMISSIVITY=0.90 /
+
+&SURF ID='ROOM_WALL', DEFAULT=.TRUE., MATL_ID='GYPSUM', THICKNESS=0.025, COLOR='IVORY' /
+&SURF ID='ROOM_FLOOR', MATL_ID='CONCRETE', THICKNESS=0.15, COLOR='GRAY 60' /
+&SURF ID='GLASS_PANE', MATL_ID='FLOAT_GLASS', THICKNESS=0.006, TRANSPARENCY=0.3, COLOR='LIGHT CYAN' /
+
+! Center enclosure growing pool fire (0.8 m x 0.8 m = 0.64 m2; ramps to ~500 kW -> HRRPUA = 781.3 kW/m2)
+&SURF ID='POOL_FIRE',
+      SPEC_ID='N-HEPTANE',
+      HRRPUA=781.3,
+      RAMP_Q='FIRE_RAMP',
+      COLOR='ORANGE' /
+
+&RAMP ID='FIRE_RAMP', T=  0.0, F=0.000 /
+&RAMP ID='FIRE_RAMP', T= 30.0, F=0.200 /
+&RAMP ID='FIRE_RAMP', T= 90.0, F=0.650 /
+&RAMP ID='FIRE_RAMP', T=150.0, F=1.000 /
+&RAMP ID='FIRE_RAMP', T=300.0, F=1.000 /
+
+&OBST ID='FIRE_PAN', XB=1.4,2.2,0.8,1.6,0.0,0.1, SURF_IDS='POOL_FIRE','ROOM_FLOOR','ROOM_FLOOR' /
+
+! Front facade wall at x=3.5..3.6 m with 1.2 m x 1.2 m glazed window opening + rear makeup air slot
+&OBST ID='Front_Wall', XB=3.5,3.6,0.0,2.4,0.0,2.4, SURF_ID='ROOM_WALL' /
+! Window HOLE extended 1 cm past x=3.60 (FireSERT 0.85x0.85 m pane -> snapped 0.80x0.80 m on 0.10 m grid)
+&HOLE ID='Window_Opening', XB=3.49,3.61,0.8,1.6,0.9,1.7 /
+&OBST ID='Window_Glass',   XB=3.50,3.60,0.8,1.6,0.9,1.7, SURF_ID='GLASS_PANE', PERMIT_HOLE=.FALSE. /
+
+! ISO 9705 rear doorway (0.8 m x 2.0 m) for well-ventilated FireSERT compartment fire
+&VENT XB=0.0,0.0,0.8,1.6,0.0,2.0, SURF_ID='OPEN' /
+&VENT MB='ZMIN', SURF_ID='ROOM_FLOOR' /
+&VENT XB=4.8,4.8,0.0,2.4,0.0,2.4, SURF_ID='OPEN' /
+&VENT XB=3.6,4.8,0.0,0.0,0.0,2.4, SURF_ID='OPEN' /
+&VENT XB=3.6,4.8,2.4,2.4,0.0,2.4, SURF_ID='OPEN' /
+&VENT XB=3.6,4.8,0.0,2.4,2.4,2.4, SURF_ID='OPEN' /
+
+! Glazing center thermal & incident heat flux diagnostics (FireSERT 0.85x0.85 m pane, target fallout ~35 kW/m2 / 447 C)
+&DEVC ID='T_GLASS_IN',  QUANTITY='WALL TEMPERATURE',   XYZ=3.50,1.20,1.30, IOR=-1 /
+&DEVC ID='T_GLASS_OUT', QUANTITY='WALL TEMPERATURE',   XYZ=3.60,1.20,1.30, IOR= 1 /
+&DEVC ID='HF_GLASS_IN', QUANTITY='INCIDENT HEAT FLUX', XYZ=3.50,1.20,1.30, IOR=-1 /
+&DEVC ID='TC_ROOM_UP',  QUANTITY='THERMOCOUPLE',       XYZ=1.80,1.20,2.10 /
+&DEVC ID='TC_ROOM_MID', QUANTITY='THERMOCOUPLE',       XYZ=1.80,1.20,1.20 /
+&DEVC ID='O2_ROOM',     QUANTITY='VOLUME FRACTION', SPEC_ID='OXYGEN', XYZ=1.80,1.20,1.80 /
+&DEVC ID='U_WIN_OUT',   QUANTITY='U-VELOCITY',         XYZ=3.80,1.20,1.50 /
+
+&SLCF PBY=1.2, QUANTITY='TEMPERATURE', VECTOR=.TRUE. /
+&SLCF PBY=1.2, QUANTITY='HRRPUV', CELL_CENTERED=.TRUE. /
+
+&TAIL /

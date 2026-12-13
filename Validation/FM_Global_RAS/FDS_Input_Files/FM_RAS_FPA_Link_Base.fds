@@ -1,0 +1,51 @@
+! FM Global Radiation-Activated Sprinklers (RAS) Technical Research Report
+! Run: FPA Bare Quick-Response Soldered Link under 8 kW/m2 Radiant Exposure (Baseline — convective-only link model).
+! Paired with FM_RAS_FPA_Link_P1.fds (P1 radiative link heating + 74 C isothermal solder-melt plateau).
+! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, clean RAMP precision, diagnostic SLCFs.
+
+&HEAD CHID='FM_RAS_FPA_Link_Base', TITLE='FM Global RAS - FPA Bare QR Link @ 8 kW/m2 (Baseline Convective Only)' /
+
+&TIME T_END=180.0 /
+&DUMP NFRAMES=90, DT_DEVC=1.0, DT_HRR=1.0, SIG_FIGS=4, SIG_FIGS_EXP=2 /
+&MISC SIMULATION_MODE='LES', TMPA=22.0, HUMIDITY=40.0 /
+
+! Compact 0.8 m x 0.8 m x 0.8 m FPA radiation exposure chamber (dx=0.04 m, single rank — fast full fidelity)
+&MESH ID='FPA_Zone', IJK=20,20,20, XB=-0.40,0.40,-0.40,0.40,0.00,0.80 /
+
+&RADI NUMBER_RADIATION_ANGLES=300, TIME_STEP_INCREMENT=1 /
+
+! Radiant emitter panel at XMIN generating ~8 kW/m2 incident radiant flux at link position (x=0.0, y=0.0, z=0.40)
+! View factor F_panel->link ~ 0.35 for 0.64x0.64 m panel at 0.40 m -> emitter ~24 kW/m2 => T_panel ~ 545 C
+&SURF ID='RADIANT_PANEL',
+      TMP_FRONT=545.0,
+      EMISSIVITY=0.95,
+      HEAT_TRANSFER_COEFFICIENT=0.0,
+      RAMP_T='PANEL_RAMP',
+      COLOR='RED' /
+
+&RAMP ID='PANEL_RAMP', T=  0.0, F=1.00 /
+&RAMP ID='PANEL_RAMP', T=180.0, F=1.00 /
+
+&VENT XB=-0.40,-0.40,-0.32,0.32,0.08,0.72, SURF_ID='RADIANT_PANEL' /
+&VENT MB='XMAX', SURF_ID='OPEN' /
+&VENT MB='YMIN', SURF_ID='OPEN' /
+&VENT MB='YMAX', SURF_ID='OPEN' /
+&VENT MB='ZMIN', SURF_ID='OPEN' /
+&VENT MB='ZMAX', SURF_ID='OPEN' /
+
+! Baseline bare QR soldered sprinkler link (Table 2-1 Sprinkler A: 74 C, RTI=24 (m*s)^0.5, C=0.4) — NO radiative term
+&PROP ID='QR_LINK_BASE',
+      QUANTITY='SPRINKLER LINK TEMPERATURE',
+      ACTIVATION_TEMPERATURE=74.0,
+      RTI=24.0,
+      C_FACTOR=0.4 /
+
+&DEVC ID='LINK_T_BASE', PROP_ID='QR_LINK_BASE', XYZ=0.00,0.00,0.40 /
+&DEVC ID='T_GAS_LINK',  QUANTITY='TEMPERATURE', XYZ=0.00,0.00,0.40 /
+&DEVC ID='Q_RAD_LINK',  QUANTITY='RADIATIVE HEAT FLUX GAS', XYZ=0.00,0.00,0.40, ORIENTATION=-1.0,0.0,0.0 /
+&DEVC ID='U_II_LINK',   QUANTITY='INTEGRATED INTENSITY',    XYZ=0.00,0.00,0.40 /
+
+&SLCF PBY=0.00, QUANTITY='TEMPERATURE', VECTOR=.TRUE. /
+&SLCF PBY=0.00, QUANTITY='INTEGRATED INTENSITY', CELL_CENTERED=.TRUE. /
+
+&TAIL /
