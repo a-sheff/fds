@@ -3672,6 +3672,144 @@ H = Q/(TMP_W-TMP_G)
 
 END SUBROUTINE FM_HEAT_FLUX_MODEL
 
+
+!> \brief Compute choked/unchoked Abel-Noble real-gas notional nozzle exit state (Birch87, Molkov, Yuceil)
+!> \param P_STAG Stagnation pressure (Pa)
+!> \param T_STAG Stagnation temperature (K)
+!> \param P_AMB Ambient pressure (Pa)
+!> \param D_ORIFICE Physical orifice diameter (m)
+!> \param C_D Orifice discharge coefficient (-)
+!> \param B_COVOL Abel-Noble covolume (m3/kg); 0 for ideal gas, 7.69E-3 for H2
+!> \param R_GAS Specific gas constant (J/kg/K)
+!> \param CP_GAS Specific heat at constant pressure (J/kg/K)
+!> \param MODEL_INDEX Notional model enum (NOTIONAL_BIRCH87, NOTIONAL_MOLKOV, NOTIONAL_YUCEIL)
+!> \param MDOT Mass flow rate through orifice (kg/s)
+!> \param RHO_EFF Notional nozzle exit density (kg/m3)
+!> \param T_EFF Notional nozzle exit temperature (K)
+!> \param U_EFF Notional nozzle exit velocity (m/s)
+!> \param D_EFF Notional nozzle exit diameter (m)
+
+SUBROUTINE COMPUTE_NOTIONAL_NOZZLE(P_STAG,T_STAG,P_AMB,D_ORIFICE,C_D,B_COVOL,R_GAS,CP_GAS,MODEL_INDEX,&
+                                   MDOT,RHO_EFF,T_EFF,U_EFF,D_EFF)
+
+REAL(EB), INTENT(IN)  :: P_STAG,T_STAG,P_AMB,D_ORIFICE,C_D,B_COVOL,R_GAS,CP_GAS
+INTEGER,  INTENT(IN)  :: MODEL_INDEX
+REAL(EB), INTENT(OUT) :: MDOT,RHO_EFF,T_EFF,U_EFF,D_EFF
+
+REAL(EB) :: GAM,A_EFF_ORIF,BETA0,ETA_LO,ETA_HI,ETA,F_VAL,DF_VAL,ETA_NEW,DEN_AN
+REAL(EB) :: P_STAR,T_STAR,RHO_STAR,U_STAR,A_EFF,ETA_SUB,DH_SUB
+INTEGER  :: ITER
+
+! Guard against invalid or fully depressurized states
+
+IF (P_STAG <= P_AMB + TWENTY_EPSILON_EB .OR. D_ORIFICE <= TWENTY_EPSILON_EB .OR. &
+    C_D <= TWENTY_EPSILON_EB .OR. T_STAG <= TWENTY_EPSILON_EB .OR. R_GAS <= TWENTY_EPSILON_EB) THEN
+   MDOT    = 0._EB
+   T_EFF   = MAX(50._EB,T_STAG)
+   RHO_EFF = P_AMB / MAX(TWENTY_EPSILON_EB, R_GAS*T_EFF + MAX(0._EB,B_COVOL)*P_AMB)
+   U_EFF   = 0._EB
+   D_EFF   = MAX(0._EB,D_ORIFICE)
+   RETURN
+ENDIF
+
+GAM = CP_GAS / MAX(1._EB, CP_GAS - R_GAS)
+GAM = MIN(1.67_EB, MAX(1.05_EB, GAM))
+
+A_EFF_ORIF = C_D * 0.25_EB * PI * D_ORIFICE * D_ORIFICE
+BETA0 = MAX(0._EB, B_COVOL) * P_STAG / (R_GAS * T_STAG)
+
+! Solve Abel-Noble isentropic sonic throat condition for eta = (v_0 - b) / (v_* - b) in (0, 1):
+!   F(eta) = (gam/(gam-1))*(1 - eta^(gam-1)) + beta0*(1 - eta^gam)
+!            - 0.5*gam*eta^(gam-1)*(1 + beta0*eta)^2 = 0
+! F(eta) is strictly decreasing on (0, 1] with F(0+)>0 and F(1)<0.
+
+ETA_LO = 1.E-6_EB
+ETA_HI = 1._EB
+ETA    = (2._EB / (GAM + 1._EB))**(1._EB / (GAM - 1._EB))
+
+IF (BETA0 > TWENTY_EPSILON_EB) THEN
+   SONIC_ITER_LOOP: DO ITER=1,30
+      F_VAL  = (GAM/(GAM-1._EB))*(1._EB - ETA**(GAM-1._EB)) + BETA0*(1._EB - ETA**GAM) &
+               - 0.5_EB*GAM*(ETA**(GAM-1._EB))*(1._EB + BETA0*ETA)**2
+      IF (ABS(F_VAL) < 1.E-12_EB) EXIT SONIC_ITER_LOOP
+      IF (F_VAL > 0._EB) THEN
+         ETA_LO = ETA
+      ELSE
+         ETA_HI = ETA
+      ENDIF
+      DF_VAL = -GAM*(ETA**(GAM-2._EB)) - GAM*BETA0*(ETA**(GAM-1._EB)) &
+               - 0.5_EB*GAM*( (GAM-1._EB)*(ETA**(GAM-2._EB))*(1._EB + BETA0*ETA)**2 &
+                            + 2._EB*BETA0*(ETA**(GAM-1._EB))*(1._EB + BETA0*ETA) )
+      IF (ABS(DF_VAL) > TWENTY_EPSILON_EB) THEN
+         ETA_NEW = ETA - F_VAL / DF_VAL
+      ELSE
+         ETA_NEW = 0.5_EB*(ETA_LO + ETA_HI)
+      ENDIF
+      IF (ETA_NEW <= ETA_LO .OR. ETA_NEW >= ETA_HI) THEN
+         ETA = 0.5_EB*(ETA_LO + ETA_HI)
+      ELSE
+         ETA = ETA_NEW
+      ENDIF
+   ENDDO SONIC_ITER_LOOP
+ENDIF
+
+P_STAR = P_STAG * (ETA**GAM)
+
+IF (P_STAR > P_AMB) THEN
+
+   ! Choked (under-expanded) flow at physical orifice throat
+
+   T_STAR   = T_STAG * (ETA**(GAM - 1._EB))
+   RHO_STAR = P_STAR / (R_GAS*T_STAR + MAX(0._EB,B_COVOL)*P_STAR)
+   DEN_AN   = MAX(1.E-3_EB, 1._EB - MAX(0._EB,B_COVOL)*RHO_STAR)
+   U_STAR   = SQRT(GAM * R_GAS * T_STAR) / DEN_AN
+   MDOT     = A_EFF_ORIF * RHO_STAR * U_STAR
+
+   SELECT CASE (MODEL_INDEX)
+      CASE (NOTIONAL_BIRCH87)
+         ! Birch, Hughes & Swaffield (1987): mass & momentum conservation at T_eff = T_stag
+         T_EFF   = T_STAG
+         RHO_EFF = P_AMB / (R_GAS*T_EFF + MAX(0._EB,B_COVOL)*P_AMB)
+         U_EFF   = U_STAR + (P_STAR - P_AMB) / MAX(TWENTY_EPSILON_EB, RHO_STAR*U_STAR)
+      CASE (NOTIONAL_MOLKOV)
+         ! Molkov, Makarov & Bragin (2009): mass & enthalpy conservation with sonic exit M_eff = 1
+         T_EFF   = (2._EB/(GAM + 1._EB))*T_STAG + &
+                   (2._EB*(GAM - 1._EB)/(GAM*(GAM + 1._EB))) * MAX(0._EB,B_COVOL)*(P_STAG - P_AMB)/R_GAS
+         T_EFF   = MAX(50._EB, T_EFF)
+         RHO_EFF = P_AMB / (R_GAS*T_EFF + MAX(0._EB,B_COVOL)*P_AMB)
+         DEN_AN  = MAX(1.E-3_EB, 1._EB - MAX(0._EB,B_COVOL)*RHO_EFF)
+         U_EFF   = SQRT(GAM * R_GAS * T_EFF) / DEN_AN
+      CASE (NOTIONAL_YUCEIL)
+         ! Yuceil & Otugen (2002): simultaneous mass, momentum, and energy conservation
+         U_EFF   = U_STAR + (P_STAR - P_AMB) / MAX(TWENTY_EPSILON_EB, RHO_STAR*U_STAR)
+         T_EFF   = T_STAG + (MAX(0._EB,B_COVOL)*(P_STAG - P_AMB) - 0.5_EB*U_EFF*U_EFF) / MAX(1._EB, CP_GAS)
+         T_EFF   = MAX(50._EB, T_EFF)
+         RHO_EFF = P_AMB / (R_GAS*T_EFF + MAX(0._EB,B_COVOL)*P_AMB)
+      CASE DEFAULT
+         T_EFF   = T_STAG
+         RHO_EFF = P_AMB / (R_GAS*T_EFF + MAX(0._EB,B_COVOL)*P_AMB)
+         U_EFF   = U_STAR + (P_STAR - P_AMB) / MAX(TWENTY_EPSILON_EB, RHO_STAR*U_STAR)
+   END SELECT
+
+   A_EFF = MDOT / MAX(TWENTY_EPSILON_EB, RHO_EFF * U_EFF)
+   D_EFF = SQRT(4._EB * A_EFF / PI)
+
+ELSE
+
+   ! Unchoked (subsonic) blowdown regime when P_stag drops below critical pressure
+
+   ETA_SUB = (P_AMB / P_STAG)**(1._EB / GAM)
+   T_EFF   = MAX(50._EB, T_STAG * (ETA_SUB**(GAM - 1._EB)))
+   RHO_EFF = P_AMB / (R_GAS*T_EFF + MAX(0._EB,B_COVOL)*P_AMB)
+   DH_SUB  = (GAM/(GAM - 1._EB))*R_GAS*(T_STAG - T_EFF) + MAX(0._EB,B_COVOL)*(P_STAG - P_AMB)
+   U_EFF   = SQRT(MAX(0._EB, 2._EB*DH_SUB))
+   MDOT    = A_EFF_ORIF * RHO_EFF * U_EFF
+   D_EFF   = D_ORIFICE * SQRT(C_D)
+
+ENDIF
+
+END SUBROUTINE COMPUTE_NOTIONAL_NOZZLE
+
 END MODULE PHYSICAL_FUNCTIONS
 
 

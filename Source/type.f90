@@ -1030,6 +1030,23 @@ TYPE SURFACE_TYPE
                B_ROTH,C_ROTH,BETA_ROTH
    INTEGER :: VEG_LSET_FUEL_INDEX,I_RAMP_LS_WIND=-1
 
+   ! Sub-sonic notional-nozzle choked blowdown boundary
+
+   LOGICAL :: NOTIONAL_NOZZLE=.FALSE.                  !< Enable choked notional-nozzle pseudo-source boundary
+   INTEGER :: NOTIONAL_MODEL_INDEX=1                   !< 1=BIRCH87, 2=MOLKOV, 3=YUCEIL
+   INTEGER :: RAMP_P_STAG_INDEX=0                      !< Optional time ramp index multiplying STAGNATION_PRESSURE
+   REAL(EB) :: STAGNATION_PRESSURE=-1._EB              !< Reservoir stagnation pressure (Pa)
+   REAL(EB) :: STAGNATION_TEMPERATURE=-1._EB           !< Reservoir stagnation temperature (K)
+   REAL(EB) :: ORIFICE_DIAMETER=-1._EB                 !< Physical orifice diameter (m)
+   REAL(EB) :: DISCHARGE_COEFFICIENT=0.85_EB           !< Orifice discharge coefficient (-)
+   REAL(EB) :: COVOLUME=-1._EB                         !< Abel-Noble real-gas covolume b (m3/kg)
+   REAL(EB) :: NOTIONAL_MDOT_0=0._EB                   !< Initial choked/subsonic mass flow rate (kg/s)
+   REAL(EB) :: NOTIONAL_RHOEFF_0=0._EB                 !< Initial notional exit density (kg/m3)
+   REAL(EB) :: NOTIONAL_TEFF_0=0._EB                   !< Initial notional exit temperature (K)
+   REAL(EB) :: NOTIONAL_UEFF_0=0._EB                   !< Initial notional exit velocity (m/s)
+   REAL(EB) :: NOTIONAL_DEFF_0=0._EB                   !< Initial notional exit diameter (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: NOTIONAL_SPEC_FRAC !< Injected species mass fractions for notional nozzle
+
 END TYPE SURFACE_TYPE
 
 TYPE (SURFACE_TYPE), DIMENSION(:), ALLOCATABLE, TARGET :: SURFACE

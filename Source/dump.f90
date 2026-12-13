@@ -2875,6 +2875,35 @@ IF (SIM_MODE/=DNS_MODE) THEN
 
 ENDIF
 
+! Print notional-nozzle choked blowdown summary if any surface uses NOTIONAL_NOZZLE
+
+IF (ANY(SURFACE(0:N_SURF)%NOTIONAL_NOZZLE)) THEN
+   WRITE(LU_OUTPUT,'(//A/)') ' Notional-Nozzle Choked Blowdown Summary'
+   NOTIONAL_SURF_LOOP: DO N=0,N_SURF
+      SF => SURFACE(N)
+      IF (.NOT.SF%NOTIONAL_NOZZLE) CYCLE NOTIONAL_SURF_LOOP
+      SELECT CASE (SF%NOTIONAL_MODEL_INDEX)
+         CASE (NOTIONAL_BIRCH87)
+            WRITE(LU_OUTPUT,'(3X,A,A,A)') 'SURF ',TRIM(SF%ID),' (Model: BIRCH87)'
+         CASE (NOTIONAL_MOLKOV)
+            WRITE(LU_OUTPUT,'(3X,A,A,A)') 'SURF ',TRIM(SF%ID),' (Model: MOLKOV)'
+         CASE (NOTIONAL_YUCEIL)
+            WRITE(LU_OUTPUT,'(3X,A,A,A)') 'SURF ',TRIM(SF%ID),' (Model: YUCEIL)'
+      END SELECT
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Stagnation Pressure (Pa)      : ',SF%STAGNATION_PRESSURE
+      WRITE(LU_OUTPUT,'(5X,A,F10.2)')  'Stagnation Temperature (C)    : ',SF%STAGNATION_TEMPERATURE - TMPM
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Orifice Diameter (m)          : ',SF%ORIFICE_DIAMETER
+      WRITE(LU_OUTPUT,'(5X,A,F8.4)')   'Discharge Coefficient         : ',SF%DISCHARGE_COEFFICIENT
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Abel-Noble Covolume (m3/kg)   : ',SF%COVOLUME
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Choked Mass Flow mdot (kg/s)  : ',SF%NOTIONAL_MDOT_0
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Notional Exit Density (kg/m3) : ',SF%NOTIONAL_RHOEFF_0
+      WRITE(LU_OUTPUT,'(5X,A,F10.2)')  'Notional Exit Temp (C)        : ',SF%NOTIONAL_TEFF_0 - TMPM
+      WRITE(LU_OUTPUT,'(5X,A,F10.2)')  'Notional Exit Velocity u_eff (m/s) : ',SF%NOTIONAL_UEFF_0
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Notional Diameter D_eff (m)   : ',SF%NOTIONAL_DEFF_0
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Notional Area A_eff (m2)      : ',0.25_EB*PI*SF%NOTIONAL_DEFF_0**2
+   ENDDO NOTIONAL_SURF_LOOP
+ENDIF
+
 ! Print out pressure solver information
 
 WRITE(LU_OUTPUT,'(//A/)')  ' Pressure solver information'
