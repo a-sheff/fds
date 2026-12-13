@@ -2854,9 +2854,42 @@ IF (SIM_MODE/=DNS_MODE) THEN
    ENDDO
    WRITE(LU_OUTPUT,'(A,F8.2)')   '   Turbulent Prandtl Number:     ',PR_T
    WRITE(LU_OUTPUT,'(A,F8.2)')   '   Turbulent Schmidt Number:     ',SC_T
+   IF (CEILING_JET_TURB_MODEL) THEN
+      WRITE(LU_OUTPUT,'(A,F5.2,A,ES9.2,A)') '   Ceiling-Jet Turbulence Model: Enabled (Ri_crit = ',CEILING_JET_RI_CRIT,&
+                                            ', Ceiling Roughness = ',CEILING_JET_ROUGHNESS,' m)'
+   ENDIF
    IF (ANY(SPECIES_MIXTURE(:)%SC_T_USER>0._EB)) &
         WRITE(LU_OUTPUT,'(A)')   '   Differential turbulent transport specified, see Tracked Species Information'
 
+ENDIF
+
+! P2: Log notional-nozzle choked blowdown summary if any surface uses NOTIONAL_NOZZLE
+
+IF (ANY(SURFACE(0:N_SURF)%NOTIONAL_NOZZLE)) THEN
+   WRITE(LU_OUTPUT,'(//A/)') ' Notional-Nozzle Choked Blowdown Summary'
+   DO N=0,N_SURF
+      SF => SURFACE(N)
+      IF (.NOT.SF%NOTIONAL_NOZZLE) CYCLE
+      SELECT CASE (SF%NOTIONAL_MODEL_INDEX)
+         CASE (NOTIONAL_BIRCH87)
+            WRITE(LU_OUTPUT,'(3X,A,A,A)') 'SURF ',TRIM(SF%ID),' (Model: BIRCH87)'
+         CASE (NOTIONAL_MOLKOV)
+            WRITE(LU_OUTPUT,'(3X,A,A,A)') 'SURF ',TRIM(SF%ID),' (Model: MOLKOV)'
+         CASE (NOTIONAL_YUCEIL)
+            WRITE(LU_OUTPUT,'(3X,A,A,A)') 'SURF ',TRIM(SF%ID),' (Model: YUCEIL)'
+      END SELECT
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Stagnation Pressure (Pa)      : ',SF%STAGNATION_PRESSURE
+      WRITE(LU_OUTPUT,'(5X,A,F10.2)')  'Stagnation Temperature (C)    : ',SF%STAGNATION_TEMPERATURE - TMPM
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Orifice Diameter (m)          : ',SF%ORIFICE_DIAMETER
+      WRITE(LU_OUTPUT,'(5X,A,F8.4)')   'Discharge Coefficient         : ',SF%DISCHARGE_COEFFICIENT
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Abel-Noble Covolume (m3/kg)   : ',SF%COVOLUME
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Choked Mass Flow mdot (kg/s)  : ',SF%NOTIONAL_MDOT_0
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Notional Exit Density (kg/m3) : ',SF%NOTIONAL_RHOEFF_0
+      WRITE(LU_OUTPUT,'(5X,A,F10.2)')  'Notional Exit Temp (C)        : ',SF%NOTIONAL_TEFF_0 - TMPM
+      WRITE(LU_OUTPUT,'(5X,A,F10.2)')  'Notional Exit Velocity u_eff (m/s) : ',SF%NOTIONAL_UEFF_0
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Notional Diameter D_eff (m)   : ',SF%NOTIONAL_DEFF_0
+      WRITE(LU_OUTPUT,'(5X,A,ES12.5)') 'Notional Area A_eff (m2)      : ',0.25_EB*PI*SF%NOTIONAL_DEFF_0**2
+   ENDDO
 ENDIF
 
 ! Print out pressure solver information
@@ -9005,6 +9038,7 @@ TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 ! Assign default value to output
 
 SOLID_PHASE_OUTPUT = OUTPUT_QUANTITY(-INDX)%AMBIENT_VALUE
+NULLIFY(B2)
 
 IF (PRESENT(OPT_DEVC_INDEX)) DV => DEVICE(OPT_DEVC_INDEX)
 
@@ -9834,6 +9868,20 @@ SOLID_PHASE_SELECT: SELECT CASE(INDX)
 
    CASE(101) ! TANGENTIAL VELOCITY
       IF (ASSOCIATED(B1)) SOLID_PHASE_OUTPUT = B1%U_TANG
+
+   CASE(102) ! GLASS THERMAL STRESS (Pa)
+      IF (ASSOCIATED(B2)) THEN
+         SOLID_PHASE_OUTPUT = B2%GLASS_STRESS
+      ELSE
+         SOLID_PHASE_OUTPUT = 0._EB
+      ENDIF
+
+   CASE(103) ! GLASS FRACTURE STATE (0=intact, 1=cracked, 2=fallen out)
+      IF (ASSOCIATED(B2)) THEN
+         SOLID_PHASE_OUTPUT = REAL(B2%GLASS_STATE,EB)
+      ELSE
+         SOLID_PHASE_OUTPUT = 0._EB
+      ENDIF
 
    CASE(120) ! SPILL FILM THICKNESS
       IF (ASSOCIATED(B2)) SOLID_PHASE_OUTPUT = B2%SPILL_FILM_THICKNESS

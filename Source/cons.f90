@@ -82,6 +82,10 @@ INTEGER, PARAMETER :: SPECIFIED_MASS_FRACTION=2    !< Flag for SF\%SPECIES_BC_IN
 INTEGER, PARAMETER :: SPECIFIED_MASS_FLUX=3        !< Flag for SF\%SPECIES_BC_INDEX
 INTEGER, PARAMETER :: INFLOW_OUTFLOW_MASS_FLUX=4   !< Flag for SF\%SPECIES_BC_INDEX
 
+INTEGER, PARAMETER :: NOTIONAL_BIRCH87=1           !< Flag for SF\%NOTIONAL_MODEL_INDEX: Birch et al. (1987)
+INTEGER, PARAMETER :: NOTIONAL_MOLKOV=2            !< Flag for SF\%NOTIONAL_MODEL_INDEX: Molkov et al. (2009)
+INTEGER, PARAMETER :: NOTIONAL_YUCEIL=3            !< Flag for SF\%NOTIONAL_MODEL_INDEX: Yuceil & Otugen (2002)
+
 INTEGER, PARAMETER :: NULL_BOUNDARY=0              !< Flag for SF\%BOUNDARY_TYPE, VT\%BOUNDARY_TYPE, WC\%BOUNDARY_TYPE
 INTEGER, PARAMETER :: SOLID_BOUNDARY=1             !< Flag for SF\%BOUNDARY_TYPE, VT\%BOUNDARY_TYPE, WC\%BOUNDARY_TYPE
 INTEGER, PARAMETER :: OPEN_BOUNDARY=2              !< Flag for SF\%BOUNDARY_TYPE, VT\%BOUNDARY_TYPE, WC\%BOUNDARY_TYPE
@@ -281,6 +285,7 @@ LOGICAL :: STORE_LS_SPREAD_RATE=.FALSE.             !< Flag for outputting local
 LOGICAL :: TEST_NEW_CHAR_MODEL=.FALSE.              !< Flag to envoke new char model
 LOGICAL :: FLUX_LIMITER_MW_CORRECTION=.TRUE.        !< Flag for MW correction ensure consistent equation of state at face
 LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kinetic energy model from Pope model spectrum
+LOGICAL :: CEILING_JET_TURB_MODEL=.FALSE.           !< P6: Opt-in grid-convergent tunnel ceiling-jet turbulence refinement
 
 INTEGER, ALLOCATABLE, DIMENSION(:) :: CHANGE_TIME_STEP_INDEX      !< Flag to indicate if a mesh needs to change time step
 INTEGER, ALLOCATABLE, DIMENSION(:) :: SETUP_PRESSURE_ZONES_INDEX  !< Flag to indicate if a mesh needs to keep searching for ZONEs
@@ -329,6 +334,8 @@ REAL(EB) :: C_SMAGORINSKY=0.2_EB               !< Coefficient in turbulence mode
 REAL(EB) :: C_DEARDORFF=0.1_EB                 !< Coefficient in turbulence model
 REAL(EB) :: C_VREMAN=0.07_EB                   !< Coefficient in turbulence model
 REAL(EB) :: C_WALE=0.60_EB                     !< Coefficient in turbulence model
+REAL(EB) :: CEILING_JET_RI_CRIT=0.25_EB        !< P6: Critical gradient Richardson number for ceiling-jet stratification
+REAL(EB) :: CEILING_JET_ROUGHNESS=0.02_EB      !< P6: Effective hot ceiling-jet roughness length scale (m) at IOR=-3
 REAL(EB) :: LAPSE_RATE                         !< Temperature change with height (K/m)
 REAL(EB) :: TEX_ORI(3)                         !< Origin of the texture map for Smokeview (m)
 REAL(EB) :: KAPPA0                             !< Background gas radiative absorption coefficient (1/m)
