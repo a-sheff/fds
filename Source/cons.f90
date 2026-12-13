@@ -909,6 +909,7 @@ CHARACTER(LABEL_LENGTH) :: RADIATION_SCHEME = 'UPWIND' !< Namelist selector: UPW
 LOGICAL :: THURGOOD_QUADRATURE = .FALSE. !< Opt-in equal-solid-angle Thurgood T_N octahedral quadrature (3D)
 INTEGER :: THURGOOD_ORDER = 0            !< Derived T_N order when THURGOOD_QUADRATURE=.TRUE. (NRA = 8*N_T^2)
 LOGICAL :: WSGG_SOOT_COUPLED = .FALSE.   !< Opt-in spectral-weighted non-gray soot coupling in 5-band WSGG
+LOGICAL :: RADIATION_FP32 = .FALSE.      !< Opt-in FP32 (REAL(FB)) octant-batched radiation transport and MPI halo exchange
 
 END MODULE RADCONS
 
