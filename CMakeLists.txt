@@ -3,20 +3,31 @@ cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 project(
     fds
     VERSION 6.11.2
-    LANGUAGES Fortran
+    LANGUAGES Fortran C
 )
 enable_language(Fortran)
+enable_language(C)
 
-option(USE_HYPRE           "Use the hypre library"                    ON)
-option(USE_SYSTEM_HYPRE    "Use the hypre library from the system"    OFF)
+option(USE_HYPRE           "Use the hypre library"                          ON)
+option(USE_SYSTEM_HYPRE    "Use the hypre library from the system"          OFF)
+set(USE_HYPRE_GPU "NONE" CACHE STRING "HYPRE GPU backend (NONE, CUDA, HIP, SYCL)")
+set_property(CACHE USE_HYPRE_GPU PROPERTY STRINGS NONE CUDA HIP SYCL)
 
-option(USE_SUNDIALS        "Use the sundials library"                 ON)
-option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system" OFF)
+option(USE_SUNDIALS        "Use the sundials library"                       ON)
+option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system"       OFF)
 
-option(USE_OPENMP          "Use OpenMP"                               ON)
+option(USE_OPENMP          "Use OpenMP"                                     ON)
 option(USE_WIN_IPO         "Enable /Qipo IPO for Windows Intel Release builds" OFF)
 set(GNU_LINUX_ARCH "-march=x86-64-v3" CACHE STRING "Architecture flag for x86_64 Linux GNU Release builds")
 set(LTO_FLAGS "-flto=auto" CACHE STRING "LTO flags for Linux GNU Release builds")
+option(USE_FFTW3           "Use FFTW3 O(N log N) FP64 Poisson backend"      ON)
+option(USE_AMREX_PFFT      "Enable AMReX distributed FFT (PFFT) support"    OFF)
+option(USE_SAFE_OPT_FLAGS  "Enable safe Release flags (no -ffinite-math-only)" ON)
+option(USE_NATIVE_ARCH     "Enable -mcpu=native / -march=native in Release" OFF)
+option(USE_LTO             "Enable LTO / IPO in Release builds"             ON)
+option(USE_AVX512          "Enable AMD+Intel safe AVX-512 in Intel Release" OFF)
+option(USE_PGO_GENERATE    "Build instrumented binary for PGO training"     OFF)
+option(USE_PGO_USE         "Build optimized binary from PGO profile data"   OFF)
 
 # The existing FDS makefile links MKL statically, but this is optional and can
 # be changed to dynamic
@@ -60,6 +71,13 @@ add_executable(fds
     Source/divg.f90
 )
 target_include_directories(fds PRIVATE .)
+
+# Conditionally include optional accelerator/platform helper sources when present in Source/
+foreach(_opt_src IN ITEMS Source/m_fds_accel.f90 Source/fds_fft_backend.c Source/fds_platform_sys.c)
+    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_opt_src}")
+        target_sources(fds PRIVATE "${_opt_src}")
+    endif()
+endforeach()
 
 # Get various properties about the time and git revision. These can be
 # overridden which is important for building in situations where we don't have
@@ -112,131 +130,264 @@ target_compile_definitions(fds PRIVATE GITDATE_PP="${GIT_DATE}")
 find_package(MPI REQUIRED)
 target_link_libraries(fds PRIVATE MPI::MPI_Fortran)
 
-# FDS use lp64 (4-byte integer), MKL often defaults to ilp64 (8-byte integer)
+# FDS uses lp64 (4-byte integer), MKL often defaults to ilp64 (8-byte integer)
 set(MKL_INTERFACE lp64)
-# Turn on BLACS
 set(ENABLE_BLACS ON)
-# We don't need ScaLAPACK
 set(ENABLE_SCALAPACK OFF)
-# Use MKL if found
 find_package(MKL CONFIG)
 if (MKL_FOUND)
     message(STATUS "${MKL_IMPORTED_TARGETS}")
-    get_target_property(MKLS MKL::MKL INTERFACE_COMPILE_OPTIONS)
-    message(STATUS "MKL Compile Options: ${MKLS}")
-    get_target_property(MKLS MKL::MKL INTERFACE_INCLUDE_DIRECTORIES)
-    message(STATUS "MKL Include Directories: ${MKLS}")
     target_compile_definitions(fds PRIVATE WITH_MKL)
     target_link_libraries(fds PRIVATE MKL::MKL)
 endif()
 
 if (USE_OPENMP)
-    # Use OpenMP
-    find_package(OpenMP REQUIRED)
+    find_package(OpenMP REQUIRED COMPONENTS Fortran)
     target_link_libraries(fds PUBLIC OpenMP::OpenMP_Fortran)
-endif()
-
-# Set compiler flags for various compilers
-set(_is_release "$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>")
-if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(fds PRIVATE -cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics)
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT GNU_LINUX_ARCH STREQUAL "")
-            separate_arguments(_fds_gnu_linux_arch_list NATIVE_COMMAND "${GNU_LINUX_ARCH}")
-            foreach(_arch_flag IN LISTS _fds_gnu_linux_arch_list)
-                target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:${_arch_flag}>)
-                target_link_options(fds PRIVATE $<${_is_release}:${_arch_flag}>)
-            endforeach()
-        endif()
-        if (NOT LTO_FLAGS STREQUAL "")
-            separate_arguments(_fds_lto_flags_list NATIVE_COMMAND "${LTO_FLAGS}")
-            foreach(_lto_flag IN LISTS _fds_lto_flags_list)
-                target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:${_lto_flag}>)
-                target_link_options(fds PRIVATE $<${_is_release}:${_lto_flag}>)
-            endforeach()
+    # Link OpenMP for C only when C and Fortran share the same compiler/runtime
+    # (prevents mixing Apple Clang libomp with GNU gfortran libgomp on macOS)
+    if (CMAKE_C_COMPILER_ID STREQUAL CMAKE_Fortran_COMPILER_ID)
+        find_package(OpenMP QUIET COMPONENTS C)
+        if (OpenMP_C_FOUND)
+            target_link_libraries(fds PRIVATE OpenMP::OpenMP_C)
         endif()
     endif()
+endif()
+
+# Optional FFTW3 O(N log N) FP64 Poisson backend (active when Source/fds_fft_backend.c is present)
+if (USE_FFTW3 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/fds_fft_backend.c")
+    find_path(FFTW3_INCLUDE_DIR NAMES fftw3.h
+        HINTS ENV FFTW_ROOT /opt/homebrew/opt/fftw /usr/local/opt/fftw /usr
+        PATH_SUFFIXES include)
+    find_library(FFTW3_LIBRARY NAMES fftw3 libfftw3-3
+        HINTS ENV FFTW_ROOT /opt/homebrew/opt/fftw /usr/local/opt/fftw /usr
+        PATH_SUFFIXES lib lib64)
+    if (FFTW3_INCLUDE_DIR AND FFTW3_LIBRARY)
+        message(STATUS "FDS FFTW3 backend enabled: ${FFTW3_LIBRARY}")
+        target_compile_definitions(fds PRIVATE WITH_FFTW3)
+        target_include_directories(fds PRIVATE ${FFTW3_INCLUDE_DIR})
+        target_link_libraries(fds PRIVATE ${FFTW3_LIBRARY})
+    else()
+        message(STATUS "FFTW3 not found; falling back to oneMKL FFTW3 (if WITH_MKL) or Crayfishpak")
+    endif()
+endif()
+
+# Optional AMReX Distributed FFT (PFFT) support (CPU/CUDA/HIP/SYCL)
+if (USE_AMREX_PFFT)
+    enable_language(CXX)
+    find_package(AMReX REQUIRED CONFIG)
+    target_compile_definitions(fds PRIVATE WITH_AMREX_PFFT)
+    target_link_libraries(fds PRIVATE AMReX::amrex)
+    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/pfft_amrex.f90" AND
+        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/pfft_amrex_bridge.cpp")
+        target_sources(fds PRIVATE Source/pfft_amrex.f90 Source/pfft_amrex_bridge.cpp)
+    else()
+        message(STATUS "USE_AMREX_PFFT=ON: AMReX linked; see Build/Scripts/amrex_pfft_gpu_bridge.cpp for GPU PFFT bridge")
+    endif()
+endif()
+
+# Language-scoped compiler flags (NEVER pass Fortran-only flags to C/C++ sources!)
+set(_is_release "$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>")
+set(_is_debug   "$<CONFIG:Debug>")
+set(_same_c_fc  FALSE)
+if (CMAKE_C_COMPILER_ID STREQUAL CMAKE_Fortran_COMPILER_ID)
+    set(_same_c_fc TRUE)
+endif()
+
+if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(fds PRIVATE
+        $<$<COMPILE_LANGUAGE:Fortran>:-cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics>
+    )
+    if (USE_SAFE_OPT_FLAGS)
+        target_compile_options(fds PRIVATE
+            $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-O3 -fno-math-errno -fno-trapping-math -funroll-loops>
+            $<$<AND:${_is_release},$<COMPILE_LANGUAGE:C>>:-O3 -fno-math-errno -fno-trapping-math>
+        )
+    endif()
+    if (USE_NATIVE_ARCH)
+        if (CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-mcpu=native>)
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:C>>:-mcpu=native>)
+        else()
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-march=native>)
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:C>>:-march=native>)
+        endif()
+    elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT GNU_LINUX_ARCH STREQUAL "")
+        separate_arguments(_fds_gnu_linux_arch_list NATIVE_COMMAND "${GNU_LINUX_ARCH}")
+        foreach(_arch_flag IN LISTS _fds_gnu_linux_arch_list)
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:${_arch_flag}>)
+            target_link_options(fds PRIVATE $<${_is_release}:${_arch_flag}>)
+        endforeach()
+    endif()
+    if (USE_LTO AND NOT LTO_FLAGS STREQUAL "")
+        set(_lto_flag "${LTO_FLAGS}")
+        if (DEFINED FDS_LTO_JOBS)
+            set(_lto_flag "-flto=${FDS_LTO_JOBS}")
+        endif()
+        target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:${_lto_flag}>)
+        if (_same_c_fc)
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:C>>:${_lto_flag}>)
+        endif()
+        target_link_options(fds PRIVATE $<$<CONFIG:Release>:${_lto_flag}>)
+    endif()
+    if (USE_PGO_GENERATE)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fprofile-generate=pgo_data>)
+        target_link_options(fds PRIVATE -fprofile-generate=pgo_data)
+    elseif (USE_PGO_USE)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fprofile-use=pgo_data -fprofile-correction>)
+        target_link_options(fds PRIVATE -fprofile-use=pgo_data -fprofile-correction)
+    endif()
+    target_compile_options(fds PRIVATE
+        $<$<AND:${_is_debug},$<COMPILE_LANGUAGE:Fortran>>:-O0 -ggdb -finit-real=snan -finit-integer=-999999 -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -fbounds-check>
+    )
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
-    target_compile_options(fds PRIVATE -fpp )
-    # When compiling with Intel on Linux, enable the IFPORT library
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fpp>)
     if (LINUX)
         target_compile_definitions(fds PRIVATE USE_IFPORT)
     endif()
     if (WIN32)
+        if (USE_SAFE_OPT_FLAGS)
+            if (USE_AVX512)
+                target_compile_options(fds PRIVATE
+                    $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:/O3 /arch:CORE-AVX512 /Qopt-zmm-usage:high /assume:buffered_io /fp:precise /wrap-margin->
+                    $<$<AND:${_is_release},$<COMPILE_LANGUAGE:C>>:/O3 /arch:CORE-AVX512 /Qopt-zmm-usage:high /fp:precise>
+                )
+            else()
+                # AMD-safe /arch:AVX2 (never /Qx* Intel-only lockout)
+                target_compile_options(fds PRIVATE
+                    $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:/O3 /arch:AVX2 /assume:buffered_io /fp:precise /wrap-margin->
+                    $<$<AND:${_is_release},$<COMPILE_LANGUAGE:C>>:/O3 /arch:AVX2 /fp:precise>
+                )
+            endif()
+        endif()
         # /Qipo is opt-in on Windows Intel builds to avoid lld-link.exe crashes
         if (USE_WIN_IPO)
             target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:/Qipo>)
             target_link_options(fds PRIVATE $<${_is_release}:/Qipo>)
         endif()
+        if (USE_PGO_GENERATE)
+            target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:/Qprof-gen>)
+        elseif (USE_PGO_USE)
+            target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:/Qprof-use>)
+        endif()
     else()
-        # When compiling with Intel and not on Windows apply -no-wrap-margin.
-        target_compile_options(fds PRIVATE -no-wrap-margin)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-no-wrap-margin>)
+        if (USE_SAFE_OPT_FLAGS)
+            if (USE_AVX512)
+                target_compile_options(fds PRIVATE
+                    $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-O3 -march=core-avx512 -qopt-zmm-usage=high -assume buffered_io -fp-model=precise>
+                    $<$<AND:${_is_release},$<COMPILE_LANGUAGE:C>>:-O3 -march=core-avx512 -qopt-zmm-usage=high -fp-model=precise>
+                )
+            else()
+                target_compile_options(fds PRIVATE
+                    $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-O3 -march=core-avx2 -assume buffered_io -fp-model=precise>
+                    $<$<AND:${_is_release},$<COMPILE_LANGUAGE:C>>:-O3 -march=core-avx2 -fp-model=precise>
+                )
+            endif()
+        endif()
+        if (USE_LTO)
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-ipo>)
+            target_link_options(fds PRIVATE $<$<CONFIG:Release>:-ipo>)
+        endif()
+    endif()
+elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "LLVMFlang")
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-cpp>)
+    if (USE_SAFE_OPT_FLAGS)
+        target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-O3>)
+    endif()
+    if (USE_NATIVE_ARCH)
+        if (CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-mcpu=native>)
+        else()
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-march=native>)
+        endif()
     endif()
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC")
-    target_compile_options(fds PRIVATE -Mpreprocess -Mrecursive)
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-Mpreprocess -Mrecursive>)
     # nvfortran does not support the F2018 IMPLICIT NONE (TYPE,EXTERNAL); the preprocessor turns it into IMPLICIT NONE.
-    target_compile_options(fds PRIVATE "-DNONE(T,E)=NONE")
+    target_compile_options(fds PRIVATE "$<$<COMPILE_LANGUAGE:Fortran>:-DNONE(T,E)=NONE>")
+    if (USE_SAFE_OPT_FLAGS)
+        target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-O3 -fast>)
+    endif()
 endif()
 
-# If we are using the old Intel Fortran compiler (ifort) suppress the warning
-# that this is an old compiler.
+# Suppress Intel ifort deprecation remark
 if(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" )
     if(WIN32)
-        target_compile_options(fds PRIVATE /Qdiag-disable:10448)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:/Qdiag-disable:10448>)
     else()
-        target_compile_options(fds PRIVATE -diag-disable=10448)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-diag-disable=10448>)
     endif()
 endif()
 
 if(WIN32)
     set(BUILD_SHARED_LIBS OFF)
+    # Match Build/makefile /F1000000000 stack reserve to prevent Windows stack overflow
+    if (CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
+        target_link_options(fds PRIVATE /F1000000000)
+    else()
+        target_link_options(fds PRIVATE /STACK:1000000000)
+    endif()
 endif()
 
 # Find or build hypre if the option is set to use it
 if(USE_HYPRE)
-    # Unless forced to use the system version, download and build hypre
     if(NOT(USE_SYSTEM_HYPRE))
         include(FetchContent)
-        # As we are not using the system hypre, we need to choose the version we
-        # want
-        set(HYPRE_GIT_VERSION "3.0.0" )
+        set(HYPRE_GIT_VERSION "3.0.0")
         FetchContent_Declare(
             HYPRE
             GIT_REPOSITORY https://github.com/hypre-space/hypre.git
-            # Currently we need to refer directly to a commit which contains a
-            # patch to handle HYPRE_FMANGLE
             GIT_TAG        6d01417697aa84d118eb1e1eb91315df42575be5 # v${HYPRE_GIT_VERSION}
             SOURCE_SUBDIR  src
             OVERRIDE_FIND_PACKAGE
         )
-        # Set some options for building hypre
         if (WIN32)
             set(HYPRE_ENABLE_FMANGLE CAPS)
+        endif()
+        if (USE_OPENMP AND _same_c_fc)
+            set(HYPRE_ENABLE_OPENMP ON CACHE BOOL "" FORCE)
+        endif()
+        if (USE_HYPRE_GPU STREQUAL "CUDA")
+            set(HYPRE_ENABLE_CUDA ON CACHE BOOL "" FORCE)
+            set(HYPRE_BUILD_UMPIRE ON CACHE BOOL "" FORCE)
+            set(HYPRE_ENABLE_GPU_AWARE_MPI ON CACHE BOOL "" FORCE)
+        elseif (USE_HYPRE_GPU STREQUAL "HIP")
+            set(HYPRE_ENABLE_HIP ON CACHE BOOL "" FORCE)
+            set(HYPRE_BUILD_UMPIRE ON CACHE BOOL "" FORCE)
+            set(HYPRE_ENABLE_GPU_AWARE_MPI ON CACHE BOOL "" FORCE)
+        elseif (USE_HYPRE_GPU STREQUAL "SYCL")
+            set(HYPRE_ENABLE_SYCL ON CACHE BOOL "" FORCE)
         endif()
         FetchContent_MakeAvailable(HYPRE)
     endif()
 
-    # Use hypre if found
-    find_package(HYPRE)
+    find_package(HYPRE HINTS ENV HYPRE_HOME)
     if(HYPRE_FOUND)
         if(NOT(HYPRE_VERSION))
-            # We aren't using the system version so we'll revert to the git
-            # version
             set(HYPRE_VERSION "${HYPRE_GIT_VERSION}")
         endif()
-        target_link_libraries(fds PRIVATE HYPRE)
+        if (TARGET HYPRE::HYPRE)
+            target_link_libraries(fds PRIVATE HYPRE::HYPRE)
+        else()
+            target_link_libraries(fds PRIVATE HYPRE)
+        endif()
         target_compile_definitions(fds PRIVATE WITH_HYPRE)
         target_compile_definitions(fds PRIVATE HYPRE_PP="${HYPRE_VERSION}")
+        if (NOT USE_HYPRE_GPU STREQUAL "NONE")
+            target_compile_definitions(fds PRIVATE WITH_HYPRE_GPU)
+        endif()
+    elseif(DEFINED ENV{HYPRE_HOME} AND EXISTS "$ENV{HYPRE_HOME}/lib/libHYPRE.a")
+        target_include_directories(fds PRIVATE "$ENV{HYPRE_HOME}/include")
+        target_link_libraries(fds PRIVATE "$ENV{HYPRE_HOME}/lib/libHYPRE.a" m)
+        target_compile_definitions(fds PRIVATE WITH_HYPRE HYPRE_PP="v3.0.0")
     endif()
 endif()
 
 # Find or build sundials if the option is set to use it
 if(USE_SUNDIALS)
-    # Unless forced to use the system version, download and build sundials
     if(NOT(USE_SYSTEM_SUNDIALS))
         include(FetchContent)
-        # As we are not using the system sundials, we need to choose the version
-        # we want
         set(SUNDIALS_GIT_VERSION "7.5.0")
         FetchContent_Declare(
             SUNDIALS
@@ -244,7 +395,6 @@ if(USE_SUNDIALS)
             GIT_TAG        v${SUNDIALS_GIT_VERSION}
             OVERRIDE_FIND_PACKAGE
         )
-        # Set some options for building sundials
         set(ENABLE_MPI ON CACHE BOOL "" FORCE)
         set(BUILD_FORTRAN_MODULE_INTERFACE ON CACHE BOOL "" FORCE)
         set(EXAMPLES_ENABLE_C OFF CACHE BOOL "" FORCE)
@@ -255,20 +405,12 @@ if(USE_SUNDIALS)
         if(NOT WIN32)
             set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
         endif()
-        # if(HYPRE_FOUND)
-        #     set(ENABLE_HYPRE ON CACHE BOOL "" FORCE)
-        #     FetchContent_MakeAvailable(HYPRE SUNDIALS)
-        # else()
-            FetchContent_MakeAvailable(SUNDIALS)
-        # endif()
+        FetchContent_MakeAvailable(SUNDIALS)
     endif()
 
-    # Use sundials if found
-    find_package(SUNDIALS)
+    find_package(SUNDIALS HINTS ENV SUNDIALS_HOME)
     if(SUNDIALS_FOUND)
         if(NOT(SUNDIALS_VERSION))
-            # We aren't using the system version so we'll revert to the git
-            # version
             set(SUNDIALS_VERSION "${SUNDIALS_GIT_VERSION}")
         endif()
         target_link_libraries(fds PRIVATE SUNDIALS::fcvode_mod)
@@ -276,6 +418,10 @@ if(USE_SUNDIALS)
         target_compile_definitions(fds PRIVATE WITH_SUNDIALS)
         target_compile_definitions(fds PRIVATE SUNDIALS_PP="${SUNDIALS_VERSION}")
     endif()
+endif()
+
+if (NOT WIN32)
+    target_link_libraries(fds PRIVATE m)
 endif()
 
 install(TARGETS fds)
