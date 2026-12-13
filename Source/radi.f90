@@ -4032,6 +4032,7 @@ USE ISO_C_BINDING, ONLY : C_FLOAT
 USE APPLE_GPU, ONLY : APPLE_RADIATION_FVM_3D, APPLE_USE_METAL_RADI_KAPPA, APPLE_USE_METAL_RAYTRACE, &
                       APPLE_RADI_WSGG_BAND, APPLE_RADI_GRAY_KAPPA, APPLE_RADI_RAYTRACE_BAND, &
                       APPLE_RADI_RAYTRACE_STAGE_BAND
+USE OMP_TARGET_GPU, ONLY : OMP_GPU_IS_ACTIVE, OMP_GPU_RADIATION_OCTANT_SWEEP
 REAL(EB) :: RAP, AX, AXU, AXD, AY, AYU, AYD, AZ, AZU, AZD, VC, RU, RD, RP, AFD, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,VC1,AY1,AZ1,DLO,COS_DLO,AILFU, &
@@ -4048,7 +4049,8 @@ INTEGER  :: N,NN,IIG,JJG,KKG,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             I_DC, N_SLICE_START, N_SLICE_END, JS_DC, JE_DC
 INTEGER  :: IADD,IFACE,INDCF
 INTEGER, ALLOCATABLE :: IJK_SLICE(:,:)
-LOGICAL  :: GPU_RAD_DONE, GPU_KAPPA_CORR_DONE, DO_GPU_RAYTRACE
+LOGICAL  :: GPU_RAD_DONE, GPU_KAPPA_CORR_DONE, DO_GPU_RAYTRACE, USE_OMP_GPU_RAD, OMP_RAD_DONE
+INTEGER, ALLOCATABLE :: OMP_CELL_SOLID(:)
 REAL(C_FLOAT), ALLOCATABLE :: ALPHA_CC_F32(:)
 REAL(EB), ALLOCATABLE :: WALL_QINC_RT(:), PART_QINC_RT(:)
 LOGICAL,  ALLOCATABLE :: WALL_RT_MASK(:), PART_RT_MASK(:)
@@ -5181,6 +5183,14 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                ENDDO
                !$OMP END PARALLEL DO
                WRSA_ALL_AMB = 0._EB
+               USE_OMP_GPU_RAD = OMP_GPU_IS_ACTIVE() .AND. (.NOT. SAVE_IL_UP)
+               IF (USE_OMP_GPU_RAD) THEN
+                  IF (ALLOCATED(OMP_CELL_SOLID)) DEALLOCATE(OMP_CELL_SOLID)
+                  ALLOCATE(OMP_CELL_SOLID(0:N_CELL_ILW))
+                  DO IC = 0, N_CELL_ILW
+                     OMP_CELL_SOLID(IC) = MERGE(1, 0, CELL(IC)%SOLID)
+                  ENDDO
+               ENDIF
 
                OCTANT_LOOP: DO IOCT_IDX = 1, 8
                   IOCT  = OCT_ORDER(IOCT_IDX)
@@ -5250,16 +5260,16 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
                      ! Partition angles in this octant into independent SIMD batches across OpenMP threads
                      ! (eliminating per-hyperplane barriers while keeping contiguous K-J-I SIMD sweeps).
-                     IF (NTH_OCT <= 1) THEN
+                     IF (NTH_OCT <= 1 .OR. USE_OMP_GPU_RAD) THEN
                         BATCH_SZ = N_OCT_BATCH
                      ELSE
                         BATCH_SZ = MAX(1, MIN(N_OCT_BATCH, (M_ANG + NTH_OCT - 1) / NTH_OCT))
                      ENDIF
                      N_BATCHES = (M_ANG + BATCH_SZ - 1) / BATCH_SZ
 
-                     !$OMP PARALLEL DO IF(NTH_OCT>1 .AND. N_BATCHES>1) SCHEDULE(STATIC) &
+                     !$OMP PARALLEL DO IF(NTH_OCT>1 .AND. N_BATCHES>1 .AND. .NOT.USE_OMP_GPU_RAD) SCHEDULE(STATIC) &
                      !$OMP& PRIVATE(IBATCH,IB_START,NB,L,N,N_LIST,ABS_DLX_V,ABS_DLY_V,ABS_DLZ_V,RSA_V,WRSA_V, &
-                     !$OMP& WRSA_BATCH_AMB,TID_OCT,IL_OCT_PTR,IL_UP_OCT_PTR,UIID_OCT_PTR, &
+                     !$OMP& WRSA_BATCH_AMB,TID_OCT,IL_OCT_PTR,IL_UP_OCT_PTR,UIID_OCT_PTR,OMP_RAD_DONE, &
                      !$OMP& IOR_TMP,IW_LOC,IW,WC,BC,VT,BR,II,JJ,KK,IIG,JJG,KKG,TSI,TMP_EXTERIOR,IL_OPEN_VAL, &
                      !$OMP& NOM,NIC_COUNT,IL_SUM,LL,K,J,I,UIID_SUM,DLN_VAL,IL_VAL,D_INRAD,D_OPEN, &
                      !$OMP& M2,IP,LP,LPC,TEMP_ORIENTATION,IS_PARTICLE_ORIENTATION_RAMP,IN,COS_DLO,DLO) &
@@ -5339,7 +5349,20 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                            ENDIF
                         ENDIF
 
-                        ! Contiguous SIMD octant sweep (full 8-wide specialized kernel or general 1..8 kernel)
+                        ! Contiguous SIMD octant sweep (OpenMP Target GPU hyperplane wavefront or CPU SIMD)
+                        OMP_RAD_DONE = .FALSE.
+                        IF (USE_OMP_GPU_RAD) THEN
+                           CALL OMP_GPU_RADIATION_OCTANT_SWEEP(NB, NB_ALLOC, IBAR, JBAR, KBAR, &
+                                                               ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
+                                                               KSTART, KEND, KSTEP, &
+                                                               DX, DY, DZ, EXTCOE, RTE_SOURCE, &
+                                                               CELL_INDEX, OMP_CELL_SOLID, &
+                                                               OCT_CELL_ILW_S(1:3,1:N_CELL_ILW), N_CELL_ILW, &
+                                                               ABS_DLX_V(1:NB), ABS_DLY_V(1:NB), ABS_DLZ_V(1:NB), &
+                                                               RSA_V(1:NB), WRSA_V(1:NB), &
+                                                               WRSA_BATCH_AMB, IL_OCT_PTR, UIID_OCT_PTR, OMP_RAD_DONE)
+                        ENDIF
+                        IF (.NOT. OMP_RAD_DONE) THEN
                         IF (NB == N_OCT_BATCH .AND. NB_ALLOC == N_OCT_BATCH .AND. .NOT.SAVE_IL_UP) THEN
                            CALL SWEEP_OCTANT_3D_BFULL(IBAR,JBAR,KBAR,ISTART,IEND,ISTEP,JSTART,JEND,JSTEP, &
                                                       KSTART,KEND,KSTEP,DX,DY,DZ,EXTCOE,RTE_SOURCE, &
@@ -5362,6 +5385,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                                                            OCT_CELL_ILW_S(1:3,1:N_CELL_ILW),N_CELL_ILW, &
                                                            ABS_DLX_V,ABS_DLY_V,ABS_DLZ_V,RSA_V,WRSA_V, &
                                                            WRSA_BATCH_AMB,IL_OCT_PTR,UIID_OCT_PTR)
+                        ENDIF
                         ENDIF
 
                         ! Accumulate ghost planes when ghost intensities vary

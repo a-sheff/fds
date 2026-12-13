@@ -235,6 +235,91 @@
                 "lhs": "${hostSystemName}",
                 "rhs": "Linux"
             }
+        },
+        {
+            "name": "impi_ifx_linux_omp_gpu",
+            "binaryDir": "./Build/cmakeb/impi_ifx_linux_omp_gpu",
+            "inherits": "impi_intel",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_OMP_TARGET": "ON",
+                "OMP_TARGET_VENDOR": "INTEL",
+                "USE_HYPRE_GPU": "SYCL",
+                "USE_SAFE_OPT_FLAGS": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "impi_ifx_win_omp_gpu",
+            "binaryDir": "./Build/cmakeb/impi_ifx_win_omp_gpu",
+            "generator": "Ninja",
+            "environment": {
+                "CC": "icx",
+                "CXX": "icx",
+                "FC": "ifx"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_OMP_TARGET": "ON",
+                "OMP_TARGET_VENDOR": "INTEL",
+                "USE_HYPRE_GPU": "SYCL",
+                "USE_SAFE_OPT_FLAGS": "ON",
+                "USE_LTO": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "ompi_nvhpc_linux_omp_gpu",
+            "binaryDir": "./Build/cmakeb/ompi_nvhpc_linux_omp_gpu",
+            "generator": "Ninja",
+            "environment": {
+                "CC": "nvc",
+                "CXX": "nvc++",
+                "FC": "nvfortran"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_OMP_TARGET": "ON",
+                "OMP_TARGET_VENDOR": "NVIDIA",
+                "USE_HYPRE_GPU": "CUDA",
+                "USE_FFTW3": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "ompi_amdflang_linux_omp_gpu",
+            "binaryDir": "./Build/cmakeb/ompi_amdflang_linux_omp_gpu",
+            "generator": "Ninja",
+            "environment": {
+                "CC": "amdclang",
+                "CXX": "amdclang++",
+                "FC": "amdflang"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_OMP_TARGET": "ON",
+                "OMP_TARGET_VENDOR": "AMD",
+                "USE_HYPRE_GPU": "HIP",
+                "USE_FFTW3": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
         }
     ],
     "buildPresets": [
@@ -356,6 +441,46 @@
         {
             "name": "ompi_nvhpc_linux_rel",
             "configurePreset": "ompi_nvhpc_linux_rel",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "impi_ifx_linux_omp_gpu",
+            "configurePreset": "impi_ifx_linux_omp_gpu",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "impi_ifx_win_omp_gpu",
+            "configurePreset": "impi_ifx_win_omp_gpu",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "ompi_nvhpc_linux_omp_gpu",
+            "configurePreset": "ompi_nvhpc_linux_omp_gpu",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "ompi_amdflang_linux_omp_gpu",
+            "configurePreset": "ompi_amdflang_linux_omp_gpu",
             "jobs": 0,
             "condition": {
                 "type": "equals",
