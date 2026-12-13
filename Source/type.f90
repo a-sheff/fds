@@ -367,6 +367,7 @@ TYPE BOUNDARY_PROP2_TYPE
    REAL(EB) :: V_DEP=0._EB           !< Deposition velocity (m/s)
    REAL(EB) :: Y_O2_F=0._EB          !< Oxygen mass fraction at the surface
    REAL(EB) :: BLOWING_CORRECTION=0._EB !< Ackermann blowing correction to heat transfer coefficient
+   REAL(EB) :: Q_WATER_FILM=0._EB    !< Evaporative/sensible water-film surface cooling flux (W/m2)
 
    INTEGER :: SURF_INDEX=-1          !< Surface index
    INTEGER :: HEAT_TRANSFER_REGIME=0 !< 1=Forced convection, 2=Natural convection, 3=Impact convection, 4=Resolved
@@ -1009,6 +1010,9 @@ TYPE SURFACE_TYPE
    LOGICAL :: ALLOW_UNDERSIDE_PARTICLES=.FALSE.      !< Allow droplets to move along downward facing surfaces
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
    LOGICAL :: SKIP_INRAD = .FALSE.                   !< Only apply external flux to a surface
+   LOGICAL :: WATER_FILM_COOLING=.FALSE.             !< Physics-based water-film surface cooling/pyrolysis coupling
+   REAL(EB) :: WETTING_EFFICIENCY=1.0_EB             !< Surface wetting efficiency for water-film cooling in [0,1]
+   REAL(EB) :: MAX_WATER_FILM_THICKNESS=1.E-3_EB     !< Maximum retained water-film thickness before runoff (m)
    INTEGER :: GEOMETRY,BACKING,PROFILE,HEAT_TRANSFER_MODEL=0,NEAR_WALL_TURB_MODEL=5
    CHARACTER(LABEL_LENGTH) :: PART_ID
    CHARACTER(LABEL_LENGTH) :: ID,TEXTURE_MAP,LEAK_PATH_ID(2)
