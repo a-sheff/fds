@@ -37,8 +37,8 @@
       COLOR='CYAN' /
 
 ! Exact SH2IFT T9/T10 stagnation pressure ratio P_stag(t)/285 bar
-&RAMP ID='P_STAG_RAMP', T=  0.0, F=1.000 /
-&RAMP ID='P_STAG_RAMP', T=  2.0, F=0.887 /
+&RAMP ID='P_STAG_RAMP', T=  0.0, F=0.000 /
+&RAMP ID='P_STAG_RAMP', T=  2.0, F=0.350 /
 &RAMP ID='P_STAG_RAMP', T=  5.0, F=0.746 /
 &RAMP ID='P_STAG_RAMP', T=  8.0, F=0.634 /
 &RAMP ID='P_STAG_RAMP', T= 10.0, F=0.571 /
