@@ -3,9 +3,10 @@ cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 project(
     fds
     VERSION 6.11.2
-    LANGUAGES Fortran
+    LANGUAGES Fortran C
 )
 enable_language(Fortran)
+enable_language(C)
 
 option(USE_HYPRE           "Use the hypre library"                    ON)
 option(USE_SYSTEM_HYPRE    "Use the hypre library from the system"    OFF)
@@ -35,6 +36,9 @@ add_executable(fds
     Source/data.f90
     Source/mesh.f90
     Source/func.f90
+    Source/m_fds_accel.f90
+    Source/fds_fft_backend.c
+    Source/fds_cpu_geom_pres.c
     Source/gsmv.f90
     Source/smvv.f90
     Source/rcal.f90
@@ -132,14 +136,30 @@ endif()
 
 if (USE_OPENMP)
     # Use OpenMP
-    find_package(OpenMP REQUIRED)
+    find_package(OpenMP REQUIRED COMPONENTS Fortran)
     target_link_libraries(fds PUBLIC OpenMP::OpenMP_Fortran)
+    find_package(OpenMP COMPONENTS C)
+    if (OpenMP_C_FOUND)
+        target_link_libraries(fds PUBLIC OpenMP::OpenMP_C)
+    endif()
+endif()
+
+# Optional FFTW3 backend for CPU GEOM FFT-Schwarz preconditioner
+option(USE_FFTW3 "Use FFTW3 for CPU GEOM FFT-Schwarz preconditioner if available" ON)
+if (USE_FFTW3 AND NOT MKL_FOUND)
+    find_path(FFTW3_INCLUDE_DIR fftw3.h HINTS ENV FFTW_ROOT /opt/homebrew/opt/fftw /usr/local/opt/fftw PATH_SUFFIXES include)
+    find_library(FFTW3_LIBRARY NAMES fftw3 libfftw3-3 HINTS ENV FFTW_ROOT /opt/homebrew/opt/fftw /usr/local/opt/fftw PATH_SUFFIXES lib)
+    if (FFTW3_INCLUDE_DIR AND FFTW3_LIBRARY)
+        target_compile_definitions(fds PRIVATE WITH_FFTW3)
+        target_include_directories(fds PRIVATE "${FFTW3_INCLUDE_DIR}")
+        target_link_libraries(fds PRIVATE "${FFTW3_LIBRARY}")
+    endif()
 endif()
 
 # Set compiler flags for various compilers
 set(_is_release "$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>")
 if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(fds PRIVATE -cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics)
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics>)
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT GNU_LINUX_ARCH STREQUAL "")
             separate_arguments(_fds_gnu_linux_arch_list NATIVE_COMMAND "${GNU_LINUX_ARCH}")
@@ -157,7 +177,7 @@ if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
         endif()
     endif()
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
-    target_compile_options(fds PRIVATE -fpp )
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fpp>)
     # When compiling with Intel on Linux, enable the IFPORT library
     if (LINUX)
         target_compile_definitions(fds PRIVATE USE_IFPORT)
@@ -170,21 +190,21 @@ elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID S
         endif()
     else()
         # When compiling with Intel and not on Windows apply -no-wrap-margin.
-        target_compile_options(fds PRIVATE -no-wrap-margin)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-no-wrap-margin>)
     endif()
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC")
-    target_compile_options(fds PRIVATE -Mpreprocess -Mrecursive)
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-Mpreprocess;-Mrecursive>)
     # nvfortran does not support the F2018 IMPLICIT NONE (TYPE,EXTERNAL); the preprocessor turns it into IMPLICIT NONE.
-    target_compile_options(fds PRIVATE "-DNONE(T,E)=NONE")
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-DNONE(T,E)=NONE>)
 endif()
 
 # If we are using the old Intel Fortran compiler (ifort) suppress the warning
 # that this is an old compiler.
 if(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" )
     if(WIN32)
-        target_compile_options(fds PRIVATE /Qdiag-disable:10448)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:/Qdiag-disable:10448>)
     else()
-        target_compile_options(fds PRIVATE -diag-disable=10448)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-diag-disable=10448>)
     endif()
 endif()
 
@@ -276,6 +296,10 @@ if(USE_SUNDIALS)
         target_compile_definitions(fds PRIVATE WITH_SUNDIALS)
         target_compile_definitions(fds PRIVATE SUNDIALS_PP="${SUNDIALS_VERSION}")
     endif()
+endif()
+
+if (NOT WIN32)
+    target_link_libraries(fds PRIVATE m)
 endif()
 
 install(TARGETS fds)

@@ -48,6 +48,15 @@ else
 # For OSX get CLT version and check static libquadmath availability:
   CLT_VERSION := $(shell ../Scripts/osx_clt.sh)
   QUADMATH_OSX = $(if $(filter-out libquadmath.a,$(shell $(or $(COMP_FC),gfortran) -print-file-name=libquadmath.a 2>/dev/null)),-static-libquadmath,)
+# Match Homebrew/system gcc-<major> to gfortran for unified libgomp on macOS/Linux
+  GNU_MAJOR := $(shell $(or $(COMP_FC),gfortran) -dumpversion 2>/dev/null | cut -d. -f1)
+  GNU_CC_MATCH := $(shell command -v gcc-$(GNU_MAJOR) 2>/dev/null || command -v gcc 2>/dev/null || command -v cc)
+  GNU_CC_IS_GCC := $(shell $(GNU_CC_MATCH) --version 2>/dev/null | grep -qiE "Free Software Foundation|gcc" && echo 1 || echo 0)
+  ifeq ($(GNU_CC_IS_GCC),1)
+    GNU_C_OMP := -fopenmp
+  else
+    GNU_C_OMP :=
+  endif
 endif
 
 # Rewritten only when the hash differs from the stored value
@@ -90,6 +99,7 @@ GFORTRAN_OPTIONS=
 LTO_FLAGS ?= -flto=auto
 
 FFLAGSMKL =
+CFLAGSMKL =
 LFLAGSMKL_INTEL =
 LFLAGSMKL_INTEL_OPENMP =
 LFLAGSMKL_GNU_OPENMP =
@@ -101,6 +111,40 @@ FFLAGS_SUNDIALS =
 LFLAGS_SUNDIALS =
 FFLAGS_HYPRE =
 LFLAGS_HYPRE =
+
+# Optional FFTW3 backend for CPU GEOM FFT-Schwarz preconditioner (auto-detected on Unix unless DISABLE_FFTW3=1)
+CFLAGS_FFTW =
+LFLAGS_FFTW =
+FFTW_INC_DIR ?=
+FFTW_LIB_DIR ?=
+ifeq ($(IS_WINDOWS),0)
+  ifneq ($(DISABLE_FFTW3),1)
+    ifeq ($(FFTW_INC_DIR),)
+      ifneq (,$(wildcard $(FFTW_ROOT)/include/fftw3.h))
+        FFTW_INC_DIR := $(FFTW_ROOT)/include
+        FFTW_LIB_DIR := $(FFTW_ROOT)/lib
+      else ifneq (,$(wildcard /opt/homebrew/opt/fftw/include/fftw3.h))
+        FFTW_INC_DIR := /opt/homebrew/opt/fftw/include
+        FFTW_LIB_DIR := /opt/homebrew/opt/fftw/lib
+      else ifneq (,$(wildcard /usr/local/opt/fftw/include/fftw3.h))
+        FFTW_INC_DIR := /usr/local/opt/fftw/include
+        FFTW_LIB_DIR := /usr/local/opt/fftw/lib
+      else ifneq (,$(wildcard /usr/include/fftw3.h))
+        FFTW_INC_DIR := /usr/include
+        FFTW_LIB_DIR := /usr/lib
+      endif
+    endif
+    ifneq ($(FFTW_INC_DIR),)
+      CFLAGS_FFTW = -DWITH_FFTW3 -I$(FFTW_INC_DIR)
+      LFLAGS_FFTW = -L$(FFTW_LIB_DIR) -lfftw3
+    endif
+  endif
+else
+  ifdef FFTW_ROOT
+    CFLAGS_FFTW = /DWITH_FFTW3 /I"$(FFTW_ROOT)\include"
+    LFLAGS_FFTW = "$(FFTW_ROOT)\lib\libfftw3-3.lib"
+  endif
+endif
 
 ifdef MKLROOT # This assumes the MKL library is available.
 #Set MKLLIBDIR
@@ -120,12 +164,14 @@ $(info MKLLIBDIR = $(MKLLIBDIR))
 ifeq ($(shell echo "check_quotes"),"check_quotes")
   # windows
   FFLAGSMKL = -DWITH_MKL /I"$(MKLROOT)\include"
+  CFLAGSMKL = /DWITH_MKL /I"$(MKLROOT)\include"
   COMMON_MKL_LIBS = "$(MKLLIBDIR)\mkl_intel_lp64.lib" "$(MKLLIBDIR)\mkl_core.lib" "$(MKLLIBDIR)\mkl_blacs_intelmpi_lp64.lib"
   LFLAGSMKL_INTEL = $(COMMON_MKL_LIBS) "$(MKLLIBDIR)\mkl_sequential.lib"
   LFLAGSMKL_INTEL_OPENMP = $(COMMON_MKL_LIBS) "$(MKLLIBDIR)\mkl_intel_thread.lib"
 else
 # linux
   FFLAGSMKL = -DWITH_MKL -I$(MKLROOT)/include
+  CFLAGSMKL = -DWITH_MKL -I$(MKLROOT)/include
   COMMON_MKL_LIBS = ${MKLLIBDIR}/libmkl_intel_lp64.a ${MKLLIBDIR}/libmkl_core.a -lpthread -lm -ldl
 
   # impi_intel_linux targets
@@ -162,7 +208,10 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
    LFLAGS_HYPRE_WIN = "$(HYPRE_HOME)\lib\HYPRE.lib"
 endif
 
-obj_mpi = vers.o prec.o cons.o chem.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o smvv.o rcal.o turb.o soot.o \
+obj_c = fds_fft_backend.o fds_cpu_geom_pres.o
+objwin_c = fds_fft_backend.obj fds_cpu_geom_pres.obj
+
+obj_mpi = vers.o prec.o cons.o chem.o prop.o devc.o type.o data.o mesh.o func.o m_fds_accel.o gsmv.o smvv.o rcal.o turb.o soot.o \
           pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
           wall.o fire.o velo.o pres.o init.o dump.o read.o divg.o main.o
 
@@ -180,12 +229,16 @@ setup:
 setup_win:
 %.obj : %.mod
 
-.SUFFIXES: .f90 .o .obj
+.SUFFIXES: .f90 .c .o .obj
 
 .f90.o:
 	$(FCOMPL) -c $(FFLAGS) $<
 .f90.obj:
 	$(FCOMPL) -c $(FFLAGS) $<
+.c.o:
+	$(CCOMPL) -c $(CFLAGS) $< -o $@
+.c.obj:
+	$(CCOMPL) /c $(CFLAGS) $< /Fo$@
 
 # Files which have OpenMP compiler directives are compiled using the FOPENMPFLAG and can be enabled/disabled on a per-file basis.
 
@@ -225,171 +278,211 @@ WIN_IPO ?=
 impi_intel_win : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
 impi_intel_win : FFLAGS = $(strip -D_WIN32 $(WIN_IPO) /O2) /I$(MPIINCLUDE) /wrap-margin- $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE_WIN) $(FFLAGS_SUNDIALS_WIN)
+impi_intel_win : CFLAGS = /D_WIN32 /O2 $(CFLAGS_FFTW) $(CFLAGSMKL)
 impi_intel_win : FCOMPL = $(COMP_FC)
+impi_intel_win : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win : obj = fds_impi_intel_win
-impi_intel_win : setup_win $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+impi_intel_win : setup_win $(objwin_c) $(objwin_mpi)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_vt : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_vt : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
 impi_intel_win_vt : FFLAGS = $(strip -D_WIN32 $(WIN_IPO) /O2) /I$(MPIINCLUDE) /wrap-margin- $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE_WIN) $(FFLAGS_SUNDIALS_WIN) /Zi /D "TBB_USE_THREADING_TOOLS"
+impi_intel_win_vt : CFLAGS = /D_WIN32 /O2 /Zi $(CFLAGS_FFTW) $(CFLAGSMKL)
 impi_intel_win_vt : FCOMPL = $(COMP_FC)
+impi_intel_win_vt : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_vt : obj = fds_impi_intel_win_vt
-impi_intel_win_vt : setup_win $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+impi_intel_win_vt : setup_win $(objwin_c) $(objwin_mpi)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 
 impi_intel_win_openmp : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_openmp : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
 impi_intel_win_openmp : FFLAGS = $(strip -D_WIN32 $(WIN_IPO) /O2) /I$(MPIINCLUDE) /wrap-margin- $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE_WIN) $(FFLAGS_SUNDIALS_WIN)
+impi_intel_win_openmp : CFLAGS = /D_WIN32 /O2 /Qopenmp $(CFLAGS_FFTW) $(CFLAGSMKL)
 impi_intel_win_openmp : FOPENMPFLAGS = /Qopenmp
 impi_intel_win_openmp : FCOMPL = $(COMP_FC)
+impi_intel_win_openmp : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_openmp : obj = fds_impi_intel_win_openmp
-impi_intel_win_openmp : setup_win $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+impi_intel_win_openmp : setup_win $(objwin_c) $(objwin_mpi)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_dv : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_dv : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
 impi_intel_win_dv : FFLAGS = -D_WIN32 /O1 /I$(MPIINCLUDE) /Z7 /traceback /debug:full /wrap-margin- $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE_WIN) $(FFLAGS_SUNDIALS_WIN)
+impi_intel_win_dv : CFLAGS = /D_WIN32 /O1 /Z7 $(CFLAGS_FFTW) $(CFLAGSMKL)
 impi_intel_win_dv : FCOMPL = $(COMP_FC)
+impi_intel_win_dv : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_dv : obj = fds_impi_intel_win_dv
-impi_intel_win_dv : setup_win $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+impi_intel_win_dv : setup_win $(objwin_c) $(objwin_mpi)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_openmp_dv : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_openmp_dv : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
 impi_intel_win_openmp_dv : FFLAGS = -D_WIN32 /O1 /I$(MPIINCLUDE) /Z7 /traceback /debug:full /wrap-margin- $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE_WIN) $(FFLAGS_SUNDIALS_WIN)
+impi_intel_win_openmp_dv : CFLAGS = /D_WIN32 /O1 /Z7 /Qopenmp $(CFLAGS_FFTW) $(CFLAGSMKL)
 impi_intel_win_openmp_dv : FOPENMPFLAGS = /Qopenmp
 impi_intel_win_openmp_dv : FCOMPL = $(COMP_FC)
+impi_intel_win_openmp_dv : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_openmp_dv : obj = fds_impi_intel_win_openmp_dv
-impi_intel_win_openmp_dv : setup_win $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+impi_intel_win_openmp_dv : setup_win $(objwin_c) $(objwin_mpi)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_db : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_db : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
 impi_intel_win_db : FFLAGS = -D_WIN32 /Od /nologo /debug:all /I$(MPIINCLUDE) /Z7 /extend-source:132 /warn:unused /warn:nointerfaces /Qtrapuv /fp:strict /fp:except /traceback /check:all /stand:f23 /wrap-margin- $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE_WIN) $(FFLAGS_SUNDIALS_WIN)
+impi_intel_win_db : CFLAGS = /D_WIN32 /Od /Z7 $(CFLAGS_FFTW) $(CFLAGSMKL)
 impi_intel_win_db : FCOMPL = $(COMP_FC)
+impi_intel_win_db : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_db : obj = fds_impi_intel_win_db
-impi_intel_win_db : setup_win $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+impi_intel_win_db : setup_win $(objwin_c) $(objwin_mpi)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_openmp_db : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_openmp_db : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
 impi_intel_win_openmp_db : FFLAGS = -D_WIN32 /Od /nologo /debug:all /I$(MPIINCLUDE) /Z7 /extend-source:132 /warn:unused /warn:nointerfaces /Qtrapuv /fp:strict /fp:except /traceback /check:all /stand:f23 /wrap-margin- $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE_WIN) $(FFLAGS_SUNDIALS_WIN)
+impi_intel_win_openmp_db : CFLAGS = /D_WIN32 /Od /Z7 /Qopenmp $(CFLAGS_FFTW) $(CFLAGSMKL)
 impi_intel_win_openmp_db : FOPENMPFLAGS = /Qopenmp
 impi_intel_win_openmp_db : FCOMPL = $(COMP_FC)
+impi_intel_win_openmp_db : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_openmp_db : obj = fds_impi_intel_win_openmp_db
-impi_intel_win_openmp_db : setup_win $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+impi_intel_win_openmp_db : setup_win $(objwin_c) $(objwin_mpi)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 # Linux Intel Fortran Compiler and Intel MPI
 
 impi_intel_linux : FFLAGS = -O2 -ipo -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) -DUSE_IFPORT
-impi_intel_linux : LFLAGSMKL = $(LFLAGSMKL_INTEL) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+impi_intel_linux : CFLAGS = -O2 $(CFLAGS_FFTW) $(CFLAGSMKL)
+impi_intel_linux : LFLAGSMKL = $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 impi_intel_linux : FCOMPL = $(COMP_FC)
+impi_intel_linux : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_linux : obj = fds_impi_intel_linux
-impi_intel_linux : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+impi_intel_linux : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 impi_intel_linux_openmp : FFLAGS = -O2 -ipo -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) -DUSE_IFPORT
-impi_intel_linux_openmp : LFLAGSMKL = $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+impi_intel_linux_openmp : CFLAGS = -O2 -qopenmp $(CFLAGS_FFTW) $(CFLAGSMKL)
+impi_intel_linux_openmp : LFLAGSMKL = $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 impi_intel_linux_openmp : FCOMPL = $(COMP_FC)
+impi_intel_linux_openmp : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_linux_openmp : FOPENMPFLAGS = -qopenmp
 impi_intel_linux_openmp : obj = fds_impi_intel_linux_openmp
-impi_intel_linux_openmp : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+impi_intel_linux_openmp : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 impi_intel_linux_db : FFLAGS = -check all -warn all -diag-error=remark,warn,error -O0 -g -traceback -fpe0 -nofltconsistency -stand f2023 -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) -DUSE_IFPORT
-impi_intel_linux_db : LFLAGSMKL = $(LFLAGSMKL_INTEL) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+impi_intel_linux_db : CFLAGS = -O0 -g $(CFLAGS_FFTW) $(CFLAGSMKL)
+impi_intel_linux_db : LFLAGSMKL = $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 impi_intel_linux_db : FCOMPL = $(COMP_FC)
+impi_intel_linux_db : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_linux_db : obj = fds_impi_intel_linux_db
-impi_intel_linux_db : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+impi_intel_linux_db : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 impi_intel_linux_openmp_db : FFLAGS = -check all -warn all -diag-error=remark,warn,error -O0 -g -traceback -fpe0 -nofltconsistency -stand f2023 -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) -DUSE_IFPORT
-impi_intel_linux_openmp_db : LFLAGSMKL = $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+impi_intel_linux_openmp_db : CFLAGS = -O0 -g -qopenmp $(CFLAGS_FFTW) $(CFLAGSMKL)
+impi_intel_linux_openmp_db : LFLAGSMKL = $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 impi_intel_linux_openmp_db : FCOMPL = $(COMP_FC)
+impi_intel_linux_openmp_db : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_linux_openmp_db : FOPENMPFLAGS = -qopenmp
 impi_intel_linux_openmp_db : obj = fds_impi_intel_linux_openmp_db
-impi_intel_linux_openmp_db : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+impi_intel_linux_openmp_db : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 impi_intel_linux_dv : FFLAGS = -warn unused -O1 -g -traceback -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) -DUSE_IFPORT
-impi_intel_linux_dv : LFLAGSMKL = $(LFLAGSMKL_INTEL) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+impi_intel_linux_dv : CFLAGS = -O1 -g $(CFLAGS_FFTW) $(CFLAGSMKL)
+impi_intel_linux_dv : LFLAGSMKL = $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 impi_intel_linux_dv : FCOMPL = $(COMP_FC)
+impi_intel_linux_dv : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_linux_dv : obj = fds_impi_intel_linux_dv
-impi_intel_linux_dv : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+impi_intel_linux_dv : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 impi_intel_linux_openmp_dv : FFLAGS = -warn unused -O1 -g -traceback -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) -DUSE_IFPORT
-impi_intel_linux_openmp_dv : LFLAGSMKL = $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+impi_intel_linux_openmp_dv : CFLAGS = -O1 -g -qopenmp $(CFLAGS_FFTW) $(CFLAGSMKL)
+impi_intel_linux_openmp_dv : LFLAGSMKL = $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 impi_intel_linux_openmp_dv : FCOMPL = $(COMP_FC)
+impi_intel_linux_openmp_dv : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_linux_openmp_dv : FOPENMPFLAGS = -qopenmp
 impi_intel_linux_openmp_dv : obj = fds_impi_intel_linux_openmp_dv
-impi_intel_linux_openmp_dv : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+impi_intel_linux_openmp_dv : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 # OSX Intel Fortran and Open MPI
 
 ompi_intel_osx : FFLAGS = -O2 -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_intel_osx : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_intel_osx : CFLAGS = -O2 $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_intel_osx : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_intel_osx : LFLAGS = -static-intel
 ompi_intel_osx : FCOMPL = $(COMP_FC)
+ompi_intel_osx : CCOMPL = $(or $(COMP_CC),cc)
 ompi_intel_osx : obj = fds_ompi_intel_osx
-ompi_intel_osx : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(LFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_intel_osx : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(LFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 ompi_intel_osx_openmp : FFLAGS = -O2 -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_intel_osx_openmp : LFLAGSMKL = $(LFLAGSMKL_CUSTOM_OPENMP) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_intel_osx_openmp : CFLAGS = -O2 $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_intel_osx_openmp : LFLAGSMKL = $(LFLAGSMKL_CUSTOM_OPENMP) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_intel_osx_openmp : LFLAGS = -static-intel
 ompi_intel_osx_openmp : FOPENMPFLAGS = -qopenmp -qopenmp-link static
 ompi_intel_osx_openmp : FCOMPL = $(COMP_FC)
+ompi_intel_osx_openmp : CCOMPL = $(or $(COMP_CC),cc)
 ompi_intel_osx_openmp : obj = fds_ompi_intel_osx_openmp
-ompi_intel_osx_openmp : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(LFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_intel_osx_openmp : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(LFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 ompi_intel_osx_db : FFLAGS = -check all -fp-stack-check -warn unused -O0 -auto -WB -g -traceback -fpe0 -nofltconsistency -stand:f23 -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_intel_osx_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_intel_osx_db : CFLAGS = -O0 -g $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_intel_osx_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_intel_osx_db : LFLAGS = -static-intel
 ompi_intel_osx_db : FCOMPL = $(COMP_FC)
+ompi_intel_osx_db : CCOMPL = $(or $(COMP_CC),cc)
 ompi_intel_osx_db : obj = fds_ompi_intel_osx_db
-ompi_intel_osx_db : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(LFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_intel_osx_db : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(LFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 ompi_intel_osx_openmp_db : FFLAGS = -check all -fp-stack-check -warn unused -O0 -auto -WB -g -traceback -fpe0 -nofltconsistency -stand:f23 -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_intel_osx_openmp_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM_OPENMP) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_intel_osx_openmp_db : CFLAGS = -O0 -g $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_intel_osx_openmp_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM_OPENMP) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_intel_osx_openmp_db : LFLAGS = -static-intel
 ompi_intel_osx_openmp_db : FOPENMPFLAGS = -qopenmp -qopenmp-link static
 ompi_intel_osx_openmp_db : FCOMPL = $(COMP_FC)
+ompi_intel_osx_openmp_db : CCOMPL = $(or $(COMP_CC),cc)
 ompi_intel_osx_openmp_db : obj = fds_ompi_intel_osx_openmp_db
-ompi_intel_osx_openmp_db : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(LFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_intel_osx_openmp_db : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(LFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 ompi_intel_osx_dv : FFLAGS = -warn unused -O1 -g -traceback -no-wrap-margin  $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_intel_osx_dv : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_intel_osx_dv : CFLAGS = -O1 -g $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_intel_osx_dv : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_intel_osx_dv : LFLAGS = -static-intel
 ompi_intel_osx_dv : FCOMPL = $(COMP_FC)
+ompi_intel_osx_dv : CCOMPL = $(or $(COMP_CC),cc)
 ompi_intel_osx_dv : obj = fds_ompi_intel_osx_dv
-ompi_intel_osx_dv : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(LFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_intel_osx_dv : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(LFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 ompi_intel_osx_openmp_dv : FFLAGS = -warn unused -O1 -g -traceback -no-wrap-margin  $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_intel_osx_openmp_dv : LFLAGSMKL = $(LFLAGSMKL_CUSTOM_OPENMP) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_intel_osx_openmp_dv : CFLAGS = -O1 -g $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_intel_osx_openmp_dv : LFLAGSMKL = $(LFLAGSMKL_CUSTOM_OPENMP) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_intel_osx_openmp_dv : LFLAGS = -static-intel
 ompi_intel_osx_openmp_dv : FOPENMPFLAGS = -qopenmp -qopenmp-link static
 ompi_intel_osx_openmp_dv : FCOMPL = $(COMP_FC)
+ompi_intel_osx_openmp_dv : CCOMPL = $(or $(COMP_CC),cc)
 ompi_intel_osx_openmp_dv : obj = fds_ompi_intel_osx_openmp_dv
-ompi_intel_osx_openmp_dv : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(LFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_intel_osx_openmp_dv : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(LFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 #*** Intel compiler and OpenMPI in Linux ****
 
 ompi_intel_linux : FFLAGS = -O2 -ipo -no-wrap-margin $(GITINFO) $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) -DUSE_IFPORT
-ompi_intel_linux : LFLAGSMKL = $(LFLAGSMKL_OMPI_INTEL_LINUX) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_intel_linux : CFLAGS = -O2 $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_intel_linux : LFLAGSMKL = $(LFLAGSMKL_OMPI_INTEL_LINUX) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_intel_linux : FCOMPL = $(COMP_FC)
+ompi_intel_linux : CCOMPL = $(or $(COMP_CC),icx)
 ompi_intel_linux : obj = fds_ompi_intel_linux
-ompi_intel_linux : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_intel_linux : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 #*** GNU Compilers ***
 
@@ -401,60 +494,74 @@ else
 endif
 
 ompi_gnu_linux : FFLAGS = $(strip -O3 $(GNU_LINUX_ARCH) $(LTO_FLAGS) -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_linux : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_linux : CFLAGS = -O3 $(GNU_C_OMP) $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_linux : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_gnu_linux : FCOMPL = $(COMP_FC)
+ompi_gnu_linux : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_linux : FOPENMPFLAGS = -fopenmp
 ompi_gnu_linux : obj = fds_ompi_gnu_linux
-ompi_gnu_linux : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_gnu_linux : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 ompi_gnu_linux_db : FFLAGS = -O0 -std=f2018 -ggdb -finit-real=snan -finit-integer=-999999 -Wall -Werror -Wunused-parameter -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics -fbounds-check $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_linux_db : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_linux_db : CFLAGS = -O0 -g -Wall -Wextra $(GNU_C_OMP) $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_linux_db : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_gnu_linux_db : FCOMPL = $(COMP_FC)
+ompi_gnu_linux_db : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_linux_db : FOPENMPFLAGS = -fopenmp
 ompi_gnu_linux_db : obj = fds_ompi_gnu_linux_db
-ompi_gnu_linux_db : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_gnu_linux_db : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 ompi_gnu_linux_dv : FFLAGS = -O1 -fbacktrace -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_linux_dv : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_linux_dv : CFLAGS = -O1 -g $(GNU_C_OMP) $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_linux_dv : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_gnu_linux_dv : FCOMPL = $(COMP_FC)
+ompi_gnu_linux_dv : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_linux_dv : FOPENMPFLAGS = -fopenmp
 ompi_gnu_linux_dv : obj = fds_ompi_gnu_linux_dv
-ompi_gnu_linux_dv : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
+ompi_gnu_linux_dv : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL)
 
 ompi_gnu_osx : FFLAGS = -O3 -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_osx : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_osx : CFLAGS = -O3 $(GNU_C_OMP) $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_osx : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_gnu_osx : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
 ompi_gnu_osx : FCOMPL = $(COMP_FC)
+ompi_gnu_osx : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_osx : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx : obj = fds_ompi_gnu_osx
-ompi_gnu_osx : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL) $(LFLAGS)
 
 ompi_gnu_osx_db : FFLAGS = -O0 -std=f2018 -ggdb -Wall -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_osx_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_osx_db : CFLAGS = -O0 -g -Wall -Wextra $(GNU_C_OMP) $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_osx_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_gnu_osx_db : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
 ompi_gnu_osx_db : FCOMPL = $(COMP_FC)
+ompi_gnu_osx_db : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_osx_db : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_db : obj = fds_ompi_gnu_osx_db
-ompi_gnu_osx_db : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_db : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL) $(LFLAGS)
 
 ompi_gnu_osx_dv : FFLAGS = -O1 -fbacktrace -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_osx_dv : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_osx_dv : CFLAGS = -O1 -g $(GNU_C_OMP) $(CFLAGS_FFTW) $(CFLAGSMKL)
+ompi_gnu_osx_dv : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(LFLAGS_FFTW) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
 ompi_gnu_osx_dv : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
 ompi_gnu_osx_dv : FCOMPL = $(COMP_FC)
+ompi_gnu_osx_dv : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_osx_dv : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_dv : obj = fds_ompi_gnu_osx_dv
-ompi_gnu_osx_dv : setup $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_dv : setup $(obj_c) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(LFLAGSMKL) $(LFLAGS)
 
 
 
 # *** Object Dependencies ***
 
+fds_fft_backend.o :
+fds_cpu_geom_pres.o :
 vers.o : .git_hash_stamp
 prec.o :
 imkl.o :
@@ -467,6 +574,7 @@ data.o : prec.o func.o cons.o prop.o
 rcal.o : func.o prec.o cons.o
 mesh.o : prec.o type.o
 func.o : prec.o prop.o cons.o type.o mesh.o devc.o
+m_fds_accel.o : prec.o cons.o type.o mesh.o
 gsmv.o : prec.o func.o cons.o mesh.o
 smvv.o : geom.o prec.o func.o cons.o data.o
 turb.o : prec.o func.o cons.o mesh.o
@@ -483,13 +591,15 @@ mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o
 wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o
 fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o
 velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o
-pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o
+pres.o : func.o prec.o cons.o type.o mesh.o m_fds_accel.o pois.o velo.o geom.o ccib.o imkl.o
 init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o
 dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o
 read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o turb.o
 divg.o : func.o prec.o cons.o type.o mesh.o mass.o ccib.o
 main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o
 
+fds_fft_backend.obj :
+fds_cpu_geom_pres.obj :
 vers.obj : .git_hash_stamp
 prec.obj :
 imkl.obj :
@@ -502,6 +612,7 @@ data.obj : prec.obj func.obj cons.obj prop.obj
 rcal.obj : func.obj prec.obj cons.obj
 mesh.obj : prec.obj type.obj
 func.obj : prec.obj prop.obj cons.obj type.obj mesh.obj devc.obj
+m_fds_accel.obj : prec.obj cons.obj type.obj mesh.obj
 gsmv.obj : prec.obj func.obj cons.obj mesh.obj
 smvv.obj : geom.obj prec.obj func.obj cons.obj data.obj
 turb.obj : prec.obj func.obj cons.obj mesh.obj
@@ -518,7 +629,7 @@ mass.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj soot.obj geom.o
 wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj
 fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj
 velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj
-pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj
+pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj m_fds_accel.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj
 init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj
 dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj
 read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj turb.obj
