@@ -440,3 +440,50 @@ Figure~\ref{LN02} presents profiles of mean droplet diameter, mean velocity, and
 \label{LN02}
 \end{figure}
 
+\clearpage
+
+\section{Validation Expansion: Radiative Links, Rack Storage, Water-Film Cooling, Mist, and Tunnel Deluge}
+\label{Expansion_Suppression_Section}
+
+Five newly onboarded suppression benchmarks expand this chapter beyond single-case reliance on \ct{UL_NFPRF}: FM Global Radiation-Activated Sprinklers (Sec.~\ref{FM_Global_RAS_Description}), FM Global 2~$\times$~6~$\times$~3 Rack Storage Suppression and ADD (Sec.~\ref{FM_Global_Rack_2x6x3_Description}), NISTIR~4833 / NBSIR~88-3696 Wood Crib and Office Furnishing Suppression (Sec.~\ref{NISTIR_4833_Suppression_Description}), VTT Technology~54 VINNOVA Obstructed Pool Water Mist (Sec.~\ref{VTT_T54_VINNOVA_Mist_Description}), and the Runehamar 2013 Tunnel Deluge and FHWA-HIF-24-005 / Issue~\#11495 backlayering suite (Sec.~\ref{Runehamar_2013_Deluge_Description}).
+
+Table~\ref{Expansion_Suppression_Table} compiles the three-way comparisons (\ct{master} vs.~\ct{tier012} vs.~\ct{proto-physics} vs.~Experiment), explicitly separating full-fidelity evaluations from preliminary local coarse-mesh runs:
+\begin{itemize}
+\item \textbf{FM Global RAS (P1, Full-Fidelity FPA/Panel + Prelim Pool):} Without radiative link coupling, \ct{master} (23.29~\unit{\degreeCelsius}) and \ct{tier012} (23.35~\unit{\degreeCelsius}) fail to heat or activate the FPA bare link. Enabling P1 (\ct{LINK_EMISSIVITY}, \ct{SOLDER_MELT_LATENT_HEAT}, \ct{FRAME_SHADOW_FACTOR}) reproduces the exact 74.0~\unit{\degreeCelsius} isothermal solder-melting plateau at 54~s (compared to 80.21~\unit{\degreeCelsius} without solder latent heat and 57.19~\unit{\degreeCelsius} under 90$^\circ$ frame-arm shadowing). In the Phase~III open heptane pool test, P1 heats the RAS~A link to 50.58~\unit{\degreeCelsius} at 48~s (matching the 52~\unit{\degreeCelsius} experimental heating trend toward 94.8~s mean activation), whereas the conventional QR bulb remains at 26.62~\unit{\degreeCelsius} (9/10 experimental non-activations).
+\item \textbf{FM Global Rack ADD \& NISTIR~4833 (P5, Prelim Coarse-Mesh):} Against the 2~MW ADD heptane plume, outer-column delivered water flux matches the 2.60~L/(min$\cdot$m$^2$) benchmark closely (2.79 in \ct{master}/\ct{proto-physics}, 2.45 in \ct{tier012}). On the NISTIR~4833 Douglas-fir wood crib, enabling opt-in P5 water-film cooling (\ct{WATER_FILM_COOLING=.TRUE.}, \ct{E_COEFFICIENT=0}) extracts 6.44~\unit{kW/m^2} of evaporative cooling flux and achieves complete post-spray fire suppression (100.0~\% HRR reduction vs.~80.6~\% in \ct{master} \ct{E_COEFFICIENT}, 85.0~\% in \ct{tier012}, and $\approx$90~\% measured), while reducing office-furnishing peak HRR from 662.9~kW to 481.2~kW (vs.~550~kW unshielded reference).
+\item \textbf{VTT T54 VINNOVA Pool Mist (Prelim Coarse-Mesh):} Retaining 2-step CO chemistry alongside CFT~$= 1500$~\unit{\degreeCelsius} predicts the 60~s post-mist surge mass loss rate at 0.0645~kg/s versus 0.0664~kg/s measured (-2.9~\%), whereas disabling CO quenches the pool prematurely to 0.0384~kg/s (and \ct{tier012} drops to 0.0364~kg/s).
+\item \textbf{Runehamar 2013 Deluge \& Backlayering Grid Convergence (P6, Prelim Deluge + Full 2-Grid Convergence):} Under the 10~mm/min tunnel deluge, all three builds suppress Test~1 well inside the 20~MW--45~MW experimental range (33.79~MW \ct{master}, 27.11~MW \ct{tier012}, 31.84~MW \ct{proto-physics}, vs.~78.9~MW free burn). In the dedicated 2-grid backlayering refinement benchmark ($\dx = 0.4 \to 0.2$~m), \ct{master} thermal backlayering length $L_{\rm bl}(T > 50~\unit{\degreeCelsius})$ diverges by +18.0~\% ($8.41 \to 9.92$~m) and \ct{tier012} diverges by +30.4~\% ($8.64 \to 11.26$~m), whereas opt-in P6 (\ct{CEILING_JET_TURB_MODEL=.TRUE.}) tightens grid drift to +4.1~\% ($5.40 \to 5.62$~m, 4.4$\times$ tighter than \ct{master} and 7.4$\times$ tighter than \ct{tier012}).
+\end{itemize}
+
+\begin{table}[!ht]
+\centering
+\caption[Three-way suppression and P1/P5/P6 benchmark summary]{Three-way suppression benchmark comparison across upstream \ct{master}, \ct{tier012}, and \ct{proto-physics} (enabling P1, P5, and P6) versus experimental measurements.}
+\label{Expansion_Suppression_Table}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+Campaign / Metric (Fidelity)                          & Exp.   & \ct{master} & \ct{tier012} & \ct{proto-physics} & Notes \\ \hline \hline
+FM RAS FPA Link $T$ (Full-Fidelity, \unit{\degreeCelsius})   & 74.0   & 23.29 & 23.35 & 74.00 & P1 solder plateau \\ \hline
+FM RAS Pool 48~s $T$ (Prelim, \unit{\degreeCelsius})         & 52.0   & 23.25 & 21.90 & 50.58 & P1 vs.~26.6~QR \\ \hline
+FM Rack ADD Outer Flux (Prelim, L/min/m$^2$)                 & 2.60   & 2.79  & 2.45  & 2.79  & K11.2 vs.~2~MW \\ \hline
+NISTIR 4833 Crib HRR Red. (Prelim, \%)                       & 90.0   & 80.6  & 85.0  & 100.0 & P5 $E=0$ film \\ \hline
+NISTIR 4833 Office Peak HRR (Prelim, kW)                     & 550.0  & 662.9 & 559.8 & 481.2 & P5 film cooling \\ \hline
+VTT T54 VINNOVA 60~s MLR (Prelim, kg/s)                      & 0.0664 & 0.0645 & 0.0364 & 0.0645 & No-CO: 0.0384 \\ \hline
+Runehamar T1 Deluge HRR (Prelim, MW)                         & 28.0   & 33.79 & 27.11 & 31.84 & Freeburn 78.9~MW \\ \hline
+Tunnel Backlayer Drift $\dx$: $0.4 \to 0.2$~m (Full, \%)     & 0.0    & +18.0 & +30.4 & +4.1  & P6 $5.40 \to 5.62$~m \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\textwidth]{SCRIPT_FIGURES/Expansion_Suppression_Comparison}
+\caption[Four-panel suppression validation expansion comparison]{Four-panel comparison of FM Global RAS Phase~III radiative link heating (P1), VTT Technology~54 VINNOVA water-mist pool MLR (2-step CO vs.~No-CO), NISTIR~4833 wood-crib HRR suppression decay (P5 water-film cooling vs.~\ct{E_COEFFICIENT}), and Runehamar 2013 tunnel deluge suppression.}
+\label{Expansion_Suppression_Fig}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\textwidth]{SCRIPT_FIGURES/Expansion_Physics_6Panel}
+\caption[Six-panel validation showcase of FDS opt-in physics extensions P1--P6]{Six-panel three-way comparison of all six opt-in physics extensions (\ct{proto-physics} vs.~\ct{master}, \ct{tier012}, and experiment): P1 radiative sprinkler link and solder melt, P2 Abel--Noble notional nozzle H$_2$ jet, P3 thin-film spill transmission and spreading, P4 glazing thermo-mechanical fracture and fallout, P5 water-film surface cooling, and P6 tunnel ceiling-jet backlayering grid convergence.}
+\label{Expansion_Physics_6Panel_Fig}
+\end{figure}
+

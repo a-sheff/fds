@@ -803,6 +803,20 @@ Two sets of experiments were performed. The first made use of a sonic anemometer
 The FDS model of the facility makes use of the particle screen drag model to create the pressure losses through the various metal meshes and grates. The FDS model also uses the specified leakage location model to model leakage through the seams of floor and ceiling tiles. The actual leakage area was not measured. Instead the area was estimated using the measured pressure drop compared to the manufacturer's reported pressure drop. A description of the process used to create the FDS model and the test uncertainties can be found in a companion report documenting modeling of the tests with FDS 6.0.0~\cite{FDS_Datacenter_Rpt}.
 
 
+\section{FM Global 2 $\times$ 6 $\times$ 3 Rack Storage Suppression Experiments}
+\label{FM_Global_Rack_2x6x3_Description}
+
+Wang et~al.~\cite{Wang:IAFSS2014} and FM Global~\cite{FM_Global:p15169} conducted a multi-stage rack storage fire growth and sprinkler suppression campaign beneath FM Global's 20~MW Fire Products Collector, paired with laser shadow-imaging spray characterization of a K200 (K14.0) ESFR pendent sprinkler by Zhou et~al.~\cite{Zhou:FSJ2012}. To eliminate stochastic under-pallet shielding present in conventional wood-pallet Class~2 commodities, the fuel array consisted of a 2~$\times$~6~$\times$~3 double-row main rack (with a 1~$\times$~6~$\times$~3 target array across a 1.22~m aisle) holding 1.07~m cubic pallet loads on corner metal point supports with 0.15~m transverse and longitudinal flue spaces beneath a 7.62~m ceiling (3.05~m clearance). Each pallet load comprised three nested double-wall corrugated cardboard boxes surrounding a steel liner.
+
+The experimental suite establishes four linked validation stages on a unified geometry: (1) near-field spray drop-size and volume-flux boundary conditions at 3.4~bar~\cite{Zhou:FSJ2012}; (2) steady-state Actual Delivered Density (ADD) plume penetration of a K11.2 upright sprinkler at 1.31~bar (183~L/min) opposing a 2~MW convective heptane plume, measuring 5.85~L/(min$\cdot$m$^2$) on inner columns and 6.41~L/(min$\cdot$m$^2$) on intermediate columns; (3) an unsuppressed 20~MW calorimeter free-burn baseline reaching $\approx$10~MW at 85~s and $\approx$23~MW peak at 150~s; and (4) triplicate contrasting suppression regimes comparing K14 quick-response pendent sprinklers at 3.45~bar (371~L/min; first activation at 47~s, 50~s, and 40~s; mean 45.7~s, achieving immediate single-head suppression) against K11.2 standard-response upright sprinklers at 1.31~bar (RTI~$= 90$~(m$\cdot$s)$^{1/2}$, $C = 0.525$~(m/s)$^{1/2}$, 141~\unit{\degreeCelsius}; first activation at 62~s, 55~s, and 76~s; mean 64.3~s at $\approx$3~MW chemical HRR; second activation mean 102.7~s; 7, 5, and 7 total head activations over 250~s, mean 6.3).
+
+\subsubsection{Modeling Notes}
+
+Production input decks follow the individual-run protocol~\cite{Osburg:Hasenheide_Paper} with \ct{IDEAL=T}, cellulosic flue-surface pyrolysis properties, and \ct{DT_DEVC=10.}~s output averaging alongside unsmoothed activation timestamps. Grid resolution in the full-scale rack simulations is $\dx=0.05$~m ($D^*/\dx \approx 25\text{--}37$). Both baseline empirical surface suppression (\ct{E_COEFFICIENT}) and the opt-in physics-based water-film cooling coupling (\ct{WATER_FILM_COOLING=.TRUE.}, \ct{WETTING_EFFICIENCY}, \ct{MAX_WATER_FILM_THICKNESS}, with diagnostic \ct{QUANTITY='WATER FILM COOLING'}) are evaluated. Across the 2~MW--5~MW burning window, the non-dimensional applicability range is $\dot{Q}^* = 0.63\text{--}0.65$, $L_{\rm f}/H = 0.41\text{--}0.59$, and $r_{\rm cj}/H = 0.20\text{--}1.20$ (Table~\ref{Test_Parameters}).
+
+\FloatBarrier
+
+
 \section{FM Parallel Panel Experiments}
 \label{FM_Parallel_Panel_Description}
 
@@ -814,6 +828,17 @@ Patricia Beaulieu of Worcester Polytechnic Institute made heat flux measurements
 \label{Parallel_Panel_Sketch}
 \end{figure}
 
+
+\section{FM Global Radiation-Activated Sprinkler (RAS) Experiments}
+\label{FM_Global_RAS_Description}
+
+Conventional sprinkler validation studies (e.g., Bittern and Vettori) rely primarily on convective ceiling-jet heating beneath flat ceilings. To characterize radiative thermal-element heating, frame-arm shadowing, and solder phase change, de~Vries~\cite{deVries:FM_RAS2017} performed a three-phase experimental study at FM Global. In Phase~I, conventional glass-bulb and fusible soldered-link sprinklers were exposed in front of a calibrated radiant panel at incident heat fluxes of 8~\unit{kW/m^2} to 21~\unit{kW/m^2} across vertical-axis rotation angles of 0$^\circ$, 45$^\circ$, 90$^\circ$, 135$^\circ$, and 180$^\circ$, quantifying frame-arm radiative shadowing (with 141~\unit{\degreeCelsius} standard-response glass bulbs requiring at least 16~\unit{kW/m^2} for activation). In Phase~II, bare quick-response soldered links (Indalloy~158 solder: $\Delta H_{\rm f} = 39{,}800$~J/kg, $m_s = 0.608$~\unit{kg/m^2}, $C_s = 1023$~\unit{J/(K.m^2)}, $\varepsilon = 0.867 \pm 0.013$, $h_c = 23\text{--}24.1$~\unit{W/(m^2.K)}) were heated in a Fire Propagation Apparatus (FPA) at 2~\unit{kW/m^2} to 10~\unit{kW/m^2} (activation times decreasing from 245.9~s at 2~\unit{kW/m^2} to 13.0~s at 10~\unit{kW/m^2}) while long-wave infrared thermography recorded transient link heating at 5, 7, and 8~\unit{kW/m^2}, resolving the 12.0~s to 17.5~s isothermal 73~\unit{\degreeCelsius}--75~\unit{\degreeCelsius} solder-melting latent heat plateau and mechanical link separation. In Phase~III, sprinklers positioned 3.0~m above and 2.0~m horizontally offset from an open 1.0~m diameter heptane pool fire ($\approx$2.0~MW, $\chi_{\rm r} = 0.32$, derived incident flux $2.8 \pm 0.39$~\unit{kW/m^2} with no ceiling gas layer) demonstrated that conventional quick-response glass-bulb sprinklers failed to activate in 9 of 10 runs, whereas RAS~A activated in 64~s to 126~s (mean 94.8~s) and dry RAS~B activated in 81~s to 139~s (mean 111.5~s).
+
+\subsubsection{Modeling Notes}
+
+The FDS validation suite evaluates both baseline convective link dynamics and the opt-in radiative link activation and solder-melt model (\ct{LINK_EMISSIVITY}, \ct{LINK_MASS_PER_AREA}, \ct{LINK_SPECIFIC_HEAT}, \ct{FRAME_SHADOW_FACTOR}, and \ct{SOLDER_MELT_LATENT_HEAT} on \ct{&PROP}). Phase~III open-pool simulations employ $\dx = 0.05$~m ($D^*/\dx = 25.3$ for the $\approx$2.0~MW heptane pool), with $\dot{Q}^* = 1.80$ and $r_{\rm rad}/D = 2.0\text{--}3.6$ (Table~\ref{Test_Parameters}).
+
+\FloatBarrier
 
 
 \section{FM/NBS Multi-Room Experiments}
@@ -1519,6 +1544,28 @@ The wind profile is based on measurements made 10.85~m above the relatively flat
 \FloatBarrier
 
 
+\section{MaCFP-4 Radiative Heat Transfer and Wood Pyrolysis Benchmarks}
+\label{MaCFP_4_Description}
+
+The Fourth Workshop of the IAFSS Working Group on Measurement and Computation of Fire Phenomena (MaCFP-4, La Rochelle, France, June 2026) compiled open-access gas-phase radiation and condensed-phase charring pyrolysis benchmark databases under MIT license~\cite{MaCFP4:macfp_db,MaCFP4:matl_db}. Two complementary target series are included in this Guide.
+
+\subsection{MaCFP-4 Radiative Heat Transfer Benchmarks}
+\label{MaCFP_4_Radiation_Description}
+
+The MaCFP-4 Radiative Heat Transfer Subgroup~\cite{MaCFP4:macfp_db} targets two canonical buoyant diffusion flames: a 30~cm diameter methanol pool fire ($\dot{Q} = 19.2$~kW, low-soot gas-band dominated) and a 13.7~cm diameter ethylene burner flame ($\dot{Q} = 15.0$~kW, soot-radiation dominated). Experimental radiometer heat flux profiles are paired with exact synthetic emission, absorption, and net radiative source fields computed via Particle Monte Carlo Line-by-Line (PMC-LBL) benchmark solutions, allowing the FDS finite-volume radiation solver and gray-gas/wide-band absorption coefficients to be evaluated without confounding wall convection.
+
+\subsection{MaCFP-4 Wood (Eastern White Pine) Gasification Benchmarks}
+\label{MaCFP_4_Wood_Description}
+
+The MaCFP-4 Condensed-Phase Material Database (\ct{MaCFP/matl-db}, v4.0.0)~\cite{MaCFP4:matl_db} provides multi-laboratory thermogravimetric analysis (TGA at 10~K/min in N$_2$), differential scanning calorimetry (DSC), anaerobic 1D radiative gasification in the Controlled Atmosphere Pyrolysis Apparatus (CAPA: FSRI at 40~\unit{kW/m^2} and 60~\unit{kW/m^2}; UMD at 30~\unit{kW/m^2}, 50~\unit{kW/m^2}, and 70~\unit{kW/m^2}), Aalto cone calorimeter tests (30~\unit{kW/m^2} and 60~\unit{kW/m^2}), transient plane source thermal conductivity ($k = 0.1455$~\unit{W/(m.K)}), and spectroscopic Planck-weighted emissivity measurements (virgin wood 0.94 to 0.84 [FSRI] and 0.93 to 0.88 [NIST]; char 0.73 to 0.85) for Eastern White Pine ({\em Pinus strobus}, \ct{MaCFP-Wood}). These benchmarks quantify inter-laboratory kinetics sensitivity for charring cellulosics under well-characterized inert and flaming radiative exposures prior to coupled flame-spread modeling.
+
+\subsubsection{Modeling Notes}
+
+The MaCFP-4 methanol and ethylene flame simulations use $\dx = 0.01$~m ($D^*/\dx = 17.9\text{--}19.7$, $\dot{Q}^* = 0.35\text{--}1.84$) with \ct{IDEAL=T} and specified fuel-specific radiative/soot properties, outputting narrow-angle and wide-angle radiative heat flux profiles. The \ct{MaCFP-Wood} benchmarks run in 1D solid-phase gasification mode at external radiant fluxes matching the multi-laboratory test matrix, comparing predicted mass loss rate and front/back surface temperatures against the inter-laboratory ensemble.
+
+\FloatBarrier
+
+
 \section{McCaffrey Plume Experiments}
 \label{McCaffrey_Plume_Description}
 
@@ -1561,6 +1608,18 @@ $\dot{Q}$ (kW) & $\dot{Q}^*$    & $D^*$ (m)   & HRRPUA (kW/m$^2$)  & $\chi_r$ & 
 {McCaffrey Plume Burner Surface Temperatures.}
 \label{fig:McCaffrey_Surf_Temp}
 \end{figure}
+
+
+\section{Mealy, Benfer, and Gottuk Thin-Film Liquid Spill Fire Experiments}
+\label{Mealy_Gottuk_Spills_Description}
+
+Mealy, Benfer, and Gottuk~\cite{Mealy:DoJ_HAI_Pool_Fires,Mealy:FT2014} conducted over 500 small- and large-scale liquid fuel spill fire experiments sponsored by the U.S.~National Institute of Justice across multiple non-porous and porous substrates (including horizontal glass, steel, concrete, and vinyl) at substrate temperatures of 12~\unit{\degreeCelsius} to 38~\unit{\degreeCelsius} and ignition delays of 30~s to 300~s. Whereas conventional deep-pool fires ($\ge$20~mm fuel depth) absorb nearly all incident flame radiation within the liquid layer, thin unconfined spills (mean depth $0.72 \pm 0.34$~mm across all tested substrates; range 0.22~mm to 2.4~mm) exhibit steady mass burning rates roughly 20~\% of deep-pool values ($\le$5~mm thin-spill rule; depth scaling $C_\delta = 0.95(1 - e^{-0.71\delta})$ for gasoline and $0.91(1 - e^{-0.58\delta})$ for kerosene) because up to 77~\% of incident flame radiation transmits through a 1~mm gasoline film (52~\%--58~\% at 5~mm, 13~\%--14~\% at 10~mm, and 4~\% at 20~mm) and conducts into the underlying substrate while the spill expands laterally under gravity-viscous balance.
+
+\subsubsection{Modeling Notes}
+
+Both baseline 1D multi-layer evaporation simulations and opt-in thin-film radiative transmission and 2D gravity-viscous liquid spreading simulations (\ct{THIN_FILM_TRANSMISSION=.TRUE.}, \ct{SPILL_SPREADING=.TRUE.}, \ct{SPILL_MIN_THICKNESS}, \ct{SPILL_VISCOSITY}, \ct{SPILL_INITIAL_THICKNESS}, \ct{SPILL_MASS_FLOW_RATE}, \ct{SPILL_DURATION} on \ct{&SURF}, with diagnostic \ct{QUANTITY='SPILL FILM THICKNESS'}) are included. Baseline heptane and gasoline thin-spill configurations on glass and concrete substrates use $\dx = 0.025$~m ($D^*/\dx = 11.6\text{--}29.1$, $\dot{Q}^* = 0.25\text{--}0.29$, Table~\ref{Test_Parameters}) to quantify the burning-rate reduction relative to deep-pool references and dynamic spill radius evolution.
+
+\FloatBarrier
 
 
 \section{Memorial Tunnel Experiments}
@@ -1738,6 +1797,34 @@ Following is additional information provided by the test director, Richard Peaco
 \end{figure}
 
 
+\section{NIST Cross-Laminated Timber (CLT) Compartment Experiments}
+\label{NIST_CLT_Compartments_Description}
+
+Su, Lafrance, Hoehler, and Bundy~\cite{Hoehler:CLT_2018} conducted six full-scale Cross-Laminated Timber (CLT) compartment fire experiments (\ct{CLT_Room_Test_1-1} through \ct{CLT_Room_Test_1-6}) beneath NIST's 20~MW oxygen-consumption calorimeter~\cite{Bryant:TN2077,Bundy:NIST_FCD}. Each studio-apartment enclosure measured 9.1~m long by 4.6~m wide by 2.7~m high, constructed from 5-ply, 175~mm thick polyurethane-bonded CLT panels loaded with approximately 550~MJ/m$^2$ of residential furnishings and ventilated through a front wall opening measuring either 1.8~m $\times$ 2.0~m or 3.6~m $\times$ 2.0~m. Table~\ref{NIST_CLT_Tests} summarizes all six tests from fully Type~X gypsum-encapsulated baseline Test~1-1 (peak HRR $9487 \pm 588$~kW; total heat release $17{,}883 \pm 1134$~MJ) to exposed wall-and-ceiling Test~1-6 (peak HRR $12{,}910 \pm 771$~kW; total heat release $78{,}200 \pm 4729$~MJ; overall series peak $14{,}171 \pm 855$~kW in wide-opening Test~1-3, and late glue-line delamination at 202.7~min in Test~1-5).
+
+\begin{table}[!ht]
+\centering
+\caption[Summary of NIST CLT compartment fire experiments]{Summary of key parameters and expanded calorimetry uncertainties ($k=2$) for all six NIST CLT compartment experiments~\cite{Hoehler:CLT_2018}.}
+\label{NIST_CLT_Tests}
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+Test ID              & Exposed CLT Surfaces              & Opening ($W \times H$) & Peak HRR (kW)         & Total HR (MJ)           \\ \hline \hline
+CLT\_Room\_Test\_1-1 & None (3 layers Type~X gypsum)     & $1.8~\text{m} \times 2.0~\text{m}$ & $9487 \pm 588$    & $17{,}883 \pm 1134$ \\ \hline
+CLT\_Room\_Test\_1-2 & None (2 layers Type~X gypsum)     & $3.6~\text{m} \times 2.0~\text{m}$ & $12{,}451 \pm 760$ & $18{,}541 \pm 1128$ \\ \hline
+CLT\_Room\_Test\_1-3 & Wall~1 exposed                    & $3.6~\text{m} \times 2.0~\text{m}$ & $14{,}171 \pm 855$ & $32{,}448 \pm 2076$ \\ \hline
+CLT\_Room\_Test\_1-4 & Ceiling exposed                   & $1.8~\text{m} \times 2.0~\text{m}$ & $13{,}114 \pm 786$ & $35{,}941 \pm 2218$ \\ \hline
+CLT\_Room\_Test\_1-5 & Wall~1 exposed (delam.~202.7~min) & $1.8~\text{m} \times 2.0~\text{m}$ & $10{,}372 \pm 627$ & $53{,}580 \pm 3338$ \\ \hline
+CLT\_Room\_Test\_1-6 & Wall~1 and ceiling exposed        & $1.8~\text{m} \times 2.0~\text{m}$ & $12{,}910 \pm 771$ & $78{,}200 \pm 4729$ \\ \hline
+\end{tabular}
+\end{table}
+
+\subsubsection{Modeling Notes}
+
+Production simulations of \ct{CLT_Room_Test_1-1} (gypsum baseline) and \ct{CLT_Room_Test_1-6} (exposed wall and ceiling with polyurethane glue-line char fall-off modeled via \ct{DELAMINATION_TMP}) employ $\dx = 0.10$~m ($D^*/\dx = 23.6\text{--}27.7$), \ct{IDEAL=T}, and 10~s device averaging. Compartment aspect ratios are $W/H = 1.7$, $L/H = 3.4$, with $\dot{Q}^* = 0.55\text{--}0.56$, $L_{\rm f}/H = 2.10\text{--}2.47$, and ventilation-controlled global equivalence ratios $\phi = 0.62\text{--}1.85$ (Table~\ref{Test_Parameters}).
+
+\FloatBarrier
+
+
 \section{NIST Composite Beam Experiments}
 \label{NIST_Composite_Beam_Description}
 
@@ -1842,6 +1929,20 @@ Heat of Pyrolysis               & kJ/kg                 & 416                   
 \end{table}
 
 
+\section{NIST Firebrand Generator (NIST Dragon) Wind Tunnel Experiments}
+\label{NIST_Dragon_Firebrands_Description}
+
+Manzello, Suzuki, and Hayashi~\cite{Manzello:FSJ2008a,Manzello:SP1126,Manzello:TN1794} investigated wind-driven firebrand transport, spatial landing distributions, and building-component ignition at Japan's Building Research Institute (BRI) Fire Research Wind Tunnel Facility (FRWTF), which features a 5.0~m wide by 4.0~m high test section capable of sustained wind speeds up to 10~m/s ($\pm 10~\%$). Using the batch and continuous-feed NIST Firebrand Generator (``NIST Dragon''), glowing wood firebrands (mean mass 0.03~g to 0.05~g $\pm$ 0.02~g; continuous mass flux 16~\unit{g/(m^2.s)} to 17.1~\unit{g/(m^2.s)}) were lofted downstream across an array of 277 water-filled collection pans arranged in 40 transverse rows.
+
+More than 3,000 dried, caliper-sized, and individually weighed (0.001~g resolution) firebrands were mapped across 277 water-filled pans (49.5~cm $\times$ 29.5~cm each in 40 rows) at wind speeds of 0~m/s, 6~m/s, and 9~m/s, yielding Gaussian spatial number distribution centers shifting from $x_c = 1.40$~m ($w = 0.61$~m) at 0~m/s to $x_c = 2.69$~m ($w = 1.61$~m) at 6~m/s and $x_c = 4.21$~m ($w = 2.52$~m, peak lofting tail 5.80~m to 6.30~m) at 9~m/s, with a consistent projected-area-to-mass scaling slope of 0.48 to 0.51. Companion full-scale experiments (72 mesh tests across 1.04~mm to 5.72~mm apertures) quantified glowing firebrand penetration through steel gable-vent screens and smoldering-to-flaming ignition in cedar, redwood, and Douglas-fir deck crevices.
+
+\subsubsection{Modeling Notes}
+
+The 277-pan lofting simulations span a 12~m $\times$ 5~m $\times$ 4~m wind-tunnel domain at $\dx = 0.05$~m using FDS's Lagrangian firebrand particle sub-model (\ct{EMBER_YIELD}, \ct{EMBER_TRACKING_RATIO}, and burning cylindrical/disk particle drag and mass-loss formulations). Individual-run decks represent the 0~m/s, 6~m/s, and 9~m/s wind speeds and record downstream pan-array landing centroids and mass flux distributions for the \ct{Firebrand Lofting Distance} validation metric.
+
+\FloatBarrier
+
+
 \section{NIST Enclosure Experiments}
 \label{NIST_Enclosure_Description}
 
@@ -1942,6 +2043,18 @@ In all simulations, the model geometry included the compartment interior plus a 
 
 Also, in all simulations, the fire suppression algorithm has been turned off (\ct{SUPPRESSION=.FALSE.}). The reason for this is that the suppression algorithm is not able to distinguish viability of a fire that is close to the point of extinction. Research continues in this area.
 
+
+\FloatBarrier
+
+
+\section{NIST Fire Calorimetry Database (FCD) Parallel Panel Experiments}
+\label{NIST_FCD_Parallel_Panels_Description}
+
+The NIST Fire Calorimetry Database (FCD)~\cite{Bundy:NIST_FCD,Bryant:TN2077} compiles standardized oxygen-consumption calorimetry measurements across 50~kW to 20~MW exhaust hoods with continuous time-dependent expanded uncertainty bounds. Extending the single-material PMMA cases in Sec.~\ref{NIST_NRC_Parallel_Panels_Description}, the FCD \emph{Vertical Upward Flamespread on Parallel Panels} campaign comprises 69 archived full-scale FM~4910-geometry fire growth experiments (two opposing 2.44~m tall by 0.61~m wide vertical panels separated by 0.305~m and ignited by a 60~kW propane sand burner) spanning thermoplastics, composites, and cellulosic sheet assemblies. Representative 1~Hz/10~s reference series onboarded in this Guide include \ct{Test1_PMMA_R1} (peak HRR 2540.2~kW, total HR 511.9~MJ), \ct{Test11_PVC_R1} (163.2~kW, 150.1~MJ), \ct{Test18_XLPE2_R1} (3992.3~kW, 103.9~MJ), and \ct{Test20_OSB_R1} (621.8~kW, 275.0~MJ), supplying the multi-material sample size required to establish quantitative bias and model-error scatterplots for \ct{Flame Spread Velocity} and \ct{Predicted Peak HRR}.
+
+\subsubsection{Modeling Notes}
+
+Representative FCD parallel-panel experiments are modeled with both Arrhenius solid pyrolysis and the Scaling Pyrolysis (\ct{Spyro}) cone-calorimeter interpolation model at $\dx = 0.015$~m ($D^*/\dx = 25.4\text{--}68.8$, $\dot{Q}^* = 0.32\text{--}1.89$, Table~\ref{Test_Parameters}) using \ct{IDEAL=T} and 10~s output averaging.
 
 \FloatBarrier
 
@@ -2513,6 +2626,17 @@ No.  & Window   & Window  & Window    & Vent     & Vent    & Vent Area    & Vent
 
 \FloatBarrier
 
+\section{NISTIR 4833 and NBSIR 88-3696 Sprinkler Suppression Experiments}
+\label{NISTIR_4833_Suppression_Description}
+
+Madrzykowski and Vettori~\cite{Madrzykowski:NISTIR4833,Madrzykowski:JFPE1992} and Walton~\cite{Walton:NBSIR88-3696} conducted open-calorimeter sprinkler suppression experiments on 18 Douglas-fir wood cribs (11 single and 7 double $0.61~\text{m} \times 0.61~\text{m}$ cribs under spray densities of 0.014~mm/s to 0.126~mm/s, where 0.126~mm/s reduced HRR by 60~\% within 60~s) and eight light-hazard office furnishing packages on a $2.44~\text{m} \times 2.44~\text{m}$ load cell (workstation desks, chairs, partitions, and upholstered sofas under an average 0.07~mm/s water spray density). Comparing unsuppressed free-burn heat release rate curves against post-activation suppressed heat release histories established the bounding exponential decay relation $\dot{Q}(t) = \dot{Q}_{\rm act} \exp(-0.0023 (t - t_{\rm act}))$ (and wood-crib fit $0.73 \exp(-0.00225 t)$) for unshielded Class~A fuels, while also documenting shielded under-desk and under-sofa burning where post-sprinkler HRR transiently peaked at 550~kW (Secretarial Desk) to 950--1100~kW (Office~I) above the initial activation level.
+
+\subsubsection{Modeling Notes}
+
+Canonical wood-crib and office-package suppression simulations use $\dx = 0.05$~m ($D^*/\dx = 14.5\text{--}22.6$, $\dot{Q}^* = 1.10\text{--}1.35$, $L_{\rm f}/H = 0.82\text{--}1.31$, Table~\ref{Test_Parameters}). Both empirical surface-suppression (\ct{E_COEFFICIENT}) and opt-in physics-based water-film evaporative cooling (\ct{WATER_FILM_COOLING=.TRUE.}) decks are evaluated against the measured post-activation \ct{Suppressed HRR} decay curves.
+
+\FloatBarrier
+
 \section{NRCC Facade Heat Flux Measurements}
 \label{NRCC_Facade_Description}
 
@@ -2577,6 +2701,20 @@ Thermocouples and gas analyzers were placed at various locations to measure temp
 %the fire location, the fire size, and the operation of the HVAC systems.  All the fires were marine diesel pool fires.
 %
 %\FloatBarrier
+
+
+\section{NRC CHRISTIFIRE Cable Tray Flame Spread Experiments}
+\label{NRC_CHRISTIFIRE_Description}
+
+The U.S.~Nuclear Regulatory Commission and NIST conducted the Cable Heat Release, Ignition, and Spread in Tray Installations During Fire (CHRISTIFIRE) experimental program across two phases to characterize multi-tray electrical cable fire growth~\cite{CHRISTIFIRE,CHRISTIFIRE_Phase2}. Both thermoplastic (e.g., PE/PVC) and thermoset (e.g., XLPE/CSPE) power and control cables were characterized across four scales: milligram-scale micro-combustion calorimetry, tube-furnace effluent yields (CO, CO$_2$, HCN, HCl, HBr, soot), 10~cm $\times$ 10~cm cone calorimetry, and 1~m radiant-panel tray exposures.
+
+Phase~1~\cite{CHRISTIFIRE} comprised 26 full-scale horizontal Multiple Tray (\ct{MT}) experiments with up to seven stacked tiers of 0.45~m wide ladder-back cable trays (2.4~m to 3.6~m long, 0.30~m vertical spacing) ignited by a 40~kW propane burner beneath an oxygen-consumption hood, recording V-shaped upward and lateral flame spread with peak heat release rates from 200~kW to over 1,200~kW alongside load-cell mass loss. Phase~2~\cite{CHRISTIFIRE_Phase2} added 17 paired Vertical Tray (\ct{VT-1} to \ct{VT-17}) experiments burning identical cable bundles in open air and inside a 1.2~m $\times$ 0.6~m $\times$ 3.6~m vertical shaft, as well as the Multiple Horizontal Tray Corridor (\ct{HW-0} through \ct{HW-7}) series inside a 7.32~m long by 2.44~m wide by 2.44~m high open-ended corridor fitted with 0.30~m end soffits. In the corridor tests, soffit-trapped hot gas layer pre-heating accelerated horizontal cable flame spread up to an order of magnitude faster than open-atmosphere trays, reaching 11~m/h along the uppermost tray in Test~\ct{HW-1}.
+
+\subsubsection{Modeling Notes}
+
+Production FDS decks simulate representative Phase~1 \ct{MT} open-rack configurations ($\dx = 0.03$~m) and Phase~2 \ct{HW-1} corridor configurations ($\dx = 0.04$~m, $D^*/\dx = 12.6\text{--}25.8$, $W/H = 1.0$, $L/H = 3.0$, $\dot{Q}^* = 1.02\text{--}1.08$, $L_{\rm f}/H = 0.55\text{--}1.15$, $\phi = 0.01\text{--}0.05$, Table~\ref{Test_Parameters}) using cone-calorimeter-driven \ct{Spyro} and ignition-temperature (\ct{FLASH-CAT}-adapted) cable pyrolysis sub-models to validate \ct{Flame Spread Velocity} and \ct{Predicted Peak HRR}.
+
+\FloatBarrier
 
 
 \section{NRL/HAI Wall Heat Flux Measurements}
@@ -2777,6 +2915,32 @@ A total of 74 materials tested at multiple heat fluxes with with sufficient info
 This database does not provide thermal properties of the materials. Thermal conductivity, specific heat capacity, and ignition temperature for these materials are specified based on data available in the literature~\cite{SFPE:Tewarson}.
 
 
+\section{RISE Visible Mass Timber Compartment Experiments (Report 2021:40)}
+\label{RISE_CLT_2021_40_Description}
+
+Brandon et~al.~\cite{Brandon:RISE2021_40} conducted five full-scale compartment fire experiments at RISE Research Institutes of Sweden to evaluate visible mass timber performance, flaming auto-extinction, and post-flashover smoldering in tall timber buildings. Each test enclosure measured 7.0~m long by 6.85~m wide by 2.73~m high (47.95~m$^2$ floor area), constructed with non-delaminating structural Cross-Laminated Timber (CLT) and glulam surfaces (53.8~m$^2$ to 97.2~m$^2$ of exposed timber area, 44.2~\% to 80.2~\% of interior boundary area) loaded with 560~MJ/m$^2$ of movable wood-crib fuel. Front ventilation openings totaled 8.0~m$^2$ ($H_0 = 1.78$~m, opening factor 0.062~m$^{1/2}$) in Tests~1, 2, 3, and~5 and 30.2~m$^2$ ($H_0 = 2.04$~m, opening factor 0.250~m$^{1/2}$) in Test~4. Peak HRRs ranged from 20.5~MW (Test~1) to 33.0~MW (Test~3) and 50.0~MW (Test~4), with peak average compartment temperatures of 1130~\unit{\degreeCelsius} to 1180~\unit{\degreeCelsius}, beam char depths of 32~mm to 54~mm ($\pm 5$~mm), and external heat fluxes at 4.8~m of 6.7~\unit{kW/m^2} to 17.1~\unit{kW/m^2}. Tests~1, 2, 4, and~5 achieved 4~h flaming auto-extinction, whereas Test~3 experienced secondary regrowth at 185~min due to radiant feedback in an exposed wall corner.
+
+\subsubsection{Modeling Notes}
+
+Production decks model the 7.0~m $\times$ 6.85~m $\times$ 2.73~m compartment at $\dx = 0.10$~m ($D^*/\dx = 32\text{--}46$) with charring solid pyrolysis kinetics and published temperature-dependent CLT and Type~X gypsum thermal properties~\cite{Brandon:RISE2021_40}, \ct{IDEAL=T}, and 10~s device averaging. Compartment aspect ratios are $W/H = 2.5$, $L/H = 2.6$, with $\dot{Q}^* = 0.80\text{--}1.05$, $L_{\rm f}/H = 2.6\text{--}3.9$, and $\phi = 0.70\text{--}2.0$ (Table~\ref{Test_Parameters}).
+
+\FloatBarrier
+
+
+\section{Runehamar Tunnel 2013 Water Deluge Experiments}
+\label{Runehamar_2013_Deluge_Description}
+
+In September 2013, Ingason, Li, Appel, Schmidt, and L\"{o}nnermark~\cite{Ingason:SP2014_32,Ingason:Runehamar2016} conducted six large-scale fire suppression experiments in the 1.6~km long Runehamar highway tunnel in Norway (cross-sectional width 9.0~m, ceiling height 5.6~m, $\approx$50~m$^2$ area) under 3.0~m/s longitudinal ventilation. Heavy-goods-vehicle (HGV) cargo mock-ups consisting of 420 EUR wood pallets were protected by a 10~mm/min large-droplet water-based Fixed Fire Fighting System (FFFS, TN-25 nozzles) deluge zone triggered 2~min to 12~min after ceiling gas temperatures reached 141~\unit{\degreeCelsius}. Across Tests~1 through~5, deluge activation constrained peak heat release rates to 11.0~MW to 39.6~MW and limited downstream target radiative heat fluxes to 0.5~\unit{kW/m^2} to 2.0~\unit{kW/m^2}, whereas unsuppressed free-burn Test~6 reached 78.9~MW peak HRR (189.7~GJ total energy), 1366~\unit{\degreeCelsius} ceiling gas temperature, and 39~\unit{kW/m^2} target flux.
+
+Companion Federal Highway Administration evaluations (FHWA-HIF-24-005~\cite{FHWA:HIF_24_005} and FDS GitHub Issue~\#11495) also identified systematic over-prediction of tunnel peak ceiling-jet velocities (60~\% to 70~\%) and grid-divergent upstream smoke backlayering lengths (increasing from 12~m at $\dx = 0.4$~m to 34~m at $\dx = 0.2$~m and 55~m at $\dx = 0.1$~m for a 50~MW fire) under default LES subgrid turbulence and ceiling wall-shear models.
+
+\subsubsection{Modeling Notes}
+
+This validation suite includes both the Runehamar 2013 water-deluge suppression configurations ($\dx = 0.15$~m, $D^*/\dx = 21.2\text{--}40.3$, $\dot{Q}^* = 0.79\text{--}2.10$, $L_{\rm f}/H = 1.36\text{--}2.97$, $\phi = 0.04\text{--}0.22$, Table~\ref{Test_Parameters}) and a paired 50~MW longitudinal-ventilation backlayering grid-refinement benchmark comparing baseline Deardorff LES against the opt-in tunnel ceiling-jet turbulence refinement (\ct{CEILING_JET_TURB_MODEL=.TRUE.}, \ct{CEILING_JET_RI_CRIT}, \ct{CEILING_JET_ROUGHNESS} on \ct{&MISC}).
+
+\FloatBarrier
+
+
 \section{Sandia Jets, Pools, and Fireballs}
 \label{Sandia_Jets_Pools_and_Fireballs_Description}
 
@@ -2910,6 +3074,18 @@ The condensation simulations included a 4~m portion of duct upstream to allow fo
 \FloatBarrier
 
 
+\section{SH2IFT High-Pressure Gaseous Hydrogen Enclosure Jet Fire Experiments}
+\label{SH2IFT_H2_Jet_Description}
+
+As part of the Norwegian Safe Hydrogen Fuel Handling and Use for Efficient Implementation (SH2IFT) research program~\cite{SH2IFT:Gexcon_H2Jet}, high-pressure gaseous hydrogen (GH$_2$) blowdown jet fires were conducted inside an instrumented steel enclosure. A 250~L pressure vessel initially pressurized to approximately 285~bar (28.5~MPa) discharged through a 6~mm circular orifice over roughly 120~s (recording peak mass flow rates of 13.6~kg/min to 13.9~kg/min, i.e., 0.227~kg/s to 0.232~kg/s at 5~s in Tests~T9 and~T10), oriented horizontally and at 45$^\circ$ downward toward the enclosure floor and opposing steel walls. Because the enclosure steel walls functioned as instrumented plate thermometers and heat flux targets (\ct{JETFLUXMETER} and \ct{SIDEFLUXMETER}), the tests provide time-resolved wall temperature and incident heat flux measurements under severe impinging hydrogen jet fire loading (peak side radiative heat fluxes of 40~\unit{kW/m^2} to 58~\unit{kW/m^2} in T9/T10, jet total flux of 67~\unit{kW/m^2} and side total flux of 80~\unit{kW/m^2} to 100~\unit{kW/m^2} in T13).
+
+\subsubsection{Modeling Notes}
+
+At stagnation pressures of 285~bar, flow chokes at the 6~mm orifice and undergoes supersonic Mach-disk expansion that FDS's low-Mach hydrodynamic solver cannot resolve directly on engineering grids. The validation suite evaluates both manually computed sub-sonic pseudo-source inlets and the opt-in real-gas Abel--Noble choked notional-nozzle boundary condition (\ct{NOTIONAL_NOZZLE=.TRUE.}, \ct{STAGNATION_PRESSURE}, \ct{RAMP_P_STAG}, \ct{STAGNATION_TEMPERATURE}, \ct{ORIFICE_DIAMETER}, \ct{DISCHARGE_COEFFICIENT}, \ct{COVOLUME}, and \ct{NOTIONAL_MODEL} implementing Birch et~al.~\cite{Birch:CST1987} and Molkov et~al.~\cite{Molkov:2009}). Production simulations use $\dx = 0.05$~m ($D^*/\dx = 29.8\text{--}48.2$, high-momentum jet Froude number $\dot{Q}^* \approx 2.8 \times 10^3\text{--}3.1 \times 10^3$, Table~\ref{Test_Parameters}).
+
+\FloatBarrier
+
+
 \section{Shell LNG Fireball Experiments}
 \label{Shell_LNG_Fireballs_Description}
 
@@ -2938,6 +3114,18 @@ Approximately 600 angles are used in the radiative transport solver rather than 
 
 \FloatBarrier
 
+
+
+\section{Shields, Silcock, and Flood Enclosure Glazing Fracture Experiments}
+\label{Shields_Silcock_Glazing_Description}
+
+Shields, Silcock, and Flood~\cite{Shields:FM2001,Shields:FM2002}, Pagni~\cite{Pagni:IAFSS2002}, and Wang~\cite{Wang:AOSFST2018} conducted systematic enclosure fire experiments quantifying thermal glass breakage and pane fallout for single- and double-glazed window assemblies (clear annealed float, coated, ground, and toughened/tempered glass). In the FireSERT Ulster ISO-room campaigns~\cite{Shields:FM2001,Shields:FM2002,Pagni:IAFSS2002}, 0.85~m $\times$ 0.85~m single float glass panes (thickness 6~mm, shaded edge width 20~mm, soda-lime properties $E = 72$~GPa, $\alpha = 9 \times 10^{-6}$~K$^{-1}$, $\nu = 0.23$, $\varepsilon = 0.90$, breaking stress $\sigma_b \approx 30$~MPa) exposed to 0.6~m to 0.9~m methylated-spirits pan fires exhibited first-crack times of 484~s, 288~s, 157~s, and 108~s as fire size increased. Across companion coated, ground, and tempered series~\cite{Wang:AOSFST2018}, measured edge tensile strengths span 31.0~MPa (ground), 32.9~MPa (coated), and 35.7~MPa (clear annealed), with coated-pane crack initiation near $\approx$80~\unit{\degreeCelsius} exposed-to-shaded differential and pane fallout thresholds near 35~\unit{kW/m^2} incident heat flux or 447~\unit{\degreeCelsius} glass temperature. Post-cracking fallout behavior differed markedly by glass type: metal-framed annealed float glass exhibited gradual partial fallout ($<$10~\% early area loss), whereas thermally tempered glass fractured at higher stress and suffered 100~\% pane fallout within 1~s of crack initiation, abruptly altering compartment ventilation.
+
+\subsubsection{Modeling Notes}
+
+The validation suite pairs baseline pre-crack glass heat-conduction simulations with opt-in edge-shaded thermo-mechanical fracture and automatic pane removal (\ct{GLASS_FRACTURE=.TRUE.}, \ct{GLASS_MODULUS}, \ct{GLASS_EXPANSION}, \ct{GLASS_POISSON}, \ct{GLASS_FRACTURE_STRESS}, \ct{GLASS_TEMPERED}, \ct{GLASS_EDGE_SHADING_FACTOR}, \ct{GLASS_EDGE_TAU}, \ct{GLASS_FALLOUT_DELAY}, \ct{GLASS_FALLOUT_TMP} on \ct{&SURF}, coupled to \ct{GLASS THERMAL STRESS} and \ct{GLASS FRACTURE STATE} devices controlling window \ct{&OBST} removal). Enclosure simulations run at $\dx = 0.05$~m ($D^*/\dx = 11.8\text{--}22.6$, $\dot{Q}^* = 0.97\text{--}1.35$, $L_{\rm f}/H = 0.66\text{--}1.31$, $\phi = 0.09\text{--}0.44$, Table~\ref{Test_Parameters}).
+
+\FloatBarrier
 
 
 \section{Sippola Aerosol Deposition Experiments}
@@ -3212,6 +3400,53 @@ Gleb Bytskov at the University of Aalto, Finland, performed numerical simulation
 
 A grid of 5~cm resolution is used in the vicinity of the compartment opening, and it is 10~cm elsewhere.
 
+
+\section{UL FSRI Battery Electric and Internal Combustion Vehicle Fire Experiments}
+\label{UL_FSRI_BEV_ICEV_Description}
+
+In October 2025, UL Research Institutes' Fire Safety Research Institute (FSRI) released an open-access full-scale vehicle fire dataset comprising nine full-scale free-burn experiments of six Battery Electric Vehicles (BEVs: \ct{E-CB-F}, \ct{E-FM-F}, \ct{E-HI-F}, \ct{E-HK-F}, \ct{E-NL-F}, and \ct{E-TM-F}) and three Internal Combustion Engine Vehicles (ICEVs: \ct{G-HK-F}, \ct{G-HK-F2}, and \ct{G-TR-F}) inside a 33~m $\times$ 33~m burn hall (9.1~m ceiling height) on a 2.44~m $\times$ 4.88~m load-cell pan~\cite{UL_FSRI:BEV_ICEV_Data,UL_FSRI:BEV_ICEV_Plate}. Each test recorded continuous vehicle load-cell mass loss and derived heat release rate (30~s peak HRRs spanning 8.01~MW in \ct{G-HK-F} and 11.56~MW in \ct{E-CB-F} up to 19.84~MW in \ct{G-TR-F}, with total mass losses of 286~kg to 439~kg across completed free-burns), lateral plate-thermometer and heat flux arrays positioned at 2.74~m (1.83~m in \ct{G-HK-F}) along the driver and passenger sides (\ct{D1}--\ct{D4}, \ct{P1}--\ct{P4}), time-resolved FTIR gas spectra, and cabin particulate fluoride / hydrofluoric acid (HF) filter yields.
+
+\subsubsection{Modeling Notes}
+
+Individual-run FDS simulations prescribe the measured load-cell HRR ramp with \ct{IDEAL=T}, 10~s device averaging, and simplified vehicle body geometry at $\dx = 0.10$~m ($D^*/\dx = 22\text{--}32$, $\dot{Q}^* = 0.8\text{--}1.8$, $r_{\rm rad}/D = 0.8\text{--}1.4$, Table~\ref{Test_Parameters}) to evaluate lateral target radiative heat flux and plate-thermometer temperature predictions.
+
+\FloatBarrier
+
+
+\section{UL FSRI Combustible Compartment Over-Pressure Experiments}
+\label{UL_FSRI_Combustible_Overpressure_Description}
+
+UL FSRI published an open-access reduced-scale timber enclosure fire dataset investigating inverted vertical temperature stratification and under-ventilated over-pressure events (OPEs)~\cite{UL_FSRI:Combustible_Overpressure}. Eleven experiments burned combustible 2.4~m $\times$ 1.2~m $\times$ 1.2~m enclosures constructed of 25~mm plywood across three configurations: Configuration~1 (soffited front/side openings 0.20~m to 1.20~m wide, steady HRRs 0.33~MW to 2.50~MW), Configuration~2 (full-height openings 0.10~m to 0.80~m wide with 50~mm $\times$ 200~mm internal joists, steady HRRs 0.27~MW to 1.77~MW), and Configuration~3 (a dedicated sealed cuboid with a 0.25~m $\times$ 0.60~m front vent capturing 11 discrete OPEs with expansion rates of 19.8~m$^2$/s to 401.7~m$^2$/s and vent pressure spikes of 420~Pa to 435~Pa alongside 650~\unit{\degreeCelsius} to 740~\unit{\degreeCelsius} vent temperatures across 18 sidewall thermocouples).
+
+\subsubsection{Modeling Notes}
+
+Individual-run simulations use $\dx = 0.05$~m ($D^*/\dx = 12\text{--}28$, $W/H = 1.0$, $L/H = 2.0$, $\dot{Q}^* = 0.4\text{--}1.4$, $L_{\rm f}/H = 1.2\text{--}3.2$, $\phi = 1.4\text{--}12.6$, Table~\ref{Test_Parameters}) with \ct{IDEAL=T} and tight pressure-zone diagnostics to evaluate compartment over-pressure and inverted-layer gas temperatures alongside \ct{NIST_Backdraft}.
+
+\FloatBarrier
+
+
+\section{UL FSRI E-Mobility Devices on Passenger Railcars Experiments}
+\label{UL_FSRI_Railcar_EMobility_Description}
+
+In September 2026, UL FSRI released full-scale passenger railcar fire test data documenting four lithium-ion thermal-runaway-initiated e-mobility fires inside a 26.0~m $\times$ 3.2~m $\times$ 3.9~m railcar (interior cabin 25.0~m $\times$ 2.83~m)~\cite{UL_FSRI:Railcar_EMobility}: Experiment~1 (folding e-scooter in an overhead luggage rack; peak TC 1328.5~\unit{\degreeCelsius}, peak HFG 10.65~\unit{kW/m^2}, min O$_2$ 17.54~\%), Experiment~2 (e-bike on luggage rack near restroom; peak TC 1332.1~\unit{\degreeCelsius}, peak HFG 3.46~\unit{kW/m^2}, min O$_2$ 18.76~\%), Experiment~3 (seated e-scooter in wheelchair area; peak TC 1319.3~\unit{\degreeCelsius}, peak HFG 40.67~\unit{kW/m^2}, min O$_2$ 5.98~\%, max CO 1.87~\%), and Experiment~4 (seated e-scooter in wheelchair area progressing to flashover; peak TC 1359.1~\unit{\degreeCelsius}, peak HFG 618.4~\unit{kW/m^2}, min O$_2$ 1.03~\%, max CO 5.24~\%). Synchronized 1~Hz measurements (10~s averaged for validation) include 1.25~mm bare-bead Type~K aisle thermocouple trees (expanded uncertainty $\pm 15~\%$), four water-cooled Schmidt--Boelter total heat flux gauges ($\pm 8~\%$), and six aisle gas sampling ports at 0.91~m and 1.51~m elevations measuring O$_2$, CO$_2$, and CO ($\pm 12~\%$ environmental sampling uncertainty; $\pm 1~\%$ analyzer accuracy).
+
+\subsubsection{Modeling Notes}
+
+Because the full-scale railcar tests were not conducted beneath an exhaust calorimeter hood, the FDS models prescribe companion free-burn e-mobility HRR ramps inside the passenger car enclosure at $\dx = 0.05$~m ($D^*/\dx = 14.5\text{--}27.7$, $\dot{Q}^* = 1.61\text{--}2.25$, $L_{\rm f}/H = 0.90\text{--}1.78$, $\phi = 0.10\text{--}0.49$, Table~\ref{Test_Parameters}) with \ct{IDEAL=T} and 10~s averaging, evaluating aisle gas temperatures, species tenability, and total heat flux.
+
+\FloatBarrier
+
+
+\section{UL FSRI Surface Radiation in Turbulent Diffusion Flames Experiments}
+\label{UL_FSRI_Surface_Radiation_Description}
+
+To decouple boundary radiative and convective wall heat transfer components without error compensation in combined Schmidt--Boelter gauges, UL FSRI conducted 21 vertical wall-fire experiments fueled by natural gas, methane, and propane~\cite{UL_FSRI:Surface_Radiation}. Synchronized datasets (10~s time-averaged from 0.4~Hz to 2.5~Hz telemetry) pair metered heat release rate (29.7~kW to 94.6~kW) with wall-mounted blocked-convection radiometers, inverse-heat-transfer gauges, plate thermometers, and Schmidt--Boelter total gauges, measuring peak decoupled incident radiative fluxes of 15.94~\unit{kW/m^2} to 49.00~\unit{kW/m^2} and peak total wall fluxes of 25.00~\unit{kW/m^2} to 61.98~\unit{kW/m^2}.
+
+\subsubsection{Modeling Notes}
+
+Vertical wall burner simulations use $\dx = 0.02$~m ($D^*/\dx = 11.8\text{--}20.5$, $\dot{Q}^* = 0.55\text{--}0.61$, $r_{\rm rad}/D = 0.0$, Table~\ref{Test_Parameters}) with \ct{IDEAL=T}, outputting both \ct{RADIATIVE HEAT FLUX GAS} and \ct{CONVECTIVE HEAT FLUX} wall devices to separately audit FDS's finite-volume radiation solver and near-wall LES convective heat transfer correlations.
+
+\FloatBarrier
 
 
 \section{UL/NIST Vent Experiments}
@@ -3806,6 +4041,17 @@ No.          & (kg/m$^2$)          & (deg.)    & (\unit{kg/m^3})           & Rat
 \end{table}
 
 
+\section{USFS/NIST Replicated 10~m $\times$ 10~m Field Wildland Burn Experiments}
+\label{USFS_NIST_10x10m_Burns_Description}
+
+Skowronski, Mueller, Di~Cristina, Mell, Gallagher, Clark, and Hadden~\cite{Skowronski:ESSD2026} compiled an open-access (CC~BY~4.0) field archive of 35 replicated prescribed burns conducted on 10~m $\times$ 10~m forest-floor plots contrasting dormant- versus growing-season conditions and natural versus augmented surface fuel beds under 2~m/s to 5~m/s ambient winds. Each plot was instrumented with a 4~$\times$~4 overhead truss array of 10~Hz 3D sonic anemometers, co-located 10~Hz Type~K thermocouples, 10~Hz barometric pressure probes, 5~Hz in-situ fuel load cells, 20~Hz infrared video, 1~Hz dual-band Fire Radiative Power (FRP) radiometers, 1~Hz O$_2$/CO$_2$/CO gas calorimetry, and pre-/post-burn Terrestrial Laser Scanner (TLS) 3D fuel-bed characterizations, accompanied by sensor quality-control logs.
+
+\subsubsection{Modeling Notes}
+
+Representative field plot simulations focus on quality-controlled burns including Burn~24 (heading fire, 0.96~\unit{kg/m^2} pine litter, 3.6~m/s ambient wind, peak overhead thermocouple 635.1~\unit{\degreeCelsius}, peak dual-band radiative flux 143.9~\unit{kW/m^2}) and Burn~28 (mixed fire, 2.0~m/s wind, peak thermocouple 547.6~\unit{\degreeCelsius}), spanning the 10~m $\times$ 10~m burn area and surrounding wind-fetch buffer at $\dx = 0.20$~m ($D^*/\dx \approx 6\text{--}11$, $\dot{Q}^* = 0.07\text{--}0.09$, Table~\ref{Test_Parameters}) using FDS's multiphase Lagrangian vegetation drag, radiation attenuation, and thermally thin solid-fuel pyrolysis sub-models to validate field-scale wildland rate of spread and overhead plume velocities and temperatures.
+
+\FloatBarrier
+
 
 \section{USN High Bay Hangar Experiments}
 \label{USN_High_Bay_Hangar_Description}
@@ -3971,6 +4217,18 @@ A diagram of the test structure is displayed in Figure~\ref{VTT_Drawing}.
 The spray from a single water mist nozzle was measured at Tampere University of Technology using a direct imaging technique~\cite{Vaari:2012}. The model number of the nozzle is LN-2, manufactured by the Spraying Systems Company. It is a fine spray hydraulic atomizing nozzle of the standard spray, small capacity type. Measurements were made 40~cm and 62~cm below the nozzle. Measured quantities include the average droplet velocity, droplet flux, and median diameter.
 
 
+\section{VTT Technology 54 VINNOVA Water-Mist Pool Suppression Experiments}
+\label{VTT_T54_VINNOVA_Mist_Description}
+
+Vaari, Hostikka, Sikanen, and Paajanen~\cite{Vaari:2012} extended component-level water-mist spray characterization (LN-2 and Marioff Nozzles~A, B, and~C) to enclosed fire suppression through the VINNOVA experimental series, burning a 1.0~m$^2$ heptane pool fire obstructed beneath a 2.0~m $\times$ 2.0~m steel plate inside an 8.0~m $\times$ 12.5~m $\times$ 5.0~m (500~m$^3$) test compartment protected by four HI-FOG~1000 nozzles operating at 70~bar after a 30~s pre-burn. Measurements recorded an initial spray-turbulence-induced burning-rate surge to 0.0664~kg/s ($\approx$2.96~MW ideal HRR) at 50~s followed by radiative attenuation and flame extinguishment at 205~s, accompanied by average compartment temperature peaking at 80.1~\unit{\degreeCelsius} (from 21.4~\unit{\degreeCelsius} ambient at 128~s), O$_2$ decreasing from 20.95~\% to 16.65~\%, and CO$_2$ rising from 0.04~\% to 2.83~\%. As documented in Ref.~\cite{Vaari:2012}, reproducing the measured decay and extinguishment timing requires coupling FDS's Critical Flame Temperature (CFT~$= 1500$~\unit{\degreeCelsius}) extinction model with two-step carbon monoxide (CO) production kinetics.
+
+\subsubsection{Modeling Notes}
+
+Production simulations use $\dx = 0.05$~m ($D^*/\dx = 22.6\text{--}29.5$, $\dot{Q}^* = 1.0\text{--}2.0$, $L_{\rm f}/H = 0.6\text{--}0.8$, $\phi = 0.44\text{--}0.85$, Table~\ref{Test_Parameters}) with \ct{IDEAL=T}, PDA/DI-derived water-mist droplet boundary conditions, and coupled CO/CFT gas-phase extinction to validate \ct{Suppressed HRR} and \ct{Extinction Time}.
+
+\FloatBarrier
+
+
 \section{Wasson Impinging Plumes}
 \label{Wasson_Impinging_Plumes_Description}
 
@@ -4117,15 +4375,22 @@ FAA Cargo           & 5             & 0.1           & 1.4   & 1.4               
 Fleury Heat Flux    & 100 -- 300    & 0.3 -- 0.6    & Open  & 0.3 -- 5.5        & Open                & Open          & Open        & Open        & Open                  & 1.7 -- 3.3            \\ \hline
 FM Panels           & 30 -- 100     & 0.5           & Open  & 0.2 -- 0.5        & Open                & Open          & Open        & Open        & Open                  & 0                     \\ \hline
 FM/NBS Multi-Room   & 56 -- 522     & 0.3 -- 0.9    & 2.4   & 0.6 -- 1.0        & 0.3 -- 0.7          & 0.1 -- 0.5    & 1.5         & 1.5         & 1.5 -- 6.4            & N/A                   \\ \hline
+FM Global 2$\times$6$\times$3 Rack & 2000 -- 23000 & 1.5 -- 2.2 & 7.62 & 0.63 -- 2.90 & 0.41 -- 1.25 & Open & 1.6 & 2.0 & 0.2 -- 1.2 & N/A \\ \hline
+FM Global RAS       & 2000          & 1.0           & Open  & 1.80              & Open                & Open          & Open        & Open        & N/A                   & 2.0 -- 3.6            \\ \hline
 FM/SNL              & 470 -- 516    & 0.9           & 6.1   & 0.6 -- 2.4        & 0.3 -- 0.6          & 0.0 -- 0.2    & 2.0         & 3.0         & 0.2 -- 0.3            & N/A                   \\ \hline
 Hamins CH$_4$       & 0.4 -- 162    & 0.1 -- 1.0    & Open  & 0.1               & Open                & Open          & Open        & Open        & N/A                   & 0.1 -- 12             \\ \hline
 Harrison Plumes     & 5 -- 15       & 0.16          & 0.5   & 0.5 -- 1.4        & 0.5 -- 1.0          & Open          & Open        & Open        & N/A                   & N/A                   \\ \hline
 Heskestad           & $10^2-10^7$   & 1.1           & Open  & $10^{-1}-10^4$    & Open                & Open          & Open        & Open        & N/A                   & N/A                   \\ \hline
 JH/FRA              & 20 -- 5,500   & 0.15 -- 0.61  & 0.61 -- 2.44 & 1.5 -- 5.2 & 0.8 -- 3.7          & 0.08 -- 0.42  & 1           & 1.5         & N/A                   & N/A                   \\ \hline
 LLNL Enclosure      & 50 -- 400     & 0.6           & 4.5   & 0.2 -- 1.5        & 0.1 -- 0.4          & 0.1 -- 0.4    & 0.9         & 1.3         & 0.3 -- 1.0            & N/A                   \\ \hline
+MaCFP-4 Radiation   & 15 -- 19.2    & 0.14 -- 0.30  & Open  & 0.35 -- 1.84      & Open                & Open          & Open        & Open        & N/A                   & 0.5 -- 4.0            \\ \hline
 McCaffrey Plume     & 14 -- 57      & 0.3           & Open  & 0.2 -- 0.8        & Open                & Open          & Open        & Open        & N/A                   & N/A                   \\ \hline
+Mealy--Gottuk Spills & 50 -- 500    & 0.5 -- 1.2    & Open  & 0.25 -- 0.29      & Open                & Open          & Open        & Open        & N/A                   & 0                     \\ \hline
 NBS Multi-Room      & 110           & 0.3           & 2.4   & 1.5               & 0.5                 & 0.0           & 1.0         & 5.1         & N/A                   & N/A                   \\ \hline
+NIST CLT Rooms      & 9490 -- 14170 & 3.0 -- 3.5    & 2.7   & 0.55 -- 0.56      & 2.10 -- 2.47        & 0.62 -- 1.85  & 1.7         & 3.4         & 0.5 -- 2.5            & N/A                   \\ \hline
 NIST Composite Beam & 4000          & 1.4           & 3.7   & 0.5               & 0.7                 & 0.6           & 0.5         & 3.5         & N/A                   & N/A                   \\ \hline
+NIST Dragon Brands  & N/A           & 0.3           & 4.0   & N/A               & N/A                 & Open          & 1.3         & 3.0         & N/A                   & N/A                   \\ \hline
+NIST FCD Panels     & 163 -- 3992   & 0.6 -- 0.8    & Open  & 0.32 -- 6.28      & Open                & Open          & Open        & Open        & N/A                   & 0                     \\ \hline
 NIST FSE            & 100 -- 2500   & 0.6 -- 1.1    & 2.4   & 0.5 -- 1.8        & 0.4 -- 1.7          & 0.2 -- 5.9    & 1.0         & 1.5         & 0.4 -- 0.8            & N/A                   \\ \hline
 NIST/NRC            & 350 -- 2200   & 1.0           & 3.8   & 0.3 -- 2.0        & 0.3 -- 1.0          & 0.0 -- 0.3    & 1.9         & 5.7         & 0.3 -- 2.1            & 2.0 -- 4.0            \\ \hline
 NIST/NRC Cabinet    & 200 -- 400    & 0.3 -- 0.5    & 2.1   & 0.3 -- 3.7        & 0.2 -- 0.9          & 1.3 -- 12     & 0.3         & 0.4         & N/A                   & 1.2 -- 2.0            \\ \hline
@@ -4133,22 +4398,34 @@ NIST/NRC Corner     & 200 -- 400    & 0.7           & 3.8   & 0.4 -- 0.9        
 NIST RSE            & 50 -- 600     & 0.15          & 1.0   & 5.2 -- 63         & 0.9 -- 2.8          & 0.1 -- 1.1    & 1.0         & 1.5         & N/A                   & N/A                   \\ \hline
 NIST Smoke Alarms   & 100 -- 350    & 1.0           & 2.4   & 0.2 -- 0.3        & 0.2 -- 0.5          & N/A           & 1.7         & 8.3         & 1.3 -- 8.3            & N/A                   \\ \hline
 NIST Vent Study     & 2.5           & 0.1           & 0.6   & 0.7               & 0.4                 & 0.05          & 2.0         & 2.0         & 1.0                   & N/A                   \\ \hline
+NISTIR 4833 Supp.   & 500 -- 1500   & 0.7 -- 1.0    & 2.4   & 1.10 -- 1.35      & 0.82 -- 1.31        & Open          & 1.5         & 2.0         & 0.4 -- 1.2            & N/A                   \\ \hline
+NRC CHRISTIFIRE     & 200 -- 1200   & 0.5 -- 1.0    & 2.44  & 1.02 -- 1.08      & 0.55 -- 1.15        & 0.01 -- 0.05  & 1.0         & 3.0         & 0.3 -- 2.5            & N/A                   \\ \hline
 NRCC Facade         & 5000 -- 10300 & 4.3           & 2.8   & 0.1 -- 0.2        & 0.9 -- 1.7          & 0.6 -- 1.2    & 1.6         & 2.2         & N/A                   & 0                     \\ \hline
 NRCC Smoke Tower    & 3000          & 2.2           & 3.4   & 0.4               & 1.0                 & 0.7           & 0.1         & 0.2         & 1.2                   & N/A                   \\ \hline
 NRL/HAI             & 50 -- 520     & 0.3 -- 0.7    & Open  & 1.1 -- 1.2        & Open                & Open          & Open        & Open        & N/A                   & 0                     \\ \hline
 PRISME              & 480 -- 1600   & 0.7 -- 1.1    & 4.0   & 1.1               & 0.5 -- 0.8          & 0.5           & 1.3         & 1.5         & 0.0 -- 0.5            & 2.3 -- 5.7            \\ \hline
+RISE CLT 2021:40    & 20500 -- 50000 & 3.5 -- 4.5   & 2.73  & 0.80 -- 1.05      & 2.60 -- 3.90        & 0.70 -- 2.00  & 2.5         & 2.6         & 0.5 -- 2.0            & N/A                   \\ \hline
+Runehamar 2013      & 11000 -- 78900 & 3.5 -- 4.5   & 5.6   & 0.43 -- 1.65      & 1.15 -- 2.85        & 0.02 -- 0.18  & 1.6         & 286         & 0.0 -- 15             & N/A                   \\ \hline
 Sandia Plume        & 1500 -- 2250  & 1.0           & Open  & 1.4 -- 2.0        & Open                & Open          & Open        & Open        & N/A                   & N/A                   \\ \hline
+SH2IFT H$_2$ Jet    & 3000 -- 10000 & 0.06 -- 0.10  & 2.5   & 2850 -- 3060      & 2.18 -- 3.52        & Open          & 1.2         & 2.0         & N/A                   & 15 -- 50              \\ \hline
+Shields--Silcock    & 300 -- 1500   & 0.6 -- 1.0    & 2.4   & 0.97 -- 1.35      & 0.66 -- 1.31        & 0.09 -- 0.44  & 1.0         & 1.5         & N/A                   & 1.2 -- 3.0            \\ \hline
 SP AST              & 450           & 0.3           & 2.4   & 6.1               & 1.1                 & 0.1           & 1.0         & 1.5         & N/A                   & N/A                   \\ \hline
 Steckler            & 31.6 -- 158   & 0.3           & 2.1   & 0.8 -- 3.8        & 0.3 -- 0.7          & 0.0 -- 0.6    & 1.3         & 1.3         & N/A                   & N/A                   \\ \hline
+UL FSRI BEV/ICEV    & 8010 -- 19840 & 2.0 -- 2.5    & 9.1   & 0.80 -- 1.80      & 0.50 -- 0.90        & Open          & 3.6         & 3.6         & N/A                   & 0.8 -- 1.4            \\ \hline
+UL FSRI Overpress.  & 270 -- 2500   & 0.8 -- 1.2    & 1.2   & 0.40 -- 1.43      & 1.20 -- 3.24        & 1.4 -- 12.6   & 1.0         & 2.0         & N/A                   & N/A                   \\ \hline
+UL FSRI Railcar     & 500 -- 2500   & 0.6 -- 1.0    & 2.3   & 1.61 -- 2.25      & 0.90 -- 1.78        & 0.10 -- 0.49  & 1.2         & 10.9        & 0.5 -- 6.0            & 1.0 -- 5.0            \\ \hline
+UL FSRI Surf.~Rad.  & 29.7 -- 94.6  & 0.3 -- 0.5    & Open  & 0.50 -- 0.61      & Open                & Open          & Open        & Open        & N/A                   & 0                     \\ \hline
 UL/NFPRF            & 4400 -- 10000 & 1.0           & 7.6   & 4.0 -- 9.1        & 0.7 -- 1.0          & Open          & 4.9         & 4.9         & 0.6 -- 3.9            & N/A                   \\ \hline
 UL/NIST Vents       & 500 -- 2000   & 0.9           & 2.4   & 0.7 -- 2.6        & 0.8 -- 1.6          & 0.2 -- 0.6    & 1.8         & 2.5         & 1.0 -- 2.3            & N/A                   \\ \hline
 Ulster SBI          & 30 -- 60      & 0.2           & Open  & 1.5 -- 3.0        & Open                & Open          & Open        & Open        & N/A                   & 0                     \\ \hline
 USCG/HAI            & 250 -- 1000   & 0.3           & 3.0   & 6.0 -- 24         & 0.6 -- 1.1          & 0.3 -- 1.0    & 1.7         & 2.3         & N/A                   & N/A                   \\ \hline
+USFS/NIST 10$\times$10~m & 1500 -- 7900 & 3.0 -- 5.0 & Open & 0.07 -- 0.09     & Open                & Open          & Open        & Open        & N/A                   & N/A                   \\ \hline
 USN Hawaii          & 100 -- 7700   & 0.3 -- 2.5    & 15    & 0.7 -- 1.3        & 0.1 -- 0.4          & Open          & 4.9         & 6.5         & 0 -- 1.2              & N/A                   \\ \hline
 USN Iceland         & 100 -- 15700  & 0.3 -- 3.4    & 22    & 0.7 -- 1.3        & 0.0 -- 0.3          & Open          & 2.1         & 3.4         & 0 -- 1.0              & N/A                   \\ \hline
 Vettori Flat        & 1055          & 0.7           & 2.6   & 2.5               & 1.1                 & 0.3           & 2.1         & 3.5         & 0.8 -- 2.9            & N/A                   \\ \hline
 Vettori Sloped      & 1055          & 0.7           & 2.5   & 2.5               & 1.2                 & 0.3           & 2.2         & 2.9         & N/A                   & N/A                   \\ \hline
 VTT Large Hall      & 1860 -- 3640  & 1.4 -- 1.8    & 19    & 0.7               & 0.2                 & 0             & 1.0         & 1.4         & 0 -- 0.6              & N/A                   \\ \hline
+VTT T54 VINNOVA     & 1500 -- 2960  & 1.13          & 5.0   & 0.99 -- 1.96      & 0.60 -- 0.84        & 0.44 -- 0.85  & 1.6         & 2.5         & N/A                   & 1.5 -- 3.0            \\ \hline
 WTC                 & 1970 -- 3240  & 1.6           & 3.8   & 0.6 -- 0.9        & 0.8 -- 1.1          & 0.3 -- 0.5    & 0.9         & 1.8         & 0.0 -- 0.8            & 0.3 -- 1.3            \\ \hline
 \end{longtable}
 \end{landscape}
@@ -4184,14 +4461,20 @@ FAA Cargo           & 0.1           & 5.6           & 12            \\ \hline
 Fleury Heat Flux    & 0.4 -- 0.6    & 8 -- 12       & Open          \\ \hline
 FM Panels           & 0.2 -- 0.4    & 12 -- 19      & Open          \\ \hline
 FM/NBS Multi-Room   & 0.3 -- 0.7    & 6 -- 7        & 3.3 -- 8.1    \\ \hline
+FM Global 2$\times$6$\times$3 Rack & 1.3 -- 3.4 & 25 -- 67 & 2.3 -- 6.0 \\ \hline
+FM Global RAS       & 1.27          & 25.3          & Open          \\ \hline
 FM/SNL              & 0.7           & 7             & 8.5 -- 8.8    \\ \hline
 Hamins Burner       & 0.04 -- 0.5   & 6             & Open          \\ \hline
 Harrison Plumes     & 0.1 -- 0.2    & 5 -- 7        & 2.8 -- 4.4    \\ \hline
 Heskestad           & 0.4 -- 44     & 5 -- 20       & Open          \\ \hline
 JH/FRA              & 0.2 -- 1.2    & 8.8 -- 15.6   & 2.0 -- 3.5    \\ \hline
 LLNL Enclosure      & 0.3 -- 0.6    & 1 -- 3        & 6.9 -- 15.9   \\ \hline
+MaCFP-4 Radiation   & 0.18 -- 0.20  & 17.9 -- 19.7  & Open          \\ \hline
 McCaffrey Plume     & 0.2 -- 0.3    & 5 -- 20       & Open          \\ \hline
+Mealy--Gottuk Spills & 0.29 -- 0.73 & 11.6 -- 29.1  & Open          \\ \hline
 NBS Multi-Room      & 0.4           & 4             & 6.2           \\ \hline
+NIST CLT Rooms      & 2.4 -- 2.8    & 24 -- 28      & 1.0 -- 1.1    \\ \hline
+NIST FCD Panels     & 0.38 -- 1.03  & 25 -- 69      & Open          \\ \hline
 NIST FSE            & 0.4 -- 1.4    & 3.8 -- 14     & 1.7 -- 6.3    \\ \hline
 NIST/NRC            & 0.6 -- 1.3    & 5 -- 11       & 3.1 -- 6.5    \\ \hline
 NIST/NRC Cabinets   & 0.2 -- 0.7    & 2.2 -- 6.7    & 3.1 -- 9.5    \\ \hline
@@ -4199,22 +4482,34 @@ NIST/NRC Corner     & 0.5 -- 0.7    & 5.1 -- 6.7    & 5.7 -- 7.5    \\ \hline
 NIST RSE            & 0.3 -- 0.8    & 12 -- 32      & 1.3 -- 3.5    \\ \hline
 NIST Smoke Alarms   & 0.4 -- 0.6    & 3.8 -- 6.3    & 3.8 -- 6.3    \\ \hline
 NIST Vent Study     & 0.1           & 3.5           & 6.8           \\ \hline
+NISTIR 4833 Supp.   & 0.73 -- 1.13  & 14.5 -- 22.6  & 2.1 -- 3.3    \\ \hline
+NRC CHRISTIFIRE     & 0.50 -- 1.03  & 12.6 -- 25.8  & 2.4 -- 4.8    \\ \hline
 NRCC Facade         & 1.8 -- 2.4    & 18 -- 24      & 1.2 -- 1.5    \\ \hline
 NRCC Smoke Tower    & 1.5           & 15            & 18.6          \\ \hline
 NRL/HAI             & 0.3 -- 0.7    & 9 -- 10       & Open          \\ \hline
 PRISME              & 0.7 -- 1.2    & 7 -- 12       & 3.4 -- 5.6    \\ \hline
+RISE CLT 2021:40    & 3.2 -- 4.6    & 32 -- 46      & 0.6 -- 0.9    \\ \hline
+Runehamar 2013      & 3.2 -- 6.1    & 21 -- 40      & 1.0 -- 1.9    \\ \hline
 Sandia Plume        & 1.2 -- 1.8    & 20 -- 118     & Open          \\ \hline
+SH2IFT H$_2$ Jet    & 1.5 -- 2.4    & 30 -- 48      & 1.0 -- 1.7    \\ \hline
+Shields--Silcock    & 0.59 -- 1.13  & 11.8 -- 22.6  & 2.1 -- 4.1    \\ \hline
 SP AST              & 0.7           & 14            & 3.5           \\ \hline
 Steckler            & 0.2 -- 0.4    & 5 -- 9        & 4.8 -- 9.1    \\ \hline
+UL FSRI BEV/ICEV    & 2.2 -- 3.2    & 22 -- 32      & 2.8 -- 4.1    \\ \hline
+UL FSRI Overpress.  & 0.66 -- 1.38  & 13.3 -- 27.7  & 0.9 -- 1.8    \\ \hline
+UL FSRI Railcar     & 0.73 -- 1.38  & 14.5 -- 27.7  & 1.7 -- 3.2    \\ \hline
+UL FSRI Surf.~Rad.  & 0.24 -- 0.41  & 11.8 -- 20.5  & Open          \\ \hline
 UL/NFPRF            & 1.7 -- 2.4    & 8 -- 12       & 3.2 -- 4.5    \\ \hline
 UL/NIST             & 0.7 -- 1.2    & 7 -- 12       & 1.9 -- 3.4    \\ \hline
 Ulster SBI          & 0.2 -- 0.3    & 12 -- 15      & Open          \\ \hline
 USCG/HAI            & 0.5 -- 0.9    & 5 -- 9        & 3.2 -- 5.6    \\ \hline
+USFS/NIST 10$\times$10~m & 1.1 -- 2.2 & 6 -- 11       & Open          \\ \hline
 USN Hawaii          & 0.4 -- 2.1    & 2 -- 11       & 7.1 -- 40.3   \\ \hline
 USN Iceland         & 0.4 -- 2.8    & 2 -- 14       & 7.8 -- 59     \\ \hline
 Vettori Flat        & 1.0           & 12            & 2.8           \\ \hline
 Vettori Sloped      & 1.0           & 10            & 2.6           \\ \hline
 VTT Large Hall      & 1.2 -- 1.6    & 5 -- 6        & 12.1 -- 15.8  \\ \hline
+VTT T54 VINNOVA     & 1.1 -- 1.5    & 22.6 -- 29.5  & 3.4 -- 4.4    \\ \hline
 WTC                 & 0.9 -- 1.1    & 9 -- 11       & 3.5 -- 4.1    \\ \hline
 \end{tabular}
 \label{Numerical_Parameters}

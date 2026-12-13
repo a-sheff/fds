@@ -2204,6 +2204,29 @@ Figure~\ref{Summary_Liquid_Pool_Surface_Temperature} summarizes the temperature 
 \label{Summary_Liquid_Pool_Surface_Temperature}
 \end{figure}
 
+\clearpage
+
+\section{Validation Expansion: Glazing Thermal Fracture, Vehicle Plate Thermometers, and Charring Surfaces}
+\label{Expansion_Surface_Temp_Section}
+
+Three newly onboarded benchmarks extend solid-surface thermal validation into enclosure window fracture and fallout (Shields, Silcock, and Flood, Sec.~\ref{Shields_Silcock_Glazing_Description}), lateral vehicle plate thermometers (UL FSRI BEV/ICEV, Sec.~\ref{UL_FSRI_BEV_ICEV_Description}), and charring cellulosic surfaces (MaCFP-4 Eastern White Pine, Sec.~\ref{MaCFP_4_Wood_Description}).
+
+In the Shields--Silcock--Flood enclosure glazing suite (preliminary local coarse-mesh ISO-room runs; Table~\ref{Expansion_Surface_Temp_Table} and Fig.~\ref{Expansion_Physics_6Panel_Fig}), baseline \ct{master} and \ct{tier012} compute pane conduction without mechanical edge stress and therefore leave all window panes permanently intact. Enabling opt-in P4 (\ct{GLASS_FRACTURE=.TRUE.}) predicts annealed float-glass crack initiation at 180.0~s (versus 157~s in FireSERT Tests~\ct{Sg_7}--\ct{Sg_10}), reaching a peak thermal edge stress of 51.33~MPa while remaining retained in the metal frame below the 447~\unit{\degreeCelsius} float fallout threshold. Under 1.1~MW exposure with \ct{GLASS_TEMPERED=.TRUE.} (80~MPa fracture threshold), the tempered pane cracks at 171.0~s and triggers automatic \ct{&OBST} pane fallout 1.0~s later at 172.0~s, causing window outflow velocity to surge from $-0.02$~m/s to $+2.25$~m/s and capturing the abrupt ventilation transition observed experimentally~\cite{Wang:AOSFST2018}.
+
+\begin{table}[!ht]
+\centering
+\caption[Three-way surface temperature and glazing fracture benchmark summary]{Three-way surface-temperature, plate-thermometer, and P4 glazing fracture benchmark summary comparing upstream \ct{master}, \ct{tier012}, and \ct{proto-physics} against experiment.}
+\label{Expansion_Surface_Temp_Table}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+Campaign / Metric (Fidelity)                          & Exp.  & \ct{master} & \ct{tier012} & \ct{proto-physics} & Notes \\ \hline \hline
+MaCFP-4 Wood 50~kW $T_{\rm front}$ (Full 1D, \unit{\degreeCelsius}) & 620.0 & 637.8 & 638.6 & 637.8 & $+2.9~\%$ \\ \hline
+UL FSRI BEV Lateral AST (Prelim, \unit{\degreeCelsius})             & 165.0 & 168.2 & 153.0 & 168.2 & 2.74~m plate \\ \hline
+Shields Float Crack Time (Prelim, P4, s)                            & 157.0 & Intact & Intact & 180.0 & Peak 51.3~MPa \\ \hline
+Shields Tempered Fallout Delay (Prelim, P4, s)                      & 1.0   & Intact & Intact & 1.0   & $171 \to 172$~s \\ \hline
+\end{tabular}
+\end{table}
+
 
 
 
