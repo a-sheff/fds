@@ -374,6 +374,14 @@ TYPE BOUNDARY_PROP2_TYPE
    INTEGER :: Y_O2_ITER=0            !< Number of iterations for surface O2 solve
    INTEGER :: I_ASH_DEPTH=1          !< Index of solid cell where char formation starts
 
+   ! Edge-shaded glazing thermo-mechanical fracture and fallout state
+
+   REAL(EB) :: GLASS_STRESS=0._EB    !< Edge thermal tensile stress (Pa)
+   REAL(EB) :: GLASS_TMP_0=0._EB     !< Initial pane reference temperature (K)
+   REAL(EB) :: GLASS_TMP_EDGE=0._EB  !< Shaded edge temperature (K)
+   REAL(EB) :: GLASS_T_CRACK=-1._EB  !< Time of crack initiation (s)
+   INTEGER  :: GLASS_STATE=0         !< 0=intact, 1=cracked, 2=fallen out
+
 END TYPE BOUNDARY_PROP2_TYPE
 
 
@@ -1029,6 +1037,19 @@ TYPE SURFACE_TYPE
                VEG_LSET_CHAR_FRACTION,VEG_LSET_WIND_HEIGHT, &
                B_ROTH,C_ROTH,BETA_ROTH
    INTEGER :: VEG_LSET_FUEL_INDEX,I_RAMP_LS_WIND=-1
+
+   ! Edge-shaded glazing thermo-mechanical fracture and fallout
+
+   LOGICAL  :: GLASS_FRACTURE=.FALSE.                  !< Enable edge-shaded thermal glass fracture model
+   LOGICAL  :: GLASS_TEMPERED=.FALSE.                  !< Tempered glass (80 MPa default, delayed fallout)
+   REAL(EB) :: GLASS_MODULUS=7.0E10_EB                 !< Young's modulus E (Pa)
+   REAL(EB) :: GLASS_EXPANSION=8.5E-6_EB               !< Linear thermal expansion coefficient alpha (1/K)
+   REAL(EB) :: GLASS_POISSON=0.22_EB                   !< Poisson's ratio nu (-)
+   REAL(EB) :: GLASS_FRACTURE_STRESS=3.3E7_EB          !< Critical edge tensile fracture stress (Pa)
+   REAL(EB) :: GLASS_EDGE_SHADING_FACTOR=0.20_EB       !< Ratio of shaded-edge dT to exposed pane-center dT (-)
+   REAL(EB) :: GLASS_EDGE_TAU=-1._EB                   !< Optional first-order thermal lag time constant for edge (s)
+   REAL(EB) :: GLASS_FALLOUT_DELAY=1.0_EB              !< Fallout delay after cracking for tempered glass (s)
+   REAL(EB) :: GLASS_FALLOUT_TMP=720.15_EB             !< Float glass fallout pane temperature (K, default 447 C)
 
 END TYPE SURFACE_TYPE
 
