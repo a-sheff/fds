@@ -3,8 +3,9 @@ cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 project(
     fds
     VERSION 6.11.2
-    LANGUAGES Fortran
+    LANGUAGES C Fortran
 )
+enable_language(C)
 enable_language(Fortran)
 
 option(USE_HYPRE           "Use the hypre library"                    ON)
@@ -35,6 +36,8 @@ add_executable(fds
     Source/data.f90
     Source/mesh.f90
     Source/func.f90
+    Source/fds_shm_atomic.c
+    Source/m_mpi_shm.f90
     Source/gsmv.f90
     Source/smvv.f90
     Source/rcal.f90
@@ -139,7 +142,7 @@ endif()
 # Set compiler flags for various compilers
 set(_is_release "$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>")
 if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(fds PRIVATE -cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics)
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics>)
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT GNU_LINUX_ARCH STREQUAL "")
             separate_arguments(_fds_gnu_linux_arch_list NATIVE_COMMAND "${GNU_LINUX_ARCH}")
@@ -157,7 +160,7 @@ if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
         endif()
     endif()
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
-    target_compile_options(fds PRIVATE -fpp )
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fpp>)
     # When compiling with Intel on Linux, enable the IFPORT library
     if (LINUX)
         target_compile_definitions(fds PRIVATE USE_IFPORT)
@@ -170,21 +173,21 @@ elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID S
         endif()
     else()
         # When compiling with Intel and not on Windows apply -no-wrap-margin.
-        target_compile_options(fds PRIVATE -no-wrap-margin)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-no-wrap-margin>)
     endif()
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC")
-    target_compile_options(fds PRIVATE -Mpreprocess -Mrecursive)
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-Mpreprocess -Mrecursive>)
     # nvfortran does not support the F2018 IMPLICIT NONE (TYPE,EXTERNAL); the preprocessor turns it into IMPLICIT NONE.
-    target_compile_options(fds PRIVATE "-DNONE(T,E)=NONE")
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-DNONE(T,E)=NONE>)
 endif()
 
 # If we are using the old Intel Fortran compiler (ifort) suppress the warning
 # that this is an old compiler.
 if(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" )
     if(WIN32)
-        target_compile_options(fds PRIVATE /Qdiag-disable:10448)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:/Qdiag-disable:10448>)
     else()
-        target_compile_options(fds PRIVATE -diag-disable=10448)
+        target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-diag-disable=10448>)
     endif()
 endif()
 

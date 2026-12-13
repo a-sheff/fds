@@ -571,7 +571,7 @@ END SUBROUTINE VISCOSITY_BC
 !> \param NM Mesh number
 !> \param APPLY_TO_ESTIMATED_VARIABLES Flag indicating whether to use estimated values of variables
 
-SUBROUTINE VELOCITY_FLUX(T,DT,NM,APPLY_TO_ESTIMATED_VARIABLES)
+SUBROUTINE VELOCITY_FLUX(T,DT,NM,APPLY_TO_ESTIMATED_VARIABLES,COMPUTE_REGION)
 
 USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP,GRAVITY_VECTOR
 USE PHYSICAL_FUNCTIONS, ONLY: COMPUTE_WIND_COMPONENTS
@@ -580,15 +580,22 @@ USE CC_SCALARS, ONLY : CC_VELOCITY_FLUX,ROTATED_CUBE_VELOCITY_FLUX,CUTFACE_VELOC
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
 LOGICAL, INTENT(IN) :: APPLY_TO_ESTIMATED_VARIABLES
+INTEGER, INTENT(IN), OPTIONAL :: COMPUTE_REGION
+INTEGER, PARAMETER :: N_STK = 512
 REAL(EB) :: MUX,MUY,MUZ,UP,UM,VP,VM,WP,WM,VTRM,OMXP,OMXM,OMYP,OMYM,OMZP,OMZM,TXYP,TXYM,TXZP,TXZM,TYZP,TYZM, &
             DTXYDY,DTXZDZ,DTYZDZ,DTXYDX,DTXZDX,DTYZDY, &
             DUDX,DVDY,DWDZ,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY, &
-            VOMZ,WOMY,UOMY,VOMX,UOMZ,WOMX, &
+            VOMZ,WOMY,UOMY,VOMX,UOMZ,WOMX,D_VOMZ,D_WOMY,D_UOMY,D_VOMX,D_UOMZ,D_WOMX,D_VTRM, &
             RRHO,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),TXXP,TXXM,TYYP,TYYM,TZZP,TZZM,DTXXDX,DTYYDY,DTZZDZ,T_NOW,G_VEC(3)
-INTEGER :: I,J,K,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,IC,IC1,IC2
+REAL(EB) :: TXX_STK(0:N_STK),TYY_M_STK(1:N_STK),TYY_P_STK(1:N_STK)
+REAL(EB), ALLOCATABLE :: TXX_HEAP(:),TYY_M_HEAP(:),TYY_P_HEAP(:)
+LOGICAL :: USE_HEAP,HAS_X,HAS_Y,HAS_Z
+INTEGER :: I,J,K,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,IC,IC1,IC2,REGION
 REAL(EB), POINTER, DIMENSION(:,:,:) :: TXY,TXZ,TYZ,OMX,OMY,OMZ,UU,VV,WW,RHOP,DP
 
 T_NOW=CURRENT_TIME()
+REGION = 0
+IF (PRESENT(COMPUTE_REGION)) REGION = COMPUTE_REGION
 
 CALL POINT_TO_MESH(NM)
 
@@ -624,6 +631,400 @@ IF (CC_IBM) THEN
    T_NOW=CURRENT_TIME()
 ENDIF
 
+! Compute gravity components; they vary along x only with SPATIAL_GRAVITY_VARIATION
+
+IF (SPATIAL_GRAVITY_VARIATION) THEN
+   DO I=0,IBAR
+      G_VEC = GRAVITY_VECTOR(T,X(I))
+      GX(I) = G_VEC(IAXIS)
+      GY(I) = G_VEC(JAXIS)
+      GZ(I) = G_VEC(KAXIS)
+   ENDDO
+ELSE
+   G_VEC = GRAVITY_VECTOR(T,X(0))
+   GX(0:IBAR) = G_VEC(IAXIS)
+   GY(0:IBAR) = G_VEC(JAXIS)
+   GZ(0:IBAR) = G_VEC(KAXIS)
+ENDIF
+
+! Split boundary-shell (REGION=1) / interior-bulk (REGION=2) exact stencil path for MPI compute-comm overlap
+
+IF (REGION == 1) THEN
+   ! 1a. Vorticity & stress tensor on outer shell: [0:IBAR,0:JBAR,0:KBAR] \ [3:IBAR-3,3:JBAR-3,3:KBAR-3]
+   CALL COMPUTE_VORT_STRESS_BOX(0, IBAR,   0, JBAR,   0,      2)
+   CALL COMPUTE_VORT_STRESS_BOX(0, IBAR,   0, JBAR,   KBAR-2, KBAR)
+   CALL COMPUTE_VORT_STRESS_BOX(0, IBAR,   0, 2,      3,      KBAR-3)
+   CALL COMPUTE_VORT_STRESS_BOX(0, IBAR,   JBAR-2, JBAR, 3,   KBAR-3)
+   CALL COMPUTE_VORT_STRESS_BOX(0, 2,      3, JBAR-3, 3,      KBAR-3)
+   CALL COMPUTE_VORT_STRESS_BOX(IBAR-2, IBAR, 3, JBAR-3, 3,   KBAR-3)
+
+   ! 1b. FVX on 2-cell outer shell: [0:IBAR,1:JBAR,1:KBAR] \ [3:IBAR-2,3:JBAR-2,3:KBAR-2]
+   CALL COMPUTE_FVX_BOX(0, IBAR,   1, JBAR,   1,      2)
+   CALL COMPUTE_FVX_BOX(0, IBAR,   1, JBAR,   KBAR-1, KBAR)
+   CALL COMPUTE_FVX_BOX(0, IBAR,   1, 2,      3,      KBAR-2)
+   CALL COMPUTE_FVX_BOX(0, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL COMPUTE_FVX_BOX(0, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL COMPUTE_FVX_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   ! 1c. FVY on 2-cell outer shell: [1:IBAR,0:JBAR,1:KBAR] \ [3:IBAR-2,3:JBAR-2,3:KBAR-2]
+   CALL COMPUTE_FVY_BOX(1, IBAR,   0, JBAR,   1,      2)
+   CALL COMPUTE_FVY_BOX(1, IBAR,   0, JBAR,   KBAR-1, KBAR)
+   CALL COMPUTE_FVY_BOX(1, IBAR,   0, 2,      3,      KBAR-2)
+   CALL COMPUTE_FVY_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL COMPUTE_FVY_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL COMPUTE_FVY_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   ! 1d. FVZ on 2-cell outer shell: [1:IBAR,1:JBAR,0:KBAR] \ [3:IBAR-2,3:JBAR-2,3:KBAR-2]
+   CALL COMPUTE_FVZ_BOX(1, IBAR,   1, 2,      0,      KBAR)
+   CALL COMPUTE_FVZ_BOX(1, IBAR,   JBAR-1, JBAR, 0,   KBAR)
+   CALL COMPUTE_FVZ_BOX(1, IBAR,   3, JBAR-2, 0,      2)
+   CALL COMPUTE_FVZ_BOX(1, IBAR,   3, JBAR-2, KBAR-1, KBAR)
+   CALL COMPUTE_FVZ_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL COMPUTE_FVZ_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   ! 1e. Sparse EDGE overrides on boundary-shell active cells
+   CALL APPLY_EDGE_OVERRIDES_REGION(1)
+
+   T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
+   RETURN
+ELSEIF (REGION == 2) THEN
+   ! 2a. Interior vorticity & stress tensor: [3:IBAR-3,3:JBAR-3,3:KBAR-3] (inlined for full SIMD vectorization)
+   !$OMP PARALLEL DO PRIVATE(I,J,K,DUDY,DVDX,DUDZ,DWDX,DVDZ,DWDY,MUX,MUY,MUZ) SCHEDULE(STATIC) IF(IBAR*JBAR*KBAR>=16384)
+   DO K=3,KBAR-3
+      DO J=3,JBAR-3
+         DO I=3,IBAR-3
+            DUDY = RDYN(J)*(UU(I,J+1,K)-UU(I,J,K))
+            DVDX = RDXN(I)*(VV(I+1,J,K)-VV(I,J,K))
+            DUDZ = RDZN(K)*(UU(I,J,K+1)-UU(I,J,K))
+            DWDX = RDXN(I)*(WW(I+1,J,K)-WW(I,J,K))
+            DVDZ = RDZN(K)*(VV(I,J,K+1)-VV(I,J,K))
+            DWDY = RDYN(J)*(WW(I,J+1,K)-WW(I,J,K))
+            OMX(I,J,K) = DWDY - DVDZ
+            OMY(I,J,K) = DUDZ - DWDX
+            OMZ(I,J,K) = DVDX - DUDY
+            MUX = 0.25_EB*(MU(I,J+1,K)+MU(I,J,K)+MU(I,J,K+1)+MU(I,J+1,K+1))
+            MUY = 0.25_EB*(MU(I+1,J,K)+MU(I,J,K)+MU(I,J,K+1)+MU(I+1,J,K+1))
+            MUZ = 0.25_EB*(MU(I+1,J,K)+MU(I,J,K)+MU(I,J+1,K)+MU(I+1,J+1,K))
+            TXY(I,J,K) = MUZ*(DVDX + DUDY)
+            TXZ(I,J,K) = MUY*(DUDZ + DWDX)
+            TYZ(I,J,K) = MUX*(DVDZ + DWDY)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   ! 2b. Interior FVX, FVY, FVZ bulk + interior EDGE overrides in one fused OpenMP region
+   USE_HEAP = (IBP1 > N_STK)
+   !$OMP PARALLEL PRIVATE(I,J,K,WP,WM,VP,VM,UP,UM,OMXP,OMXM,OMYP,OMYM,OMZP,OMZM,TXZP,TXZM,TXYP,TXYM,TYZP,TYZM, &
+   !$OMP& IC,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,RRHO,DUDX,DVDY,DWDZ,VTRM, &
+   !$OMP& WOMY,VOMZ,WOMX,UOMZ,UOMY,VOMX,DTXXDX,DTXYDY,DTXZDZ,DTXYDX,DTYYDY,DTYZDZ,DTXZDX,DTYZDY,DTZZDZ, &
+   !$OMP& D_WOMY,D_VOMZ,D_UOMZ,D_WOMX,D_VOMX,D_UOMY,D_VTRM,HAS_X,HAS_Y,HAS_Z, &
+   !$OMP& TXX_STK,TYY_M_STK,TYY_P_STK,TXX_HEAP,TYY_M_HEAP,TYY_P_HEAP) IF(IBAR*JBAR*KBAR>=16384)
+   IF (USE_HEAP) THEN
+      ALLOCATE(TXX_HEAP(3:IBAR-1),TYY_M_HEAP(3:IBAR-2),TYY_P_HEAP(3:IBAR-2))
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=3,KBAR-2
+         DO J=3,JBAR-2
+            DO I=3,IBAR-1
+               DVDY = (VV(I,J,K)-VV(I,J-1,K))*RDY(J)
+               DWDZ = (WW(I,J,K)-WW(I,J,K-1))*RDZ(K)
+               TXX_HEAP(I) = MU(I,J,K)*( FOTH*DP(I,J,K) - 2._EB*(DVDY+DWDZ) )
+            ENDDO
+            DO I=3,IBAR-2
+               WP     = WW(I,J,K)   + WW(I+1,J,K)
+               WM     = WW(I,J,K-1) + WW(I+1,J,K-1)
+               VP     = VV(I,J,K)   + VV(I+1,J,K)
+               VM     = VV(I,J-1,K) + VV(I+1,J-1,K)
+               WOMY   = WP*OMY(I,J,K) + WM*OMY(I,J,K-1)
+               VOMZ   = VP*OMZ(I,J,K) + VM*OMZ(I,J-1,K)
+               RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I+1,J,K))
+               DTXXDX = RDXN(I)*(TXX_HEAP(I+1)-TXX_HEAP(I))
+               DTXYDY = RDY(J) *(TXY(I,J,K)-TXY(I,J-1,K))
+               DTXZDZ = RDZ(K) *(TXZ(I,J,K)-TXZ(I,J,K-1))
+               VTRM   = DTXXDX + DTXYDY + DTXZDZ
+               FVX(I,J,K) = 0.25_EB*(WOMY - VOMZ) - GX(I) + RRHO*(GX(I)*RHO_0(K) - VTRM)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=3,KBAR-2
+         DO I=3,IBAR-2
+            DUDX = (UU(I,3,K)-UU(I-1,3,K))*RDX(I)
+            DWDZ = (WW(I,3,K)-WW(I,3,K-1))*RDZ(K)
+            TYY_M_HEAP(I) = MU(I,3,K)*( FOTH*DP(I,3,K) - 2._EB*(DUDX+DWDZ) )
+         ENDDO
+         DO J=3,JBAR-2
+            DO I=3,IBAR-2
+               DUDX = (UU(I,J+1,K)-UU(I-1,J+1,K))*RDX(I)
+               DWDZ = (WW(I,J+1,K)-WW(I,J+1,K-1))*RDZ(K)
+               TYY_P_HEAP(I) = MU(I,J+1,K)*( FOTH*DP(I,J+1,K) - 2._EB*(DUDX+DWDZ) )
+            ENDDO
+            DO I=3,IBAR-2
+               UP     = UU(I,J,K)   + UU(I,J+1,K)
+               UM     = UU(I-1,J,K) + UU(I-1,J+1,K)
+               WP     = WW(I,J,K)   + WW(I,J+1,K)
+               WM     = WW(I,J,K-1) + WW(I,J+1,K-1)
+               WOMX   = WP*OMX(I,J,K) + WM*OMX(I,J,K-1)
+               UOMZ   = UP*OMZ(I,J,K) + UM*OMZ(I-1,J,K)
+               RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I,J+1,K))
+               DTXYDX = RDX(I) *(TXY(I,J,K)-TXY(I-1,J,K))
+               DTYYDY = RDYN(J)*(TYY_P_HEAP(I)-TYY_M_HEAP(I))
+               DTYZDZ = RDZ(K) *(TYZ(I,J,K)-TYZ(I,J,K-1))
+               VTRM   = DTXYDX + DTYYDY + DTYZDZ
+               FVY(I,J,K) = 0.25_EB*(UOMZ - WOMX) - GY(I) + RRHO*(GY(I)*RHO_0(K) - VTRM)
+               TYY_M_HEAP(I) = TYY_P_HEAP(I)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+      !$OMP DO SCHEDULE(STATIC)
+      DO J=3,JBAR-2
+         DO I=3,IBAR-2
+            DUDX = (UU(I,J,3)-UU(I-1,J,3))*RDX(I)
+            DVDY = (VV(I,J,3)-VV(I,J-1,3))*RDY(J)
+            TYY_M_HEAP(I) = MU(I,J,3)*( FOTH*DP(I,J,3) - 2._EB*(DUDX+DVDY) )
+         ENDDO
+         DO K=3,KBAR-2
+            DO I=3,IBAR-2
+               DUDX = (UU(I,J,K+1)-UU(I-1,J,K+1))*RDX(I)
+               DVDY = (VV(I,J,K+1)-VV(I,J-1,K+1))*RDY(J)
+               TYY_P_HEAP(I) = MU(I,J,K+1)*( FOTH*DP(I,J,K+1) - 2._EB*(DUDX+DVDY) )
+            ENDDO
+            DO I=3,IBAR-2
+               UP     = UU(I,J,K)   + UU(I,J,K+1)
+               UM     = UU(I-1,J,K) + UU(I-1,J,K+1)
+               VP     = VV(I,J,K)   + VV(I,J,K+1)
+               VM     = VV(I,J-1,K) + VV(I,J-1,K+1)
+               UOMY   = UP*OMY(I,J,K) + UM*OMY(I-1,J,K)
+               VOMX   = VP*OMX(I,J,K) + VM*OMX(I,J-1,K)
+               RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I,J,K+1))
+               DTXZDX = RDX(I) *(TXZ(I,J,K)-TXZ(I-1,J,K))
+               DTYZDY = RDY(J) *(TYZ(I,J,K)-TYZ(I,J-1,K))
+               DTZZDZ = RDZN(K)*(TYY_P_HEAP(I)-TYY_M_HEAP(I))
+               VTRM   = DTXZDX + DTYZDY + DTZZDZ
+               FVZ(I,J,K) = 0.25_EB*(VOMX - UOMY) - GZ(I) + RRHO*(GZ(I)*0.5_EB*(RHO_0(K)+RHO_0(K+1)) - VTRM)
+               TYY_M_HEAP(I) = TYY_P_HEAP(I)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+      DEALLOCATE(TXX_HEAP,TYY_M_HEAP,TYY_P_HEAP)
+   ELSE
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=3,KBAR-2
+         DO J=3,JBAR-2
+            DO I=3,IBAR-1
+               DVDY = (VV(I,J,K)-VV(I,J-1,K))*RDY(J)
+               DWDZ = (WW(I,J,K)-WW(I,J,K-1))*RDZ(K)
+               TXX_STK(I) = MU(I,J,K)*( FOTH*DP(I,J,K) - 2._EB*(DVDY+DWDZ) )
+            ENDDO
+            DO I=3,IBAR-2
+               WP     = WW(I,J,K)   + WW(I+1,J,K)
+               WM     = WW(I,J,K-1) + WW(I+1,J,K-1)
+               VP     = VV(I,J,K)   + VV(I+1,J,K)
+               VM     = VV(I,J-1,K) + VV(I+1,J-1,K)
+               WOMY   = WP*OMY(I,J,K) + WM*OMY(I,J,K-1)
+               VOMZ   = VP*OMZ(I,J,K) + VM*OMZ(I,J-1,K)
+               RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I+1,J,K))
+               DTXXDX = RDXN(I)*(TXX_STK(I+1)-TXX_STK(I))
+               DTXYDY = RDY(J) *(TXY(I,J,K)-TXY(I,J-1,K))
+               DTXZDZ = RDZ(K) *(TXZ(I,J,K)-TXZ(I,J,K-1))
+               VTRM   = DTXXDX + DTXYDY + DTXZDZ
+               FVX(I,J,K) = 0.25_EB*(WOMY - VOMZ) - GX(I) + RRHO*(GX(I)*RHO_0(K) - VTRM)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=3,KBAR-2
+         DO I=3,IBAR-2
+            DUDX = (UU(I,3,K)-UU(I-1,3,K))*RDX(I)
+            DWDZ = (WW(I,3,K)-WW(I,3,K-1))*RDZ(K)
+            TYY_M_STK(I) = MU(I,3,K)*( FOTH*DP(I,3,K) - 2._EB*(DUDX+DWDZ) )
+         ENDDO
+         DO J=3,JBAR-2
+            DO I=3,IBAR-2
+               DUDX = (UU(I,J+1,K)-UU(I-1,J+1,K))*RDX(I)
+               DWDZ = (WW(I,J+1,K)-WW(I,J+1,K-1))*RDZ(K)
+               TYY_P_STK(I) = MU(I,J+1,K)*( FOTH*DP(I,J+1,K) - 2._EB*(DUDX+DWDZ) )
+            ENDDO
+            DO I=3,IBAR-2
+               UP     = UU(I,J,K)   + UU(I,J+1,K)
+               UM     = UU(I-1,J,K) + UU(I-1,J+1,K)
+               WP     = WW(I,J,K)   + WW(I,J+1,K)
+               WM     = WW(I,J,K-1) + WW(I,J+1,K-1)
+               WOMX   = WP*OMX(I,J,K) + WM*OMX(I,J,K-1)
+               UOMZ   = UP*OMZ(I,J,K) + UM*OMZ(I-1,J,K)
+               RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I,J+1,K))
+               DTXYDX = RDX(I) *(TXY(I,J,K)-TXY(I-1,J,K))
+               DTYYDY = RDYN(J)*(TYY_P_STK(I)-TYY_M_STK(I))
+               DTYZDZ = RDZ(K) *(TYZ(I,J,K)-TYZ(I,J,K-1))
+               VTRM   = DTXYDX + DTYYDY + DTYZDZ
+               FVY(I,J,K) = 0.25_EB*(UOMZ - WOMX) - GY(I) + RRHO*(GY(I)*RHO_0(K) - VTRM)
+               TYY_M_STK(I) = TYY_P_STK(I)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+      !$OMP DO SCHEDULE(STATIC)
+      DO J=3,JBAR-2
+         DO I=3,IBAR-2
+            DUDX = (UU(I,J,3)-UU(I-1,J,3))*RDX(I)
+            DVDY = (VV(I,J,3)-VV(I,J-1,3))*RDY(J)
+            TYY_M_STK(I) = MU(I,J,3)*( FOTH*DP(I,J,3) - 2._EB*(DUDX+DVDY) )
+         ENDDO
+         DO K=3,KBAR-2
+            DO I=3,IBAR-2
+               DUDX = (UU(I,J,K+1)-UU(I-1,J,K+1))*RDX(I)
+               DVDY = (VV(I,J,K+1)-VV(I,J-1,K+1))*RDY(J)
+               TYY_P_STK(I) = MU(I,J,K+1)*( FOTH*DP(I,J,K+1) - 2._EB*(DUDX+DVDY) )
+            ENDDO
+            DO I=3,IBAR-2
+               UP     = UU(I,J,K)   + UU(I,J,K+1)
+               UM     = UU(I-1,J,K) + UU(I-1,J,K+1)
+               VP     = VV(I,J,K)   + VV(I,J,K+1)
+               VM     = VV(I,J-1,K) + VV(I,J-1,K+1)
+               UOMY   = UP*OMY(I,J,K) + UM*OMY(I-1,J,K)
+               VOMX   = VP*OMX(I,J,K) + VM*OMX(I,J-1,K)
+               RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I,J,K+1))
+               DTXZDX = RDX(I) *(TXZ(I,J,K)-TXZ(I-1,J,K))
+               DTYZDY = RDY(J) *(TYZ(I,J,K)-TYZ(I,J-1,K))
+               DTZZDZ = RDZN(K)*(TYY_P_STK(I)-TYY_M_STK(I))
+               VTRM   = DTXZDX + DTYZDY + DTZZDZ
+               FVZ(I,J,K) = 0.25_EB*(VOMX - UOMY) - GZ(I) + RRHO*(GZ(I)*0.5_EB*(RHO_0(K)+RHO_0(K+1)) - VTRM)
+               TYY_M_STK(I) = TYY_P_STK(I)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO NOWAIT
+   ENDIF
+   !$OMP BARRIER
+   !$OMP DO SCHEDULE(STATIC)
+   DO IC=1,CELL_COUNT(NM)
+      I = CELL(IC)%I ; J = CELL(IC)%J ; K = CELL(IC)%K
+      IF (I<3 .OR. I>IBAR-2 .OR. J<3 .OR. J>JBAR-2 .OR. K<3 .OR. K>KBAR-2) CYCLE
+      IF (CELL_INDEX(I,J,K)/=IC) CYCLE
+      IEYP = CELL(IC)%EDGE_INDEX(8);  IEYM = CELL(IC)%EDGE_INDEX(6)
+      IEZP = CELL(IC)%EDGE_INDEX(12); IEZM = CELL(IC)%EDGE_INDEX(10)
+      HAS_X = .FALSE.
+      OMYP = OMY(I,J,K);   TXZP = TXZ(I,J,K)
+      OMYM = OMY(I,J,K-1); TXZM = TXZ(I,J,K-1)
+      OMZP = OMZ(I,J,K);   TXYP = TXY(I,J,K)
+      OMZM = OMZ(I,J-1,K); TXYM = TXY(I,J-1,K)
+      IF (IEYP/=0) THEN
+         IF (EDGE(IEYP)%OMEGA(-1)>-1.E5_EB) THEN
+            OMYP = EDGE(IEYP)%OMEGA(-1); TXZP = EDGE(IEYP)%TAU(-1); HAS_X = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEYM/=0) THEN
+         IF (EDGE(IEYM)%OMEGA( 1)>-1.E5_EB) THEN
+            OMYM = EDGE(IEYM)%OMEGA( 1); TXZM = EDGE(IEYM)%TAU( 1); HAS_X = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEZP/=0) THEN
+         IF (EDGE(IEZP)%OMEGA(-2)>-1.E5_EB) THEN
+            OMZP = EDGE(IEZP)%OMEGA(-2); TXYP = EDGE(IEZP)%TAU(-2); HAS_X = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEZM/=0) THEN
+         IF (EDGE(IEZM)%OMEGA( 2)>-1.E5_EB) THEN
+            OMZM = EDGE(IEZM)%OMEGA( 2); TXYM = EDGE(IEZM)%TAU( 2); HAS_X = .TRUE.
+         ENDIF
+      ENDIF
+      IF (HAS_X) THEN
+         WP = WW(I,J,K)+WW(I+1,J,K); WM = WW(I,J,K-1)+WW(I+1,J,K-1)
+         VP = VV(I,J,K)+VV(I+1,J,K); VM = VV(I,J-1,K)+VV(I+1,J-1,K)
+         D_WOMY = WP*(OMYP-OMY(I,J,K)) + WM*(OMYM-OMY(I,J,K-1))
+         D_VOMZ = VP*(OMZP-OMZ(I,J,K)) + VM*(OMZM-OMZ(I,J-1,K))
+         D_VTRM = RDY(J)*((TXYP-TXY(I,J,K))-(TXYM-TXY(I,J-1,K))) + &
+                  RDZ(K)*((TXZP-TXZ(I,J,K))-(TXZM-TXZ(I,J,K-1)))
+         RRHO = 2._EB/(RHOP(I,J,K)+RHOP(I+1,J,K))
+         FVX(I,J,K) = FVX(I,J,K) + 0.25_EB*(D_WOMY - D_VOMZ) - RRHO*D_VTRM
+      ENDIF
+      IEXP = CELL(IC)%EDGE_INDEX(4);  IEXM = CELL(IC)%EDGE_INDEX(2)
+      IEZP = CELL(IC)%EDGE_INDEX(12); IEZM = CELL(IC)%EDGE_INDEX(11)
+      HAS_Y = .FALSE.
+      OMXP = OMX(I,J,K);   TYZP = TYZ(I,J,K)
+      OMXM = OMX(I,J,K-1); TYZM = TYZ(I,J,K-1)
+      OMZP = OMZ(I,J,K);   TXYP = TXY(I,J,K)
+      OMZM = OMZ(I-1,J,K); TXYM = TXY(I-1,J,K)
+      IF (IEXP/=0) THEN
+         IF (EDGE(IEXP)%OMEGA(-2)>-1.E5_EB) THEN
+            OMXP = EDGE(IEXP)%OMEGA(-2); TYZP = EDGE(IEXP)%TAU(-2); HAS_Y = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEXM/=0) THEN
+         IF (EDGE(IEXM)%OMEGA( 2)>-1.E5_EB) THEN
+            OMXM = EDGE(IEXM)%OMEGA( 2); TYZM = EDGE(IEXM)%TAU( 2); HAS_Y = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEZP/=0) THEN
+         IF (EDGE(IEZP)%OMEGA(-1)>-1.E5_EB) THEN
+            OMZP = EDGE(IEZP)%OMEGA(-1); TXYP = EDGE(IEZP)%TAU(-1); HAS_Y = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEZM/=0) THEN
+         IF (EDGE(IEZM)%OMEGA( 1)>-1.E5_EB) THEN
+            OMZM = EDGE(IEZM)%OMEGA( 1); TXYM = EDGE(IEZM)%TAU( 1); HAS_Y = .TRUE.
+         ENDIF
+      ENDIF
+      IF (HAS_Y) THEN
+         UP = UU(I,J,K)+UU(I,J+1,K); UM = UU(I-1,J,K)+UU(I-1,J+1,K)
+         WP = WW(I,J,K)+WW(I,J+1,K); WM = WW(I,J,K-1)+WW(I,J+1,K-1)
+         D_WOMX = WP*(OMXP-OMX(I,J,K)) + WM*(OMXM-OMX(I,J,K-1))
+         D_UOMZ = UP*(OMZP-OMZ(I,J,K)) + UM*(OMZM-OMZ(I-1,J,K))
+         D_VTRM = RDX(I)*((TXYP-TXY(I,J,K))-(TXYM-TXY(I-1,J,K))) + &
+                  RDZ(K)*((TYZP-TYZ(I,J,K))-(TYZM-TYZ(I,J,K-1)))
+         RRHO = 2._EB/(RHOP(I,J,K)+RHOP(I,J+1,K))
+         FVY(I,J,K) = FVY(I,J,K) + 0.25_EB*(D_UOMZ - D_WOMX) - RRHO*D_VTRM
+      ENDIF
+      IEXP = CELL(IC)%EDGE_INDEX(4); IEXM = CELL(IC)%EDGE_INDEX(3)
+      IEYP = CELL(IC)%EDGE_INDEX(8); IEYM = CELL(IC)%EDGE_INDEX(7)
+      HAS_Z = .FALSE.
+      OMXP = OMX(I,J,K);   TYZP = TYZ(I,J,K)
+      OMXM = OMX(I,J-1,K); TYZM = TYZ(I,J-1,K)
+      OMYP = OMY(I,J,K);   TXZP = TXZ(I,J,K)
+      OMYM = OMY(I-1,J,K); TXZM = TXZ(I-1,J,K)
+      IF (IEXP/=0) THEN
+         IF (EDGE(IEXP)%OMEGA(-1)>-1.E5_EB) THEN
+            OMXP = EDGE(IEXP)%OMEGA(-1); TYZP = EDGE(IEXP)%TAU(-1); HAS_Z = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEXM/=0) THEN
+         IF (EDGE(IEXM)%OMEGA( 1)>-1.E5_EB) THEN
+            OMXM = EDGE(IEXM)%OMEGA( 1); TYZM = EDGE(IEXM)%TAU( 1); HAS_Z = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEYP/=0) THEN
+         IF (EDGE(IEYP)%OMEGA(-2)>-1.E5_EB) THEN
+            OMYP = EDGE(IEYP)%OMEGA(-2); TXZP = EDGE(IEYP)%TAU(-2); HAS_Z = .TRUE.
+         ENDIF
+      ENDIF
+      IF (IEYM/=0) THEN
+         IF (EDGE(IEYM)%OMEGA( 2)>-1.E5_EB) THEN
+            OMYM = EDGE(IEYM)%OMEGA( 2); TXZM = EDGE(IEYM)%TAU( 2); HAS_Z = .TRUE.
+         ENDIF
+      ENDIF
+      IF (HAS_Z) THEN
+         UP = UU(I,J,K)+UU(I,J,K+1); UM = UU(I-1,J,K)+UU(I-1,J,K+1)
+         VP = VV(I,J,K)+VV(I,J,K+1); VM = VV(I,J-1,K)+VV(I,J-1,K+1)
+         D_UOMY = UP*(OMYP-OMY(I,J,K)) + UM*(OMYM-OMY(I-1,J,K))
+         D_VOMX = VP*(OMXP-OMX(I,J,K)) + VM*(OMXM-OMX(I,J-1,K))
+         D_VTRM = RDX(I)*((TXZP-TXZ(I,J,K))-(TXZM-TXZ(I-1,J,K))) + &
+                  RDY(J)*((TYZP-TYZ(I,J,K))-(TYZM-TYZ(I,J-1,K)))
+         RRHO = 2._EB/(RHOP(I,J,K)+RHOP(I,J,K+1))
+         FVZ(I,J,K) = FVZ(I,J,K) + 0.25_EB*(D_VOMX - D_UOMY) - RRHO*D_VTRM
+      ENDIF
+   ENDDO
+   !$OMP END DO
+   !$OMP END PARALLEL
+
+   T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
+   RETURN
+ENDIF
+
+
 ! Compute vorticity and stress tensor components
 
 !$OMP PARALLEL DO PRIVATE(DUDY,DVDX,DUDZ,DWDX,DVDZ,DWDY,MUX,MUY,MUZ) SCHEDULE(STATIC)
@@ -650,21 +1051,6 @@ DO K=0,KBAR
 ENDDO
 !$OMP END PARALLEL DO
 
-! Compute gravity components; they vary along x only with SPATIAL_GRAVITY_VARIATION
-
-IF (SPATIAL_GRAVITY_VARIATION) THEN
-   DO I=0,IBAR
-      G_VEC = GRAVITY_VECTOR(T,X(I))
-      GX(I) = G_VEC(IAXIS)
-      GY(I) = G_VEC(JAXIS)
-      GZ(I) = G_VEC(KAXIS)
-   ENDDO
-ELSE
-   G_VEC = GRAVITY_VECTOR(T,X(0))
-   GX(0:IBAR) = G_VEC(IAXIS)
-   GY(0:IBAR) = G_VEC(JAXIS)
-   GZ(0:IBAR) = G_VEC(KAXIS)
-ENDIF
 
 ! Compute x-direction flux term FVX
 
@@ -1212,6 +1598,427 @@ ENDDO DEVC_LOOP
 
 END SUBROUTINE PATCH_VELOCITY_FLUX
 
+SUBROUTINE COMPUTE_VORT_STRESS_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+REAL(EB) :: L_DUDY,L_DVDX,L_DUDZ,L_DWDX,L_DVDZ,L_DWDY,L_MUX,L_MUY,L_MUZ
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO PRIVATE(II,JJ,KK,L_DUDY,L_DVDX,L_DUDZ,L_DWDX,L_DVDZ,L_DWDY,L_MUX,L_MUY,L_MUZ) &
+!$OMP& SCHEDULE(STATIC) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         L_DUDY = RDYN(JJ)*(UU(II,JJ+1,KK)-UU(II,JJ,KK))
+         L_DVDX = RDXN(II)*(VV(II+1,JJ,KK)-VV(II,JJ,KK))
+         L_DUDZ = RDZN(KK)*(UU(II,JJ,KK+1)-UU(II,JJ,KK))
+         L_DWDX = RDXN(II)*(WW(II+1,JJ,KK)-WW(II,JJ,KK))
+         L_DVDZ = RDZN(KK)*(VV(II,JJ,KK+1)-VV(II,JJ,KK))
+         L_DWDY = RDYN(JJ)*(WW(II,JJ+1,KK)-WW(II,JJ,KK))
+         OMX(II,JJ,KK) = L_DWDY - L_DVDZ
+         OMY(II,JJ,KK) = L_DUDZ - L_DWDX
+         OMZ(II,JJ,KK) = L_DVDX - L_DUDY
+         L_MUX = 0.25_EB*(MU(II,JJ+1,KK)+MU(II,JJ,KK)+MU(II,JJ,KK+1)+MU(II,JJ+1,KK+1))
+         L_MUY = 0.25_EB*(MU(II+1,JJ,KK)+MU(II,JJ,KK)+MU(II,JJ,KK+1)+MU(II+1,JJ,KK+1))
+         L_MUZ = 0.25_EB*(MU(II+1,JJ,KK)+MU(II,JJ,KK)+MU(II,JJ+1,KK)+MU(II+1,JJ+1,KK))
+         TXY(II,JJ,KK) = L_MUZ*(L_DVDX + L_DUDY)
+         TXZ(II,JJ,KK) = L_MUY*(L_DUDZ + L_DWDX)
+         TYZ(II,JJ,KK) = L_MUX*(L_DVDZ + L_DWDY)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE COMPUTE_VORT_STRESS_BOX
+
+SUBROUTINE COMPUTE_FVX_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+REAL(EB) :: L_DVDY,L_DWDZ,L_WP,L_WM,L_VP,L_VM,L_WOMY,L_VOMZ,L_RRHO,L_DTXXDX,L_DTXYDY,L_DTXZDZ,L_VTRM
+REAL(EB) :: L_TXX_STK(0:N_STK)
+REAL(EB), ALLOCATABLE :: L_TXX_HEAP(:)
+LOGICAL :: L_USE_HEAP
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+L_USE_HEAP = (I2 + 1 > N_STK)
+!$OMP PARALLEL PRIVATE(II,JJ,KK,L_DVDY,L_DWDZ,L_WP,L_WM,L_VP,L_VM,L_WOMY,L_VOMZ,L_RRHO, &
+!$OMP& L_DTXXDX,L_DTXYDY,L_DTXZDZ,L_VTRM,L_TXX_STK,L_TXX_HEAP) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+IF (L_USE_HEAP) THEN
+   ALLOCATE(L_TXX_HEAP(I1:I2+1))
+   !$OMP DO SCHEDULE(STATIC)
+   DO KK=K1,K2
+      DO JJ=J1,J2
+         DO II=I1,I2+1
+            L_DVDY = (VV(II,JJ,KK)-VV(II,JJ-1,KK))*RDY(JJ)
+            L_DWDZ = (WW(II,JJ,KK)-WW(II,JJ,KK-1))*RDZ(KK)
+            L_TXX_HEAP(II) = MU(II,JJ,KK)*( FOTH*DP(II,JJ,KK) - 2._EB*(L_DVDY+L_DWDZ) )
+         ENDDO
+         DO II=I1,I2
+            L_WP     = WW(II,JJ,KK)   + WW(II+1,JJ,KK)
+            L_WM     = WW(II,JJ,KK-1) + WW(II+1,JJ,KK-1)
+            L_VP     = VV(II,JJ,KK)   + VV(II+1,JJ,KK)
+            L_VM     = VV(II,JJ-1,KK) + VV(II+1,JJ-1,KK)
+            L_WOMY   = L_WP*OMY(II,JJ,KK) + L_WM*OMY(II,JJ,KK-1)
+            L_VOMZ   = L_VP*OMZ(II,JJ,KK) + L_VM*OMZ(II,JJ-1,KK)
+            L_RRHO   = 2._EB/(RHOP(II,JJ,KK)+RHOP(II+1,JJ,KK))
+            L_DTXXDX = RDXN(II)*(L_TXX_HEAP(II+1)-L_TXX_HEAP(II))
+            L_DTXYDY = RDY(JJ) *(TXY(II,JJ,KK)-TXY(II,JJ-1,KK))
+            L_DTXZDZ = RDZ(KK) *(TXZ(II,JJ,KK)-TXZ(II,JJ,KK-1))
+            L_VTRM   = L_DTXXDX + L_DTXYDY + L_DTXZDZ
+            FVX(II,JJ,KK) = 0.25_EB*(L_WOMY - L_VOMZ) - GX(II) + L_RRHO*(GX(II)*RHO_0(KK) - L_VTRM)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO
+   DEALLOCATE(L_TXX_HEAP)
+ELSE
+   !$OMP DO SCHEDULE(STATIC)
+   DO KK=K1,K2
+      DO JJ=J1,J2
+         DO II=I1,I2+1
+            L_DVDY = (VV(II,JJ,KK)-VV(II,JJ-1,KK))*RDY(JJ)
+            L_DWDZ = (WW(II,JJ,KK)-WW(II,JJ,KK-1))*RDZ(KK)
+            L_TXX_STK(II) = MU(II,JJ,KK)*( FOTH*DP(II,JJ,KK) - 2._EB*(L_DVDY+L_DWDZ) )
+         ENDDO
+         DO II=I1,I2
+            L_WP     = WW(II,JJ,KK)   + WW(II+1,JJ,KK)
+            L_WM     = WW(II,JJ,KK-1) + WW(II+1,JJ,KK-1)
+            L_VP     = VV(II,JJ,KK)   + VV(II+1,JJ,KK)
+            L_VM     = VV(II,JJ-1,KK) + VV(II+1,JJ-1,KK)
+            L_WOMY   = L_WP*OMY(II,JJ,KK) + L_WM*OMY(II,JJ,KK-1)
+            L_VOMZ   = L_VP*OMZ(II,JJ,KK) + L_VM*OMZ(II,JJ-1,KK)
+            L_RRHO   = 2._EB/(RHOP(II,JJ,KK)+RHOP(II+1,JJ,KK))
+            L_DTXXDX = RDXN(II)*(L_TXX_STK(II+1)-L_TXX_STK(II))
+            L_DTXYDY = RDY(JJ) *(TXY(II,JJ,KK)-TXY(II,JJ-1,KK))
+            L_DTXZDZ = RDZ(KK) *(TXZ(II,JJ,KK)-TXZ(II,JJ,KK-1))
+            L_VTRM   = L_DTXXDX + L_DTXYDY + L_DTXZDZ
+            FVX(II,JJ,KK) = 0.25_EB*(L_WOMY - L_VOMZ) - GX(II) + L_RRHO*(GX(II)*RHO_0(KK) - L_VTRM)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO
+ENDIF
+!$OMP END PARALLEL
+END SUBROUTINE COMPUTE_FVX_BOX
+
+SUBROUTINE COMPUTE_FVY_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+REAL(EB) :: L_DUDX,L_DWDZ,L_UP,L_UM,L_WP,L_WM,L_WOMX,L_UOMZ,L_RRHO,L_DTXYDX,L_DTYYDY,L_DTYZDZ,L_VTRM
+REAL(EB) :: L_TYY_M_STK(1:N_STK),L_TYY_P_STK(1:N_STK)
+REAL(EB), ALLOCATABLE :: L_TYY_M_HEAP(:),L_TYY_P_HEAP(:)
+LOGICAL :: L_USE_HEAP
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+L_USE_HEAP = (I2 > N_STK)
+!$OMP PARALLEL PRIVATE(II,JJ,KK,L_DUDX,L_DWDZ,L_UP,L_UM,L_WP,L_WM,L_WOMX,L_UOMZ,L_RRHO, &
+!$OMP& L_DTXYDX,L_DTYYDY,L_DTYZDZ,L_VTRM,L_TYY_M_STK,L_TYY_P_STK,L_TYY_M_HEAP,L_TYY_P_HEAP) &
+!$OMP& IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+IF (L_USE_HEAP) THEN
+   ALLOCATE(L_TYY_M_HEAP(I1:I2),L_TYY_P_HEAP(I1:I2))
+   !$OMP DO SCHEDULE(STATIC)
+   DO KK=K1,K2
+      DO II=I1,I2
+         L_DUDX = (UU(II,J1,KK)-UU(II-1,J1,KK))*RDX(II)
+         L_DWDZ = (WW(II,J1,KK)-WW(II,J1,KK-1))*RDZ(KK)
+         L_TYY_M_HEAP(II) = MU(II,J1,KK)*( FOTH*DP(II,J1,KK) - 2._EB*(L_DUDX+L_DWDZ) )
+      ENDDO
+      DO JJ=J1,J2
+         DO II=I1,I2
+            L_DUDX = (UU(II,JJ+1,KK)-UU(II-1,JJ+1,KK))*RDX(II)
+            L_DWDZ = (WW(II,JJ+1,KK)-WW(II,JJ+1,KK-1))*RDZ(KK)
+            L_TYY_P_HEAP(II) = MU(II,JJ+1,KK)*( FOTH*DP(II,JJ+1,KK) - 2._EB*(L_DUDX+L_DWDZ) )
+         ENDDO
+         DO II=I1,I2
+            L_UP     = UU(II,JJ,KK)   + UU(II,JJ+1,KK)
+            L_UM     = UU(II-1,JJ,KK) + UU(II-1,JJ+1,KK)
+            L_WP     = WW(II,JJ,KK)   + WW(II,JJ+1,KK)
+            L_WM     = WW(II,JJ,KK-1) + WW(II,JJ+1,KK-1)
+            L_WOMX   = L_WP*OMX(II,JJ,KK) + L_WM*OMX(II,JJ,KK-1)
+            L_UOMZ   = L_UP*OMZ(II,JJ,KK) + L_UM*OMZ(II-1,JJ,KK)
+            L_RRHO   = 2._EB/(RHOP(II,JJ,KK)+RHOP(II,JJ+1,KK))
+            L_DTXYDX = RDX(II) *(TXY(II,JJ,KK)-TXY(II-1,JJ,KK))
+            L_DTYYDY = RDYN(JJ)*(L_TYY_P_HEAP(II)-L_TYY_M_HEAP(II))
+            L_DTYZDZ = RDZ(KK) *(TYZ(II,JJ,KK)-TYZ(II,JJ,KK-1))
+            L_VTRM   = L_DTXYDX + L_DTYYDY + L_DTYZDZ
+            FVY(II,JJ,KK) = 0.25_EB*(L_UOMZ - L_WOMX) - GY(II) + L_RRHO*(GY(II)*RHO_0(KK) - L_VTRM)
+            L_TYY_M_HEAP(II) = L_TYY_P_HEAP(II)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO
+   DEALLOCATE(L_TYY_M_HEAP,L_TYY_P_HEAP)
+ELSE
+   !$OMP DO SCHEDULE(STATIC)
+   DO KK=K1,K2
+      DO II=I1,I2
+         L_DUDX = (UU(II,J1,KK)-UU(II-1,J1,KK))*RDX(II)
+         L_DWDZ = (WW(II,J1,KK)-WW(II,J1,KK-1))*RDZ(KK)
+         L_TYY_M_STK(II) = MU(II,J1,KK)*( FOTH*DP(II,J1,KK) - 2._EB*(L_DUDX+L_DWDZ) )
+      ENDDO
+      DO JJ=J1,J2
+         DO II=I1,I2
+            L_DUDX = (UU(II,JJ+1,KK)-UU(II-1,JJ+1,KK))*RDX(II)
+            L_DWDZ = (WW(II,JJ+1,KK)-WW(II,JJ+1,KK-1))*RDZ(KK)
+            L_TYY_P_STK(II) = MU(II,JJ+1,KK)*( FOTH*DP(II,JJ+1,KK) - 2._EB*(L_DUDX+L_DWDZ) )
+         ENDDO
+         DO II=I1,I2
+            L_UP     = UU(II,JJ,KK)   + UU(II,JJ+1,KK)
+            L_UM     = UU(II-1,JJ,KK) + UU(II-1,JJ+1,KK)
+            L_WP     = WW(II,JJ,KK)   + WW(II,JJ+1,KK)
+            L_WM     = WW(II,JJ,KK-1) + WW(II,JJ+1,KK-1)
+            L_WOMX   = L_WP*OMX(II,JJ,KK) + L_WM*OMX(II,JJ,KK-1)
+            L_UOMZ   = L_UP*OMZ(II,JJ,KK) + L_UM*OMZ(II-1,JJ,KK)
+            L_RRHO   = 2._EB/(RHOP(II,JJ,KK)+RHOP(II,JJ+1,KK))
+            L_DTXYDX = RDX(II) *(TXY(II,JJ,KK)-TXY(II-1,JJ,KK))
+            L_DTYYDY = RDYN(JJ)*(L_TYY_P_STK(II)-L_TYY_M_STK(II))
+            L_DTYZDZ = RDZ(KK) *(TYZ(II,JJ,KK)-TYZ(II,JJ,KK-1))
+            L_VTRM   = L_DTXYDX + L_DTYYDY + L_DTYZDZ
+            FVY(II,JJ,KK) = 0.25_EB*(L_UOMZ - L_WOMX) - GY(II) + L_RRHO*(GY(II)*RHO_0(KK) - L_VTRM)
+            L_TYY_M_STK(II) = L_TYY_P_STK(II)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO
+ENDIF
+!$OMP END PARALLEL
+END SUBROUTINE COMPUTE_FVY_BOX
+
+SUBROUTINE COMPUTE_FVZ_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+REAL(EB) :: L_DUDX,L_DVDY,L_UP,L_UM,L_VP,L_VM,L_UOMY,L_VOMX,L_RRHO,L_DTXZDX,L_DTYZDY,L_DTZZDZ,L_VTRM
+REAL(EB) :: L_TZZ_M_STK(1:N_STK),L_TZZ_P_STK(1:N_STK)
+REAL(EB), ALLOCATABLE :: L_TZZ_M_HEAP(:),L_TZZ_P_HEAP(:)
+LOGICAL :: L_USE_HEAP
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+L_USE_HEAP = (I2 > N_STK)
+!$OMP PARALLEL PRIVATE(II,JJ,KK,L_DUDX,L_DVDY,L_UP,L_UM,L_VP,L_VM,L_UOMY,L_VOMX,L_RRHO, &
+!$OMP& L_DTXZDX,L_DTYZDY,L_DTZZDZ,L_VTRM,L_TZZ_M_STK,L_TZZ_P_STK,L_TZZ_M_HEAP,L_TZZ_P_HEAP) &
+!$OMP& IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+IF (L_USE_HEAP) THEN
+   ALLOCATE(L_TZZ_M_HEAP(I1:I2),L_TZZ_P_HEAP(I1:I2))
+   !$OMP DO SCHEDULE(STATIC)
+   DO JJ=J1,J2
+      DO II=I1,I2
+         L_DUDX = (UU(II,JJ,K1)-UU(II-1,JJ,K1))*RDX(II)
+         L_DVDY = (VV(II,JJ,K1)-VV(II,JJ-1,K1))*RDY(JJ)
+         L_TZZ_M_HEAP(II) = MU(II,JJ,K1)*( FOTH*DP(II,JJ,K1) - 2._EB*(L_DUDX+L_DVDY) )
+      ENDDO
+      DO KK=K1,K2
+         DO II=I1,I2
+            L_DUDX = (UU(II,JJ,KK+1)-UU(II-1,JJ,KK+1))*RDX(II)
+            L_DVDY = (VV(II,JJ,KK+1)-VV(II,JJ-1,KK+1))*RDY(JJ)
+            L_TZZ_P_HEAP(II) = MU(II,JJ,KK+1)*( FOTH*DP(II,JJ,KK+1) - 2._EB*(L_DUDX+L_DVDY) )
+         ENDDO
+         DO II=I1,I2
+            L_UP     = UU(II,JJ,KK)   + UU(II,JJ,KK+1)
+            L_UM     = UU(II-1,JJ,KK) + UU(II-1,JJ,KK+1)
+            L_VP     = VV(II,JJ,KK)   + VV(II,JJ,KK+1)
+            L_VM     = VV(II,JJ-1,KK) + VV(II,JJ-1,KK+1)
+            L_UOMY   = L_UP*OMY(II,JJ,KK) + L_UM*OMY(II-1,JJ,KK)
+            L_VOMX   = L_VP*OMX(II,JJ,KK) + L_VM*OMX(II,JJ-1,KK)
+            L_RRHO   = 2._EB/(RHOP(II,JJ,KK)+RHOP(II,JJ,KK+1))
+            L_DTXZDX = RDX(II) *(TXZ(II,JJ,KK)-TXZ(II-1,JJ,KK))
+            L_DTYZDY = RDY(JJ) *(TYZ(II,JJ,KK)-TYZ(II,JJ-1,KK))
+            L_DTZZDZ = RDZN(KK)*(L_TZZ_P_HEAP(II)-L_TZZ_M_HEAP(II))
+            L_VTRM   = L_DTXZDX + L_DTYZDY + L_DTZZDZ
+            FVZ(II,JJ,KK) = 0.25_EB*(L_VOMX - L_UOMY) - GZ(II) + L_RRHO*(GZ(II)*0.5_EB*(RHO_0(KK)+RHO_0(KK+1)) - L_VTRM)
+            L_TZZ_M_HEAP(II) = L_TZZ_P_HEAP(II)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO
+   DEALLOCATE(L_TZZ_M_HEAP,L_TZZ_P_HEAP)
+ELSE
+   !$OMP DO SCHEDULE(STATIC)
+   DO JJ=J1,J2
+      DO II=I1,I2
+         L_DUDX = (UU(II,JJ,K1)-UU(II-1,JJ,K1))*RDX(II)
+         L_DVDY = (VV(II,JJ,K1)-VV(II,JJ-1,K1))*RDY(JJ)
+         L_TZZ_M_STK(II) = MU(II,JJ,K1)*( FOTH*DP(II,JJ,K1) - 2._EB*(L_DUDX+L_DVDY) )
+      ENDDO
+      DO KK=K1,K2
+         DO II=I1,I2
+            L_DUDX = (UU(II,JJ,KK+1)-UU(II-1,JJ,KK+1))*RDX(II)
+            L_DVDY = (VV(II,JJ,KK+1)-VV(II,JJ-1,KK+1))*RDY(JJ)
+            L_TZZ_P_STK(II) = MU(II,JJ,KK+1)*( FOTH*DP(II,JJ,KK+1) - 2._EB*(L_DUDX+L_DVDY) )
+         ENDDO
+         DO II=I1,I2
+            L_UP     = UU(II,JJ,KK)   + UU(II,JJ,KK+1)
+            L_UM     = UU(II-1,JJ,KK) + UU(II-1,JJ,KK+1)
+            L_VP     = VV(II,JJ,KK)   + VV(II,JJ,KK+1)
+            L_VM     = VV(II,JJ-1,KK) + VV(II,JJ-1,KK+1)
+            L_UOMY   = L_UP*OMY(II,JJ,KK) + L_UM*OMY(II-1,JJ,KK)
+            L_VOMX   = L_VP*OMX(II,JJ,KK) + L_VM*OMX(II,JJ-1,KK)
+            L_RRHO   = 2._EB/(RHOP(II,JJ,KK)+RHOP(II,JJ,KK+1))
+            L_DTXZDX = RDX(II) *(TXZ(II,JJ,KK)-TXZ(II-1,JJ,KK))
+            L_DTYZDY = RDY(JJ) *(TYZ(II,JJ,KK)-TYZ(II,JJ-1,KK))
+            L_DTZZDZ = RDZN(KK)*(L_TZZ_P_STK(II)-L_TZZ_M_STK(II))
+            L_VTRM   = L_DTXZDX + L_DTYZDY + L_DTZZDZ
+            FVZ(II,JJ,KK) = 0.25_EB*(L_VOMX - L_UOMY) - GZ(II) + L_RRHO*(GZ(II)*0.5_EB*(RHO_0(KK)+RHO_0(KK+1)) - L_VTRM)
+            L_TZZ_M_STK(II) = L_TZZ_P_STK(II)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO
+ENDIF
+!$OMP END PARALLEL
+END SUBROUTINE COMPUTE_FVZ_BOX
+
+SUBROUTINE APPLY_EDGE_OVERRIDES_REGION(REG)
+INTEGER, INTENT(IN) :: REG
+INTEGER :: L_IC,II,JJ,KK,L_IEXP,L_IEXM,L_IEYP,L_IEYM,L_IEZP,L_IEZM
+LOGICAL :: IN_INT,L_HAS_X,L_HAS_Y,L_HAS_Z
+REAL(EB) :: L_UP,L_UM,L_VP,L_VM,L_WP,L_WM,L_RRHO
+REAL(EB) :: L_OMXP,L_OMXM,L_OMYP,L_OMYM,L_OMZP,L_OMZM
+REAL(EB) :: L_TXYP,L_TXYM,L_TXZP,L_TXZM,L_TYZP,L_TYZM
+REAL(EB) :: L_D_WOMY,L_D_VOMZ,L_D_WOMX,L_D_UOMZ,L_D_UOMY,L_D_VOMX,L_D_VTRM
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(L_IC,II,JJ,KK,IN_INT,L_IEXP,L_IEXM,L_IEYP,L_IEYM,L_IEZP,L_IEZM, &
+!$OMP& L_HAS_X,L_HAS_Y,L_HAS_Z,L_UP,L_UM,L_VP,L_VM,L_WP,L_WM,L_RRHO,L_OMXP,L_OMXM,L_OMYP,L_OMYM,L_OMZP,L_OMZM, &
+!$OMP& L_TXYP,L_TXYM,L_TXZP,L_TXZM,L_TYZP,L_TYZM,L_D_WOMY,L_D_VOMZ,L_D_WOMX,L_D_UOMZ,L_D_UOMY,L_D_VOMX,L_D_VTRM) &
+!$OMP& IF(CELL_COUNT(NM)>=16384)
+DO L_IC=1,CELL_COUNT(NM)
+   II = CELL(L_IC)%I
+   JJ = CELL(L_IC)%J
+   KK = CELL(L_IC)%K
+   IF (II<0 .OR. II>IBAR .OR. JJ<0 .OR. JJ>JBAR .OR. KK<0 .OR. KK>KBAR) CYCLE
+   IF (CELL_INDEX(II,JJ,KK)/=L_IC) CYCLE
+   IN_INT = (II>=3 .AND. II<=IBAR-2 .AND. JJ>=3 .AND. JJ<=JBAR-2 .AND. KK>=3 .AND. KK<=KBAR-2)
+   IF ((REG==1 .AND. IN_INT) .OR. (REG==2 .AND. .NOT.IN_INT)) CYCLE
+
+   IF (JJ>=1 .AND. KK>=1) THEN
+      L_IEYP = CELL(L_IC)%EDGE_INDEX(8)
+      L_IEYM = CELL(L_IC)%EDGE_INDEX(6)
+      L_IEZP = CELL(L_IC)%EDGE_INDEX(12)
+      L_IEZM = CELL(L_IC)%EDGE_INDEX(10)
+      L_HAS_X = .FALSE.
+      L_OMYP = OMY(II,JJ,KK);   L_TXZP = TXZ(II,JJ,KK)
+      L_OMYM = OMY(II,JJ,KK-1); L_TXZM = TXZ(II,JJ,KK-1)
+      L_OMZP = OMZ(II,JJ,KK);   L_TXYP = TXY(II,JJ,KK)
+      L_OMZM = OMZ(II,JJ-1,KK); L_TXYM = TXY(II,JJ-1,KK)
+      IF (L_IEYP/=0) THEN
+         IF (EDGE(L_IEYP)%OMEGA(-1)>-1.E5_EB) THEN
+            L_OMYP = EDGE(L_IEYP)%OMEGA(-1); L_TXZP = EDGE(L_IEYP)%TAU(-1); L_HAS_X = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEYM/=0) THEN
+         IF (EDGE(L_IEYM)%OMEGA( 1)>-1.E5_EB) THEN
+            L_OMYM = EDGE(L_IEYM)%OMEGA( 1); L_TXZM = EDGE(L_IEYM)%TAU( 1); L_HAS_X = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEZP/=0) THEN
+         IF (EDGE(L_IEZP)%OMEGA(-2)>-1.E5_EB) THEN
+            L_OMZP = EDGE(L_IEZP)%OMEGA(-2); L_TXYP = EDGE(L_IEZP)%TAU(-2); L_HAS_X = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEZM/=0) THEN
+         IF (EDGE(L_IEZM)%OMEGA( 2)>-1.E5_EB) THEN
+            L_OMZM = EDGE(L_IEZM)%OMEGA( 2); L_TXYM = EDGE(L_IEZM)%TAU( 2); L_HAS_X = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_HAS_X) THEN
+         L_WP = WW(II,JJ,KK)   + WW(II+1,JJ,KK)
+         L_WM = WW(II,JJ,KK-1) + WW(II+1,JJ,KK-1)
+         L_VP = VV(II,JJ,KK)   + VV(II+1,JJ,KK)
+         L_VM = VV(II,JJ-1,KK) + VV(II+1,JJ-1,KK)
+         L_D_WOMY = L_WP*(L_OMYP - OMY(II,JJ,KK)) + L_WM*(L_OMYM - OMY(II,JJ,KK-1))
+         L_D_VOMZ = L_VP*(L_OMZP - OMZ(II,JJ,KK)) + L_VM*(L_OMZM - OMZ(II,JJ-1,KK))
+         L_D_VTRM = RDY(JJ)*((L_TXYP - TXY(II,JJ,KK)) - (L_TXYM - TXY(II,JJ-1,KK))) + &
+                    RDZ(KK)*((L_TXZP - TXZ(II,JJ,KK)) - (L_TXZM - TXZ(II,JJ,KK-1)))
+         L_RRHO = 2._EB/(RHOP(II,JJ,KK)+RHOP(II+1,JJ,KK))
+         FVX(II,JJ,KK) = FVX(II,JJ,KK) + 0.25_EB*(L_D_WOMY - L_D_VOMZ) - L_RRHO*L_D_VTRM
+      ENDIF
+   ENDIF
+
+   IF (II>=1 .AND. KK>=1) THEN
+      L_IEXP = CELL(L_IC)%EDGE_INDEX(4)
+      L_IEXM = CELL(L_IC)%EDGE_INDEX(2)
+      L_IEZP = CELL(L_IC)%EDGE_INDEX(12)
+      L_IEZM = CELL(L_IC)%EDGE_INDEX(11)
+      L_HAS_Y = .FALSE.
+      L_OMXP = OMX(II,JJ,KK);   L_TYZP = TYZ(II,JJ,KK)
+      L_OMXM = OMX(II,JJ,KK-1); L_TYZM = TYZ(II,JJ,KK-1)
+      L_OMZP = OMZ(II,JJ,KK);   L_TXYP = TXY(II,JJ,KK)
+      L_OMZM = OMZ(II-1,JJ,KK); L_TXYM = TXY(II-1,JJ,KK)
+      IF (L_IEXP/=0) THEN
+         IF (EDGE(L_IEXP)%OMEGA(-2)>-1.E5_EB) THEN
+            L_OMXP = EDGE(L_IEXP)%OMEGA(-2); L_TYZP = EDGE(L_IEXP)%TAU(-2); L_HAS_Y = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEXM/=0) THEN
+         IF (EDGE(L_IEXM)%OMEGA( 2)>-1.E5_EB) THEN
+            L_OMXM = EDGE(L_IEXM)%OMEGA( 2); L_TYZM = EDGE(L_IEXM)%TAU( 2); L_HAS_Y = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEZP/=0) THEN
+         IF (EDGE(L_IEZP)%OMEGA(-1)>-1.E5_EB) THEN
+            L_OMZP = EDGE(L_IEZP)%OMEGA(-1); L_TXYP = EDGE(L_IEZP)%TAU(-1); L_HAS_Y = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEZM/=0) THEN
+         IF (EDGE(L_IEZM)%OMEGA( 1)>-1.E5_EB) THEN
+            L_OMZM = EDGE(L_IEZM)%OMEGA( 1); L_TXYM = EDGE(L_IEZM)%TAU( 1); L_HAS_Y = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_HAS_Y) THEN
+         L_UP = UU(II,JJ,KK)   + UU(II,JJ+1,KK)
+         L_UM = UU(II-1,JJ,KK) + UU(II-1,JJ+1,KK)
+         L_WP = WW(II,JJ,KK)   + WW(II,JJ+1,KK)
+         L_WM = WW(II,JJ,KK-1) + WW(II,JJ+1,KK-1)
+         L_D_WOMX = L_WP*(L_OMXP - OMX(II,JJ,KK)) + L_WM*(L_OMXM - OMX(II,JJ,KK-1))
+         L_D_UOMZ = L_UP*(L_OMZP - OMZ(II,JJ,KK)) + L_UM*(L_OMZM - OMZ(II-1,JJ,KK))
+         L_D_VTRM = RDX(II)*((L_TXYP - TXY(II,JJ,KK)) - (L_TXYM - TXY(II-1,JJ,KK))) + &
+                    RDZ(KK)*((L_TYZP - TYZ(II,JJ,KK)) - (L_TYZM - TYZ(II,JJ,KK-1)))
+         L_RRHO = 2._EB/(RHOP(II,JJ,KK)+RHOP(II,JJ+1,KK))
+         FVY(II,JJ,KK) = FVY(II,JJ,KK) + 0.25_EB*(L_D_UOMZ - L_D_WOMX) - L_RRHO*L_D_VTRM
+      ENDIF
+   ENDIF
+
+   IF (II>=1 .AND. JJ>=1) THEN
+      L_IEXP = CELL(L_IC)%EDGE_INDEX(4)
+      L_IEXM = CELL(L_IC)%EDGE_INDEX(3)
+      L_IEYP = CELL(L_IC)%EDGE_INDEX(8)
+      L_IEYM = CELL(L_IC)%EDGE_INDEX(7)
+      L_HAS_Z = .FALSE.
+      L_OMXP = OMX(II,JJ,KK);   L_TYZP = TYZ(II,JJ,KK)
+      L_OMXM = OMX(II,JJ-1,KK); L_TYZM = TYZ(II,JJ-1,KK)
+      L_OMYP = OMY(II,JJ,KK);   L_TXZP = TXZ(II,JJ,KK)
+      L_OMYM = OMY(II-1,JJ,KK); L_TXZM = TXZ(II-1,JJ,KK)
+      IF (L_IEXP/=0) THEN
+         IF (EDGE(L_IEXP)%OMEGA(-1)>-1.E5_EB) THEN
+            L_OMXP = EDGE(L_IEXP)%OMEGA(-1); L_TYZP = EDGE(L_IEXP)%TAU(-1); L_HAS_Z = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEXM/=0) THEN
+         IF (EDGE(L_IEXM)%OMEGA( 1)>-1.E5_EB) THEN
+            L_OMXM = EDGE(L_IEXM)%OMEGA( 1); L_TYZM = EDGE(L_IEXM)%TAU( 1); L_HAS_Z = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEYP/=0) THEN
+         IF (EDGE(L_IEYP)%OMEGA(-2)>-1.E5_EB) THEN
+            L_OMYP = EDGE(L_IEYP)%OMEGA(-2); L_TXZP = EDGE(L_IEYP)%TAU(-2); L_HAS_Z = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_IEYM/=0) THEN
+         IF (EDGE(L_IEYM)%OMEGA( 2)>-1.E5_EB) THEN
+            L_OMYM = EDGE(L_IEYM)%OMEGA( 2); L_TXZM = EDGE(L_IEYM)%TAU( 2); L_HAS_Z = .TRUE.
+         ENDIF
+      ENDIF
+      IF (L_HAS_Z) THEN
+         L_UP = UU(II,JJ,KK)   + UU(II,JJ,KK+1)
+         L_UM = UU(II-1,JJ,KK) + UU(II-1,JJ,KK+1)
+         L_VP = VV(II,JJ,KK)   + VV(II,JJ,KK+1)
+         L_VM = VV(II,JJ-1,KK) + VV(II,JJ-1,KK+1)
+         L_D_UOMY = L_UP*(L_OMYP - OMY(II,JJ,KK)) + L_UM*(L_OMYM - OMY(II-1,JJ,KK))
+         L_D_VOMX = L_VP*(L_OMXP - OMX(II,JJ,KK)) + L_VM*(L_OMXM - OMX(II,JJ-1,KK))
+         L_D_VTRM = RDX(II)*((L_TXZP - TXZ(II,JJ,KK)) - (L_TXZM - TXZ(II-1,JJ,KK))) + &
+                    RDY(JJ)*((L_TYZP - TYZ(II,JJ,KK)) - (L_TYZM - TYZ(II,JJ-1,KK)))
+         L_RRHO = 2._EB/(RHOP(II,JJ,KK)+RHOP(II,JJ,KK+1))
+         FVZ(II,JJ,KK) = FVZ(II,JJ,KK) + 0.25_EB*(L_D_VOMX - L_D_UOMY) - L_RRHO*L_D_VTRM
+      ENDIF
+   ENDIF
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_EDGE_OVERRIDES_REGION
+
+
 END SUBROUTINE VELOCITY_FLUX
 
 
@@ -1582,20 +2389,25 @@ END SUBROUTINE NO_FLUX
 !> \param DT_NEW New time step (if necessary)
 !> \param NM Mesh number
 
-SUBROUTINE VELOCITY_PREDICTOR(T,DT,DT_NEW,NM)
+SUBROUTINE VELOCITY_PREDICTOR(T,DT,DT_NEW,NM,COMPUTE_REGION)
 
 USE TURBULENCE, ONLY: COMPRESSION_WAVE
 USE MANUFACTURED_SOLUTIONS, ONLY: UF_MMS,WF_MMS,VD2D_MMS_U,VD2D_MMS_V
 USE CC_SCALARS, ONLY : CC_PROJECT_VELOCITY
 
 REAL(EB) :: T_NOW,XHAT,ZHAT
-INTEGER  :: I,J,K
+INTEGER  :: I,J,K,REGION
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
 REAL(EB) :: DT_NEW(NMESHES)
+INTEGER, INTENT(IN), OPTIONAL :: COMPUTE_REGION
 
 IF (SOLID_PHASE_ONLY) RETURN
+REGION = 0
+IF (PRESENT(COMPUTE_REGION)) REGION = COMPUTE_REGION
+
 IF (PERIODIC_TEST==4) THEN
+   IF (REGION==2) RETURN
    CALL COMPRESSION_WAVE(NM,T,4)
    CALL CHECK_STABILITY(DT,DT_NEW,T,NM)
    RETURN
@@ -1603,6 +2415,68 @@ ENDIF
 
 T_NOW=CURRENT_TIME()
 CALL POINT_TO_MESH(NM)
+
+IF (REGION==1 .AND. .NOT.FREEZE_VELOCITY) THEN
+   CALL APPLY_PRED_U_BOX(0, IBAR,   1, JBAR,   1,      2)
+   CALL APPLY_PRED_U_BOX(0, IBAR,   1, JBAR,   KBAR-1, KBAR)
+   CALL APPLY_PRED_U_BOX(0, IBAR,   1, 2,      3,      KBAR-2)
+   CALL APPLY_PRED_U_BOX(0, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL APPLY_PRED_U_BOX(0, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL APPLY_PRED_U_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   CALL APPLY_PRED_V_BOX(1, IBAR,   0, JBAR,   1,      2)
+   CALL APPLY_PRED_V_BOX(1, IBAR,   0, JBAR,   KBAR-1, KBAR)
+   CALL APPLY_PRED_V_BOX(1, IBAR,   0, 2,      3,      KBAR-2)
+   CALL APPLY_PRED_V_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL APPLY_PRED_V_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL APPLY_PRED_V_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   CALL APPLY_PRED_W_BOX(1, IBAR,   1, JBAR,   0,      2)
+   CALL APPLY_PRED_W_BOX(1, IBAR,   1, JBAR,   KBAR-1, KBAR)
+   CALL APPLY_PRED_W_BOX(1, IBAR,   1, 2,      3,      KBAR-2)
+   CALL APPLY_PRED_W_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL APPLY_PRED_W_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL APPLY_PRED_W_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   T_USED(4)=T_USED(4)+CURRENT_TIME()-T_NOW
+   RETURN
+ELSEIF (REGION==2 .AND. .NOT.FREEZE_VELOCITY) THEN
+   !$OMP PARALLEL PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=3,KBAR-2
+      DO J=3,JBAR-2
+         DO I=3,IBAR-2
+            US(I,J,K) = U(I,J,K) - DT*( FVX(I,J,K) + RDXN(I)*(H(I+1,J,K)-H(I,J,K)) )
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO NOWAIT
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=3,KBAR-2
+      DO J=3,JBAR-2
+         DO I=3,IBAR-2
+            VS(I,J,K) = V(I,J,K) - DT*( FVY(I,J,K) + RDYN(J)*(H(I,J+1,K)-H(I,J,K)) )
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO NOWAIT
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=3,KBAR-2
+      DO J=3,JBAR-2
+         DO I=3,IBAR-2
+            WS(I,J,K) = W(I,J,K) - DT*( FVZ(I,J,K) + RDZN(K)*(H(I,J,K+1)-H(I,J,K)) )
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO NOWAIT
+   !$OMP END PARALLEL
+
+   T_USED(4)=T_USED(4)+CURRENT_TIME()-T_NOW
+   CALL CHECK_STABILITY(DT,DT_NEW,T,NM)
+   IF (DT_NEW(NM)<DT_INITIAL*LIMITING_DT_RATIO .AND. (T+DT_NEW(NM)<(T_END-TWENTY_EPSILON_EB))) STOP_STATUS = INSTABILITY_STOP
+   RETURN
+ENDIF
+
 
 FREEZE_VELOCITY_IF: IF (FREEZE_VELOCITY) THEN
    US = U
@@ -1687,6 +2561,54 @@ CALL CHECK_STABILITY(DT,DT_NEW,T,NM)
 IF (DT_NEW(NM)<DT_INITIAL*LIMITING_DT_RATIO .AND. (T+DT_NEW(NM)<(T_END-TWENTY_EPSILON_EB))) STOP_STATUS = INSTABILITY_STOP
 
 
+CONTAINS
+
+SUBROUTINE APPLY_PRED_U_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         US(II,JJ,KK) = U(II,JJ,KK) - DT*( FVX(II,JJ,KK) + RDXN(II)*(H(II+1,JJ,KK)-H(II,JJ,KK)) )
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_PRED_U_BOX
+
+SUBROUTINE APPLY_PRED_V_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         VS(II,JJ,KK) = V(II,JJ,KK) - DT*( FVY(II,JJ,KK) + RDYN(JJ)*(H(II,JJ+1,KK)-H(II,JJ,KK)) )
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_PRED_V_BOX
+
+SUBROUTINE APPLY_PRED_W_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         WS(II,JJ,KK) = W(II,JJ,KK) - DT*( FVZ(II,JJ,KK) + RDZN(KK)*(H(II,JJ,KK+1)-H(II,JJ,KK)) )
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_PRED_W_BOX
+
+
 END SUBROUTINE VELOCITY_PREDICTOR
 
 
@@ -1695,25 +2617,90 @@ END SUBROUTINE VELOCITY_PREDICTOR
 !> \param DT Time step (s)
 !> \param NM Mesh number
 
-SUBROUTINE VELOCITY_CORRECTOR(T,DT,NM)
+SUBROUTINE VELOCITY_CORRECTOR(T,DT,NM,COMPUTE_REGION)
 
 USE TURBULENCE, ONLY: COMPRESSION_WAVE
 USE MANUFACTURED_SOLUTIONS, ONLY: UF_MMS,WF_MMS,VD2D_MMS_U,VD2D_MMS_V
 USE CC_SCALARS, ONLY : CC_PROJECT_VELOCITY
 
 REAL(EB) :: T_NOW,XHAT,ZHAT
-INTEGER  :: I,J,K
+INTEGER  :: I,J,K,REGION
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
+INTEGER, INTENT(IN), OPTIONAL :: COMPUTE_REGION
 
 IF (SOLID_PHASE_ONLY) RETURN
+REGION = 0
+IF (PRESENT(COMPUTE_REGION)) REGION = COMPUTE_REGION
+
 IF (PERIODIC_TEST==4) THEN
+   IF (REGION==2) RETURN
    CALL COMPRESSION_WAVE(NM,T,4)
    RETURN
 ENDIF
 
 T_NOW=CURRENT_TIME()
 CALL POINT_TO_MESH(NM)
+
+IF (REGION==1 .AND. .NOT.FREEZE_VELOCITY) THEN
+   CALL APPLY_CORR_U_BOX(0, IBAR,   1, JBAR,   1,      2)
+   CALL APPLY_CORR_U_BOX(0, IBAR,   1, JBAR,   KBAR-1, KBAR)
+   CALL APPLY_CORR_U_BOX(0, IBAR,   1, 2,      3,      KBAR-2)
+   CALL APPLY_CORR_U_BOX(0, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL APPLY_CORR_U_BOX(0, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL APPLY_CORR_U_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   CALL APPLY_CORR_V_BOX(1, IBAR,   0, JBAR,   1,      2)
+   CALL APPLY_CORR_V_BOX(1, IBAR,   0, JBAR,   KBAR-1, KBAR)
+   CALL APPLY_CORR_V_BOX(1, IBAR,   0, 2,      3,      KBAR-2)
+   CALL APPLY_CORR_V_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL APPLY_CORR_V_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL APPLY_CORR_V_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   CALL APPLY_CORR_W_BOX(1, IBAR,   1, JBAR,   0,      2)
+   CALL APPLY_CORR_W_BOX(1, IBAR,   1, JBAR,   KBAR-1, KBAR)
+   CALL APPLY_CORR_W_BOX(1, IBAR,   1, 2,      3,      KBAR-2)
+   CALL APPLY_CORR_W_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL APPLY_CORR_W_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL APPLY_CORR_W_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   T_USED(4)=T_USED(4)+CURRENT_TIME()-T_NOW
+   RETURN
+ELSEIF (REGION==2 .AND. .NOT.FREEZE_VELOCITY) THEN
+   !$OMP PARALLEL PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=3,KBAR-2
+      DO J=3,JBAR-2
+         DO I=3,IBAR-2
+            U(I,J,K) = 0.5_EB*( U(I,J,K) + US(I,J,K) - DT*(FVX(I,J,K) + RDXN(I)*(HS(I+1,J,K)-HS(I,J,K))) )
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO NOWAIT
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=3,KBAR-2
+      DO J=3,JBAR-2
+         DO I=3,IBAR-2
+            V(I,J,K) = 0.5_EB*( V(I,J,K) + VS(I,J,K) - DT*(FVY(I,J,K) + RDYN(J)*(HS(I,J+1,K)-HS(I,J,K))) )
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO NOWAIT
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=3,KBAR-2
+      DO J=3,JBAR-2
+         DO I=3,IBAR-2
+            W(I,J,K) = 0.5_EB*( W(I,J,K) + WS(I,J,K) - DT*(FVZ(I,J,K) + RDZN(K)*(HS(I,J,K+1)-HS(I,J,K))) )
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO NOWAIT
+   !$OMP END PARALLEL
+
+   T_USED(4)=T_USED(4)+CURRENT_TIME()-T_NOW
+   RETURN
+ENDIF
+
 
 FREEZE_VELOCITY_IF: IF (FREEZE_VELOCITY) THEN
    U = US
@@ -1801,6 +2788,54 @@ IF (PERIODIC_TEST==7 .AND. .FALSE.) THEN
 ENDIF
 
 T_USED(4)=T_USED(4)+CURRENT_TIME()-T_NOW
+CONTAINS
+
+SUBROUTINE APPLY_CORR_U_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         U(II,JJ,KK) = 0.5_EB*( U(II,JJ,KK) + US(II,JJ,KK) - DT*(FVX(II,JJ,KK) + RDXN(II)*(HS(II+1,JJ,KK)-HS(II,JJ,KK))) )
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_CORR_U_BOX
+
+SUBROUTINE APPLY_CORR_V_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         V(II,JJ,KK) = 0.5_EB*( V(II,JJ,KK) + VS(II,JJ,KK) - DT*(FVY(II,JJ,KK) + RDYN(JJ)*(HS(II,JJ+1,KK)-HS(II,JJ,KK))) )
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_CORR_V_BOX
+
+SUBROUTINE APPLY_CORR_W_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         W(II,JJ,KK) = 0.5_EB*( W(II,JJ,KK) + WS(II,JJ,KK) - DT*(FVZ(II,JJ,KK) + RDZN(KK)*(HS(II,JJ,KK+1)-HS(II,JJ,KK))) )
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_CORR_W_BOX
+
+
 END SUBROUTINE VELOCITY_CORRECTOR
 
 
@@ -3240,20 +4275,68 @@ END SUBROUTINE CHECK_STABILITY
 !> \param T Current time (s)
 !> \param NM Mesh number
 
-SUBROUTINE BAROCLINIC_CORRECTION(T,NM)
+SUBROUTINE BAROCLINIC_CORRECTION(T,NM,COMPUTE_REGION)
 
 USE CC_SCALARS, ONLY: CC_BAROCLINIC_CORRECTION
 REAL(EB), INTENT(IN) :: T
 INTEGER, INTENT(IN) :: NM
+INTEGER, INTENT(IN), OPTIONAL :: COMPUTE_REGION
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP,HP,P,RRHO
-INTEGER  :: I,J,K
+INTEGER  :: I,J,K,REGION
 REAL(EB) :: T_NOW
 
 IF (SOLID_PHASE_ONLY .OR. FREEZE_VELOCITY) RETURN
 
 T_NOW = CURRENT_TIME()
+REGION = 0
+IF (PRESENT(COMPUTE_REGION)) REGION = COMPUTE_REGION
 
 CALL POINT_TO_MESH(NM)
+
+IF (PREDICTOR) THEN
+   RHOP=>RHO
+   HP => H
+ELSE
+   RHOP=>RHOS
+   HP => HS
+ENDIF
+
+! Split boundary-shell (REGION=1) / interior-bulk (REGION=2) path: computes P=rho*(HP-KRES)
+! and 1/rho inline without touching WORK1/WORK2 so VELOCITY_FLUX(REGION=2) retains TXY/TXZ intact.
+IF (REGION==1) THEN
+   CALL APPLY_BARO_X_BOX(0, IBAR,   1, JBAR,   1,      2)
+   CALL APPLY_BARO_X_BOX(0, IBAR,   1, JBAR,   KBAR-1, KBAR)
+   CALL APPLY_BARO_X_BOX(0, IBAR,   1, 2,      3,      KBAR-2)
+   CALL APPLY_BARO_X_BOX(0, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL APPLY_BARO_X_BOX(0, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL APPLY_BARO_X_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   IF (.NOT.TWO_D) THEN
+      CALL APPLY_BARO_Y_BOX(1, IBAR,   0, JBAR,   1,      2)
+      CALL APPLY_BARO_Y_BOX(1, IBAR,   0, JBAR,   KBAR-1, KBAR)
+      CALL APPLY_BARO_Y_BOX(1, IBAR,   0, 2,      3,      KBAR-2)
+      CALL APPLY_BARO_Y_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+      CALL APPLY_BARO_Y_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2)
+      CALL APPLY_BARO_Y_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+   ENDIF
+
+   CALL APPLY_BARO_Z_BOX(1, IBAR,   1, JBAR,   0,      2)
+   CALL APPLY_BARO_Z_BOX(1, IBAR,   1, JBAR,   KBAR-1, KBAR)
+   CALL APPLY_BARO_Z_BOX(1, IBAR,   1, 2,      3,      KBAR-2)
+   CALL APPLY_BARO_Z_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2)
+   CALL APPLY_BARO_Z_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2)
+   CALL APPLY_BARO_Z_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2)
+
+   T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
+   RETURN
+ELSEIF (REGION==2) THEN
+   CALL APPLY_BARO_X_BOX(3, IBAR-2, 3, JBAR-2, 3, KBAR-2)
+   IF (.NOT.TWO_D) CALL APPLY_BARO_Y_BOX(3, IBAR-2, 3, JBAR-2, 3, KBAR-2)
+   CALL APPLY_BARO_Z_BOX(3, IBAR-2, 3, JBAR-2, 3, KBAR-2)
+   BAROCLINIC_TERMS_ATTACHED = .TRUE.
+   T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
+   RETURN
+ENDIF
 
 ! If the baroclinic torque term has been added to the momentum equation RHS, subtract it off.
 
@@ -3265,14 +4348,6 @@ ENDIF
 
 P    => WORK1 ! p=rho*(H-K)
 RRHO => WORK2 ! reciprocal of rho
-
-IF (PREDICTOR) THEN
-   RHOP=>RHO
-   HP => H
-ELSE
-   RHOP=>RHOS
-   HP => HS
-ENDIF
 
 ! Compute pressure and 1/rho in each grid cell
 
@@ -3338,6 +4413,72 @@ T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
 IF(CC_IBM) CALL CC_BAROCLINIC_CORRECTION(T,NM)
 
 BAROCLINIC_TERMS_ATTACHED = .TRUE.
+
+
+CONTAINS
+
+SUBROUTINE APPLY_BARO_X_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+REAL(EB) :: L_R0,L_R1,L_P0,L_P1,L_FNEW
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK,L_R0,L_R1,L_P0,L_P1,L_FNEW) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         L_R0 = RHOP(II,JJ,KK); L_R1 = RHOP(II+1,JJ,KK)
+         L_P0 = L_R0*(HP(II,JJ,KK)   - KRES(II,JJ,KK))
+         L_P1 = L_R1*(HP(II+1,JJ,KK) - KRES(II+1,JJ,KK))
+         L_FNEW = -(L_P0*L_R1+L_P1*L_R0)*((1._EB/L_R1)-(1._EB/L_R0))*RDXN(II)/(L_R1+L_R0)
+         FVX_B(II,JJ,KK) = L_FNEW
+         FVX(II,JJ,KK)   = FVX(II,JJ,KK) + L_FNEW
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_BARO_X_BOX
+
+SUBROUTINE APPLY_BARO_Y_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+REAL(EB) :: L_R0,L_R1,L_P0,L_P1,L_FNEW
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK,L_R0,L_R1,L_P0,L_P1,L_FNEW) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         L_R0 = RHOP(II,JJ,KK); L_R1 = RHOP(II,JJ+1,KK)
+         L_P0 = L_R0*(HP(II,JJ,KK)   - KRES(II,JJ,KK))
+         L_P1 = L_R1*(HP(II,JJ+1,KK) - KRES(II,JJ+1,KK))
+         L_FNEW = -(L_P0*L_R1+L_P1*L_R0)*((1._EB/L_R1)-(1._EB/L_R0))*RDYN(JJ)/(L_R1+L_R0)
+         FVY_B(II,JJ,KK) = L_FNEW
+         FVY(II,JJ,KK)   = FVY(II,JJ,KK) + L_FNEW
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_BARO_Y_BOX
+
+SUBROUTINE APPLY_BARO_Z_BOX(I1,I2,J1,J2,K1,K2)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+INTEGER :: II,JJ,KK
+REAL(EB) :: L_R0,L_R1,L_P0,L_P1,L_FNEW
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK,L_R0,L_R1,L_P0,L_P1,L_FNEW) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+DO KK=K1,K2
+   DO JJ=J1,J2
+      DO II=I1,I2
+         L_R0 = RHOP(II,JJ,KK); L_R1 = RHOP(II,JJ,KK+1)
+         L_P0 = L_R0*(HP(II,JJ,KK)   - KRES(II,JJ,KK))
+         L_P1 = L_R1*(HP(II,JJ,KK+1) - KRES(II,JJ,KK+1))
+         L_FNEW = -(L_P0*L_R1+L_P1*L_R0)*((1._EB/L_R1)-(1._EB/L_R0))*RDZN(KK)/(L_R1+L_R0)
+         FVZ_B(II,JJ,KK) = L_FNEW
+         FVZ(II,JJ,KK)   = FVZ(II,JJ,KK) + L_FNEW
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+END SUBROUTINE APPLY_BARO_Z_BOX
 
 END SUBROUTINE BAROCLINIC_CORRECTION
 
