@@ -201,6 +201,7 @@ MODULE HYPRE_INTERFACE
    IMPLICIT NONE(TYPE,EXTERNAL)
    INCLUDE 'HYPREf.h' ! defines the integer parameters
    INTEGER :: HYPRE_IERR = 0
+   LOGICAL :: HYPRE_IS_INITIALIZED = .FALSE.
    INTEGER, PARAMETER :: HYPRE_SOLVER_ID = 1                 ! Preconditioned Conjugate Gradient (PCG) solver
    INTEGER, PARAMETER :: HYPRE_PRECOND_ID = 2                ! Algebraic Multi-Grid (AMG) preconditioner
    INTEGER, PARAMETER :: HYPRE_SOLVER_MAXIT = 1000           ! Max iterations of PCG solver
@@ -230,17 +231,17 @@ MODULE HYPRE_INTERFACE
 
 
    TYPE HYPRE_ZM_TYPE
-      INTEGER(KIND=8) :: A_H                                 ! Matrix handle
-      INTEGER(KIND=8) :: F_H                                 ! RHS handle
-      INTEGER(KIND=8) :: X_H                                 ! Solution handle
-      INTEGER(KIND=8) :: PARCSR_A_H                          ! Parallel Compressed Sparse Row matrix object
-      INTEGER(KIND=8) :: PAR_F_H                             ! RHS object
-      INTEGER(KIND=8) :: PAR_X_H                             ! Solution object
-      INTEGER(KIND=8) :: SOLVER                              ! Solver handle
-      INTEGER(KIND=8) :: PRECOND                             ! Preconditioner handle
+      INTEGER(KIND=8) :: A_H = 0                             ! Matrix handle
+      INTEGER(KIND=8) :: F_H = 0                             ! RHS handle
+      INTEGER(KIND=8) :: X_H = 0                             ! Solution handle
+      INTEGER(KIND=8) :: PARCSR_A_H = 0                      ! Parallel Compressed Sparse Row matrix object
+      INTEGER(KIND=8) :: PAR_F_H = 0                         ! RHS object
+      INTEGER(KIND=8) :: PAR_X_H = 0                         ! Solution object
+      INTEGER(KIND=8) :: SOLVER = 0                          ! Solver handle
+      INTEGER(KIND=8) :: PRECOND = 0                         ! Preconditioner handle
       INTEGER, ALLOCATABLE, DIMENSION(:) :: INDICES          ! Row indices of rhs and solution vectors
-      INTEGER :: NUM_ITERATIONS                              ! Output number of iterations
-      REAL(KIND=8) :: FINAL_RES_NORM                         ! Final residual norm
+      INTEGER :: NUM_ITERATIONS = 0                          ! Output number of iterations
+      REAL(KIND=8) :: FINAL_RES_NORM = 0.D0                  ! Final residual norm
    END TYPE HYPRE_ZM_TYPE
 
    INTERFACE
@@ -293,6 +294,11 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_IJMATRIXGETOBJECT
 
+      SUBROUTINE HYPRE_IJMATRIXDESTROY(A,IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: A
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_IJMATRIXDESTROY
+
       SUBROUTINE HYPRE_IJVECTORCREATE(COMM, ILOWER, IUPPER, X, IERR)
          USE MPI_F08
          TYPE(MPI_COMM),  INTENT(IN)  :: COMM
@@ -338,6 +344,11 @@ MODULE HYPRE_INTERFACE
          INTEGER(KIND=8), INTENT(OUT) :: PAR_X
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_IJVECTORGETOBJECT
+
+      SUBROUTINE HYPRE_IJVECTORDESTROY(X, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: X
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_IJVECTORDESTROY
 
       SUBROUTINE HYPRE_PARCSRPCGCREATE(COMM, SOLVER, IERR)
          USE MPI_F08
@@ -463,6 +474,16 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT)    :: IERR
       END SUBROUTINE HYPRE_PARCSRPCGGETFINALRELATIVE
 
+      SUBROUTINE HYPRE_PARCSRPCGDESTROY(SOLVER, IERR)
+         INTEGER(KIND=8), INTENT(IN)     :: SOLVER
+         INTEGER,         INTENT(OUT)    :: IERR
+      END SUBROUTINE HYPRE_PARCSRPCGDESTROY
+
+      SUBROUTINE HYPRE_BOOMERAMGDESTROY(PRECOND, IERR)
+         INTEGER(KIND=8), INTENT(IN)     :: PRECOND
+         INTEGER,         INTENT(OUT)    :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGDESTROY
+
       SUBROUTINE HYPRE_PARCSRMATRIXPRINT(PARCSR_A, FILE_NAME, FILE_NAME_SIZE, IERR)
          INTEGER(KIND=8), INTENT(IN)     :: PARCSR_A
          CHARACTER(*),    INTENT(IN)     :: FILE_NAME
@@ -475,6 +496,7 @@ MODULE HYPRE_INTERFACE
    ! HYPRE info for ZONE_MESH defined in HYPRE_ZM, ZONE_MESH_TYPE, type.f90.
    PRIVATE
    PUBLIC :: HYPRE_IERR,                          &  ! introduced by FDS interface
+             HYPRE_IS_INITIALIZED,                &  ! introduced by FDS interface
              HYPRE_SOLVER_ID,                     &  ! introduced by FDS interface
              HYPRE_PRECOND_ID,                    &  ! introduced by FDS interface
              HYPRE_SOLVER_MAXIT,                  &  ! introduced by FDS interface
@@ -511,6 +533,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_IJMATRIXSETVALUES,             &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXASSEMBLE,              &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXGETOBJECT,             &  ! subroutine in HYPRE library
+             HYPRE_IJMATRIXDESTROY,               &  ! subroutine in HYPRE library
              HYPRE_IJVECTORCREATE,                &  ! subroutine in HYPRE library
              HYPRE_IJVECTORSETOBJECTTYPE,         &  ! subroutine in HYPRE library
              HYPRE_IJVECTORINITIALIZE,            &  ! subroutine in HYPRE library
@@ -518,6 +541,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_IJVECTORGETVALUES,             &  ! subroutine in HYPRE library
              HYPRE_IJVECTORASSEMBLE,              &  ! subroutine in HYPRE library
              HYPRE_IJVECTORGETOBJECT,             &  ! subroutine in HYPRE library
+             HYPRE_IJVECTORDESTROY,               &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGCREATE,               &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETMAXITER,           &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETTOL,               &  ! subroutine in HYPRE library
@@ -538,6 +562,8 @@ MODULE HYPRE_INTERFACE
              HYPRE_PARCSRPCGSOLVE,                &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGGETNUMITERATIONS,     &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGGETFINALRELATIVE,     &  ! subroutine in HYPRE library
+             HYPRE_PARCSRPCGDESTROY,              &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGDESTROY,              &  ! subroutine in HYPRE library
              HYPRE_PARCSRMATRIXPRINT                 ! subroutine in HYPRE library
 
 END MODULE HYPRE_INTERFACE
