@@ -7,9 +7,26 @@ USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
 USE COMP_FUNCTIONS, ONLY: CURRENT_TIME
+!$ USE OMP_LIB
 
 IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
+
+TYPE VELO_ZSLAB_BUF_TYPE
+   REAL(EB), ALLOCATABLE :: BUF(:)
+END TYPE VELO_ZSLAB_BUF_TYPE
+
+TYPE VELO_EDGE_CACHE_TYPE
+   INTEGER :: N_ACT         = 0
+   INTEGER :: N_CELL_CACHED = -1
+   INTEGER :: N_EDGE_CACHED = -1
+   INTEGER, ALLOCATABLE :: EC(:,:)
+END TYPE VELO_EDGE_CACHE_TYPE
+
+LOGICAL, SAVE :: VELO_ZSLAB_ENV_CHECKED = .FALSE.
+LOGICAL, SAVE :: VELO_ZSLAB_ENABLED     = .FALSE.
+TYPE(VELO_ZSLAB_BUF_TYPE), ALLOCATABLE, SAVE :: VELO_ZSLAB_POOL(:)
+TYPE(VELO_EDGE_CACHE_TYPE), ALLOCATABLE, SAVE :: VELO_EDGE_CACHE(:)
 
 PUBLIC VELOCITY_PREDICTOR,VELOCITY_CORRECTOR,NO_FLUX,BAROCLINIC_CORRECTION,MATCH_VELOCITY,MATCH_VELOCITY_FLUX,&
        VELOCITY_BC,COMPUTE_VISCOSITY,VISCOSITY_BC,VELOCITY_FLUX,VELOCITY_FLUX_CYLINDRICAL,&
@@ -33,6 +50,7 @@ USE MATH_FUNCTIONS, ONLY:EVALUATE_RAMP
 USE CC_SCALARS, ONLY : CC_COMPUTE_KRES,CC_COMPUTE_VISCOSITY,CUTFACE_VELOCITIES
 INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: APPLY_TO_ESTIMATED_VARIABLES
+LOGICAL :: FUSE_DEARDORFF_MU, KRES_FUSED_DONE
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 REAL(EB) :: NU_EDDY,DELTA,KSGS,U2,V2,W2,AA,A_IJ(3,3),BB,B_IJ(3,3),&
             DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,VDF,WGT,T_NOW
@@ -43,6 +61,7 @@ REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP,UP,VP,WP, &
                                        UU,VV,WW
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
 INTEGER, POINTER, DIMENSION(:,:,:) :: CELL_COUNTER
+TYPE(MESH_TYPE), POINTER :: M
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
@@ -51,6 +70,8 @@ TYPE(SURFACE_TYPE), POINTER :: SF
 T_NOW = CURRENT_TIME()
 
 CALL POINT_TO_MESH(NM)
+M => MESHES(NM)
+KRES_FUSED_DONE = .FALSE.
 
 IF (APPLY_TO_ESTIMATED_VARIABLES) THEN
    RHOP => RHOS
@@ -66,6 +87,8 @@ ELSE
    ZZP  => ZZ
 ENDIF
 
+FUSE_DEARDORFF_MU = (VELO_USE_ZSLAB_FUSION() .AND. TURB_MODEL==DEARDORFF .AND. SIM_MODE/=SVLES_MODE)
+
 ! Compute viscosity for DNS using primitive species
 
 IF (SIM_MODE==SVLES_MODE) THEN
@@ -74,21 +97,23 @@ IF (SIM_MODE==SVLES_MODE) THEN
 
 ELSE
 
-   !$OMP PARALLEL PRIVATE(ZZ_GET)
-   ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
-   !$OMP DO SCHEDULE(STATIC)
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
-            CALL GET_VISCOSITY(ZZ_GET,MU_DNS(I,J,K),TMP(I,J,K))
+   IF (.NOT.FUSE_DEARDORFF_MU) THEN
+      !$OMP PARALLEL PRIVATE(ZZ_GET)
+      ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
+               CALL GET_VISCOSITY(ZZ_GET,MU_DNS(I,J,K),TMP(I,J,K))
+            ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
-   DEALLOCATE(ZZ_GET)
-   !$OMP END PARALLEL
+      !$OMP END DO
+      DEALLOCATE(ZZ_GET)
+      !$OMP END PARALLEL
+   ENDIF
 
    ! Viscosity of the gas of the neighboring mesh in the ghost cells at mesh interfaces
 
@@ -185,29 +210,34 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       CALL FILL_EDGES(VP)
       CALL FILL_EDGES(WP)
 
-      UP_HAT => WORK4
-      VP_HAT => WORK5
-      WP_HAT => WORK6
-      UP_HAT=0._EB
-      VP_HAT=0._EB
-      WP_HAT=0._EB
+      IF (VELO_USE_ZSLAB_FUSION()) THEN
+         CALL DEARDORFF_FUSED_DRIVER(M,UP,VP,WP,RHOP,ZZP,FUSE_DEARDORFF_MU)
+         KRES_FUSED_DONE = .TRUE.
+      ELSE
+         UP_HAT => WORK4
+         VP_HAT => WORK5
+         WP_HAT => WORK6
+         UP_HAT=0._EB
+         VP_HAT=0._EB
+         WP_HAT=0._EB
 
-      CALL TEST_FILTER(UP_HAT,UP)
-      CALL TEST_FILTER(VP_HAT,VP)
-      CALL TEST_FILTER(WP_HAT,WP)
+         CALL TEST_FILTER(UP_HAT,UP)
+         CALL TEST_FILTER(VP_HAT,VP)
+         CALL TEST_FILTER(WP_HAT,WP)
 
-      !$OMP PARALLEL DO PRIVATE(DELTA, KSGS, NU_EDDY) SCHEDULE(STATIC)
-      DO K=1,KBAR
-         DO J=1,JBAR
-            DO I=1,IBAR
-               DELTA = LES_FILTER_WIDTH(I,J,K)
-               KSGS = 0.5_EB*( (UP(I,J,K)-UP_HAT(I,J,K))**2 + (VP(I,J,K)-VP_HAT(I,J,K))**2 + (WP(I,J,K)-WP_HAT(I,J,K))**2 )
-               NU_EDDY = C_DEARDORFF*DELTA*SQRT(KSGS)
-               MU(I,J,K) = MU_DNS(I,J,K) + RHOP(I,J,K)*NU_EDDY
+         !$OMP PARALLEL DO PRIVATE(DELTA, KSGS, NU_EDDY) SCHEDULE(STATIC)
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  DELTA = LES_FILTER_WIDTH(I,J,K)
+                  KSGS = 0.5_EB*( (UP(I,J,K)-UP_HAT(I,J,K))**2 + (VP(I,J,K)-VP_HAT(I,J,K))**2 + (WP(I,J,K)-WP_HAT(I,J,K))**2 )
+                  NU_EDDY = C_DEARDORFF*DELTA*SQRT(KSGS)
+                  MU(I,J,K) = MU_DNS(I,J,K) + RHOP(I,J,K)*NU_EDDY
+               ENDDO
             ENDDO
          ENDDO
-      ENDDO
-      !$OMP END PARALLEL DO
+         !$OMP END PARALLEL DO
+      ENDIF
 
    CASE (VREMAN) SELECT_TURB ! Vreman (2004) eddy viscosity model (experimental)
 
@@ -295,16 +325,18 @@ END SELECT SELECT_TURB
 
 ! Average squared face velocities to match the kinetic energy gradient in the rotational advection stencil.
 
-DO K=1,KBAR
-   DO J=1,JBAR
-      DO I=1,IBAR
-         U2 = 0.5_EB*(UU(I-1,J,K)**2+UU(I,J,K)**2)
-         V2 = 0.5_EB*(VV(I,J-1,K)**2+VV(I,J,K)**2)
-         W2 = 0.5_EB*(WW(I,J,K-1)**2+WW(I,J,K)**2)
-         KRES(I,J,K) = 0.5_EB*(U2+V2+W2)
+IF (.NOT.KRES_FUSED_DONE) THEN
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            U2 = 0.5_EB*(UU(I-1,J,K)**2+UU(I,J,K)**2)
+            V2 = 0.5_EB*(VV(I,J-1,K)**2+VV(I,J,K)**2)
+            W2 = 0.5_EB*(WW(I,J,K-1)**2+WW(I,J,K)**2)
+            KRES(I,J,K) = 0.5_EB*(U2+V2+W2)
+         ENDDO
       ENDDO
    ENDDO
-ENDDO
+ENDIF
 
 IF (CC_IBM) THEN
    T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
@@ -583,35 +615,41 @@ LOGICAL, INTENT(IN) :: APPLY_TO_ESTIMATED_VARIABLES
 REAL(EB) :: MUX,MUY,MUZ,UP,UM,VP,VM,WP,WM,VTRM,OMXP,OMXM,OMYP,OMYM,OMZP,OMZM,TXYP,TXYM,TXZP,TXZM,TYZP,TYZM, &
             DTXYDY,DTXZDZ,DTYZDZ,DTXYDX,DTXZDX,DTYZDY, &
             DUDX,DVDY,DWDZ,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY, &
-            VOMZ,WOMY,UOMY,VOMX,UOMZ,WOMX, &
-            RRHO,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),TXXP,TXXM,TYYP,TYYM,TZZP,TZZM,DTXXDX,DTYYDY,DTZZDZ,T_NOW,G_VEC(3)
-INTEGER :: I,J,K,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,IC,IC1,IC2
-REAL(EB), POINTER, DIMENSION(:,:,:) :: TXY,TXZ,TYZ,OMX,OMY,OMZ,UU,VV,WW,RHOP,DP
+            VOMZ,WOMY,UOMY,VOMX,UOMZ,WOMX,D_VOMZ,D_WOMY,D_UOMY,D_VOMX,D_UOMZ,D_WOMX,D_VTRM, &
+            RRHO,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),TZZP,TZZM,TXXP,TXXM,TYYP,TYYM,DTXXDX,DTYYDY,DTZZDZ,T_NOW,G_VEC(3)
+REAL(EB) :: D_OMXP,D_OMXM,D_OMYP,D_OMYM,D_OMZP,D_OMZM,D_TXYP,D_TXYM,D_TXZP,D_TXZM,D_TYZP,D_TYZM
+LOGICAL :: HAS_X,HAS_Y,HAS_Z,STATIC_GEOM,NEED_REBUILD
+INTEGER :: I,J,K,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,IC,IC1,IC2,IA,N_ACT,N_EDGE_CUR
+INTEGER :: E2,E3,E4,E6,E7,E8,E10,E11,E12
+INTEGER :: TID,NTHREADS,MAX_THREADS,T_IDX,K_LO,K_HI,K_BASE,K_REM,NP,NC,NI1,NI2,NEED_BUF,O1,O2,O3,O4,O5,O6,O7,O8,O9
+TYPE(MESH_TYPE), POINTER :: M
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: TXY,TXZ,TYZ,OMX,OMY,OMZ,UU,VV,WW,RHOP,DP
 
 T_NOW=CURRENT_TIME()
 
 CALL POINT_TO_MESH(NM)
+M => MESHES(NM)
 
 IF (APPLY_TO_ESTIMATED_VARIABLES) THEN
-   UU => US
-   VV => VS
-   WW => WS
-   DP => DS
-   RHOP => RHOS
+   UU => M%US
+   VV => M%VS
+   WW => M%WS
+   DP => M%DS
+   RHOP => M%RHOS
 ELSE
-   UU => U
-   VV => V
-   WW => W
-   DP => D
-   RHOP => RHO
+   UU => M%U
+   VV => M%V
+   WW => M%W
+   DP => M%D
+   RHOP => M%RHO
 ENDIF
 
-TXY => WORK1
-TXZ => WORK2
-TYZ => WORK3
-OMX => WORK4
-OMY => WORK5
-OMZ => WORK6
+TXY => M%WORK1
+TXZ => M%WORK2
+TYZ => M%WORK3
+OMX => M%WORK4
+OMY => M%WORK5
+OMZ => M%WORK6
 
 ! Define velocities on gas cut-faces underlaying Cartesian faces.
 
@@ -623,6 +661,338 @@ IF (CC_IBM) THEN
    T_USED(14) = T_USED(14) + CURRENT_TIME() - T_NOW
    T_NOW=CURRENT_TIME()
 ENDIF
+
+! Compute gravity components; they vary along x only with SPATIAL_GRAVITY_VARIATION
+
+IF (SPATIAL_GRAVITY_VARIATION) THEN
+   DO I=0,IBAR
+      G_VEC = GRAVITY_VECTOR(T,X(I))
+      GX(I) = G_VEC(IAXIS)
+      GY(I) = G_VEC(JAXIS)
+      GZ(I) = G_VEC(KAXIS)
+   ENDDO
+ELSE
+   G_VEC = GRAVITY_VECTOR(T,X(0))
+   GX(0:IBAR) = G_VEC(IAXIS)
+   GY(0:IBAR) = G_VEC(JAXIS)
+   GZ(0:IBAR) = G_VEC(KAXIS)
+ENDIF
+
+IF (VELO_USE_ZSLAB_FUSION()) THEN
+
+   ! 2.5D rolling Z-slab fused vorticity/stress + momentum flux kernel (zero M%WORK1..M%WORK6 DRAM traffic)
+
+   MAX_THREADS = 1
+   !$ MAX_THREADS = MAX(1, OMP_GET_MAX_THREADS())
+   NP  = (IBAR + 1)*(JBAR + 1)
+   NC  = IBAR*JBAR
+   NI1 = IBAR + 1
+   NI2 = IBP1 + 1
+   O1  = 1
+   O2  = O1 + 2*NP
+   O3  = O2 + 2*NP
+   O4  = O3 + 2*NP
+   O5  = O4 + 2*NP
+   O6  = O5 + NC
+   O7  = O6 + 2*NI1
+   O8  = O7 + 2*NI1
+   O9  = O8 + NI2
+   NEED_BUF = O9 + IBAR - 1
+
+   IF (.NOT.ALLOCATED(VELO_ZSLAB_POOL)) THEN
+      ALLOCATE(VELO_ZSLAB_POOL(0:MAX_THREADS-1))
+   ELSEIF (UBOUND(VELO_ZSLAB_POOL,1) < MAX_THREADS-1) THEN
+      DEALLOCATE(VELO_ZSLAB_POOL)
+      ALLOCATE(VELO_ZSLAB_POOL(0:MAX_THREADS-1))
+   ENDIF
+   DO T_IDX=0,MAX_THREADS-1
+      IF (.NOT.ALLOCATED(VELO_ZSLAB_POOL(T_IDX)%BUF)) THEN
+         ALLOCATE(VELO_ZSLAB_POOL(T_IDX)%BUF(NEED_BUF))
+      ELSEIF (SIZE(VELO_ZSLAB_POOL(T_IDX)%BUF) < NEED_BUF) THEN
+         DEALLOCATE(VELO_ZSLAB_POOL(T_IDX)%BUF)
+         ALLOCATE(VELO_ZSLAB_POOL(T_IDX)%BUF(NEED_BUF))
+      ENDIF
+   ENDDO
+
+   ! Maintain compact cache of cells with active EDGE_INDEX entries (48B/entry vs 384B CELL_TYPE)
+   N_EDGE_CUR  = UBOUND(M%EDGE,1)
+   STATIC_GEOM = (M%N_OBST == 0)
+   IF (.NOT.STATIC_GEOM) STATIC_GEOM = .NOT.ANY(M%OBSTRUCTION(1:M%N_OBST)%REMOVABLE)
+   IF (.NOT.ALLOCATED(VELO_EDGE_CACHE)) ALLOCATE(VELO_EDGE_CACHE(1:NMESHES))
+   NEED_REBUILD = (.NOT.STATIC_GEOM) .OR. (ICYC <= 1) .OR. &
+                  (VELO_EDGE_CACHE(NM)%N_CELL_CACHED /= CELL_COUNT(NM)) .OR. &
+                  (VELO_EDGE_CACHE(NM)%N_EDGE_CACHED /= N_EDGE_CUR) .OR. &
+                  (.NOT.ALLOCATED(VELO_EDGE_CACHE(NM)%EC))
+   IF (NEED_REBUILD) THEN
+      N_ACT = 0
+      DO IC=1,CELL_COUNT(NM)
+         I = CELL(IC)%I ; J = CELL(IC)%J ; K = CELL(IC)%K
+         IF (I<0 .OR. I>IBAR .OR. J<0 .OR. J>JBAR .OR. K<0 .OR. K>KBAR) CYCLE
+         IF (CELL_INDEX(I,J,K)/=IC) CYCLE
+         IF (CELL(IC)%EDGE_INDEX(2)/=0 .OR. CELL(IC)%EDGE_INDEX(3)/=0 .OR. CELL(IC)%EDGE_INDEX(4)/=0 .OR. &
+             CELL(IC)%EDGE_INDEX(6)/=0 .OR. CELL(IC)%EDGE_INDEX(7)/=0 .OR. CELL(IC)%EDGE_INDEX(8)/=0 .OR. &
+             CELL(IC)%EDGE_INDEX(10)/=0 .OR. CELL(IC)%EDGE_INDEX(11)/=0 .OR. CELL(IC)%EDGE_INDEX(12)/=0) THEN
+            N_ACT = N_ACT + 1
+         ENDIF
+      ENDDO
+      IF (ALLOCATED(VELO_EDGE_CACHE(NM)%EC)) THEN
+         IF (SIZE(VELO_EDGE_CACHE(NM)%EC,2) < MAX(1,N_ACT)) THEN
+            DEALLOCATE(VELO_EDGE_CACHE(NM)%EC)
+            ALLOCATE(VELO_EDGE_CACHE(NM)%EC(12,MAX(1,N_ACT)))
+         ENDIF
+      ELSE
+         ALLOCATE(VELO_EDGE_CACHE(NM)%EC(12,MAX(1,N_ACT)))
+      ENDIF
+      IA = 0
+      DO IC=1,CELL_COUNT(NM)
+         I = CELL(IC)%I ; J = CELL(IC)%J ; K = CELL(IC)%K
+         IF (I<0 .OR. I>IBAR .OR. J<0 .OR. J>JBAR .OR. K<0 .OR. K>KBAR) CYCLE
+         IF (CELL_INDEX(I,J,K)/=IC) CYCLE
+         E2  = CELL(IC)%EDGE_INDEX(2)  ; E3  = CELL(IC)%EDGE_INDEX(3)  ; E4  = CELL(IC)%EDGE_INDEX(4)
+         E6  = CELL(IC)%EDGE_INDEX(6)  ; E7  = CELL(IC)%EDGE_INDEX(7)  ; E8  = CELL(IC)%EDGE_INDEX(8)
+         E10 = CELL(IC)%EDGE_INDEX(10) ; E11 = CELL(IC)%EDGE_INDEX(11) ; E12 = CELL(IC)%EDGE_INDEX(12)
+         IF (E2/=0 .OR. E3/=0 .OR. E4/=0 .OR. E6/=0 .OR. E7/=0 .OR. E8/=0 .OR. &
+             E10/=0 .OR. E11/=0 .OR. E12/=0) THEN
+            IA = IA + 1
+            VELO_EDGE_CACHE(NM)%EC( 1,IA) = I   ; VELO_EDGE_CACHE(NM)%EC( 2,IA) = J   ; VELO_EDGE_CACHE(NM)%EC( 3,IA) = K
+            VELO_EDGE_CACHE(NM)%EC( 4,IA) = E2  ; VELO_EDGE_CACHE(NM)%EC( 5,IA) = E3  ; VELO_EDGE_CACHE(NM)%EC( 6,IA) = E4
+            VELO_EDGE_CACHE(NM)%EC( 7,IA) = E6  ; VELO_EDGE_CACHE(NM)%EC( 8,IA) = E7  ; VELO_EDGE_CACHE(NM)%EC( 9,IA) = E8
+            VELO_EDGE_CACHE(NM)%EC(10,IA) = E10 ; VELO_EDGE_CACHE(NM)%EC(11,IA) = E11 ; VELO_EDGE_CACHE(NM)%EC(12,IA) = E12
+         ENDIF
+      ENDDO
+      VELO_EDGE_CACHE(NM)%N_ACT         = IA
+      VELO_EDGE_CACHE(NM)%N_CELL_CACHED = CELL_COUNT(NM)
+      VELO_EDGE_CACHE(NM)%N_EDGE_CACHED = N_EDGE_CUR
+   ENDIF
+   N_ACT = VELO_EDGE_CACHE(NM)%N_ACT
+
+   !$OMP PARALLEL PRIVATE(TID,NTHREADS,K_BASE,K_REM,K_LO,K_HI, &
+   !$OMP& I,J,K,IA,E2,E3,E4,E6,E7,E8,E10,E11,E12,HAS_X,HAS_Y,HAS_Z, &
+   !$OMP& WP,WM,VP,VM,UP,UM,RRHO,DUDY,DVDX,DUDZ,DWDX,DVDZ,DWDY,MUX,MUY,MUZ, &
+   !$OMP& D_OMXP,D_OMXM,D_OMYP,D_OMYM,D_OMZP,D_OMZM,D_TXYP,D_TXYM,D_TXZP,D_TXZM,D_TYZP,D_TYZM, &
+   !$OMP& D_WOMY,D_VOMZ,D_UOMZ,D_WOMX,D_VOMX,D_UOMY,D_VTRM) IF(IBAR*JBAR*KBAR>=16384)
+
+   TID = 0
+   NTHREADS = 1
+   !$ TID = OMP_GET_THREAD_NUM()
+   !$ NTHREADS = OMP_GET_NUM_THREADS()
+   K_BASE = KBAR / NTHREADS
+   K_REM  = MOD(KBAR, NTHREADS)
+   IF (TID < K_REM) THEN
+      K_LO = TID*(K_BASE + 1) + 1
+      K_HI = K_LO + K_BASE
+   ELSE
+      K_LO = K_REM*(K_BASE + 1) + (TID - K_REM)*K_BASE + 1
+      K_HI = K_LO + K_BASE - 1
+   ENDIF
+
+   IF (K_LO <= K_HI) THEN
+      CALL VELOCITY_FLUX_ZSLAB_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI, &
+         UU,VV,WW,M%MU,DP,RHOP,M%RDX,M%RDY,M%RDZ,M%RDXN,M%RDYN,M%RDZN,M%RHO_0, &
+         GX(0:IBAR),GY(0:IBAR),GZ(0:IBAR),M%FVX,M%FVY,M%FVZ, &
+         VELO_ZSLAB_POOL(TID)%BUF(O1:O2-1),VELO_ZSLAB_POOL(TID)%BUF(O2:O3-1), &
+         VELO_ZSLAB_POOL(TID)%BUF(O3:O4-1),VELO_ZSLAB_POOL(TID)%BUF(O4:O5-1), &
+         VELO_ZSLAB_POOL(TID)%BUF(O5:O6-1),VELO_ZSLAB_POOL(TID)%BUF(O6:O7-1), &
+         VELO_ZSLAB_POOL(TID)%BUF(O7:O8-1),VELO_ZSLAB_POOL(TID)%BUF(O8:O9-1), &
+         VELO_ZSLAB_POOL(TID)%BUF(O9:NEED_BUF))
+   ENDIF
+
+   !$OMP BARRIER
+
+   ! Sparse race-free EDGE overrides using compact active-edge cache (zero M%WORK1..6 & zero CELL_TYPE streaming!)
+
+   !$OMP DO SCHEDULE(STATIC)
+   DO IA=1,N_ACT
+      I   = VELO_EDGE_CACHE(NM)%EC( 1,IA) ; J   = VELO_EDGE_CACHE(NM)%EC( 2,IA) ; K   = VELO_EDGE_CACHE(NM)%EC( 3,IA)
+      E2  = VELO_EDGE_CACHE(NM)%EC( 4,IA) ; E3  = VELO_EDGE_CACHE(NM)%EC( 5,IA) ; E4  = VELO_EDGE_CACHE(NM)%EC( 6,IA)
+      E6  = VELO_EDGE_CACHE(NM)%EC( 7,IA) ; E7  = VELO_EDGE_CACHE(NM)%EC( 8,IA) ; E8  = VELO_EDGE_CACHE(NM)%EC( 9,IA)
+      E10 = VELO_EDGE_CACHE(NM)%EC(10,IA) ; E11 = VELO_EDGE_CACHE(NM)%EC(11,IA) ; E12 = VELO_EDGE_CACHE(NM)%EC(12,IA)
+
+      ! FVX edge overrides (I=0..IBAR, J=1..JBAR, K=1..KBAR)
+      IF (J>=1 .AND. K>=1 .AND. (E8/=0 .OR. E6/=0 .OR. E12/=0 .OR. E10/=0)) THEN
+         HAS_X  = .FALSE.
+         D_OMYP = 0._EB ; D_TXZP = 0._EB
+         D_OMYM = 0._EB ; D_TXZM = 0._EB
+         D_OMZP = 0._EB ; D_TXYP = 0._EB
+         D_OMZM = 0._EB ; D_TXYM = 0._EB
+         IF (E8/=0) THEN
+            IF (EDGE(E8)%OMEGA(-1)>-1.E5_EB) THEN
+               DUDZ = RDZN(K)*(UU(I,J,K+1)-UU(I,J,K))
+               DWDX = RDXN(I)*(WW(I+1,J,K)-WW(I,J,K))
+               MUY  = 0.25_EB*(MU(I+1,J,K)+MU(I,J,K)+MU(I,J,K+1)+MU(I+1,J,K+1))
+               D_OMYP = EDGE(E8)%OMEGA(-1) - (DUDZ - DWDX)
+               D_TXZP = EDGE(E8)%TAU(-1)   - MUY*(DUDZ + DWDX)
+               HAS_X  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E6/=0) THEN
+            IF (EDGE(E6)%OMEGA( 1)>-1.E5_EB) THEN
+               DUDZ = RDZN(K-1)*(UU(I,J,K)-UU(I,J,K-1))
+               DWDX = RDXN(I)*(WW(I+1,J,K-1)-WW(I,J,K-1))
+               MUY  = 0.25_EB*(MU(I+1,J,K-1)+MU(I,J,K-1)+MU(I,J,K)+MU(I+1,J,K))
+               D_OMYM = EDGE(E6)%OMEGA( 1) - (DUDZ - DWDX)
+               D_TXZM = EDGE(E6)%TAU( 1)   - MUY*(DUDZ + DWDX)
+               HAS_X  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E12/=0) THEN
+            IF (EDGE(E12)%OMEGA(-2)>-1.E5_EB) THEN
+               DUDY = RDYN(J)*(UU(I,J+1,K)-UU(I,J,K))
+               DVDX = RDXN(I)*(VV(I+1,J,K)-VV(I,J,K))
+               MUZ  = 0.25_EB*(MU(I+1,J,K)+MU(I,J,K)+MU(I,J+1,K)+MU(I+1,J+1,K))
+               D_OMZP = EDGE(E12)%OMEGA(-2) - (DVDX - DUDY)
+               D_TXYP = EDGE(E12)%TAU(-2)   - MUZ*(DVDX + DUDY)
+               HAS_X  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E10/=0) THEN
+            IF (EDGE(E10)%OMEGA( 2)>-1.E5_EB) THEN
+               DUDY = RDYN(J-1)*(UU(I,J,K)-UU(I,J-1,K))
+               DVDX = RDXN(I)*(VV(I+1,J-1,K)-VV(I,J-1,K))
+               MUZ  = 0.25_EB*(MU(I+1,J-1,K)+MU(I,J-1,K)+MU(I,J,K)+MU(I+1,J,K))
+               D_OMZM = EDGE(E10)%OMEGA( 2) - (DVDX - DUDY)
+               D_TXYM = EDGE(E10)%TAU( 2)   - MUZ*(DVDX + DUDY)
+               HAS_X  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (HAS_X) THEN
+            WP = WW(I,J,K)   + WW(I+1,J,K)
+            WM = WW(I,J,K-1) + WW(I+1,J,K-1)
+            VP = VV(I,J,K)   + VV(I+1,J,K)
+            VM = VV(I,J-1,K) + VV(I+1,J-1,K)
+            D_WOMY = WP*D_OMYP + WM*D_OMYM
+            D_VOMZ = VP*D_OMZP + VM*D_OMZM
+            D_VTRM = RDY(J)*(D_TXYP - D_TXYM) + RDZ(K)*(D_TXZP - D_TXZM)
+            RRHO = 2._EB/(RHOP(I,J,K)+RHOP(I+1,J,K))
+            FVX(I,J,K) = FVX(I,J,K) + 0.25_EB*(D_WOMY - D_VOMZ) - RRHO*D_VTRM
+         ENDIF
+      ENDIF
+
+      ! FVY edge overrides (I=1..IBAR, J=0..JBAR, K=1..KBAR)
+      IF (I>=1 .AND. K>=1 .AND. (E4/=0 .OR. E2/=0 .OR. E12/=0 .OR. E11/=0)) THEN
+         HAS_Y  = .FALSE.
+         D_OMXP = 0._EB ; D_TYZP = 0._EB
+         D_OMXM = 0._EB ; D_TYZM = 0._EB
+         D_OMZP = 0._EB ; D_TXYP = 0._EB
+         D_OMZM = 0._EB ; D_TXYM = 0._EB
+         IF (E4/=0) THEN
+            IF (EDGE(E4)%OMEGA(-2)>-1.E5_EB) THEN
+               DVDZ = RDZN(K)*(VV(I,J,K+1)-VV(I,J,K))
+               DWDY = RDYN(J)*(WW(I,J+1,K)-WW(I,J,K))
+               MUX  = 0.25_EB*(MU(I,J+1,K)+MU(I,J,K)+MU(I,J,K+1)+MU(I,J+1,K+1))
+               D_OMXP = EDGE(E4)%OMEGA(-2) - (DWDY - DVDZ)
+               D_TYZP = EDGE(E4)%TAU(-2)   - MUX*(DVDZ + DWDY)
+               HAS_Y  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E2/=0) THEN
+            IF (EDGE(E2)%OMEGA( 2)>-1.E5_EB) THEN
+               DVDZ = RDZN(K-1)*(VV(I,J,K)-VV(I,J,K-1))
+               DWDY = RDYN(J)*(WW(I,J+1,K-1)-WW(I,J,K-1))
+               MUX  = 0.25_EB*(MU(I,J+1,K-1)+MU(I,J,K-1)+MU(I,J,K)+MU(I,J+1,K))
+               D_OMXM = EDGE(E2)%OMEGA( 2) - (DWDY - DVDZ)
+               D_TYZM = EDGE(E2)%TAU( 2)   - MUX*(DVDZ + DWDY)
+               HAS_Y  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E12/=0) THEN
+            IF (EDGE(E12)%OMEGA(-1)>-1.E5_EB) THEN
+               DUDY = RDYN(J)*(UU(I,J+1,K)-UU(I,J,K))
+               DVDX = RDXN(I)*(VV(I+1,J,K)-VV(I,J,K))
+               MUZ  = 0.25_EB*(MU(I+1,J,K)+MU(I,J,K)+MU(I,J+1,K)+MU(I+1,J+1,K))
+               D_OMZP = EDGE(E12)%OMEGA(-1) - (DVDX - DUDY)
+               D_TXYP = EDGE(E12)%TAU(-1)   - MUZ*(DVDX + DUDY)
+               HAS_Y  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E11/=0) THEN
+            IF (EDGE(E11)%OMEGA( 1)>-1.E5_EB) THEN
+               DUDY = RDYN(J)*(UU(I-1,J+1,K)-UU(I-1,J,K))
+               DVDX = RDXN(I-1)*(VV(I,J,K)-VV(I-1,J,K))
+               MUZ  = 0.25_EB*(MU(I,J,K)+MU(I-1,J,K)+MU(I-1,J+1,K)+MU(I,J+1,K))
+               D_OMZM = EDGE(E11)%OMEGA( 1) - (DVDX - DUDY)
+               D_TXYM = EDGE(E11)%TAU( 1)   - MUZ*(DVDX + DUDY)
+               HAS_Y  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (HAS_Y) THEN
+            UP = UU(I,J,K)   + UU(I,J+1,K)
+            UM = UU(I-1,J,K) + UU(I-1,J+1,K)
+            WP = WW(I,J,K)   + WW(I,J+1,K)
+            WM = WW(I,J,K-1) + WW(I,J+1,K-1)
+            D_WOMX = WP*D_OMXP + WM*D_OMXM
+            D_UOMZ = UP*D_OMZP + UM*D_OMZM
+            D_VTRM = RDX(I)*(D_TXYP - D_TXYM) + RDZ(K)*(D_TYZP - D_TYZM)
+            RRHO = 2._EB/(RHOP(I,J,K)+RHOP(I,J+1,K))
+            FVY(I,J,K) = FVY(I,J,K) + 0.25_EB*(D_UOMZ - D_WOMX) - RRHO*D_VTRM
+         ENDIF
+      ENDIF
+
+      ! FVZ edge overrides (I=1..IBAR, J=1..JBAR, K=0..KBAR)
+      IF (I>=1 .AND. J>=1 .AND. (E4/=0 .OR. E3/=0 .OR. E8/=0 .OR. E7/=0)) THEN
+         HAS_Z  = .FALSE.
+         D_OMXP = 0._EB ; D_TYZP = 0._EB
+         D_OMXM = 0._EB ; D_TYZM = 0._EB
+         D_OMYP = 0._EB ; D_TXZP = 0._EB
+         D_OMYM = 0._EB ; D_TXZM = 0._EB
+         IF (E4/=0) THEN
+            IF (EDGE(E4)%OMEGA(-1)>-1.E5_EB) THEN
+               DVDZ = RDZN(K)*(VV(I,J,K+1)-VV(I,J,K))
+               DWDY = RDYN(J)*(WW(I,J+1,K)-WW(I,J,K))
+               MUX  = 0.25_EB*(MU(I,J+1,K)+MU(I,J,K)+MU(I,J,K+1)+MU(I,J+1,K+1))
+               D_OMXP = EDGE(E4)%OMEGA(-1) - (DWDY - DVDZ)
+               D_TYZP = EDGE(E4)%TAU(-1)   - MUX*(DVDZ + DWDY)
+               HAS_Z  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E3/=0) THEN
+            IF (EDGE(E3)%OMEGA( 1)>-1.E5_EB) THEN
+               DVDZ = RDZN(K)*(VV(I,J-1,K+1)-VV(I,J-1,K))
+               DWDY = RDYN(J-1)*(WW(I,J,K)-WW(I,J-1,K))
+               MUX  = 0.25_EB*(MU(I,J,K)+MU(I,J-1,K)+MU(I,J-1,K+1)+MU(I,J,K+1))
+               D_OMXM = EDGE(E3)%OMEGA( 1) - (DWDY - DVDZ)
+               D_TYZM = EDGE(E3)%TAU( 1)   - MUX*(DVDZ + DWDY)
+               HAS_Z  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E8/=0) THEN
+            IF (EDGE(E8)%OMEGA(-2)>-1.E5_EB) THEN
+               DUDZ = RDZN(K)*(UU(I,J,K+1)-UU(I,J,K))
+               DWDX = RDXN(I)*(WW(I+1,J,K)-WW(I,J,K))
+               MUY  = 0.25_EB*(MU(I+1,J,K)+MU(I,J,K)+MU(I,J,K+1)+MU(I+1,J,K+1))
+               D_OMYP = EDGE(E8)%OMEGA(-2) - (DUDZ - DWDX)
+               D_TXZP = EDGE(E8)%TAU(-2)   - MUY*(DUDZ + DWDX)
+               HAS_Z  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (E7/=0) THEN
+            IF (EDGE(E7)%OMEGA( 2)>-1.E5_EB) THEN
+               DUDZ = RDZN(K)*(UU(I-1,J,K+1)-UU(I-1,J,K))
+               DWDX = RDXN(I-1)*(WW(I,J,K)-WW(I-1,J,K))
+               MUY  = 0.25_EB*(MU(I,J,K)+MU(I-1,J,K)+MU(I-1,J,K+1)+MU(I,J,K+1))
+               D_OMYM = EDGE(E7)%OMEGA( 2) - (DUDZ - DWDX)
+               D_TXZM = EDGE(E7)%TAU( 2)   - MUY*(DUDZ + DWDX)
+               HAS_Z  = .TRUE.
+            ENDIF
+         ENDIF
+         IF (HAS_Z) THEN
+            UP = UU(I,J,K)   + UU(I,J,K+1)
+            UM = UU(I-1,J,K) + UU(I-1,J,K+1)
+            VP = VV(I,J,K)   + VV(I,J,K+1)
+            VM = VV(I,J-1,K) + VV(I,J-1,K+1)
+            D_UOMY = UP*D_OMYP + UM*D_OMYM
+            D_VOMX = VP*D_OMXP + VM*D_OMXM
+            D_VTRM = RDX(I)*(D_TXZP - D_TXZM) + RDY(J)*(D_TYZP - D_TYZM)
+            RRHO = 2._EB/(RHOP(I,J,K)+RHOP(I,J,K+1))
+            FVZ(I,J,K) = FVZ(I,J,K) + 0.25_EB*(D_VOMX - D_UOMY) - RRHO*D_VTRM
+         ENDIF
+      ENDIF
+   ENDDO
+   !$OMP END DO
+
+   !$OMP END PARALLEL
+
+ELSE
 
 ! Compute vorticity and stress tensor components
 
@@ -650,21 +1020,6 @@ DO K=0,KBAR
 ENDDO
 !$OMP END PARALLEL DO
 
-! Compute gravity components; they vary along x only with SPATIAL_GRAVITY_VARIATION
-
-IF (SPATIAL_GRAVITY_VARIATION) THEN
-   DO I=0,IBAR
-      G_VEC = GRAVITY_VECTOR(T,X(I))
-      GX(I) = G_VEC(IAXIS)
-      GY(I) = G_VEC(JAXIS)
-      GZ(I) = G_VEC(KAXIS)
-   ENDDO
-ELSE
-   G_VEC = GRAVITY_VECTOR(T,X(0))
-   GX(0:IBAR) = G_VEC(IAXIS)
-   GY(0:IBAR) = G_VEC(JAXIS)
-   GZ(0:IBAR) = G_VEC(KAXIS)
-ENDIF
 
 ! Compute x-direction flux term FVX
 
@@ -844,6 +1199,8 @@ ENDDO
 !$OMP END DO NOWAIT
 
 !$OMP END PARALLEL
+
+ENDIF ! VELO_USE_ZSLAB_FUSION()
 
 ! Additional force terms
 
@@ -3483,5 +3840,425 @@ ELSE ! Corrector
 ENDIF PREDICTOR_COND
 
 END SUBROUTINE WALL_VELOCITY_NO_GRADH
+
+
+LOGICAL FUNCTION VELO_USE_ZSLAB_FUSION()
+
+CHARACTER(LEN=16) :: ENV_VAL
+INTEGER :: ENV_LEN,ENV_STAT
+
+IF (.NOT.VELO_ZSLAB_ENV_CHECKED) THEN
+   VELO_ZSLAB_ENV_CHECKED = .TRUE.
+   CALL GET_ENVIRONMENT_VARIABLE('FDS_ZSLAB_FUSION',ENV_VAL,LENGTH=ENV_LEN,STATUS=ENV_STAT)
+   IF (ENV_STAT==0 .AND. ENV_LEN>0) THEN
+      IF (TRIM(ADJUSTL(ENV_VAL))=='1' .OR. TRIM(ADJUSTL(ENV_VAL))=='true' .OR. TRIM(ADJUSTL(ENV_VAL))=='TRUE') THEN
+         VELO_ZSLAB_ENABLED = .TRUE.
+      ENDIF
+   ENDIF
+ENDIF
+
+VELO_USE_ZSLAB_FUSION = VELO_ZSLAB_ENABLED
+
+END FUNCTION VELO_USE_ZSLAB_FUSION
+
+
+PURE SUBROUTINE VELOCITY_FLUX_ZSLAB_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI, &
+   UU,VV,WW,MU,DP,RHOP,RDX,RDY,RDZ,RDXN,RDYN,RDZN,RHO_0,GX,GY,GZ,FVX,FVY,FVZ, &
+   OMX_B,OMY_B,TXZ_B,TYZ_B,TZZ_B,OMZ_R,TXY_R,TXX_R,TYY_M)
+
+INTEGER, INTENT(IN) :: IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI
+REAL(EB), INTENT(IN) :: UU(-1:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(IN) :: VV( 0:IBP1,-1:JBP1,0:KBP1)
+REAL(EB), INTENT(IN) :: WW( 0:IBP1,0:JBP1,-1:KBP1)
+REAL(EB), INTENT(IN) :: MU( 0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(IN) :: DP( 0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(IN) :: RHOP(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1)
+REAL(EB), INTENT(IN) :: RDX(0:IBP1),RDY(0:JBP1),RDZ(0:KBP1)
+REAL(EB), INTENT(IN) :: RDXN(0:IBAR),RDYN(0:JBAR),RDZN(0:KBAR)
+REAL(EB), INTENT(IN) :: RHO_0(0:KBP1),GX(0:IBAR),GY(0:IBAR),GZ(0:IBAR)
+REAL(EB), INTENT(INOUT) :: FVX(0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(INOUT) :: FVY(0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(INOUT) :: FVZ(0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(INOUT) :: OMX_B(0:IBAR,0:JBAR,2),OMY_B(0:IBAR,0:JBAR,2)
+REAL(EB), INTENT(INOUT) :: TXZ_B(0:IBAR,0:JBAR,2),TYZ_B(0:IBAR,0:JBAR,2)
+REAL(EB), INTENT(INOUT) :: TZZ_B(1:IBAR,1:JBAR)
+REAL(EB), INTENT(INOUT) :: OMZ_R(0:IBAR,2),TXY_R(0:IBAR,2)
+REAL(EB), INTENT(INOUT) :: TXX_R(0:IBP1),TYY_M(1:IBAR)
+
+INTEGER :: I,J,K,K0,P_PREV,P_CUR,P_TMP,J_PRV,J_CUR,J_TMP
+REAL(EB) :: DUDX,DVDY,DWDZ,DUDY,DVDX,DUDZ,DWDX,DVDZ,DWDY,MUX,MUY,MUZ, &
+            UP,UM,VP,VM,WP,WM,WOMY,VOMZ,WOMX,UOMZ,UOMY,VOMX,RRHO, &
+            DTXXDX,DTXYDY,DTXZDZ,DTXYDX,DTYYDY,DTYZDZ,DTXZDX,DTYZDY,DTZZDZ,VTRM, &
+            TZZ_M,TZZ_P,TYY_P_VAL,RHO_0_MID,RDZN_K,RDYN_J,RDZ_K,RDY_J,RHO0_K
+
+! Prime bottom face plane K0 = K_LO - 1 into slab slot 1
+
+K0 = K_LO - 1
+RDZN_K = RDZN(K0)
+DO J=0,JBAR
+   RDYN_J = RDYN(J)
+   DO I=0,IBAR
+      DUDZ = RDZN_K *(UU(I,J,K0+1)-UU(I,J,K0))
+      DWDX = RDXN(I)*(WW(I+1,J,K0)-WW(I,J,K0))
+      DVDZ = RDZN_K *(VV(I,J,K0+1)-VV(I,J,K0))
+      DWDY = RDYN_J *(WW(I,J+1,K0)-WW(I,J,K0))
+      OMX_B(I,J,1) = DWDY - DVDZ
+      OMY_B(I,J,1) = DUDZ - DWDX
+      MUX = 0.25_EB*(MU(I,J+1,K0)+MU(I,J,K0)+MU(I,J,K0+1)+MU(I,J+1,K0+1))
+      MUY = 0.25_EB*(MU(I+1,J,K0)+MU(I,J,K0)+MU(I,J,K0+1)+MU(I+1,J,K0+1))
+      TXZ_B(I,J,1) = MUY*(DUDZ + DWDX)
+      TYZ_B(I,J,1) = MUX*(DVDZ + DWDY)
+   ENDDO
+ENDDO
+
+! Thread owning K_LO == 1 also emits FVZ(:,:,0) and primes TZZ_B at K = 1;
+! other threads prime TZZ_B at K = K_LO.
+
+IF (K_LO == 1) THEN
+   RHO_0_MID = 0.5_EB*(RHO_0(0)+RHO_0(1))
+   DO J=1,JBAR
+      RDY_J = RDY(J)
+      DO I=1,IBAR
+         DUDX  = (UU(I,J,0)-UU(I-1,J,0))*RDX(I)
+         DVDY  = (VV(I,J,0)-VV(I,J-1,0))*RDY_J
+         TZZ_M = MU(I,J,0)*( FOTH*DP(I,J,0) - 2._EB*(DUDX+DVDY) )
+         DUDX  = (UU(I,J,1)-UU(I-1,J,1))*RDX(I)
+         DVDY  = (VV(I,J,1)-VV(I,J-1,1))*RDY_J
+         TZZ_P = MU(I,J,1)*( FOTH*DP(I,J,1) - 2._EB*(DUDX+DVDY) )
+         TZZ_B(I,J) = TZZ_P
+         UP     = UU(I,J,0)   + UU(I,J,1)
+         UM     = UU(I-1,J,0) + UU(I-1,J,1)
+         VP     = VV(I,J,0)   + VV(I,J,1)
+         VM     = VV(I,J-1,0) + VV(I,J-1,1)
+         UOMY   = UP*OMY_B(I,J,1) + UM*OMY_B(I-1,J,1)
+         VOMX   = VP*OMX_B(I,J,1) + VM*OMX_B(I,J-1,1)
+         RRHO   = 2._EB/(RHOP(I,J,0)+RHOP(I,J,1))
+         DTXZDX = RDX(I) *(TXZ_B(I,J,1)-TXZ_B(I-1,J,1))
+         DTYZDY = RDY_J  *(TYZ_B(I,J,1)-TYZ_B(I,J-1,1))
+         DTZZDZ = RDZN_K *(TZZ_P-TZZ_M)
+         VTRM   = DTXZDX + DTYZDY + DTZZDZ
+         FVZ(I,J,0) = 0.25_EB*(VOMX - UOMY) - GZ(I) + RRHO*(GZ(I)*RHO_0_MID - VTRM)
+      ENDDO
+   ENDDO
+ELSE
+   DO J=1,JBAR
+      RDY_J = RDY(J)
+      DO I=1,IBAR
+         DUDX = (UU(I,J,K_LO)-UU(I-1,J,K_LO))*RDX(I)
+         DVDY = (VV(I,J,K_LO)-VV(I,J-1,K_LO))*RDY_J
+         TZZ_B(I,J) = MU(I,J,K_LO)*( FOTH*DP(I,J,K_LO) - 2._EB*(DUDX+DVDY) )
+      ENDDO
+   ENDDO
+ENDIF
+
+P_PREV = 1
+P_CUR  = 2
+
+! March K = K_LO..K_HI with rolling L1/L2 Z-slab buffers and fused J-row FVX/FVY/FVZ evaluation
+
+DO K=K_LO,K_HI
+   RDZ_K     = RDZ(K)
+   RDZN_K    = RDZN(K)
+   RHO0_K    = RHO_0(K)
+   RHO_0_MID = 0.5_EB*(RHO_0(K)+RHO_0(K+1))
+
+   DO I=1,IBAR
+      DUDX = (UU(I,0,K)-UU(I-1,0,K))*RDX(I)
+      DWDZ = (WW(I,0,K)-WW(I,0,K-1))*RDZ_K
+      TYY_M(I) = MU(I,0,K)*( FOTH*DP(I,0,K) - 2._EB*(DUDX+DWDZ) )
+   ENDDO
+
+   J_PRV = 1
+   J_CUR = 2
+
+   DO J=0,JBAR
+      RDYN_J = RDYN(J)
+
+      ! Row J vorticity & shear stress components at plane K
+      DO I=0,IBAR
+         DUDY = RDYN_J *(UU(I,J+1,K)-UU(I,J,K))
+         DVDX = RDXN(I)*(VV(I+1,J,K)-VV(I,J,K))
+         DUDZ = RDZN_K *(UU(I,J,K+1)-UU(I,J,K))
+         DWDX = RDXN(I)*(WW(I+1,J,K)-WW(I,J,K))
+         DVDZ = RDZN_K *(VV(I,J,K+1)-VV(I,J,K))
+         DWDY = RDYN_J *(WW(I,J+1,K)-WW(I,J,K))
+         OMX_B(I,J,P_CUR) = DWDY - DVDZ
+         OMY_B(I,J,P_CUR) = DUDZ - DWDX
+         OMZ_R(I,J_CUR)   = DVDX - DUDY
+         MUX = 0.25_EB*(MU(I,J+1,K)+MU(I,J,K)+MU(I,J,K+1)+MU(I,J+1,K+1))
+         MUY = 0.25_EB*(MU(I+1,J,K)+MU(I,J,K)+MU(I,J,K+1)+MU(I+1,J,K+1))
+         MUZ = 0.25_EB*(MU(I+1,J,K)+MU(I,J,K)+MU(I,J+1,K)+MU(I+1,J+1,K))
+         TXY_R(I,J_CUR)   = MUZ*(DVDX + DUDY)
+         TXZ_B(I,J,P_CUR) = MUY*(DUDZ + DWDX)
+         TYZ_B(I,J,P_CUR) = MUX*(DVDZ + DWDY)
+      ENDDO
+
+      IF (J >= 1) THEN
+         RDY_J = RDY(J)
+
+         ! FVX(0:IBAR, J, K)
+         DO I=0,IBP1
+            DVDY = (VV(I,J,K)-VV(I,J-1,K))*RDY_J
+            DWDZ = (WW(I,J,K)-WW(I,J,K-1))*RDZ_K
+            TXX_R(I) = MU(I,J,K)*( FOTH*DP(I,J,K) - 2._EB*(DVDY+DWDZ) )
+         ENDDO
+         DO I=0,IBAR
+            WP     = WW(I,J,K)   + WW(I+1,J,K)
+            WM     = WW(I,J,K-1) + WW(I+1,J,K-1)
+            VP     = VV(I,J,K)   + VV(I+1,J,K)
+            VM     = VV(I,J-1,K) + VV(I+1,J-1,K)
+            WOMY   = WP*OMY_B(I,J,P_CUR) + WM*OMY_B(I,J,P_PREV)
+            VOMZ   = VP*OMZ_R(I,J_CUR)   + VM*OMZ_R(I,J_PRV)
+            RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I+1,J,K))
+            DTXXDX = RDXN(I)*(TXX_R(I+1)-TXX_R(I))
+            DTXYDY = RDY_J  *(TXY_R(I,J_CUR)-TXY_R(I,J_PRV))
+            DTXZDZ = RDZ_K  *(TXZ_B(I,J,P_CUR)-TXZ_B(I,J,P_PREV))
+            VTRM   = DTXXDX + DTXYDY + DTXZDZ
+            FVX(I,J,K) = 0.25_EB*(WOMY - VOMZ) - GX(I) + RRHO*(GX(I)*RHO0_K - VTRM)
+         ENDDO
+
+         ! FVZ(1:IBAR, J, K) + advance TZZ_B(1:IBAR, J) to plane K+1
+         DO I=1,IBAR
+            DUDX  = (UU(I,J,K+1)-UU(I-1,J,K+1))*RDX(I)
+            DVDY  = (VV(I,J,K+1)-VV(I,J-1,K+1))*RDY_J
+            TZZ_P = MU(I,J,K+1)*( FOTH*DP(I,J,K+1) - 2._EB*(DUDX+DVDY) )
+            UP     = UU(I,J,K)   + UU(I,J,K+1)
+            UM     = UU(I-1,J,K) + UU(I-1,J,K+1)
+            VP     = VV(I,J,K)   + VV(I,J,K+1)
+            VM     = VV(I,J-1,K) + VV(I,J-1,K+1)
+            UOMY   = UP*OMY_B(I,J,P_CUR) + UM*OMY_B(I-1,J,P_CUR)
+            VOMX   = VP*OMX_B(I,J,P_CUR) + VM*OMX_B(I,J-1,P_CUR)
+            RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I,J,K+1))
+            DTXZDX = RDX(I) *(TXZ_B(I,J,P_CUR)-TXZ_B(I-1,J,P_CUR))
+            DTYZDY = RDY_J  *(TYZ_B(I,J,P_CUR)-TYZ_B(I,J-1,P_CUR))
+            DTZZDZ = RDZN_K *(TZZ_P-TZZ_B(I,J))
+            VTRM   = DTXZDX + DTYZDY + DTZZDZ
+            FVZ(I,J,K) = 0.25_EB*(VOMX - UOMY) - GZ(I) + RRHO*(GZ(I)*RHO_0_MID - VTRM)
+            TZZ_B(I,J) = TZZ_P
+         ENDDO
+      ENDIF
+
+      ! FVY(1:IBAR, J, K) + advance TYY_M(1:IBAR) to row J+1
+      DO I=1,IBAR
+         DUDX      = (UU(I,J+1,K)-UU(I-1,J+1,K))*RDX(I)
+         DWDZ      = (WW(I,J+1,K)-WW(I,J+1,K-1))*RDZ_K
+         TYY_P_VAL = MU(I,J+1,K)*( FOTH*DP(I,J+1,K) - 2._EB*(DUDX+DWDZ) )
+         UP     = UU(I,J,K)   + UU(I,J+1,K)
+         UM     = UU(I-1,J,K) + UU(I-1,J+1,K)
+         WP     = WW(I,J,K)   + WW(I,J+1,K)
+         WM     = WW(I,J,K-1) + WW(I,J+1,K-1)
+         WOMX   = WP*OMX_B(I,J,P_CUR) + WM*OMX_B(I,J,P_PREV)
+         UOMZ   = UP*OMZ_R(I,J_CUR)   + UM*OMZ_R(I-1,J_CUR)
+         RRHO   = 2._EB/(RHOP(I,J,K)+RHOP(I,J+1,K))
+         DTXYDX = RDX(I) *(TXY_R(I,J_CUR)-TXY_R(I-1,J_CUR))
+         DTYYDY = RDYN_J *(TYY_P_VAL-TYY_M(I))
+         DTYZDZ = RDZ_K  *(TYZ_B(I,J,P_CUR)-TYZ_B(I,J,P_PREV))
+         VTRM   = DTXYDX + DTYYDY + DTYZDZ
+         FVY(I,J,K) = 0.25_EB*(UOMZ - WOMX) - GY(I) + RRHO*(GY(I)*RHO0_K - VTRM)
+         TYY_M(I) = TYY_P_VAL
+      ENDDO
+
+      J_TMP = J_PRV ; J_PRV = J_CUR ; J_CUR = J_TMP
+   ENDDO
+
+   P_TMP = P_PREV ; P_PREV = P_CUR ; P_CUR = P_TMP
+ENDDO
+
+END SUBROUTINE VELOCITY_FLUX_ZSLAB_CHUNK
+
+
+SUBROUTINE DEARDORFF_FUSED_DRIVER(M_CUR,UP,VP,WP,RHOP,ZZP,DO_MU_DNS)
+
+TYPE(MESH_TYPE), INTENT(INOUT), TARGET :: M_CUR
+REAL(EB), INTENT(IN) :: UP(0:IBP1,0:JBP1,0:KBP1),VP(0:IBP1,0:JBP1,0:KBP1),WP(0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(IN) :: RHOP(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1)
+REAL(EB), INTENT(IN) :: ZZP(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1,1:N_TOTAL_SCALARS)
+LOGICAL, INTENT(IN) :: DO_MU_DNS
+
+INTEGER :: I,J,K,TID,NTHREADS,K_BASE,K_REM,K_LO,K_HI,N_TOT,N_TR,N_CELLS
+REAL(EB) :: W0,WSIDE
+REAL(EB) :: WX_M(1:IBAR),WX_P(1:IBAR),WY_M(1:JBAR),WY_P(1:JBAR),WZ_M(1:KBAR),WZ_P(1:KBAR)
+
+N_TOT   = N_TOTAL_SCALARS
+N_TR    = N_TRACKED_SPECIES
+N_CELLS = UBOUND(M_CUR%CELL,1)
+
+SELECT CASE(TEST_FILTER_QUADRATURE)
+   CASE(TRAPEZOID_QUADRATURE)
+      W0 = 0.5_EB
+   CASE(SIMPSON_QUADRATURE)
+      W0 = 4._EB/6._EB
+   CASE(MIDPOINT_QUADRATURE)
+      W0 = 1._EB/3._EB
+   CASE DEFAULT
+      W0 = 0.5_EB
+END SELECT
+WSIDE = 1._EB - W0
+
+WX_M(1:IBAR) = 0.5_EB*WSIDE
+WX_P(1:IBAR) = 0.5_EB*WSIDE
+WY_M(1:JBAR) = 0.5_EB*WSIDE
+WY_P(1:JBAR) = 0.5_EB*WSIDE
+WZ_M(1:KBAR) = 0.5_EB*WSIDE
+WZ_P(1:KBAR) = 0.5_EB*WSIDE
+
+!$OMP PARALLEL PRIVATE(TID,NTHREADS,K_BASE,K_REM,K_LO,K_HI) IF(IBAR*JBAR*KBAR>=16384)
+TID = 0 ; NTHREADS = 1
+!$ TID = OMP_GET_THREAD_NUM()
+!$ NTHREADS = OMP_GET_NUM_THREADS()
+K_BASE = KBAR / NTHREADS
+K_REM  = MOD(KBAR, NTHREADS)
+IF (TID < K_REM) THEN
+   K_LO = TID*(K_BASE + 1) + 1
+   K_HI = K_LO + K_BASE
+ELSE
+   K_LO = K_REM*(K_BASE + 1) + (TID - K_REM)*K_BASE + 1
+   K_HI = K_LO + K_BASE - 1
+ENDIF
+IF (K_LO <= K_HI) THEN
+   CALL DEARDORFF_FUSED_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI,N_TOT,N_TR,N_CELLS,I_MAX_TEMP, &
+      DO_MU_DNS,W0,C_DEARDORFF,WX_M,WX_P,WY_M,WY_P,WZ_M,WZ_P,UP,VP,WP,RHOP,M_CUR%TMP,ZZP, &
+      MU_RSQMW_Z,RSQ_MW_Z,M_CUR%CELL_INDEX,M_CUR%CELL,M_CUR%MU_DNS,M_CUR%LES_FILTER_WIDTH,M_CUR%MU,M_CUR%KRES)
+ENDIF
+!$OMP END PARALLEL
+
+END SUBROUTINE DEARDORFF_FUSED_DRIVER
+
+
+PURE SUBROUTINE DEARDORFF_FUSED_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI,N_TOT,N_TR,N_CELLS,IMAX_T, &
+   DO_MU_DNS,W0,C_D,WX_M,WX_P,WY_M,WY_P,WZ_M,WZ_P,UP,VP,WP,RHOP,TMP_ARR,ZZP, &
+   MU_RSQMW_A,RSQ_MW_A,CELL_INDEX,CELL_ARR,MU_DNS,LFW,MU_OUT,KRES_OUT)
+
+INTEGER, INTENT(IN) :: IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI,N_TOT,N_TR,N_CELLS,IMAX_T
+LOGICAL, INTENT(IN) :: DO_MU_DNS
+REAL(EB), INTENT(IN) :: W0,C_D
+REAL(EB), INTENT(IN) :: WX_M(1:IBAR),WX_P(1:IBAR),WY_M(1:JBAR),WY_P(1:JBAR),WZ_M(1:KBAR),WZ_P(1:KBAR)
+REAL(EB), INTENT(IN) :: UP(0:IBP1,0:JBP1,0:KBP1),VP(0:IBP1,0:JBP1,0:KBP1),WP(0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(IN) :: RHOP(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1),TMP_ARR(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1)
+REAL(EB), INTENT(IN) :: ZZP(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1,1:N_TOT)
+REAL(EB), INTENT(IN) :: MU_RSQMW_A(0:IMAX_T,1:N_TR),RSQ_MW_A(1:N_TR)
+INTEGER, INTENT(IN) :: CELL_INDEX(0:IBP1,0:JBP1,0:KBP1)
+TYPE(CELL_TYPE), INTENT(IN) :: CELL_ARR(0:N_CELLS)
+REAL(EB), INTENT(INOUT) :: MU_DNS(0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(IN) :: LFW(0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(INOUT) :: MU_OUT(0:IBP1,0:JBP1,0:KBP1),KRES_OUT(0:IBP1,0:JBP1,0:KBP1)
+
+INTEGER :: I,J,K,N,IM,IC,IP,ITMP,ICI
+INTEGER :: ITMP_R(1:IBAR)
+LOGICAL :: IS_GAS(1:IBAR),ALL_GAS
+REAL(EB) :: WZM,WZP,WYM,WYP,UH,VH,WH,UV,VV,WV,KSGS,RSQ_N,ZV,MU_D
+REAL(EB) :: FZU(0:IBP1),FZV(0:IBP1),FZW(0:IBP1),MU_NUM(1:IBAR),MU_DEN(1:IBAR)
+REAL(EB) :: RXU(1:IBAR,0:2),RXV(1:IBAR,0:2),RXW(1:IBAR,0:2)
+
+DO K=K_LO,K_HI
+   WZM = WZ_M(K) ; WZP = WZ_P(K)
+   IM = 0 ; IC = 1 ; IP = 2
+
+   ! Prime Z->X filtered rows J = 0 and J = 1 for UP, VP, WP simultaneously in L1 cache
+   DO I=0,IBP1
+      FZU(I) = WZM*UP(I,0,K-1) + W0*UP(I,0,K) + WZP*UP(I,0,K+1)
+      FZV(I) = WZM*VP(I,0,K-1) + W0*VP(I,0,K) + WZP*VP(I,0,K+1)
+      FZW(I) = WZM*WP(I,0,K-1) + W0*WP(I,0,K) + WZP*WP(I,0,K+1)
+   ENDDO
+   DO I=1,IBAR
+      RXU(I,IM) = WX_M(I)*FZU(I-1) + W0*FZU(I) + WX_P(I)*FZU(I+1)
+      RXV(I,IM) = WX_M(I)*FZV(I-1) + W0*FZV(I) + WX_P(I)*FZV(I+1)
+      RXW(I,IM) = WX_M(I)*FZW(I-1) + W0*FZW(I) + WX_P(I)*FZW(I+1)
+   ENDDO
+   DO I=0,IBP1
+      FZU(I) = WZM*UP(I,1,K-1) + W0*UP(I,1,K) + WZP*UP(I,1,K+1)
+      FZV(I) = WZM*VP(I,1,K-1) + W0*VP(I,1,K) + WZP*VP(I,1,K+1)
+      FZW(I) = WZM*WP(I,1,K-1) + W0*WP(I,1,K) + WZP*WP(I,1,K+1)
+   ENDDO
+   DO I=1,IBAR
+      RXU(I,IC) = WX_M(I)*FZU(I-1) + W0*FZU(I) + WX_P(I)*FZU(I+1)
+      RXV(I,IC) = WX_M(I)*FZV(I-1) + W0*FZV(I) + WX_P(I)*FZV(I+1)
+      RXW(I,IC) = WX_M(I)*FZW(I-1) + W0*FZW(I) + WX_P(I)*FZW(I+1)
+   ENDDO
+
+   DO J=1,JBAR
+      DO I=0,IBP1
+         FZU(I) = WZM*UP(I,J+1,K-1) + W0*UP(I,J+1,K) + WZP*UP(I,J+1,K+1)
+         FZV(I) = WZM*VP(I,J+1,K-1) + W0*VP(I,J+1,K) + WZP*VP(I,J+1,K+1)
+         FZW(I) = WZM*WP(I,J+1,K-1) + W0*WP(I,J+1,K) + WZP*WP(I,J+1,K+1)
+      ENDDO
+      DO I=1,IBAR
+         RXU(I,IP) = WX_M(I)*FZU(I-1) + W0*FZU(I) + WX_P(I)*FZU(I+1)
+         RXV(I,IP) = WX_M(I)*FZV(I-1) + W0*FZV(I) + WX_P(I)*FZV(I+1)
+         RXW(I,IP) = WX_M(I)*FZW(I-1) + W0*FZW(I) + WX_P(I)*FZW(I+1)
+      ENDDO
+
+      WYM = WY_M(J) ; WYP = WY_P(J)
+
+      IF (DO_MU_DNS) THEN
+         ALL_GAS = .TRUE.
+         DO I=1,IBAR
+            ITMP_R(I) = MIN(IMAX_T,MAX(0,NINT(TMP_ARR(I,J,K))))
+            MU_NUM(I) = 0._EB
+            MU_DEN(I) = 0._EB
+            ICI = CELL_INDEX(I,J,K)
+            IF (ICI == 0) THEN
+               IS_GAS(I) = .TRUE.
+            ELSEIF (CELL_ARR(ICI)%SOLID) THEN
+               IS_GAS(I) = .FALSE.
+               ALL_GAS   = .FALSE.
+            ELSE
+               IS_GAS(I) = .TRUE.
+            ENDIF
+         ENDDO
+         DO N=1,N_TR
+            RSQ_N = RSQ_MW_A(N)
+            DO I=1,IBAR
+               ZV = ZZP(I,J,K,N)
+               MU_NUM(I) = MU_NUM(I) + MU_RSQMW_A(ITMP_R(I),N)*ZV
+               MU_DEN(I) = MU_DEN(I) + RSQ_N*ZV
+            ENDDO
+         ENDDO
+         IF (ALL_GAS) THEN
+            DO I=1,IBAR
+               MU_D            = MU_NUM(I)/MU_DEN(I)
+               MU_DNS(I,J,K)   = MU_D
+               UH = WYM*RXU(I,IM) + W0*RXU(I,IC) + WYP*RXU(I,IP)
+               VH = WYM*RXV(I,IM) + W0*RXV(I,IC) + WYP*RXV(I,IP)
+               WH = WYM*RXW(I,IM) + W0*RXW(I,IC) + WYP*RXW(I,IP)
+               UV = UP(I,J,K) ; VV = VP(I,J,K) ; WV = WP(I,J,K)
+               KSGS = 0.5_EB*((UV - UH)**2 + (VV - VH)**2 + (WV - WH)**2)
+               MU_OUT(I,J,K)   = MU_D + RHOP(I,J,K)*(C_D*LFW(I,J,K)*SQRT(KSGS))
+               KRES_OUT(I,J,K) = 0.5_EB*(UV*UV + VV*VV + WV*WV)
+            ENDDO
+         ELSE
+            DO I=1,IBAR
+               IF (IS_GAS(I)) THEN
+                  MU_D          = MU_NUM(I)/MU_DEN(I)
+                  MU_DNS(I,J,K) = MU_D
+               ELSE
+                  MU_D          = MU_DNS(I,J,K)
+               ENDIF
+               UH = WYM*RXU(I,IM) + W0*RXU(I,IC) + WYP*RXU(I,IP)
+               VH = WYM*RXV(I,IM) + W0*RXV(I,IC) + WYP*RXV(I,IP)
+               WH = WYM*RXW(I,IM) + W0*RXW(I,IC) + WYP*RXW(I,IP)
+               UV = UP(I,J,K) ; VV = VP(I,J,K) ; WV = WP(I,J,K)
+               KSGS = 0.5_EB*((UV - UH)**2 + (VV - VH)**2 + (WV - WH)**2)
+               MU_OUT(I,J,K)   = MU_D + RHOP(I,J,K)*(C_D*LFW(I,J,K)*SQRT(KSGS))
+               KRES_OUT(I,J,K) = 0.5_EB*(UV*UV + VV*VV + WV*WV)
+            ENDDO
+         ENDIF
+      ELSE
+         DO I=1,IBAR
+            UH = WYM*RXU(I,IM) + W0*RXU(I,IC) + WYP*RXU(I,IP)
+            VH = WYM*RXV(I,IM) + W0*RXV(I,IC) + WYP*RXV(I,IP)
+            WH = WYM*RXW(I,IM) + W0*RXW(I,IC) + WYP*RXW(I,IP)
+            UV = UP(I,J,K) ; VV = VP(I,J,K) ; WV = WP(I,J,K)
+            KSGS = 0.5_EB*((UV - UH)**2 + (VV - VH)**2 + (WV - WH)**2)
+            MU_OUT(I,J,K)   = MU_DNS(I,J,K) + RHOP(I,J,K)*(C_D*LFW(I,J,K)*SQRT(KSGS))
+            KRES_OUT(I,J,K) = 0.5_EB*(UV*UV + VV*VV + WV*WV)
+         ENDDO
+      ENDIF
+      ITMP = IM ; IM = IC ; IC = IP ; IP = ITMP
+   ENDDO
+ENDDO
+
+END SUBROUTINE DEARDORFF_FUSED_CHUNK
+
 
 END MODULE VELO
