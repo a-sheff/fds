@@ -19,6 +19,7 @@ option(USE_OPENMP          "Use OpenMP"                               ON)
 # be changed to dynamic
 set(MKL_LINK static CACHE STRING "Linking method for MKL (static or dynamic)")
 set_property(CACHE MKL_LINK PROPERTY STRINGS static dynamic)
+set(FDS_WIN_STACK_BYTES "67108864" CACHE STRING "Windows stack reserve in bytes (default 64 MB)")
 
 add_executable(fds
     Source/vers.f90
@@ -148,6 +149,14 @@ endif()
 
 if(WIN32)
     set(BUILD_SHARED_LIBS OFF)
+    # Set Windows stack reserve (matches Build/makefile WIN_STACK_BYTES)
+    if (CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
+        target_link_options(fds PRIVATE "/F${FDS_WIN_STACK_BYTES}")
+    elseif (MINGW)
+        target_link_options(fds PRIVATE "-Wl,--stack,${FDS_WIN_STACK_BYTES}")
+    else()
+        target_link_options(fds PRIVATE "LINKER:/STACK:${FDS_WIN_STACK_BYTES}")
+    endif()
 endif()
 
 # Find or build hypre if the option is set to use it
