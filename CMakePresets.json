@@ -120,6 +120,121 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }
+        },
+        {
+            "name": "ompi_gnu_osx_arm64_rel",
+            "binaryDir": "./Build/cmakeb/ompi_gnu_osx_arm64_rel",
+            "inherits": "ompi_gnu",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_NATIVE_ARCH": "ON",
+                "USE_FFTW3": "ON",
+                "USE_SAFE_OPT_FLAGS": "ON",
+                "USE_LTO": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            }
+        },
+        {
+            "name": "ompi_gnu_osx_arm64_db",
+            "binaryDir": "./Build/cmakeb/ompi_gnu_osx_arm64_db",
+            "inherits": "ompi_gnu",
+            "generator": "Ninja",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "USE_FFTW3": "ON",
+                "USE_LTO": "OFF"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            }
+        },
+        {
+            "name": "impi_intel_win_ninja_rel",
+            "binaryDir": "./Build/cmakeb/impi_intel_win_ninja_rel",
+            "generator": "Ninja",
+            "environment": {
+                "CC": "icx",
+                "CXX": "icx",
+                "FC": "ifx"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_SAFE_OPT_FLAGS": "ON",
+                "USE_LTO": "ON",
+                "USE_AVX512": "OFF"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "impi_intel_win_avx512_rel",
+            "binaryDir": "./Build/cmakeb/impi_intel_win_avx512_rel",
+            "generator": "Ninja",
+            "environment": {
+                "CC": "icx",
+                "CXX": "icx",
+                "FC": "ifx"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_SAFE_OPT_FLAGS": "ON",
+                "USE_LTO": "ON",
+                "USE_AVX512": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "ompi_flang_linux_rel",
+            "binaryDir": "./Build/cmakeb/ompi_flang_linux_rel",
+            "generator": "Ninja",
+            "environment": {
+                "CC": "clang",
+                "CXX": "clang++",
+                "FC": "flang"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_NATIVE_ARCH": "ON",
+                "USE_FFTW3": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "ompi_nvhpc_linux_rel",
+            "binaryDir": "./Build/cmakeb/ompi_nvhpc_linux_rel",
+            "generator": "Ninja",
+            "environment": {
+                "CC": "nvc",
+                "CXX": "nvc++",
+                "FC": "nvfortran"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "USE_FFTW3": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
         }
     ],
     "buildPresets": [
@@ -187,6 +302,66 @@
             "name": "ompi_gnu_dv",
             "configurePreset": "ompi_gnu_dv",
             "jobs": 0
+        },
+        {
+            "name": "ompi_gnu_osx_arm64_rel",
+            "configurePreset": "ompi_gnu_osx_arm64_rel",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            }
+        },
+        {
+            "name": "ompi_gnu_osx_arm64_db",
+            "configurePreset": "ompi_gnu_osx_arm64_db",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Darwin"
+            }
+        },
+        {
+            "name": "impi_intel_win_ninja_rel",
+            "configurePreset": "impi_intel_win_ninja_rel",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "impi_intel_win_avx512_rel",
+            "configurePreset": "impi_intel_win_avx512_rel",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "ompi_flang_linux_rel",
+            "configurePreset": "ompi_flang_linux_rel",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "ompi_nvhpc_linux_rel",
+            "configurePreset": "ompi_nvhpc_linux_rel",
+            "jobs": 0,
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
         }
     ],
     "testPresets": [
