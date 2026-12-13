@@ -162,11 +162,21 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
    LFLAGS_HYPRE_WIN = "$(HYPRE_HOME)\lib\HYPRE.lib"
 endif
 
-obj_mpi = vers.o prec.o cons.o chem.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o smvv.o rcal.o turb.o soot.o \
-          pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
-          wall.o fire.o velo.o pres.o init.o dump.o read.o divg.o main.o
+COMP_CC ?= cc
+COMP_CC_WIN ?= icx
+CFLAGS_SYS = -O2 -pthread
+CFLAGS_SYS_WIN = /D_WIN32 /O2
 
-objwin_mpi = $(obj_mpi:.o=.obj)
+obj_c = fds_platform_sys.o
+objwin_c = $(obj_c:.o=.obj)
+
+obj_mpi_f = vers.o prec.o cons.o chem.o prop.o devc.o type.o data.o mesh.o func.o m_fds_accel.o gsmv.o smvv.o rcal.o turb.o soot.o \
+            pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
+            wall.o fire.o velo.o pres.o init.o dump.o read.o divg.o main.o
+
+obj_mpi = $(obj_mpi_f) $(obj_c)
+
+objwin_mpi = $(obj_mpi_f:.o=.obj) $(objwin_c)
 
 # General Purpose Rules
 
@@ -180,8 +190,12 @@ setup:
 setup_win:
 %.obj : %.mod
 
-.SUFFIXES: .f90 .o .obj
+.SUFFIXES: .c .f90 .o .obj
 
+.c.o:
+	$(COMP_CC) -c $(CFLAGS_SYS) $< -o $@
+.c.obj:
+	$(COMP_CC_WIN) /c $(CFLAGS_SYS_WIN) $< /Fo$@
 .f90.o:
 	$(FCOMPL) -c $(FFLAGS) $<
 .f90.obj:
@@ -193,6 +207,7 @@ ccib.o: FFLAGS += $(FOPENMPFLAGS)
 divg.o: FFLAGS += $(FOPENMPFLAGS)
 fire.o: FFLAGS += $(FOPENMPFLAGS)
 func.o: FFLAGS += $(FOPENMPFLAGS)
+m_fds_accel.o: FFLAGS += $(FOPENMPFLAGS)
 mass.o: FFLAGS += $(FOPENMPFLAGS)
 pois.o: FFLAGS += $(FOPENMPFLAGS)
 pres.o: FFLAGS += $(FOPENMPFLAGS)
@@ -207,6 +222,7 @@ ccib.obj: FFLAGS += $(FOPENMPFLAGS)
 divg.obj: FFLAGS += $(FOPENMPFLAGS)
 fire.obj: FFLAGS += $(FOPENMPFLAGS)
 func.obj: FFLAGS += $(FOPENMPFLAGS)
+m_fds_accel.obj: FFLAGS += $(FOPENMPFLAGS)
 mass.obj: FFLAGS += $(FOPENMPFLAGS)
 pois.obj: FFLAGS += $(FOPENMPFLAGS)
 pres.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -467,6 +483,8 @@ data.o : prec.o func.o cons.o prop.o
 rcal.o : func.o prec.o cons.o
 mesh.o : prec.o type.o
 func.o : prec.o prop.o cons.o type.o mesh.o devc.o
+fds_platform_sys.o :
+m_fds_accel.o : prec.o
 gsmv.o : prec.o func.o cons.o mesh.o
 smvv.o : geom.o prec.o func.o cons.o data.o
 turb.o : prec.o func.o cons.o mesh.o
@@ -484,11 +502,11 @@ wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o
 fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o
 velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o
 pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o
-init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o
+init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o m_fds_accel.o
 dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o
 read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o turb.o
 divg.o : func.o prec.o cons.o type.o mesh.o mass.o ccib.o
-main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o
+main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o m_fds_accel.o
 
 vers.obj : .git_hash_stamp
 prec.obj :
@@ -502,6 +520,8 @@ data.obj : prec.obj func.obj cons.obj prop.obj
 rcal.obj : func.obj prec.obj cons.obj
 mesh.obj : prec.obj type.obj
 func.obj : prec.obj prop.obj cons.obj type.obj mesh.obj devc.obj
+fds_platform_sys.obj :
+m_fds_accel.obj : prec.obj
 gsmv.obj : prec.obj func.obj cons.obj mesh.obj
 smvv.obj : geom.obj prec.obj func.obj cons.obj data.obj
 turb.obj : prec.obj func.obj cons.obj mesh.obj
@@ -519,11 +539,11 @@ wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.o
 fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj
 velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj
 pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj
-init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj
+init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj m_fds_accel.obj
 dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj
 read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj turb.obj
 divg.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj ccib.obj
-main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj
+main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj m_fds_accel.obj
 
 #*** Clean Target to remove Object and Module files ***
 
