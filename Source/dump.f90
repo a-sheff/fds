@@ -2870,6 +2870,10 @@ IF (SIM_MODE/=DNS_MODE) THEN
    ENDDO
    WRITE(LU_OUTPUT,'(A,F8.2)')   '   Turbulent Prandtl Number:     ',PR_T
    WRITE(LU_OUTPUT,'(A,F8.2)')   '   Turbulent Schmidt Number:     ',SC_T
+   IF (CEILING_JET_TURB_MODEL) THEN
+      WRITE(LU_OUTPUT,'(A,F5.2,A,ES9.2,A)') '   Ceiling-Jet Turbulence Model: Enabled (Ri_crit = ',CEILING_JET_RI_CRIT,&
+                                            ', Ceiling Roughness = ',CEILING_JET_ROUGHNESS,' m)'
+   ENDIF
    IF (ANY(SPECIES_MIXTURE(:)%SC_T_USER>0._EB)) &
         WRITE(LU_OUTPUT,'(A)')   '   Differential turbulent transport specified, see Tracked Species Information'
 
