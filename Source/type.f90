@@ -368,6 +368,7 @@ TYPE BOUNDARY_PROP2_TYPE
    REAL(EB) :: V_DEP=0._EB           !< Deposition velocity (m/s)
    REAL(EB) :: Y_O2_F=0._EB          !< Oxygen mass fraction at the surface
    REAL(EB) :: BLOWING_CORRECTION=0._EB !< Ackermann blowing correction to heat transfer coefficient
+   REAL(EB) :: SPILL_FILM_THICKNESS=0._EB !< Liquid spill film thickness on horizontal floor cell (m)
 
    INTEGER :: SURF_INDEX=-1          !< Surface index
    INTEGER :: HEAT_TRANSFER_REGIME=0 !< 1=Forced convection, 2=Natural convection, 3=Impact convection, 4=Resolved
@@ -1010,6 +1011,13 @@ TYPE SURFACE_TYPE
    LOGICAL :: ALLOW_UNDERSIDE_PARTICLES=.FALSE.      !< Allow droplets to move along downward facing surfaces
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
    LOGICAL :: SKIP_INRAD = .FALSE.                   !< Only apply external flux to a surface
+   LOGICAL :: THIN_FILM_TRANSMISSION=.FALSE.         !< Exact Beer-Lambert multi-layer radiative transmission
+   LOGICAL :: SPILL_SPREADING=.FALSE.                !< 2D gravity-viscous thin liquid spill film model
+   REAL(EB) :: SPILL_MIN_THICKNESS=0.5E-3_EB         !< Capillary arrest minimum spill film thickness (m)
+   REAL(EB) :: SPILL_VISCOSITY=5.E-7_EB              !< Liquid spill kinematic viscosity (m2/s)
+   REAL(EB) :: SPILL_INITIAL_THICKNESS=-1._EB        !< Initial liquid spill film thickness (m); <0 uses THICKNESS(1)
+   REAL(EB) :: SPILL_MASS_FLOW_RATE=0._EB            !< Continuous liquid spill source mass flow rate (kg/s)
+   REAL(EB) :: SPILL_DURATION=1.E9_EB                !< Duration of continuous spill mass supply (s)
    INTEGER :: GEOMETRY,BACKING,PROFILE,HEAT_TRANSFER_MODEL=0,NEAR_WALL_TURB_MODEL=5
    CHARACTER(LABEL_LENGTH) :: PART_ID
    CHARACTER(LABEL_LENGTH) :: ID,TEXTURE_MAP,LEAK_PATH_ID(2)
