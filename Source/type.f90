@@ -371,6 +371,7 @@ TYPE BOUNDARY_PROP2_TYPE
    REAL(EB) :: BLOWING_CORRECTION=0._EB !< Ackermann blowing correction to heat transfer coefficient
    REAL(EB) :: SPILL_FILM_THICKNESS=0._EB !< Liquid spill film thickness on horizontal floor cell (m)
    REAL(EB) :: Q_WATER_FILM=0._EB    !< Evaporative/sensible water-film surface cooling flux (W/m2)
+   REAL(EB) :: NOTIONAL_THRUST=0._EB !< Sub-grid notional-nozzle momentum-conserving thrust per wall cell (N)
 
    INTEGER :: SURF_INDEX=-1          !< Surface index
    INTEGER :: HEAT_TRANSFER_REGIME=0 !< 1=Forced convection, 2=Natural convection, 3=Impact convection, 4=Resolved
@@ -1022,6 +1023,7 @@ TYPE SURFACE_TYPE
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
    LOGICAL :: SKIP_INRAD = .FALSE.                   !< Only apply external flux to a surface
    LOGICAL :: THIN_FILM_TRANSMISSION=.FALSE.         !< Exact Beer-Lambert multi-layer radiative transmission
+   REAL(EB) :: THIN_FILM_SURFACE_BAND=0.18_EB        !< Optically-thick C-H IR surface-absorption band fraction in [0,1]
    LOGICAL :: SPILL_SPREADING=.FALSE.                !< 2D gravity-viscous thin liquid spill film model
    REAL(EB) :: SPILL_MIN_THICKNESS=0.5E-3_EB         !< Capillary arrest minimum spill film thickness (m)
    REAL(EB) :: SPILL_VISCOSITY=5.E-7_EB              !< Liquid spill kinematic viscosity (m2/s)
@@ -1031,6 +1033,11 @@ TYPE SURFACE_TYPE
    LOGICAL :: WATER_FILM_COOLING=.FALSE.             !< Physics-based water-film surface cooling/pyrolysis coupling
    REAL(EB) :: WETTING_EFFICIENCY=1.0_EB             !< Surface wetting efficiency for water-film cooling in [0,1]
    REAL(EB) :: MAX_WATER_FILM_THICKNESS=1.E-3_EB     !< Maximum retained water-film thickness before runoff (m)
+   REAL(EB) :: SHIELDED_PYROLYSIS_FRACTION=0._EB     !< Geometric shielded residual pyrolysis fraction in [0,1)
+   REAL(EB) :: E_COEFFICIENT_RUNDOWN=0._EB           !< Top-to-vertical-flue E_COEFFICIENT water rundown factor in [0,1]
+   REAL(EB) :: E_COEFFICIENT_RESIDUAL=0._EB          !< Shielded residual burning asymptote for E_COEFFICIENT in [0,1)
+   REAL(EB) :: E_COEFFICIENT_DECAY_TAU=-1._EB        !< Optional dry-out recovery time constant for K_SUPPRESSION (s)
+   REAL(EB) :: E_COEFFICIENT_MPUA_CRIT=0._EB         !< Critical minimum water MPUA before K_SUPPRESSION accumulates (kg/m2)
    INTEGER :: GEOMETRY,BACKING,PROFILE,HEAT_TRANSFER_MODEL=0,NEAR_WALL_TURB_MODEL=5
    CHARACTER(LABEL_LENGTH) :: PART_ID
    CHARACTER(LABEL_LENGTH) :: ID,TEXTURE_MAP,LEAK_PATH_ID(2)
@@ -1054,6 +1061,7 @@ TYPE SURFACE_TYPE
    ! P2: Sub-Sonic Notional-Nozzle Choked Blowdown Boundary
 
    LOGICAL :: NOTIONAL_NOZZLE=.FALSE.                  !< Enable choked notional-nozzle pseudo-source boundary
+   LOGICAL :: NOTIONAL_MOMENTUM_CONSERVATION=.TRUE.    !< Inject sub-grid jet thrust when A_vent > A_eff
    INTEGER :: NOTIONAL_MODEL_INDEX=1                   !< 1=BIRCH87, 2=MOLKOV, 3=YUCEIL
    INTEGER :: RAMP_P_STAG_INDEX=0                      !< Optional time ramp index multiplying STAGNATION_PRESSURE
    REAL(EB) :: STAGNATION_PRESSURE=-1._EB              !< Reservoir stagnation pressure (Pa)
@@ -1080,6 +1088,7 @@ TYPE SURFACE_TYPE
    REAL(EB) :: GLASS_EDGE_TAU=-1._EB                   !< Optional first-order thermal lag time constant for edge (s)
    REAL(EB) :: GLASS_FALLOUT_DELAY=1.0_EB              !< Fallout delay after cracking for tempered glass (s)
    REAL(EB) :: GLASS_FALLOUT_TMP=720.15_EB             !< Float glass fallout pane temperature (K, default 447 C)
+   REAL(EB) :: GLASS_BENDING_WEIGHT=0.5_EB             !< Pagni through-thickness bending stress coupling weight (-)
 
 END TYPE SURFACE_TYPE
 
@@ -1154,6 +1163,8 @@ TYPE OBSTRUCTION_TYPE
    REAL(EB) :: TRANSPARENCY=1._EB             !< Transparency index for Smokeview, 0=invisible, 1=solid
    REAL(EB) :: VOLUME_ADJUST=1._EB            !< Effective volume divided by user specified volume
    REAL(EB) :: BULK_DENSITY=-1._EB            !< Mass per unit volume (kg/m3) of specified OBST
+   REAL(EB) :: TOP_WATER_MPUA=0._EB           !< Average water MPUA on top (IOR=3) faces for E_COEFFICIENT rundown (kg/m2)
+   REAL(EB) :: TOP_WATER_AREA=0._EB           !< Accumulated top (IOR=3) surface area for E_COEFFICIENT rundown (m2)
    REAL(EB) :: X1=0._EB                       !< Lower specified \f$ x \f$ boundary (m)
    REAL(EB) :: X2=1._EB                       !< Upper specified \f$ x \f$ boundary (m)
    REAL(EB) :: Y1=0._EB                       !< Lower specified \f$ y \f$ boundary (m)
