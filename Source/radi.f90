@@ -3283,11 +3283,30 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
                         PARTIAL_PRESSURES_ATM(16,1) = YY*RCRHO/SPECIES(SOOT_INDEX)%DENSITY_SOLID
                         PARTIAL_PRESSURES_ATM(14,1) = 1._EB
                   END SELECT
-                  CALL SUB_RADCAL(AMEAN,AP0,RADIANCE,TRANSMISSIVITY)
-                  IF (PATH_LENGTH > TWENTY_EPSILON_EB) THEN
-                     RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = MIN(AMEAN,AP0)/BBF
-                  ELSE ! zero path length
-                     RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AP0/BBF
+                  CALL SUB_RADCAL(AMEAN,AP0,RADIANCE,TRANSMISSIVITY,OPT_WIDE_BAND=(NSB>1))
+                  IF (NSB > 1) THEN
+                     ! In wide-band mode, SUB_RADCAL integrates strictly over [OMMIN, OMMAX],
+                     ! so AMEAN is already the band effective absorption coefficient (-ln(tau_band)/L),
+                     ! while AP0 is normalized by total sigma*T^4/pi and requires /BBF.
+                     IF (PATH_LENGTH > TWENTY_EPSILON_EB) THEN
+                        IF (BBF > TWENTY_EPSILON_EB) THEN
+                           RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = MIN(AMEAN,AP0/BBF)
+                        ELSE
+                           RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AMEAN
+                        ENDIF
+                     ELSE
+                        IF (BBF > TWENTY_EPSILON_EB) THEN
+                           RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AP0/BBF
+                        ELSE
+                           RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = 0._EB
+                        ENDIF
+                     ENDIF
+                  ELSE
+                     IF (PATH_LENGTH > TWENTY_EPSILON_EB) THEN
+                        RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = MIN(AMEAN,AP0)
+                     ELSE ! zero path length
+                        RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AP0
+                     ENDIF
                   ENDIF
                END DO RADCAL_SPECIES_LOOP
             ENDDO X_LOOP_Z
