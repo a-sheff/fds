@@ -429,6 +429,62 @@ TYPE LAGRANGIAN_PARTICLE_TYPE
 END TYPE LAGRANGIAN_PARTICLE_TYPE
 
 
+!> \brief Persistent opt-in Structure-of-Arrays (SoA) active-particle workspace for cell-sorted drag & evaporation
+
+TYPE PART_SOA_TYPE
+
+   INTEGER :: N = 0                     !< Current number of particles mirrored in SoA
+   INTEGER :: CAP = 0                   !< Allocated capacity of particle SoA arrays (geometric 2x growth)
+   INTEGER :: SOA_POS_CAP = 0           !< Allocated capacity of reverse map SOA_POS(:)
+   INTEGER :: RUN_CAP = 0               !< Allocated capacity of cell-run arrays
+   INTEGER :: N_RUNS = 0                !< Number of contiguous same-cell runs
+   INTEGER :: N_SURFACE = 0             !< Number of particles currently attached to a WALL or CFACE
+   INTEGER :: STEP_COUNTER = 0          !< Step counter for periodic Morton/linear re-sorting
+   INTEGER :: LAST_SORT_NLP = 0         !< Particle count at last full SoA reorder
+   LOGICAL :: INITIALIZED = .FALSE.     !< True once SoA arrays have been populated from LAGRANGIAN_PARTICLE
+   LOGICAL :: DIRTY = .TRUE.            !< True when full sync from LAGRANGIAN_PARTICLE is required
+   LOGICAL :: CELLS_CHANGED = .TRUE.    !< True when any particle changed cell since last exact cell-run build
+   LOGICAL :: RUNS_VALID = .FALSE.      !< True when RUN_START/RUN_I/RUN_J/RUN_K accurately partition 1:N
+   LOGICAL :: RUNS_IDENTITY = .FALSE.   !< True when SoA arrays themselves are strictly ordered by cell run
+   LOGICAL :: PMET_DID_TICK = .FALSE.   !< True when PMET already ticked STEP_COUNTER for this time step
+
+   ! Contiguous 1-D Structure-of-Arrays active particle fields (1:CAP)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: X, Y, Z
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: U, V, W
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: R, MASS, TMP, PWT, RVC, M_DOT_G, T_INSERT
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: I_CELL, J_CELL, K_CELL
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: LP_IDX, KEY
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: CLASS_IDX, BC_IDX, B1_IDX
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: IOR, WALL_IDX, CFACE_IDX, TAG
+   LOGICAL,  ALLOCATABLE, DIMENSION(:) :: PATH_PART
+
+   ! Reverse lookup from LAGRANGIAN_PARTICLE index IP -> SoA slot S (1:SOA_POS_CAP)
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: SOA_POS
+
+   ! O(N) radix / counting sort reusable scratch buffers (zero hot-path allocations)
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: KEY_TMP, ORD, ORD_TMP, I_TMP, LIN_HIST
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: R_TMP
+   LOGICAL,  ALLOCATABLE, DIMENSION(:) :: L_TMP
+
+   ! Contiguous same-cell run descriptors (1:RUN_CAP)
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: RUN_START
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: RUN_I, RUN_J, RUN_K
+   LOGICAL,  ALLOCATABLE, DIMENSION(:) :: RUN_HAS_DRAG
+
+   ! Lock-free target-K-plane OpenMP drag scatter buffers
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: K_RUN_START
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: K_RUN_ORDER
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RUN_FVX
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RUN_FVY
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RUN_FVZ
+
+   ! Reusable per-step flag scratch (1:CAP)
+   INTEGER(1), ALLOCATABLE, DIMENSION(:) :: PART_WARNING
+   LOGICAL,    ALLOCATABLE, DIMENSION(:) :: GPU_FLAG
+
+END TYPE PART_SOA_TYPE
+
+
 !> \brief Variables associated with a WALL cell
 
 TYPE WALL_TYPE
