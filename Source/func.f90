@@ -1357,13 +1357,16 @@ END FUNCTION F_B
 
 SUBROUTINE GET_SCALAR_FACE_VALUE(A,U,F,I1,I2,J1,J2,K1,K2,IOR,LIMITER)
 USE GLOBAL_CONSTANTS, ONLY: CENTRAL_LIMITER,GODUNOV_LIMITER,MINMOD_LIMITER,SUPERBEE_LIMITER,CHARM_LIMITER,MP5_LIMITER
+USE MESH_VARIABLES, ONLY: MESHES
+USE MESH_POINTERS, ONLY: DX,DY,DZ,DXN,DYN,DZN,RDXN,RDYN,RDZN,IBAR,JBAR,KBAR
 REAL(EB), INTENT(IN), POINTER, DIMENSION(:,:,:) :: A,U
 REAL(EB), INTENT(INOUT), POINTER, DIMENSION(:,:,:) :: F
 INTEGER, INTENT(IN) :: LIMITER,I1,I2,J1,J2,K1,K2,IOR
-REAL(EB) :: R,B,DU_UP,DU_LOC,V(-2:2),V_M2
-INTEGER :: I,J,K,IM1,JM1,KM1,IP1,JP1,KP1,IP2,JP2,KP2,IM2,JM2,KM2,IP3,JP3,KP3,&
+REAL(EB) :: R,B,DU_UP,DU_LOC,V(-2:2),V_M2,SL_LOC,SL_UP,C_L,C_R,ALPHA
+REAL(EB), POINTER, DIMENSION(:) :: DS,DSN,RDSN
+INTEGER :: I,J,K,N,IDX,NBAR,IM1,JM1,KM1,IP1,JP1,KP1,IP2,JP2,KP2,IM2,JM2,KM2,IP3,JP3,KP3,&
            LBU1,LBU2,LBU3,UBU1,UBU2,UBU3
-LOGICAL :: SINGLE_FACE
+LOGICAL :: SINGLE_FACE,IS_STRETCHED
 
 SELECT CASE(IOR)
    CASE(1) ; IM1=-1 ; JM1= 0 ; KM1= 0 ; IP1=1 ; JP1=0 ; KP1=0 ; IP2=2 ; JP2=0 ; KP2=0
@@ -1379,7 +1382,151 @@ IF (LIMITER==MP5_LIMITER) THEN
    SINGLE_FACE = (I1==I2 .AND. J1==J2 .AND. K1==K2)   
 ENDIF
 
+SINGLE_FACE = (I1==I2 .AND. J1==J2 .AND. K1==K2)
+
+! Detect whether the active mesh direction is stretched; uniform grids stay bit-identical
+IS_STRETCHED = .FALSE.
+NULLIFY(DS,DSN,RDSN)
+NBAR = 0
+IF (.NOT. SINGLE_FACE .AND. ALLOCATED(MESHES) .AND. &
+    LIMITER/=GODUNOV_LIMITER .AND. LIMITER/=MP5_LIMITER) THEN
+   SELECT CASE(IOR)
+      CASE(1)
+         IF (ASSOCIATED(DX) .AND. ASSOCIATED(DXN) .AND. ASSOCIATED(RDXN) .AND. I1>=0 .AND. I2<=IBAR) THEN
+            DS => DX ; DSN => DXN ; RDSN => RDXN ; NBAR = IBAR
+            DO N=1,IBAR-1
+               IF (ABS(DX(N+1)-DX(N)) > 1.E-12_EB*MAX(DX(N),DX(N+1))) THEN
+                  IS_STRETCHED = .TRUE. ; EXIT
+               ENDIF
+            ENDDO
+         ENDIF
+      CASE(2)
+         IF (ASSOCIATED(DY) .AND. ASSOCIATED(DYN) .AND. ASSOCIATED(RDYN) .AND. J1>=0 .AND. J2<=JBAR) THEN
+            DS => DY ; DSN => DYN ; RDSN => RDYN ; NBAR = JBAR
+            DO N=1,JBAR-1
+               IF (ABS(DY(N+1)-DY(N)) > 1.E-12_EB*MAX(DY(N),DY(N+1))) THEN
+                  IS_STRETCHED = .TRUE. ; EXIT
+               ENDIF
+            ENDDO
+         ENDIF
+      CASE(3)
+         IF (ASSOCIATED(DZ) .AND. ASSOCIATED(DZN) .AND. ASSOCIATED(RDZN) .AND. K1>=0 .AND. K2<=KBAR) THEN
+            DS => DZ ; DSN => DZN ; RDSN => RDZN ; NBAR = KBAR
+            DO N=1,KBAR-1
+               IF (ABS(DZ(N+1)-DZ(N)) > 1.E-12_EB*MAX(DZ(N),DZ(N+1))) THEN
+                  IS_STRETCHED = .TRUE. ; EXIT
+               ENDIF
+            ENDDO
+         ENDIF
+   END SELECT
+ENDIF
+
 !$OMP PARALLEL IF(I2>1)
+STRETCHED_IF: IF (IS_STRETCHED) THEN
+   SELECT CASE(LIMITER)
+      CASE(CENTRAL_LIMITER) ! Metric-weighted 2nd-order central interpolation
+         !$OMP DO SCHEDULE(STATIC) PRIVATE(IDX,ALPHA)
+         DO K=K1,K2
+            DO J=J1,J2
+               DO I=I1,I2
+                  IDX = I*IP1 + J*JP1 + K*KP1
+                  ALPHA = 0.5_EB*DS(IDX)*RDSN(IDX)
+                  F(I,J,K) = U(I,J,K) + ALPHA*(U(I+IP1,J+JP1,K+KP1) - U(I,J,K))
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO
+      CASE(SUPERBEE_LIMITER) ! Metric-aware 2nd-order TVD SUPERBEE
+         !$OMP DO SCHEDULE(STATIC) PRIVATE(IDX,DU_UP,DU_LOC,SL_LOC,SL_UP,R,C_L,C_R,B)
+         DO K=K1,K2
+            DO J=J1,J2
+               DO I=I1,I2
+                  IDX = I*IP1 + J*JP1 + K*KP1
+                  DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+                  SL_LOC = DU_LOC*RDSN(IDX)
+                  IF (A(I,J,K)>0._EB) THEN
+                     DU_UP = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+                     SL_UP = DU_UP*RDSN(MAX(0,IDX-1))
+                     R = SL_UP/(SL_LOC+SIGN(TWENTY_EPSILON_EB,SL_LOC))
+                     C_R = MIN(2._EB,2._EB*DSN(IDX)/DS(IDX))
+                     C_L = MIN(2._EB,2._EB*DSN(MAX(0,IDX-1))/DS(IDX))
+                     B = MAX(0._EB,MIN(C_L*R,1._EB),MIN(R,C_R))
+                     F(I,J,K) = U(I,J,K) + 0.5_EB*DS(IDX)*B*SL_LOC
+                  ELSE
+                     DU_UP = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+                     SL_UP = DU_UP*RDSN(MIN(NBAR,IDX+1))
+                     R = SL_UP/(SL_LOC+SIGN(TWENTY_EPSILON_EB,SL_LOC))
+                     C_R = MIN(2._EB,2._EB*DSN(IDX)/DS(IDX+1))
+                     C_L = MIN(2._EB,2._EB*DSN(MIN(NBAR,IDX+1))/DS(IDX+1))
+                     B = MAX(0._EB,MIN(C_L*R,1._EB),MIN(R,C_R))
+                     F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*DS(IDX+1)*B*SL_LOC
+                  ENDIF
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO
+      CASE(MINMOD_LIMITER) ! Metric-aware 2nd-order TVD MINMOD
+         !$OMP DO SCHEDULE(STATIC) PRIVATE(IDX,DU_UP,DU_LOC,SL_LOC,SL_UP,R,B)
+         DO K=K1,K2
+            DO J=J1,J2
+               DO I=I1,I2
+                  IDX = I*IP1 + J*JP1 + K*KP1
+                  DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+                  SL_LOC = DU_LOC*RDSN(IDX)
+                  IF (A(I,J,K)>0._EB) THEN
+                     DU_UP = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+                     SL_UP = DU_UP*RDSN(MAX(0,IDX-1))
+                     R = SL_UP/(SL_LOC+SIGN(TWENTY_EPSILON_EB,SL_LOC))
+                     B = MAX(0._EB,MIN(R,1._EB))
+                     F(I,J,K) = U(I,J,K) + 0.5_EB*DS(IDX)*B*SL_LOC
+                  ELSE
+                     DU_UP = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+                     SL_UP = DU_UP*RDSN(MIN(NBAR,IDX+1))
+                     R = SL_UP/(SL_LOC+SIGN(TWENTY_EPSILON_EB,SL_LOC))
+                     B = MAX(0._EB,MIN(R,1._EB))
+                     F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*DS(IDX+1)*B*SL_LOC
+                  ENDIF
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO
+      CASE(CHARM_LIMITER) ! Metric-aware 2nd-order TVD CHARM
+         !$OMP DO SCHEDULE(STATIC) PRIVATE(IDX,DU_UP,DU_LOC,SL_LOC,SL_UP,R,C_R,B)
+         DO K=K1,K2
+            DO J=J1,J2
+               DO I=I1,I2
+                  IDX = I*IP1 + J*JP1 + K*KP1
+                  DU_LOC = U(I+IP1,J+JP1,K+KP1)-U(I,J,K)
+                  SL_LOC = DU_LOC*RDSN(IDX)
+                  IF (A(I,J,K)>0._EB) THEN
+                     DU_UP = U(I,J,K)-U(I+IM1,J+JM1,K+KM1)
+                     SL_UP = DU_UP*RDSN(MAX(0,IDX-1))
+                     R = 0._EB
+                     B = 0._EB
+                     IF (ABS(SL_UP)>TWENTY_EPSILON_EB) R = SL_LOC/SL_UP
+                     IF (R>0._EB) THEN
+                        C_R = 2._EB*DSN(IDX)/DS(IDX)
+                        B = MIN(R*(3._EB*R+1._EB)/((R+1._EB)**2),C_R*R)
+                     ENDIF
+                     F(I,J,K) = U(I,J,K) + 0.5_EB*DS(IDX)*B*SL_UP
+                  ELSE
+                     DU_UP = U(I+IP2,J+JP2,K+KP2)-U(I+IP1,J+JP1,K+KP1)
+                     SL_UP = DU_UP*RDSN(MIN(NBAR,IDX+1))
+                     R = 0._EB
+                     B = 0._EB
+                     IF (ABS(SL_UP)>TWENTY_EPSILON_EB) R = SL_LOC/SL_UP
+                     IF (R>0._EB) THEN
+                        C_R = 2._EB*DSN(IDX)/DS(IDX+1)
+                        B = MIN(R*(3._EB*R+1._EB)/((R+1._EB)**2),C_R*R)
+                     ENDIF
+                     F(I,J,K) = U(I+IP1,J+JP1,K+KP1) - 0.5_EB*DS(IDX+1)*B*SL_UP
+                  ENDIF
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO
+   END SELECT
+ELSE STRETCHED_IF
 SELECT CASE(LIMITER)
    CASE(CENTRAL_LIMITER) ! central differencing
       !$OMP DO SCHEDULE(STATIC)
@@ -1499,6 +1646,7 @@ SELECT CASE(LIMITER)
       ENDDO
       !$OMP END DO
 END SELECT
+ENDIF STRETCHED_IF
 !$OMP END PARALLEL
 
 END SUBROUTINE GET_SCALAR_FACE_VALUE
