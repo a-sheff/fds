@@ -281,6 +281,7 @@ LOGICAL :: STORE_LS_SPREAD_RATE=.FALSE.             !< Flag for outputting local
 LOGICAL :: TEST_NEW_CHAR_MODEL=.FALSE.              !< Flag to envoke new char model
 LOGICAL :: FLUX_LIMITER_MW_CORRECTION=.TRUE.        !< Flag for MW correction ensure consistent equation of state at face
 LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kinetic energy model from Pope model spectrum
+LOGICAL :: CEILING_JET_TURB_MODEL=.FALSE.           !< Opt-in grid-convergent tunnel ceiling-jet turbulence refinement
 
 INTEGER, ALLOCATABLE, DIMENSION(:) :: CHANGE_TIME_STEP_INDEX      !< Flag to indicate if a mesh needs to change time step
 INTEGER, ALLOCATABLE, DIMENSION(:) :: SETUP_PRESSURE_ZONES_INDEX  !< Flag to indicate if a mesh needs to keep searching for ZONEs
@@ -329,6 +330,8 @@ REAL(EB) :: C_SMAGORINSKY=0.2_EB               !< Coefficient in turbulence mode
 REAL(EB) :: C_DEARDORFF=0.1_EB                 !< Coefficient in turbulence model
 REAL(EB) :: C_VREMAN=0.07_EB                   !< Coefficient in turbulence model
 REAL(EB) :: C_WALE=0.60_EB                     !< Coefficient in turbulence model
+REAL(EB) :: CEILING_JET_RI_CRIT=0.25_EB        !< Critical gradient Richardson number for ceiling-jet stratification
+REAL(EB) :: CEILING_JET_ROUGHNESS=0.02_EB      !< Effective hot ceiling-jet roughness length scale (m) at IOR=-3
 REAL(EB) :: LAPSE_RATE                         !< Temperature change with height (K/m)
 REAL(EB) :: TEX_ORI(3)                         !< Origin of the texture map for Smokeview (m)
 REAL(EB) :: KAPPA0                             !< Background gas radiative absorption coefficient (1/m)

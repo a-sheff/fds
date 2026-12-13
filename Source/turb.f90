@@ -16,7 +16,8 @@ PUBLIC :: INIT_TURB_ARRAYS, VARDEN_DYNSMAG, &
           SYNTHETIC_TURBULENCE, SYNTHETIC_EDDY_SETUP, TEST_FILTER, &
           TWOD_VORTEX_CERFACS, TWOD_VORTEX_UMD, TWOD_SOBOROT_UMD, &
           NS_ANALYTICAL_SOLUTION, NS_U_EXACT, NS_V_EXACT, NS_H_EXACT, SANDIA_DAT, SPECTRAL_OUTPUT, SANDIA_OUT, &
-          FILL_EDGES, WALE_VISCOSITY, TAU_WALL_IJ, TEST_FILTER_LOCAL, K_SGS_POPE
+          FILL_EDGES, WALE_VISCOSITY, TAU_WALL_IJ, TEST_FILTER_LOCAL, K_SGS_POPE, &
+          CEILING_JET_EDDY_VISCOSITY
 
 
 CONTAINS
@@ -1162,6 +1163,49 @@ ELSE
 ENDIF
 
 END SUBROUTINE WALE_VISCOSITY
+
+
+!> \brief Grid-convergent Richardson-number buoyancy-stratification eddy viscosity for ceiling jets
+!> \param NU_CJ Computed ceiling-jet stratified shear-layer eddy viscosity (m2/s)
+!> \param W_C Local vertical velocity w (m/s)
+!> \param DWDZ Local vertical velocity gradient dw/dz (1/s)
+!> \param S_V Vertical shear rate of horizontal velocity sqrt((du/dz)^2 + (dv/dz)^2) (1/s)
+!> \param N2 Stable Brunt-Vaisala buoyancy frequency squared max(0, -(g/rho)*drho/dz) (1/s2)
+!> \param DELTA Local LES filter width (m)
+!> \param RI_CRIT Critical gradient Richardson number (default 0.25)
+
+SUBROUTINE CEILING_JET_EDDY_VISCOSITY(NU_CJ,W_C,DWDZ,S_V,N2,DELTA,RI_CRIT)
+
+REAL(EB), INTENT(OUT) :: NU_CJ
+REAL(EB), INTENT(IN)  :: W_C,DWDZ,S_V,N2,DELTA,RI_CRIT
+
+REAL(EB), PARAMETER :: L_MIX_CJ=0.18_EB, EPS_S=1.E-6_EB
+REAL(EB) :: W_SHEAR,W_STRAT,RI_G,F_RI,W_VERT_RATE
+
+IF (N2 <= TWENTY_EPSILON_EB .OR. S_V <= TWENTY_EPSILON_EB) THEN
+   NU_CJ = 0._EB
+   RETURN
+ENDIF
+
+! Smoothly restrict activation to stably-stratified horizontal shear layers (including the
+! counter-flow shear interface where horizontal velocity u changes sign and S_v peaks),
+! while suppressing activation inside rising vertical fire plumes where |w|/delta or |dw/dz| dominates.
+
+W_VERT_RATE = ABS(DWDZ) + ABS(W_C)/MAX(0.05_EB, DELTA)
+W_SHEAR = (S_V*S_V) / (S_V*S_V + W_VERT_RATE*W_VERT_RATE + EPS_S)
+W_STRAT = N2 / (N2 + 0.1_EB)
+
+! Gradient Richardson number Ri_g = N^2 / S_v^2 and Ellison-Turner/Louis momentum stability function
+! (equals Ozmidov buoyancy-length blending l_eff^2 = l_0^2 / (1 + Ri_g / Ri_c))
+
+RI_G = N2 / (S_V*S_V + EPS_S)
+F_RI = 1._EB / (1._EB + RI_G / MAX(0.05_EB, RI_CRIT))
+
+! Grid-independent physical ceiling-jet shear-layer mixing length (invariant under mesh refinement)
+
+NU_CJ = W_SHEAR * W_STRAT * (L_MIX_CJ*L_MIX_CJ) * S_V * F_RI
+
+END SUBROUTINE CEILING_JET_EDDY_VISCOSITY
 
 
 SUBROUTINE WALL_MODEL(SLIP_FACTOR,U_TAU,Y_PLUS,NU,S,Y_EXTERNAL_POINT,U_EXTERNAL_POINT,&
