@@ -323,6 +323,7 @@ WIN_OPT_AVX2   = /O3 /arch:AVX2 /Qipo /assume:buffered_io /fp:precise
 WIN_OPT_AVX512 = /O3 /arch:CORE-AVX512 /Qopt-zmm-usage:high /Qipo /assume:buffered_io /fp:precise
 WIN_C_OPT_AVX2   = /O3 /arch:AVX2 /Qipo /fp:precise
 WIN_C_OPT_AVX512 = /O3 /arch:CORE-AVX512 /Qopt-zmm-usage:high /Qipo /fp:precise
+WIN_STACK_BYTES ?= 67108864
 
 impi_intel_win : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -332,7 +333,7 @@ impi_intel_win : FCOMPL = $(COMP_FC)
 impi_intel_win : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win : obj = fds_impi_intel_win
 impi_intel_win : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_avx512 : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_avx512 : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -342,7 +343,7 @@ impi_intel_win_avx512 : FCOMPL = $(COMP_FC)
 impi_intel_win_avx512 : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_avx512 : obj = fds_impi_intel_win_avx512
 impi_intel_win_avx512 : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_vt : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_vt : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -352,7 +353,7 @@ impi_intel_win_vt : FCOMPL = $(COMP_FC)
 impi_intel_win_vt : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_vt : obj = fds_impi_intel_win_vt
 impi_intel_win_vt : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_openmp : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_openmp : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -363,7 +364,7 @@ impi_intel_win_openmp : FCOMPL = $(COMP_FC)
 impi_intel_win_openmp : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_openmp : obj = fds_impi_intel_win_openmp
 impi_intel_win_openmp : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_openmp_avx512 : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_openmp_avx512 : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -374,7 +375,7 @@ impi_intel_win_openmp_avx512 : FCOMPL = $(COMP_FC)
 impi_intel_win_openmp_avx512 : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_openmp_avx512 : obj = fds_impi_intel_win_openmp_avx512
 impi_intel_win_openmp_avx512 : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_pgo_gen : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_pgo_gen : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -385,7 +386,7 @@ impi_intel_win_pgo_gen : FCOMPL = $(COMP_FC)
 impi_intel_win_pgo_gen : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_pgo_gen : obj = fds_impi_intel_win_pgo_gen
 impi_intel_win_pgo_gen : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_pgo_use : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_pgo_use : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -396,7 +397,7 @@ impi_intel_win_pgo_use : FCOMPL = $(COMP_FC)
 impi_intel_win_pgo_use : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_pgo_use : obj = fds_impi_intel_win_pgo
 impi_intel_win_pgo_use : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_dv : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_dv : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -406,7 +407,7 @@ impi_intel_win_dv : FCOMPL = $(COMP_FC)
 impi_intel_win_dv : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_dv : obj = fds_impi_intel_win_dv
 impi_intel_win_dv : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_openmp_dv : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_openmp_dv : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -417,7 +418,7 @@ impi_intel_win_openmp_dv : FCOMPL = $(COMP_FC)
 impi_intel_win_openmp_dv : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_openmp_dv : obj = fds_impi_intel_win_openmp_dv
 impi_intel_win_openmp_dv : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_db : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_db : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -427,7 +428,7 @@ impi_intel_win_db : FCOMPL = $(COMP_FC)
 impi_intel_win_db : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_db : obj = fds_impi_intel_win_db
 impi_intel_win_db : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 impi_intel_win_openmp_db : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
 impi_intel_win_openmp_db : MPIINCLUDE = "$(I_MPI_ROOT)\include\mpi"
@@ -438,7 +439,7 @@ impi_intel_win_openmp_db : FCOMPL = $(COMP_FC)
 impi_intel_win_openmp_db : CCOMPL = $(or $(COMP_CC),icx)
 impi_intel_win_openmp_db : obj = fds_impi_intel_win_openmp_db
 impi_intel_win_openmp_db : setup_win $(objwin_c) $(objwin_mpi)
-	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F1000000000 $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
+	$(FCOMPL) -o $(obj) $(FFLAGS) $(FOPENMPFLAGS) /F$(WIN_STACK_BYTES) $(objwin_mpi) $(objwin_c) $(MPILIB) $(LFLAGSMKL_INTEL_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE_WIN) $(LFLAGS_SUNDIALS_WIN)
 
 # Linux Intel Fortran Compiler and Intel MPI
 
