@@ -1327,11 +1327,11 @@ IF (.NOT.ALLOCATED(M%ZONE_MESH)) THEN
    CALL ChkMemErr('INIT','ZONE_MESH',IZERO)
 ENDIF
 
-! Select the parent zone as the first in the row
+! Select the parent zone as the canonical (minimum) root of the connected component
 
 DO IPZ=0,N_ZONE
    ZM=>MESHES(NM)%ZONE_MESH(IPZ)
-   ZM%CONNECTED_ZONE_PARENT = MINLOC(CONNECTED_ZONES(IPZ,:), DIM=1, MASK=CONNECTED_ZONES(IPZ,:)/=0) - 1
+   ZM%CONNECTED_ZONE_PARENT = FIND_CONNECTED_ZONE_ROOT(IPZ)
 ENDDO
 
 ! Test if FFT solver can be used for this MESH
@@ -1344,7 +1344,7 @@ ZONE_MESH_LOOP: DO IPZ=0,N_ZONE
    IF (ZM%CONNECTED_ZONE_PARENT/=IPZ) CYCLE ZONE_MESH_LOOP
 
    ! Test for multiple zones in MESH
-   NZIM=SUM(CONNECTED_ZONES(IPZ,:))
+   NZIM=CONNECTED_ZONE_COUNT(IPZ)
    IF (NZIM>1) ZM%USE_FFT=.FALSE.
    IPZIM=IPZ
 
@@ -5701,11 +5701,11 @@ ALLOCATE(ZONE_SOLVE(0:N_ZONE))
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ! Initialize unknown numbers for H:
    MESHES(NM)%CCVAR(:,:,:,UNKH) = IS_UNDEFINED
-   ! Select the parent zone as the first in the row
+   ! Select the parent zone as the canonical (minimum) root of the connected component
    DO IPZ=0,N_ZONE_GLOBMAT
       ZSL => ZONE_SOLVE(IPZ)
       IF(.NOT.PRES_ON_WHOLE_DOMAIN) &
-      ZSL%CONNECTED_ZONE_PARENT = MINLOC(CONNECTED_ZONES(IPZ,:), DIM=1, MASK=CONNECTED_ZONES(IPZ,:)/=0) - 1
+      ZSL%CONNECTED_ZONE_PARENT = FIND_CONNECTED_ZONE_ROOT(IPZ)
    ENDDO
 ENDDO
 
