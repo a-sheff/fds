@@ -54,7 +54,7 @@
 ! Ignition crib / burner at rear of cuboid (x=0.20..0.60, y=-0.20..0.20 -> 0.16 m2, 40 kW -> HRRPUA=250 kW/m2)
 &SURF ID='IGNITION_CRIB',
       SPEC_ID='WOOD_VOLATILE',
-      HRRPUA=250.0,
+      HRRPUA=375.0,
       RAMP_Q='IGN_RAMP',
       COLOR='RED' /
 
