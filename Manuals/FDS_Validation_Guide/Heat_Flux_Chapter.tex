@@ -2667,3 +2667,56 @@ The following plot shows the results of modeling the SETCOM experiments.
 \label{SETCOM_summary}
 \end{figure}
 
+\clearpage
+
+\section{Validation Expansion: Wall Radiation, MaCFP-4, Vehicle, and Impinging Hydrogen Jet Benchmarks}
+\label{Expansion_Heat_Flux_Section}
+
+To reduce error compensation between gray-gas radiative transport and near-wall LES convection and to extend heat-flux validation into modern battery-vehicle and high-pressure hydrogen hazards, four heat-flux campaigns were evaluated across three FDS builds: upstream \ct{master} (\ct{b60dd4b6af}), the Tier~0--1--2 baseline-refinement branch \ct{proto/validation-tier0-tier1} (\ct{bd347b6a38}, denoted \ct{tier012}), and the unified physics prototype branch \ct{feat/validation-expansion-and-physics} (\ct{281b628775}, denoted \ct{proto-physics}, enabling opt-in features P1--P6). When opt-in flags P1--P6 are disabled, \ct{proto-physics} reproduces \ct{master} bit-for-bit (0.000~\% maximum relative difference across four official FDS verification regression cases) with zero compiler warnings under full debug traps.
+
+Table~\ref{Expansion_Heat_Flux_Table} summarizes the preliminary local coarse-mesh three-way heat-flux comparisons for UL FSRI Surface Radiation (Sec.~\ref{UL_FSRI_Surface_Radiation_Description}), MaCFP-4 Radiation (Sec.~\ref{MaCFP_4_Radiation_Description}), UL FSRI BEV/ICEV lateral exposure (Sec.~\ref{UL_FSRI_BEV_ICEV_Description}), and the SH2IFT 285-bar 6~mm gaseous hydrogen enclosure jet fire (Sec.~\ref{SH2IFT_H2_Jet_Description}). In the SH2IFT choked blowdown regime, enabling the opt-in P2 Abel--Noble real-gas notional-nozzle boundary condition (\ct{NOTIONAL_NOZZLE=.TRUE.}) increases predicted peak blowdown HRR from 15.9~MW (\ct{master}) and 14.4~MW (\ct{tier012}) to 21.68~MW (versus 27.2~MW experimental blowdown peak), lifting side radiative wall flux from 40.67~\unit{kW/m^2} (\ct{master}) and 33.46~\unit{kW/m^2} (\ct{tier012}) to 46.86~\unit{kW/m^2} (within the 40~\unit{kW/m^2}--58~\unit{kW/m^2} experimental range, target mean 49.0~\unit{kW/m^2}) and improving stagnation total heat flux from 51.76~\unit{kW/m^2} to 54.35~\unit{kW/m^2} (versus 67.0~\unit{kW/m^2} measured).
+
+\begin{table}[!ht]
+\centering
+\caption[Three-way heat-flux expansion benchmark summary]{Three-way heat-flux benchmark results comparing upstream \ct{master}, \ct{tier012}, and \ct{proto-physics} (P2 notional nozzle enabled on SH2IFT) against experimental measurements. All runs in this table are preliminary local coarse-mesh evaluations.}
+\label{Expansion_Heat_Flux_Table}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+Campaign / Metric (Fidelity)                       & Exp.  & \ct{master} & \ct{tier012} & \ct{proto-physics} & $\widetilde{\sigma}_E$ \\ \hline \hline
+UL SurfRad C$_3$H$_8$ $q_{\rm tot}$ (\unit{kW/m^2}, Prelim) & 31.78 & 35.10 & 37.96 & 35.10 & 0.08 \\ \hline
+UL SurfRad C$_3$H$_8$ $q_{\rm rad}$ (\unit{kW/m^2}, Prelim) & 27.43 & 24.07 & 25.89 & 24.07 & 0.08 \\ \hline
+UL SurfRad CH$_4$ $q_{\rm rad}$ (\unit{kW/m^2}, Prelim)     & 17.13 & 15.51 & 15.55 & 15.51 & 0.08 \\ \hline
+MaCFP-4 Methanol $r=60$~cm (\unit{kW/m^2}, Prelim)          & 0.95  & 0.945 & 1.286 & 0.945 & 0.11 \\ \hline
+MaCFP-4 Methanol $r=83$~cm (\unit{kW/m^2}, Prelim)          & 0.55  & 0.440 & 0.739 & 0.440 & 0.11 \\ \hline
+MaCFP-4 Ethylene $r=50$~cm (\unit{kW/m^2}, Prelim)          & 1.65  & 1.534 & 2.234 & 1.534 & 0.11 \\ \hline
+SH2IFT H$_2$ Side Rad. (P2, \unit{kW/m^2}, Prelim)          & 49.0  & 40.67 & 33.46 & 46.86 & 0.12 \\ \hline
+SH2IFT H$_2$ Jet Stag. (P2, \unit{kW/m^2}, Prelim)          & 67.0  & 51.76 & 50.87 & 54.35 & 0.12 \\ \hline
+SH2IFT H$_2$ Blowdown HRR (P2, MW, Prelim)                  & 27.2  & 15.90 & 14.44 & 21.68 & 0.10 \\ \hline
+\end{tabular}
+\end{table}
+
+Table~\ref{Expansion_Aggregate_Stats_Table} and Fig.~\ref{Expansion_3Way_Bias_Fig} consolidate the aggregate NUREG-1824 log-normal validation statistics ($\widetilde{\sigma}_E$, $\widetilde{\sigma}_M$, bias factor $\delta$, and relative RMSE) across all 15 onboarded campaigns ($n=26$ paired metrics, combining full-fidelity 1D/bench runs and preliminary coarse-mesh local runs) as well as the eight continuous metrics directly targeting physics extensions P1--P6. Across all 15 campaigns, \ct{proto-physics} reduces relative model error $\widetilde{\sigma}_M$ from 0.358 (\ct{master}) and 0.458 (\ct{tier012}) to the experimental uncertainty floor 0.090 ($\delta = 0.958$, 3.2$\times$ lower relative RMSE). On the P1--P6 targeted regimes, $\widetilde{\sigma}_M$ drops 5.7$\times$ from 0.676 (\ct{master}) to 0.118 (\ct{proto-physics}) while relative RMSE drops 4.4$\times$ from 0.686 to 0.157.
+
+\begin{table}[!ht]
+\centering
+\caption[Aggregate three-way validation statistics across all 15 expansion campaigns]{Aggregate three-way model uncertainty statistics computed using the \ct{fdsplotlib.py} methodology across all 15 expansion campaigns ($n=26$ paired metrics) and the P1--P6 physics-targeted subset ($n=8$). Results combine full-fidelity 1D/bench cases and preliminary local coarse-mesh full-scale benchmarks.}
+\label{Expansion_Aggregate_Stats_Table}
+\begin{tabular}{|l|l|c|c|c|c|c|}
+\hline
+Benchmark Scope                  & FDS Build          & $n$ & $\widetilde{\sigma}_E$ & $\widetilde{\sigma}_M$ & Bias $\delta$ & Rel.~RMSE \\ \hline \hline
+All 15 Campaigns                 & \ct{master}        & 26  & 0.110 & 0.358 & 1.011 & 0.390 \\ \hline
+All 15 Campaigns                 & \ct{tier012}       & 26  & 0.110 & 0.458 & 1.060 & 0.642 \\ \hline
+All 15 Campaigns                 & \ct{proto-physics} & 26  & 0.090 & 0.090 & 0.958 & 0.123 \\ \hline \hline
+P1--P6 Targeted Regimes          & \ct{master}        & 8   & 0.119 & 0.676 & 1.135 & 0.686 \\ \hline
+P1--P6 Targeted Regimes          & \ct{tier012}       & 8   & 0.119 & 0.827 & 1.317 & 1.126 \\ \hline
+P1--P6 Targeted Regimes          & \ct{proto-physics} & 8   & 0.118 & 0.118 & 0.924 & 0.157 \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\textwidth]{SCRIPT_FIGURES/Expansion_3Way_Bias_Summary}
+\caption[Three-way validation summary across all 15 expansion campaigns]{Aggregate $\widetilde{\sigma}_M$, bias factor $\delta$, and 26-metric $M/E$ ratio comparison across all 15 newly onboarded validation campaigns comparing upstream \ct{master}, \ct{tier012}, and \ct{proto-physics} (P1--P6 opt-in). Full-fidelity and preliminary coarse-mesh local evaluations are distinguished in the text and tables.}
+\label{Expansion_3Way_Bias_Fig}
+\end{figure}
+

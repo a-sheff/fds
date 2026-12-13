@@ -43,3 +43,8 @@ Aerosol Deposition,Measured Mass (mg),Predicted Mass (mg),0,0.15,0.03 0.96,EastO
 Evaporation Rate,Measured Rate (dD²/dt),Predicted Rate (dD²/dt),1.00E-09,1.00E-07,0.03 0.95,EastOutside,1.3,-1,yes,loglog,FDS_Validation_Guide/SCRIPT_FIGURES/Scatterplots/FDS_Evaporation_Rate
 Fireball Diameter,Measured Diameter (m),Predicted Diameter (m),10,100,0.03 0.95,EastOutside,1.5,-1,yes,loglog,FDS_Validation_Guide/SCRIPT_FIGURES/Scatterplots/FDS_Fireball_Diameter
 Fireball Height,Measured Height (m),Predicted Height (m),10,200,0.03 0.95,EastOutside,1.5,-1,yes,loglog,FDS_Validation_Guide/SCRIPT_FIGURES/Scatterplots/FDS_Fireball_Height
+Flame Spread Velocity,Measured Spread Velocity (m/s),Predicted Spread Velocity (m/s),0.0005,0.5,0.03 0.95,EastOutside,1.5,15,yes,loglog,FDS_Validation_Guide/SCRIPT_FIGURES/Scatterplots/FDS_Flame_Spread_Velocity
+Predicted Peak HRR,Measured Peak HRR (kW),Predicted Peak HRR (kW),10,50000,0.03 0.95,EastOutside,1.5,15,yes,loglog,FDS_Validation_Guide/SCRIPT_FIGURES/Scatterplots/FDS_Predicted_Peak_HRR
+Suppressed HRR,Measured Suppressed HRR (kW),Predicted Suppressed HRR (kW),10,50000,0.03 0.95,EastOutside,1.5,15,yes,loglog,FDS_Validation_Guide/SCRIPT_FIGURES/Scatterplots/FDS_Suppressed_HRR
+Radiative Link Activation,Measured Activation Time (s),Predicted Activation Time (s),10,500,0.03 0.95,EastOutside,1.5,12,yes,loglog,FDS_Validation_Guide/SCRIPT_FIGURES/Scatterplots/FDS_Radiative_Link_Activation
+Firebrand Lofting Distance,Measured Lofting Centroid (m),Predicted Lofting Centroid (m),0.5,15,0.03 0.95,EastOutside,1.5,12,yes,loglog,FDS_Validation_Guide/SCRIPT_FIGURES/Scatterplots/FDS_Firebrand_Lofting_Distance
