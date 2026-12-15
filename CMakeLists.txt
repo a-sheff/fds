@@ -59,6 +59,7 @@ add_executable(fds
     Source/func.f90
     Source/m_apple_gpu.f90
     Source/m_fds_accel.f90
+    Source/m_mpi_shm.f90
     Source/fds_fft_backend.c
     Source/fds_cpu_geom_pres.c
     Source/fds_platform_sys.c

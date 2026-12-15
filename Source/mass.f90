@@ -696,7 +696,7 @@ END SUBROUTINE MASS_FINITE_DIFFERENCES
 !> \param DT Time step (s)
 !> \param NM Mesh index
 
-SUBROUTINE DENSITY(T,DT,NM)
+SUBROUTINE DENSITY(T,DT,NM,COMPUTE_REGION)
 
 USE MANUFACTURED_SOLUTIONS, ONLY: VD2D_MMS_Z_OF_RHO,VD2D_MMS_Z_SRC,UF_MMS,WF_MMS,VD2D_MMS_RHO_OF_Z,VD2D_MMS_Z_SRC
 USE SOOT_ROUTINES, ONLY: SETTLING_VELOCITY
@@ -706,9 +706,10 @@ USE ISO_C_BINDING, ONLY: C_FLOAT
 
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
+INTEGER, INTENT(IN), OPTIONAL :: COMPUTE_REGION
 REAL(EB) :: TNOW,RHS,Q_Z,XHAT,ZHAT,RSUM_LOC,RRHO,RHOP_LOC,ZZ_VAL
 LOGICAL :: NEED_CLIP,USE_F32_FLUX,USE_ZSLAB_MASS,DO_FUSED_POST,POST_DONE
-INTEGER :: I,J,K,N,IW
+INTEGER :: I,J,K,N,IW,REGION
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: DEL_RHO_D_DEL_Z__0
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW
 REAL(C_FLOAT), POINTER, DIMENSION(:,:,:,:) :: FX_F32,FY_F32,FZ_F32
@@ -718,6 +719,8 @@ TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 
 IF (SOLID_PHASE_ONLY) RETURN
+REGION = 0
+IF (PRESENT(COMPUTE_REGION)) REGION = COMPUTE_REGION
 
 ! If the RHS of the continuity equation does not yet satisfy the divergence constraint, return.
 ! This is typical of the case where an initial velocity field is specified by the user.
@@ -733,6 +736,12 @@ END SELECT
 TNOW=CURRENT_TIME()
 CALL POINT_TO_MESH(NM)
 M_CUR => MESHES(NM)
+
+IF (REGION==2) THEN
+   CALL DENSITY_EOS_BOX(3, IBAR-2, 3, JBAR-2, 3, KBAR-2, PREDICTOR)
+   T_USED(3)=T_USED(3)+CURRENT_TIME()-TNOW
+   RETURN
+ENDIF
 
 UU=>WORK_U
 VV=>WORK_V
@@ -928,30 +937,41 @@ CASE(.TRUE.) PREDICTOR_STEP
    ! Fused pass: extract Y_n = (rho*Y_n)/rho (with hoisted 1/rho), clip passive scalars,
    ! compute molecular weight term RSUM=R0*SUM(Y_i/W_i), and predicted temperature from EOS.
 
-   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RRHO,ZZ_VAL,RSUM_LOC)
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            RRHO = 1._EB/RHOS(I,J,K)
-            RSUM_LOC = 0._EB
-            DO N=1,N_TRACKED_SPECIES
-               ZZ_VAL = ZZS(I,J,K,N)*RRHO
-               ZZS(I,J,K,N) = ZZ_VAL
-               RSUM_LOC = RSUM_LOC + MWR_Z(N)*ZZ_VAL
+   IF (REGION==0) THEN
+      !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RRHO,ZZ_VAL,RSUM_LOC)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               RRHO = 1._EB/RHOS(I,J,K)
+               RSUM_LOC = 0._EB
+               DO N=1,N_TRACKED_SPECIES
+                  ZZ_VAL = ZZS(I,J,K,N)*RRHO
+                  ZZS(I,J,K,N) = ZZ_VAL
+                  RSUM_LOC = RSUM_LOC + MWR_Z(N)*ZZ_VAL
+               ENDDO
+               DO N=N_TRACKED_SPECIES+1,N_TOTAL_SCALARS
+                  ZZS(I,J,K,N) = ZZS(I,J,K,N)*RRHO
+               ENDDO
+               IF (N_PASSIVE_SCALARS>0) ZZS(I,J,K,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZS(I,J,K,ZETA_INDEX)))
+               RSUM(I,J,K) = R0*RSUM_LOC
+               TMP(I,J,K)  = PBAR_S(K,PRESSURE_ZONE(I,J,K))*RRHO/RSUM(I,J,K)
             ENDDO
-            DO N=N_TRACKED_SPECIES+1,N_TOTAL_SCALARS
-               ZZS(I,J,K,N) = ZZS(I,J,K,N)*RRHO
-            ENDDO
-            IF (N_PASSIVE_SCALARS>0) ZZS(I,J,K,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZS(I,J,K,ZETA_INDEX)))
-            RSUM(I,J,K) = R0*RSUM_LOC
-            TMP(I,J,K)  = PBAR_S(K,PRESSURE_ZONE(I,J,K))*RRHO/RSUM(I,J,K)
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
+   ENDIF
 
    !$OMP END PARALLEL
+
+   IF (REGION==1) THEN
+      CALL DENSITY_EOS_BOX(1, IBAR,   1, JBAR,   1,      2,      .TRUE.)
+      CALL DENSITY_EOS_BOX(1, IBAR,   1, JBAR,   KBAR-1, KBAR,   .TRUE.)
+      CALL DENSITY_EOS_BOX(1, IBAR,   1, 2,      3,      KBAR-2, .TRUE.)
+      CALL DENSITY_EOS_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2, .TRUE.)
+      CALL DENSITY_EOS_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2, .TRUE.)
+      CALL DENSITY_EOS_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2, .TRUE.)
+   ENDIF
 
 CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
 
@@ -1133,30 +1153,41 @@ CASE(.FALSE.) PREDICTOR_STEP  ! CORRECTOR step
    ! Fused pass: extract Y_n = (rho*Y_n)/rho (with hoisted 1/rho), clip passive scalars,
    ! compute molecular weight term RSUM=R0*SUM(Y_i/W_i), and temperature from EOS.
 
-   !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RRHO,ZZ_VAL,RSUM_LOC)
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            RRHO = 1._EB/RHO(I,J,K)
-            RSUM_LOC = 0._EB
-            DO N=1,N_TRACKED_SPECIES
-               ZZ_VAL = ZZ(I,J,K,N)*RRHO
-               ZZ(I,J,K,N) = ZZ_VAL
-               RSUM_LOC = RSUM_LOC + MWR_Z(N)*ZZ_VAL
+   IF (REGION==0) THEN
+      !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K,N,RRHO,ZZ_VAL,RSUM_LOC)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               RRHO = 1._EB/RHO(I,J,K)
+               RSUM_LOC = 0._EB
+               DO N=1,N_TRACKED_SPECIES
+                  ZZ_VAL = ZZ(I,J,K,N)*RRHO
+                  ZZ(I,J,K,N) = ZZ_VAL
+                  RSUM_LOC = RSUM_LOC + MWR_Z(N)*ZZ_VAL
+               ENDDO
+               DO N=N_TRACKED_SPECIES+1,N_TOTAL_SCALARS
+                  ZZ(I,J,K,N) = ZZ(I,J,K,N)*RRHO
+               ENDDO
+               IF (N_PASSIVE_SCALARS>0) ZZ(I,J,K,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZ(I,J,K,ZETA_INDEX)))
+               RSUM(I,J,K) = R0*RSUM_LOC
+               TMP(I,J,K)  = PBAR(K,PRESSURE_ZONE(I,J,K))*RRHO/RSUM(I,J,K)
             ENDDO
-            DO N=N_TRACKED_SPECIES+1,N_TOTAL_SCALARS
-               ZZ(I,J,K,N) = ZZ(I,J,K,N)*RRHO
-            ENDDO
-            IF (N_PASSIVE_SCALARS>0) ZZ(I,J,K,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZ(I,J,K,ZETA_INDEX)))
-            RSUM(I,J,K) = R0*RSUM_LOC
-            TMP(I,J,K)  = PBAR(K,PRESSURE_ZONE(I,J,K))*RRHO/RSUM(I,J,K)
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO
+   ENDIF
 
    !$OMP END PARALLEL
+
+   IF (REGION==1) THEN
+      CALL DENSITY_EOS_BOX(1, IBAR,   1, JBAR,   1,      2,      .FALSE.)
+      CALL DENSITY_EOS_BOX(1, IBAR,   1, JBAR,   KBAR-1, KBAR,   .FALSE.)
+      CALL DENSITY_EOS_BOX(1, IBAR,   1, 2,      3,      KBAR-2, .FALSE.)
+      CALL DENSITY_EOS_BOX(1, IBAR,   JBAR-1, JBAR, 3,   KBAR-2, .FALSE.)
+      CALL DENSITY_EOS_BOX(1, 2,      3, JBAR-2, 3,      KBAR-2, .FALSE.)
+      CALL DENSITY_EOS_BOX(IBAR-1, IBAR, 3, JBAR-2, 3,   KBAR-2, .FALSE.)
+   ENDIF
 
 END SELECT PREDICTOR_STEP
 
@@ -1399,6 +1430,61 @@ DO K=1,KBAR
 ENDDO
 
 END SUBROUTINE CHECK_MASS_DENSITY
+
+SUBROUTINE DENSITY_EOS_BOX(I1,I2,J1,J2,K1,K2,IS_PRED)
+INTEGER, INTENT(IN) :: I1,I2,J1,J2,K1,K2
+LOGICAL, INTENT(IN) :: IS_PRED
+INTEGER :: II,JJ,KK,NN
+REAL(EB) :: L_RRHO,L_ZZ,L_RSUM
+IF (I1>I2 .OR. J1>J2 .OR. K1>K2) RETURN
+IF (IS_PRED) THEN
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK,NN,L_RRHO,L_ZZ,L_RSUM) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+   DO KK=K1,K2
+      DO JJ=J1,J2
+         DO II=I1,I2
+            IF (CELL(CELL_INDEX(II,JJ,KK))%SOLID) CYCLE
+            L_RRHO = 1._EB/RHOS(II,JJ,KK)
+            L_RSUM = 0._EB
+            DO NN=1,N_TRACKED_SPECIES
+               L_ZZ = ZZS(II,JJ,KK,NN)*L_RRHO
+               ZZS(II,JJ,KK,NN) = L_ZZ
+               L_RSUM = L_RSUM + MWR_Z(NN)*L_ZZ
+            ENDDO
+            DO NN=N_TRACKED_SPECIES+1,N_TOTAL_SCALARS
+               ZZS(II,JJ,KK,NN) = ZZS(II,JJ,KK,NN)*L_RRHO
+            ENDDO
+            IF (N_PASSIVE_SCALARS>0) ZZS(II,JJ,KK,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZS(II,JJ,KK,ZETA_INDEX)))
+            RSUM(II,JJ,KK) = R0*L_RSUM
+            TMP(II,JJ,KK)  = PBAR_S(KK,PRESSURE_ZONE(II,JJ,KK))*L_RRHO/RSUM(II,JJ,KK)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+ELSE
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(II,JJ,KK,NN,L_RRHO,L_ZZ,L_RSUM) IF((I2-I1+1)*(J2-J1+1)*(K2-K1+1)>=16384)
+   DO KK=K1,K2
+      DO JJ=J1,J2
+         DO II=I1,I2
+            IF (CELL(CELL_INDEX(II,JJ,KK))%SOLID) CYCLE
+            L_RRHO = 1._EB/RHO(II,JJ,KK)
+            L_RSUM = 0._EB
+            DO NN=1,N_TRACKED_SPECIES
+               L_ZZ = ZZ(II,JJ,KK,NN)*L_RRHO
+               ZZ(II,JJ,KK,NN) = L_ZZ
+               L_RSUM = L_RSUM + MWR_Z(NN)*L_ZZ
+            ENDDO
+            DO NN=N_TRACKED_SPECIES+1,N_TOTAL_SCALARS
+               ZZ(II,JJ,KK,NN) = ZZ(II,JJ,KK,NN)*L_RRHO
+            ENDDO
+            IF (N_PASSIVE_SCALARS>0) ZZ(II,JJ,KK,ZETA_INDEX) = MAX(0._EB,MIN(1._EB,ZZ(II,JJ,KK,ZETA_INDEX)))
+            RSUM(II,JJ,KK) = R0*L_RSUM
+            TMP(II,JJ,KK)  = PBAR(KK,PRESSURE_ZONE(II,JJ,KK))*L_RRHO/RSUM(II,JJ,KK)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+ENDIF
+END SUBROUTINE DENSITY_EOS_BOX
 
 END SUBROUTINE DENSITY
 
