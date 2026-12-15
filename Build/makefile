@@ -256,10 +256,7 @@ ifneq (,$(wildcard $(AMREX_FFT_DIR)/lib/libamrex_3d.a))
    FFLAGS_AMREX_PFFT = -DWITH_AMREX_PFFT
    OBJ_AMREX_PFFT    = pfft_amrex_bridge.o
    LFLAGS_AMREX_PFFT = "$(AMREX_FFT_DIR)/lib/libamrex_3d.a" -L/opt/homebrew/opt/fftw/lib -lfftw3_threads -lfftw3 -lfftw3f_threads -lfftw3f -lstdc++
-   CXX_AMREX_PFFT   ?= $(COMP_CXX)
-   ifeq ($(strip $(CXX_AMREX_PFFT)),)
-      CXX_AMREX_PFFT = mpicxx
-   endif
+   CXX_AMREX_PFFT   ?= g++-16
 else
    FFLAGS_AMREX_PFFT =
    OBJ_AMREX_PFFT    =
