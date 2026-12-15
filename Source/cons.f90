@@ -224,6 +224,12 @@ LOGICAL :: SPATIAL_GRAVITY_VARIATION=.FALSE.!< Assume gravity varies as a functi
 LOGICAL :: CHECK_VN=.TRUE.                  !< Check the Von Neumann number
 LOGICAL :: CHECK_FO=.FALSE.                 !< Check the solid phase Fourier number
 LOGICAL :: ADAPTIVE_WALL_NODES=.FALSE.      !< Use r-adaptive moving in-depth solid nodes
+
+LOGICAL :: MULTICELL_EXPOSED_BACKING=.FALSE. !< Allow 1-D EXPOSED backing across multi-cell-thick obstructions
+LOGICAL :: CHECK_SOLID_WARNINGS=.FALSE.     !< Emit .out diagnostics for downgraded EXPOSED backing and stretched pyrolysis
+LOGICAL :: LUMPED_THIN_SOLID=.FALSE.        !< Use lumped-capacitance fast-path for thermally-thin 1-D inert solids
+LOGICAL :: AUTO_UNIFORM_PYROLYSIS_GRID=.FALSE. !< Automatically set STRETCH_FACTOR=1.0 on layers with reacting materials
+LOGICAL :: INTERPOLATE_WALL_DEPTH=.FALSE.   !< Linearly interpolate INSIDE WALL TEMPERATURE at exact DV%DEPTH
 LOGICAL :: LIQUID_DROPLETS=.FALSE.          !< Indicates the existence of liquid droplets
 LOGICAL :: SOLID_PARTICLES=.FALSE.          !< Indicates the existence of solid particles
 LOGICAL :: ORIENTED_PARTICLES=.FALSE.       !< Indicates the existence of particles with a specified orientation
