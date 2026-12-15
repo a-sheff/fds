@@ -250,13 +250,29 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
    LFLAGS_HYPRE_WIN = "$(HYPRE_HOME)\lib\HYPRE.lib"
 endif
 
+# Optional AMReX distributed FFT (PFFT) solver
+AMREX_FFT_DIR ?= ../../../libs/amrex_fft
+ifneq (,$(wildcard $(AMREX_FFT_DIR)/lib/libamrex_3d.a))
+   FFLAGS_AMREX_PFFT = -DWITH_AMREX_PFFT
+   OBJ_AMREX_PFFT    = pfft_amrex_bridge.o
+   LFLAGS_AMREX_PFFT = "$(AMREX_FFT_DIR)/lib/libamrex_3d.a" -L/opt/homebrew/opt/fftw/lib -lfftw3_threads -lfftw3 -lfftw3f_threads -lfftw3f -lstdc++
+   CXX_AMREX_PFFT   ?= $(COMP_CXX)
+   ifeq ($(strip $(CXX_AMREX_PFFT)),)
+      CXX_AMREX_PFFT = mpicxx
+   endif
+else
+   FFLAGS_AMREX_PFFT =
+   OBJ_AMREX_PFFT    =
+   LFLAGS_AMREX_PFFT =
+endif
+
 obj_c = fds_fft_backend.o fds_cpu_geom_pres.o fds_platform_sys.o $(OBJ_AIO_C)
 obj_metal = metal_solver.o metal_geom_pres.o metal_ext_kernels.o
 objwin_c = fds_fft_backend.obj fds_cpu_geom_pres.obj fds_platform_sys.obj $(OBJ_AIO_WIN_C)
 
 obj_mpi = vers.o prec.o cons.o aio_mod.o chem.o prop.o devc.o type.o data.o mesh.o func.o m_apple_gpu.o m_omp_target_gpu.o m_fds_accel.o m_mpi_shm.o gsmv.o smvv.o rcal.o turb.o soot.o \
           pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
-          wall.o fire.o velo.o pres.o init.o dump.o read.o divg.o main.o
+          wall.o fire.o velo.o pres.o pfft_amrex.o init.o dump.o read.o divg.o main.o
 
 objwin_mpi = $(obj_mpi:.o=.obj)
 
@@ -307,6 +323,7 @@ mass.o: FFLAGS += $(FOPENMPFLAGS)
 part.o: FFLAGS += $(FOPENMPFLAGS)
 pois.o: FFLAGS += $(FOPENMPFLAGS)
 pres.o: FFLAGS += $(FOPENMPFLAGS)
+pfft_amrex.o: FFLAGS += $(FOPENMPFLAGS)
 radi.o: FFLAGS += $(FOPENMPFLAGS)
 rcal.o: FFLAGS += $(FOPENMPFLAGS)
 smvv.o: FFLAGS += $(FOPENMPFLAGS)
@@ -330,6 +347,7 @@ mass.obj: FFLAGS += $(FOPENMPFLAGS)
 part.obj: FFLAGS += $(FOPENMPFLAGS)
 pois.obj: FFLAGS += $(FOPENMPFLAGS)
 pres.obj: FFLAGS += $(FOPENMPFLAGS)
+pfft_amrex.obj: FFLAGS += $(FOPENMPFLAGS)
 radi.obj: FFLAGS += $(FOPENMPFLAGS)
 rcal.obj: FFLAGS += $(FOPENMPFLAGS)
 smvv.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -798,8 +816,8 @@ ompi_gnu_osx_arm64 : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_arm64 : CCOMPL = $(GNU_CC_MATCH)
 ompi_gnu_osx_arm64 : FOPENMPFLAGS = -fopenmp
 ompi_gnu_osx_arm64 : obj = fds_ompi_gnu_osx_arm64
-ompi_gnu_osx_arm64 : setup $(obj_c) $(obj_metal) $(obj_mpi)
-	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(obj_metal) $(LFLAGSMKL) $(LFLAGS)
+ompi_gnu_osx_arm64 : setup $(obj_c) $(obj_metal) $(OBJ_AMREX_PFFT) $(obj_mpi)
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(obj_c) $(obj_metal) $(OBJ_AMREX_PFFT) $(LFLAGSMKL) $(LFLAGS)
 
 ompi_gnu_osx_arm64_db : FFLAGS = -O0 -std=f2018 -ggdb -finit-real=snan -finit-integer=-999999 -Wall -Werror -Wunused-parameter -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics -fbounds-check -DWITH_APPLE_SILICON $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
 ompi_gnu_osx_arm64_db : CFLAGS = -O0 -g -Wall -Wextra $(GNU_C_OMP_DBG) $(CFLAGS_FFTW) $(CFLAGSMKL)
@@ -879,12 +897,15 @@ mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o m_apple_
 wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o m_apple_gpu.o m_omp_target_gpu.o
 fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o m_apple_gpu.o
 velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o m_apple_gpu.o m_fds_accel.o m_omp_target_gpu.o
+pfft_amrex_bridge.o : pfft_amrex_bridge.cpp
+	$(CXX_AMREX_PFFT) -O3 -mcpu=native -std=c++20 -fopenmp -Wno-psabi -Wno-deprecated-openmp -I"$(AMREX_FFT_DIR)/include" -I/opt/homebrew/include -I/opt/homebrew/opt/fftw/include -c $< -o $@
 pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o m_fds_accel.o m_apple_gpu.o
+pfft_amrex.o : prec.o cons.o type.o mesh.o pois.o pres.o m_fds_accel.o
 init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o m_fds_accel.o
 dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o aio_mod.o
 read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o
 divg.o : func.o prec.o cons.o type.o mesh.o mass.o ccib.o m_apple_gpu.o m_omp_target_gpu.o
-main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o m_fds_accel.o m_mpi_shm.o aio_mod.o m_apple_gpu.o m_omp_target_gpu.o
+main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pfft_amrex.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o m_fds_accel.o m_mpi_shm.o aio_mod.o m_apple_gpu.o m_omp_target_gpu.o
 
 aio.obj :
 fds_io_uring.obj :
@@ -925,11 +946,12 @@ wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.o
 fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj m_apple_gpu.obj
 velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj m_apple_gpu.obj m_fds_accel.obj m_omp_target_gpu.obj
 pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj m_fds_accel.obj m_apple_gpu.obj
+pfft_amrex.obj : prec.obj cons.obj type.obj mesh.obj pois.obj pres.obj m_fds_accel.obj
 init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj m_fds_accel.obj
 dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj aio_mod.obj
 read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj
 divg.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj ccib.obj m_apple_gpu.obj m_omp_target_gpu.obj
-main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj m_fds_accel.obj m_mpi_shm.obj aio_mod.obj m_apple_gpu.obj m_omp_target_gpu.obj
+main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pfft_amrex.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj m_fds_accel.obj m_mpi_shm.obj aio_mod.obj m_apple_gpu.obj m_omp_target_gpu.obj
 
 #*** Clean Target to remove Object and Module files ***
 

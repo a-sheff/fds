@@ -21,6 +21,7 @@ option(USE_OMP_TARGET      "Enable portable Fortran OpenMP 5.x Target GPU offloa
 set(OMP_TARGET_VENDOR "INTEL" CACHE STRING "OpenMP Target GPU vendor (INTEL, NVIDIA, AMD, HOST_TEST)")
 set_property(CACHE OMP_TARGET_VENDOR PROPERTY STRINGS INTEL NVIDIA AMD HOST_TEST)
 option(USE_APPLE_SILICON   "Enable Apple Silicon Accelerate AMX and Metal GPU solvers" ON)
+option(USE_AMREX_PFFT      "Enable AMReX distributed FFT (PFFT) pressure solver"       OFF)
 option(USE_ASYNC_IO        "Enable native background-thread async DUMP I/O" ON)
 option(USE_IO_URING        "Enable Linux io_uring async I/O (Linux >=5.10)" OFF)
 option(USE_FFTW3           "Use FFTW3 O(N log N) FP64 Poisson backend"      ON)
@@ -86,6 +87,7 @@ add_executable(fds
     Source/fire.f90
     Source/velo.f90
     Source/pres.f90
+    Source/pfft_amrex.f90
     Source/init.f90
     Source/dump.f90
     Source/read.f90
