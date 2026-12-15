@@ -17,6 +17,9 @@ option(USE_SUNDIALS        "Use the sundials library"                       ON)
 option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system"       OFF)
 
 option(USE_OPENMP          "Use OpenMP"                                     ON)
+option(USE_OMP_TARGET      "Enable portable Fortran OpenMP 5.x Target GPU offload" OFF)
+set(OMP_TARGET_VENDOR "INTEL" CACHE STRING "OpenMP Target GPU vendor (INTEL, NVIDIA, AMD, HOST_TEST)")
+set_property(CACHE OMP_TARGET_VENDOR PROPERTY STRINGS INTEL NVIDIA AMD HOST_TEST)
 option(USE_APPLE_SILICON   "Enable Apple Silicon Accelerate AMX and Metal GPU solvers" ON)
 option(USE_ASYNC_IO        "Enable native background-thread async DUMP I/O" ON)
 option(USE_IO_URING        "Enable Linux io_uring async I/O (Linux >=5.10)" OFF)
@@ -58,6 +61,7 @@ add_executable(fds
     Source/mesh.f90
     Source/func.f90
     Source/m_apple_gpu.f90
+    Source/m_omp_target_gpu.f90
     Source/m_fds_accel.f90
     Source/m_mpi_shm.f90
     Source/fds_fft_backend.c
@@ -160,6 +164,33 @@ if (USE_OPENMP)
         find_package(OpenMP QUIET COMPONENTS C)
         if (OpenMP_C_FOUND)
             target_link_libraries(fds PRIVATE OpenMP::OpenMP_C)
+        endif()
+    endif()
+endif()
+
+if (USE_OMP_TARGET)
+    if (OMP_TARGET_VENDOR STREQUAL "HOST_TEST")
+        message(STATUS "FDS OpenMP Target GPU: Host-Test CPU OpenMP verification mode enabled")
+        target_compile_definitions(fds PRIVATE WITH_OMP_TARGET_HOST_TEST)
+    else()
+        message(STATUS "FDS OpenMP Target GPU offload enabled for vendor: ${OMP_TARGET_VENDOR}")
+        target_compile_definitions(fds PRIVATE WITH_OMP_TARGET)
+        if (OMP_TARGET_VENDOR STREQUAL "INTEL")
+            if (WIN32)
+                target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:/Qiopenmp /Qopenmp-targets:spir64>)
+                target_link_options(fds PRIVATE /Qiopenmp /Qopenmp-targets:spir64)
+            else()
+                target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fiopenmp -fopenmp-targets=spir64>)
+                target_link_options(fds PRIVATE -fiopenmp -fopenmp-targets=spir64)
+            endif()
+        elseif (OMP_TARGET_VENDOR STREQUAL "NVIDIA")
+            target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-mp=gpu>)
+            target_link_options(fds PRIVATE -mp=gpu)
+        elseif (OMP_TARGET_VENDOR STREQUAL "AMD")
+            target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fopenmp --offload-arch=native>)
+            target_link_options(fds PRIVATE -fopenmp --offload-arch=native)
+        else()
+            message(FATAL_ERROR "Unsupported OMP_TARGET_VENDOR='${OMP_TARGET_VENDOR}'. Use INTEL, NVIDIA, AMD, or HOST_TEST.")
         endif()
     endif()
 endif()
