@@ -13,6 +13,8 @@
  *       * /sys/kernel/mm/transparent_hugepage/enabled + CPU count diagnostics.
  *   - Windows (_WIN32):
  *       * Large-page availability check (GetLargePageMinimum / SeLockMemoryPrivilege).
+ *       * Cross-platform 64-byte aligned / Windows 2 MiB Large-Page allocator
+ *         (fds_sys_alloc_large_or_aligned / fds_sys_free_large_or_aligned).
  *       * Win32 sequential-scan file open helper (FILE_FLAG_SEQUENTIAL_SCAN).
  */
 
@@ -37,6 +39,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <malloc.h>
 #include <windows.h>
 #endif
 
@@ -110,6 +113,74 @@ int fds_sys_win_large_pages_available(void) {
     return has_priv;
 #else
     return 0;
+#endif
+}
+
+/*
+ * Allocate 64-byte aligned memory, or Windows 2 MiB Large Pages when
+ * FDS_WIN_LARGE_PAGES=1, SeLockMemoryPrivilege is enabled, and nbytes is at
+ * least GetLargePageMinimum(). On Linux, also advises Transparent Huge Pages
+ * (MADV_HUGEPAGE) for buffers >= 4 MiB.
+ *
+ * Sets *used_large_pages = 1 iff Windows MEM_LARGE_PAGES VirtualAlloc succeeded;
+ * caller must pass the returned flag to fds_sys_free_large_or_aligned().
+ */
+void *fds_sys_alloc_large_or_aligned(size_t nbytes, int *used_large_pages) {
+    if (used_large_pages) *used_large_pages = 0;
+    if (nbytes == 0) return NULL;
+#if defined(_WIN32)
+    const char *env = getenv("FDS_WIN_LARGE_PAGES");
+    if (used_large_pages && env && (strcmp(env, "1") == 0 || strcmp(env, "true") == 0)) {
+        if (fds_sys_win_large_pages_available()) {
+            SIZE_T min_lp = GetLargePageMinimum();
+            if (min_lp > 0 && nbytes >= (size_t)min_lp) {
+                size_t rem = nbytes % (size_t)min_lp;
+                size_t rounded = (rem == 0) ? nbytes : (nbytes + ((size_t)min_lp - rem));
+                if (rounded >= nbytes) {
+                    void *p = VirtualAlloc(
+                        NULL,
+                        (SIZE_T)rounded,
+                        MEM_COMMIT | MEM_RESERVE | MEM_LARGE_PAGES,
+                        PAGE_READWRITE);
+                    if (p != NULL) {
+                        *used_large_pages = 1;
+                        return p;
+                    }
+                }
+            }
+        }
+    }
+    return _aligned_malloc(nbytes, 64);
+#elif defined(__linux__)
+    void *p = NULL;
+    if (posix_memalign(&p, 64, nbytes) != 0) {
+        return NULL;
+    }
+    fds_sys_advise_hugepages(p, nbytes);
+    return p;
+#else
+    void *p = NULL;
+    if (posix_memalign(&p, 64, nbytes) != 0) {
+        return NULL;
+    }
+    return p;
+#endif
+}
+
+/*
+ * Free a buffer allocated by fds_sys_alloc_large_or_aligned().
+ */
+void fds_sys_free_large_or_aligned(void *ptr, int used_large_pages) {
+    if (!ptr) return;
+#if defined(_WIN32)
+    if (used_large_pages) {
+        (void)VirtualFree(ptr, 0, MEM_RELEASE);
+    } else {
+        _aligned_free(ptr);
+    }
+#else
+    (void)used_large_pages;
+    free(ptr);
 #endif
 }
 
