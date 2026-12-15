@@ -5883,6 +5883,14 @@ Eligibility for coarsening is evaluated dynamically for each mesh and spectral b
 Any mesh that does not satisfy these criteria---for example, a mesh containing active combustion, internal obstructions, odd or small cell counts, or cut cells---automatically falls back to the standard full-resolution RTE sweep without user intervention. If active combustion later enters a previously coarsened mesh, that mesh reverts automatically to full resolution on the next radiation update.
 
 On an eligible mesh, paired cell widths are combined (supporting stretched grids), gas and particle extinction and emission source terms are restricted to the coarse grid by volume weighting, incoming external boundary intensities are restricted by area-weighted $2 \times 2$ averaging, and the coarsened RTE is swept across the active discrete angles. Outgoing boundary intensities (and full 3D per-angle intensities when oriented particles or \ct{RADF} output files are present) as well as the angle-integrated intensity are then prolongated back to the fine grid via bounded trilinear interpolation so that boundary heat fluxes, mesh-to-mesh intensity exchanges, and the gas-phase radiative divergence are evaluated on the native fine mesh.
+\subsection{Source-Isolated Two-Component Radiation Split (Beta)}
+\label{info:RADI_Source_Split}
+
+In simulations with a localized fire inside a much larger ambient or slowly varying domain, you can optionally decouple bright localized flame emission from the smooth background radiation field by setting \ct{RADIATION_SOURCE_SPLIT=T} on the \ct{RADI} line (default \ct{F}). This opt-in beta feature exploits the linearity of the discrete RTE to keep flame radiation temporally responsive across all discrete angles while sweeping the smooth background on a coarser angular schedule.
+
+When \ct{RADIATION_SOURCE_SPLIT=T} is active, the angular update stride for the background component is controlled by \ct{RADIATION_BG_ANGLE_INCREMENT} (default 5, clamped between 1 and 50). FDS sets \ct{ANGLE_INCREMENT} to \ct{RADIATION_BG_ANGLE_INCREMENT} (capped by \ct{NUMBER_RADIATION_ANGLES}) for the background pass, while sweeping the isolated flame emission across all \ct{NUMBER_RADIATION_ANGLES} solid angles on every radiation update. Because the flame emission is confined to a tight axis-aligned bounding box around active flaming and hot-source cells, each angle sweep in the flame pass marches only over the downwind sub-box starting from the flame bounding box and skips cold upstream cells. Diffuse wall reflections, mirror boundaries, multi-mesh intensity exchanges, and oriented particle or radiometer targets automatically superpose the background and flame contributions.
+
+This option applies to three-dimensional, gray-gas (single-band) Cartesian meshes without immersed-boundary cut cells or \ct{RADF} radiation output files. Two-dimensional, cylindrical, cut-cell, multi-band (wide-band or WSGG), or \ct{RADF}-enabled simulations---as well as meshes with neither localized bright flame cells nor bright incoming flame radiation from a neighboring mesh on a given update---automatically fall back to the standard single-pass RTE sweep.
 
 
 \section{Absorption Coefficient of Gases and Soot}
@@ -13308,6 +13316,9 @@ Keyword                            & Type         & Description                 
 \ct{RADIATION_DT_MAX_MULT}         & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 4              \\ \hline
 \ct{RADIATION_ITERATIONS}          & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 1              \\ \hline
 \ct{RADIATION_TEMP_TOL}            & Real         & Section~\ref{info:RADI_Resolution}   & K               & 10.0           \\ \hline
+\ct{RADIATION_BG_ANGLE_INCREMENT}  & Integer      & Section~\ref{info:RADI_Source_Split} &                 & 5              \\ \hline
+\ct{RADIATION_ITERATIONS}          & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 1              \\ \hline
+\ct{RADIATION_SOURCE_SPLIT}        & Logical      & Section~\ref{info:RADI_Source_Split} &                 & \ct{F}         \\ \hline
 \ct{RADTMP}                        & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\degreeCelsius} & 900            \\ \hline
 %\ct{RANDOM_ROTATION}              & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{F}  \\ \hline
 \ct{TIME_STEP_INCREMENT}           & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3\,(3D),2\,(2D) \\ \hline
