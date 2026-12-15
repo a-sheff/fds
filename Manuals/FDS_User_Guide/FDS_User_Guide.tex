@@ -2498,6 +2498,8 @@ When all the material of a shrinking surface is consumed but \ct{BURN_AWAY} is n
 
 As an opt-in beta performance feature, setting \ct{WALL_SIMD_BATCH=T} on the \ct{MISC} line (default \ct{F}) enables an 8-wide Structure-of-Arrays (SoA) SIMD batched tridiagonal Thomas solver for eligible 1-D inert thermally-thick wall cells. Eligible wall cells sharing the same \ct{SURF} definition (and therefore identical in-depth node count and geometry) are grouped into 8-wide batches and solved simultaneously using the exact discrete Crank--Nicolson formulation, matching the scalar solver for both constant and temperature-dependent material properties, adaptive sub-stepping (\ct{DELTA_TMP_MAX} and \ct{TIME_STEP_FACTOR}), \ct{INSULATED} and \ct{VOID} backings, Dirichlet boundary temperatures, and volumetric \ct{HEAT_SOURCE} terms. Ineligible surfaces---including walls with more than 256 in-depth nodes, pyrolyzing or reacting surfaces, shrinking or burning-away walls (\ct{BURN_AWAY} or variable thickness), surfaces with in-depth radiation penetration, \ct{BACKING='EXPOSED'} coupled walls, 3-D heat conduction (\ct{HT3D=T}), boundary fuel models, particle-emitting surfaces, thin walls, and cut-faces---fall back automatically to the standard scalar \ct{SOLID_HEAT_TRANSFER} solver, as do all walls when liquid droplets, wall condensation, or \ct{CHECK_FO=T} are active.
 
+As an opt-in beta feature, setting \ct{ADAPTIVE_WALL_NODES=T} on the \ct{MISC} line (default \ct{F}) enables $r$-adaptive moving in-depth solid nodes for 1-D single-layer thermally-thick solids containing at least 8 in-depth cells (excluding surfaces with in-depth radiation penetration or \ct{GEOMETRY='INNER CYLINDRICAL'}). Whenever the in-depth temperature span exceeds 20~K, FDS periodically redistributes the fixed number of solid cells toward regions of steep temperature gradient, high temperature curvature, and active pyrolysis using a smoothed monitor function with bounded cell-size grading, and transfers per-component solid masses and sensible enthalpy onto the updated grid via conservative volume-overlap remapping. The integer parameter \ct{ADAPTIVE_WALL_REMESH_INTERVAL} on \ct{MISC} (default 10, clamped to at least 1) sets the number of solid heat-transfer updates between remesh checks (restarting cleanly with full upstream restart-file compatibility, since node coordinates and fields are stored in standard restart arrays). When \ct{ADAPTIVE_WALL_NODES=T}, in-depth solid \ct{DEVC} outputs on eligible adaptive walls evaluate quantities at the specified \ct{DEPTH} using piecewise-linear interpolation across the moving node centers (see Sec.~\ref{info:DEPTH}).
+
 See Sec.~\ref{solid_phase_verification} for ways to check and improve the accuracy of the solid phase calculation.
 
 
@@ -9902,6 +9904,8 @@ To record the solid conductivity (\unit{W/(m.K)}), use \ct{QUANTITY='SOLID CONDU
 
 Note that these inner solid quantities are allowed only for devices (\ct{DEVC}) or profiles (\ct{PROF}), not contoured boundaries (\ct{BNDF}).
 
+When the opt-in beta $r$-adaptive node option \ct{ADAPTIVE_WALL_NODES=T} is enabled on \ct{MISC} (Sec.~\ref{info:solid_phase_stability}), solid cell centers move over time. To prevent step discontinuities at a fixed measurement location, in-depth \ct{DEVC} outputs on eligible adaptive walls---\ct{'INSIDE WALL TEMPERATURE'}, \ct{'SOLID DENSITY'} (total or per \ct{MATL_ID}), \ct{'SOLID SPECIFIC HEAT'}, \ct{'SOLID CONDUCTIVITY'}, \ct{'SOLID MASS FRACTION'}, and \ct{'SOLID ENTHALPY'}---are evaluated by piecewise-linear interpolation between the moving node centers bracketing the requested \ct{DEPTH} (and linearly to the front or back surface temperature when \ct{DEPTH} lies between a boundary surface and its adjacent cell center). In this mode, \ct{'INSIDE WALL DEPTH'} returns the clamped target depth, and \ct{PROF} profiles output values at the current moving node coordinates.
+
 \subsubsection{Back Surface Temperature}
 \label{info:BACK}
 
@@ -12812,6 +12816,8 @@ Keyword                                         & Type         & Description    
 \hline
 Keyword                                         & Type         & Description                             & Units        & Default   \\ \hline  \hline
 \endhead
+\ct{ADAPTIVE_WALL_NODES}                        & Logical      & Section~\ref{info:solid_phase_stability}&              & \ct{F}           \\ \hline
+\ct{ADAPTIVE_WALL_REMESH_INTERVAL}              & Integer      & Section~\ref{info:solid_phase_stability}&              & 10               \\ \hline
 \ct{AEROSOL_AL2O3}                              & Logical      & Section~\ref{info:RADI_Gas_and_Soot}    &              & \ct{F}           \\ \hline
 \ct{AEROSOL_SCRUBBING}                          & Logical      & Section~\ref{info:scrubbing}            &              & \ct{F}           \\ \hline
 \ct{AGGLOMERATION}                              & Logical      & Section~\ref{info:agglomeration}        &              & \ct{T}           \\ \hline
