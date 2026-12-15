@@ -22,12 +22,13 @@ SUBROUTINE SETTLING_VELOCITY(NM)
 ! Routine for gravitational sedimentation and
 ! thermophoretic movement in gas phase.
 
-USE PHYSICAL_FUNCTIONS, ONLY: GET_VISCOSITY,GET_CONDUCTIVITY,CUNNINGHAM
+USE PHYSICAL_FUNCTIONS, ONLY: GET_VISCOSITY,GET_CONDUCTIVITY,CUNNINGHAM,FRACTAL_AGGREGATE_PROPS
 USE GLOBAL_CONSTANTS, ONLY: PREDICTOR,GVEC,NULL_BOUNDARY,OPEN_BOUNDARY,INTERPOLATED_BOUNDARY,&
                             GRAVITATIONAL_SETTLING,THERMOPHORETIC_SETTLING
 REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES),TMP_G,MU_G,K_G,KN,KN_FAC,CN,ALPHA,DTDN,PRES_G,RHO_G,GRAV_VEL
 REAL(EB) :: GRAV_FAC(N_TRACKED_SPECIES),THERM_DIAM(N_TRACKED_SPECIES),MEAN_DIAM(N_TRACKED_SPECIES),COND_SOLID(N_TRACKED_SPECIES)
-REAL(EB) :: V_LOC,FLUX_VAL,THERM_BASE,INV_MU
+REAL(EB) :: V_LOC,FLUX_VAL,THERM_BASE,INV_MU,K_TH,KN_AGG,PHI_AGG
+LOGICAL :: IS_FRACTAL
 REAL(EB), PARAMETER :: CS=1.17_EB,CT=2.2_EB,CM=1.146_EB
 REAL(EB), PARAMETER :: CM3=3._EB*CM,CS2=CS*2._EB,CT2=2._EB*CT
 INTEGER, INTENT(IN) :: NM
@@ -97,7 +98,8 @@ ENDDO WALL_LOOP
 
 ! X-faces: compute shared gas properties ONCE per face across all depositing species (parallel over K)
 !$OMP PARALLEL DO SCHEDULE(STATIC) &
-!$OMP& PRIVATE(K,J,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G,THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL)
+!$OMP& PRIVATE(K,J,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G, &
+!$OMP&         THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL,K_TH,KN_AGG,PHI_AGG,IS_FRACTAL)
 DO K=1,KBAR
    DO J=1,JBAR
       DO I=0,IBAR
@@ -119,17 +121,29 @@ DO K=1,KBAR
          DO IDEP=1,N_DEP
             N = DEP_SPEC(IDEP)
             V_LOC = 0._EB
-            IF (THERMOPHORETIC_SETTLING) THEN
-               KN = KN_FAC/THERM_DIAM(IDEP)
-               CN = CUNNINGHAM(KN)
-               ALPHA = K_G/COND_SOLID(IDEP)
-               V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
-            ENDIF
-            IF (GRAVITATIONAL_SETTLING) THEN
-               KN = KN_FAC/MEAN_DIAM(IDEP)
-               CN = CUNNINGHAM(KN)
-               GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
-               V_LOC = V_LOC + GVEC(1)*GRAV_VEL
+            IS_FRACTAL = (SPECIES_MIXTURE(N)%FRACTAL_DIMENSION < 2.99_EB .AND. MEAN_DIAM(IDEP) > 1.01_EB*THERM_DIAM(IDEP))
+            IF (IS_FRACTAL) THEN
+               CALL FRACTAL_AGGREGATE_PROPS(MEAN_DIAM(IDEP),THERM_DIAM(IDEP),SPECIES_MIXTURE(N)%FRACTAL_DIMENSION,&
+                                            SPECIES_MIXTURE(N)%FRACTAL_PREFACTOR,KN_FAC,K_G,COND_SOLID(IDEP),K_TH,KN_AGG,PHI_AGG)
+               IF (THERMOPHORETIC_SETTLING) V_LOC = V_LOC + K_TH*MU_G/(TMP_G*RHO_G)*DTDN
+               IF (GRAVITATIONAL_SETTLING) THEN
+                  CN = CUNNINGHAM(KN_AGG)
+                  GRAV_VEL = PHI_AGG*GRAV_FAC(IDEP)*CN*INV_MU
+                  V_LOC = V_LOC + GVEC(1)*GRAV_VEL
+               ENDIF
+            ELSE
+               IF (THERMOPHORETIC_SETTLING) THEN
+                  KN = KN_FAC/THERM_DIAM(IDEP)
+                  CN = CUNNINGHAM(KN)
+                  ALPHA = K_G/COND_SOLID(IDEP)
+                  V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
+               ENDIF
+               IF (GRAVITATIONAL_SETTLING) THEN
+                  KN = KN_FAC/MEAN_DIAM(IDEP)
+                  CN = CUNNINGHAM(KN)
+                  GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
+                  V_LOC = V_LOC + GVEC(1)*GRAV_VEL
+               ENDIF
             ENDIF
             FLUX_VAL = R(I)*FX(I,J,K,N)*V_LOC
             IF (I >= 1) THEN
@@ -147,7 +161,8 @@ ENDDO
 
 ! Y-faces: compute shared gas properties ONCE per face across all depositing species (parallel over K)
 !$OMP PARALLEL DO SCHEDULE(STATIC) &
-!$OMP& PRIVATE(K,J,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G,THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL)
+!$OMP& PRIVATE(K,J,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G, &
+!$OMP&         THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL,K_TH,KN_AGG,PHI_AGG,IS_FRACTAL)
 DO K=1,KBAR
    DO J=0,JBAR
       DO I=1,IBAR
@@ -168,17 +183,29 @@ DO K=1,KBAR
          DO IDEP=1,N_DEP
             N = DEP_SPEC(IDEP)
             V_LOC = 0._EB
-            IF (THERMOPHORETIC_SETTLING) THEN
-               KN = KN_FAC/THERM_DIAM(IDEP)
-               CN = CUNNINGHAM(KN)
-               ALPHA = K_G/COND_SOLID(IDEP)
-               V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
-            ENDIF
-            IF (GRAVITATIONAL_SETTLING) THEN
-               KN = KN_FAC/MEAN_DIAM(IDEP)
-               CN = CUNNINGHAM(KN)
-               GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
-               V_LOC = V_LOC + GVEC(2)*GRAV_VEL
+            IS_FRACTAL = (SPECIES_MIXTURE(N)%FRACTAL_DIMENSION < 2.99_EB .AND. MEAN_DIAM(IDEP) > 1.01_EB*THERM_DIAM(IDEP))
+            IF (IS_FRACTAL) THEN
+               CALL FRACTAL_AGGREGATE_PROPS(MEAN_DIAM(IDEP),THERM_DIAM(IDEP),SPECIES_MIXTURE(N)%FRACTAL_DIMENSION,&
+                                            SPECIES_MIXTURE(N)%FRACTAL_PREFACTOR,KN_FAC,K_G,COND_SOLID(IDEP),K_TH,KN_AGG,PHI_AGG)
+               IF (THERMOPHORETIC_SETTLING) V_LOC = V_LOC + K_TH*MU_G/(TMP_G*RHO_G)*DTDN
+               IF (GRAVITATIONAL_SETTLING) THEN
+                  CN = CUNNINGHAM(KN_AGG)
+                  GRAV_VEL = PHI_AGG*GRAV_FAC(IDEP)*CN*INV_MU
+                  V_LOC = V_LOC + GVEC(2)*GRAV_VEL
+               ENDIF
+            ELSE
+               IF (THERMOPHORETIC_SETTLING) THEN
+                  KN = KN_FAC/THERM_DIAM(IDEP)
+                  CN = CUNNINGHAM(KN)
+                  ALPHA = K_G/COND_SOLID(IDEP)
+                  V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
+               ENDIF
+               IF (GRAVITATIONAL_SETTLING) THEN
+                  KN = KN_FAC/MEAN_DIAM(IDEP)
+                  CN = CUNNINGHAM(KN)
+                  GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
+                  V_LOC = V_LOC + GVEC(2)*GRAV_VEL
+               ENDIF
             ENDIF
             FLUX_VAL = FY(I,J,K,N)*V_LOC
             IF (J >= 1) THEN
@@ -196,7 +223,8 @@ ENDDO
 
 ! Z-faces: compute shared gas properties ONCE per face across all depositing species (parallel over J, race-free in K)
 !$OMP PARALLEL DO SCHEDULE(STATIC) &
-!$OMP& PRIVATE(J,K,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G,THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL)
+!$OMP& PRIVATE(J,K,I,IDEP,N,TMP_G,ZZ_GET,RHO_G,PRES_G,DTDN,MU_G,INV_MU,KN_FAC,K_G, &
+!$OMP&         THERM_BASE,KN,CN,ALPHA,GRAV_VEL,V_LOC,FLUX_VAL,K_TH,KN_AGG,PHI_AGG,IS_FRACTAL)
 DO J=1,JBAR
    DO K=0,KBAR
       DO I=1,IBAR
@@ -217,17 +245,29 @@ DO J=1,JBAR
          DO IDEP=1,N_DEP
             N = DEP_SPEC(IDEP)
             V_LOC = 0._EB
-            IF (THERMOPHORETIC_SETTLING) THEN
-               KN = KN_FAC/THERM_DIAM(IDEP)
-               CN = CUNNINGHAM(KN)
-               ALPHA = K_G/COND_SOLID(IDEP)
-               V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
-            ENDIF
-            IF (GRAVITATIONAL_SETTLING) THEN
-               KN = KN_FAC/MEAN_DIAM(IDEP)
-               CN = CUNNINGHAM(KN)
-               GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
-               V_LOC = V_LOC + GVEC(3)*GRAV_VEL
+            IS_FRACTAL = (SPECIES_MIXTURE(N)%FRACTAL_DIMENSION < 2.99_EB .AND. MEAN_DIAM(IDEP) > 1.01_EB*THERM_DIAM(IDEP))
+            IF (IS_FRACTAL) THEN
+               CALL FRACTAL_AGGREGATE_PROPS(MEAN_DIAM(IDEP),THERM_DIAM(IDEP),SPECIES_MIXTURE(N)%FRACTAL_DIMENSION,&
+                                            SPECIES_MIXTURE(N)%FRACTAL_PREFACTOR,KN_FAC,K_G,COND_SOLID(IDEP),K_TH,KN_AGG,PHI_AGG)
+               IF (THERMOPHORETIC_SETTLING) V_LOC = V_LOC + K_TH*MU_G/(TMP_G*RHO_G)*DTDN
+               IF (GRAVITATIONAL_SETTLING) THEN
+                  CN = CUNNINGHAM(KN_AGG)
+                  GRAV_VEL = PHI_AGG*GRAV_FAC(IDEP)*CN*INV_MU
+                  V_LOC = V_LOC + GVEC(3)*GRAV_VEL
+               ENDIF
+            ELSE
+               IF (THERMOPHORETIC_SETTLING) THEN
+                  KN = KN_FAC/THERM_DIAM(IDEP)
+                  CN = CUNNINGHAM(KN)
+                  ALPHA = K_G/COND_SOLID(IDEP)
+                  V_LOC = V_LOC + (ALPHA+CT*KN)*CN/((1._EB+CM3*KN)*(1._EB+2._EB*ALPHA+CT2*KN))*THERM_BASE
+               ENDIF
+               IF (GRAVITATIONAL_SETTLING) THEN
+                  KN = KN_FAC/MEAN_DIAM(IDEP)
+                  CN = CUNNINGHAM(KN)
+                  GRAV_VEL = GRAV_FAC(IDEP)*CN*INV_MU
+                  V_LOC = V_LOC + GVEC(3)*GRAV_VEL
+               ENDIF
             ENDIF
             FLUX_VAL = FZ(I,J,K,N)*V_LOC
             IF (K >= 1) THEN

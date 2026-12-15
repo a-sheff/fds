@@ -2580,6 +2580,49 @@ ENDIF
 END FUNCTION CUNNINGHAM
 
 
+!> \brief Compute fractal-aggregate thermophoretic coefficient, adjusted-sphere Knudsen number,
+!>        and solid packing fraction (Sorensen 2011; Zhang-Thajudeen-Hogan 2012; Suzuki-Kuwana-Dobashi 2009;
+!>        Mackowski 2006; Talbot 1980). Reduces identically to Talbot's sphere equation for Df>=3 or dm<=dp.
+
+SUBROUTINE FRACTAL_AGGREGATE_PROPS(D_M,D_P,D_F,K_F,KN_FAC,K_G,K_P,K_TH,KN_AGG,PHI_AGG)
+
+REAL(EB), INTENT(IN)  :: D_M,D_P,D_F,K_F,KN_FAC,K_G,K_P
+REAL(EB), INTENT(OUT) :: K_TH,KN_AGG,PHI_AGG
+REAL(EB), PARAMETER :: CS=1.17_EB,CT=2.2_EB,CM=1.146_EB
+REAL(EB), PARAMETER :: CM3=3._EB*CM,CS2=2._EB*CS,CT2=2._EB*CT
+REAL(EB) :: DF_C,RATIO,X_MOB,N_P,W3,PA_DLCA,PA_COMP,PA_RATIO,ETA_SH,KN_P,ALPHA,K_TH_BASE,F_SHIELD
+
+ALPHA = K_G / MAX(K_P, TWENTY_EPSILON_EB)
+
+IF (D_F < 2.99_EB .AND. D_M > 1.01_EB*D_P .AND. D_P > TWENTY_EPSILON_EB) THEN
+   DF_C  = MAX(1.5_EB, MIN(3._EB, D_F))
+   RATIO = D_M / D_P
+   ! Sorensen (2011) mass-mobility exponent (0.46 at Df=1.8, 1/3 at Df=3.0)
+   X_MOB = 0.46_EB + (ONTH - 0.46_EB)*(DF_C - 1.8_EB)/1.2_EB
+   N_P   = 1._EB + MAX(0.1_EB, K_F/1.3_EB)*(RATIO**(1._EB/X_MOB) - 1._EB)
+   W3    = MAX(0._EB, MIN(1._EB, (DF_C - 1.8_EB)/1.2_EB))
+   ! Meakin-Donn-Mulholland (1989) / Sorensen (2011) orientation-averaged projected area ratio PA/(pi*rp^2)
+   PA_DLCA  = 0.4784_EB*N_P + 0.5218_EB*(N_P**0.7697_EB)
+   PA_COMP  = N_P**TWTH
+   PA_RATIO = (1._EB - W3)*PA_DLCA + W3*PA_COMP
+   ETA_SH   = MIN(1._EB, PA_RATIO / MAX(1._EB, N_P))
+   PHI_AGG  = MIN(1._EB, N_P / (RATIO**3))
+   ! Zhang-Thajudeen-Hogan (2012) adjusted-sphere momentum-transfer Knudsen number: Kn = lambda*pi*R_H/PA
+   KN_P     = KN_FAC / D_P
+   KN_AGG   = KN_P * RATIO / MAX(1._EB, PA_RATIO)
+   ! Transition-regime Talbot coefficient at Kn_agg with Suzuki (2009) / Mackowski (2006) shielding bridge
+   K_TH_BASE = CS2*(ALPHA + CT*KN_AGG)*CUNNINGHAM(KN_AGG)/((1._EB + CM3*KN_AGG)*(1._EB + 2._EB*ALPHA + CT2*KN_AGG))
+   F_SHIELD  = (KN_AGG + SQRT(ETA_SH)) / (1._EB + KN_AGG)
+   K_TH      = F_SHIELD * K_TH_BASE
+ELSE
+   PHI_AGG = 1._EB
+   KN_AGG  = KN_FAC / MAX(D_P, TWENTY_EPSILON_EB)
+   K_TH    = CS2*(ALPHA + CT*KN_AGG)*CUNNINGHAM(KN_AGG)/((1._EB + CM3*KN_AGG)*(1._EB + 2._EB*ALPHA + CT2*KN_AGG))
+ENDIF
+
+END SUBROUTINE FRACTAL_AGGREGATE_PROPS
+
+
 !> \brief Compute the surface (mass or energy) density of a wall cell
 !> \param MODE Indicator of returned quantity (0) kg/m2, (1) kg/m3, (2) kJ/m2, (3) kJ/m3, (4) K
 !> \param SF Pointer to SURFACE
