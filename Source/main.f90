@@ -160,7 +160,7 @@ ENDIF
 ! Print OpenMP thread status
 
 CALL OPENMP_PRINT_STATUS
-CALL FDS_ACCEL_INIT_RUNTIME(MY_RANK) ! [HOOK:platform-accel]
+CALL FDS_ACCEL_INIT_RUNTIME(MY_RANK, N_MPI_PROCESSES) ! [HOOK:platform-accel]
 CALL MPI_SHM_INIT_ENV()
 
 ! Set up send and receive buffer counts and displacements
