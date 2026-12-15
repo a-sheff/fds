@@ -296,6 +296,10 @@ LOGICAL :: WALL_SIMD_BATCH=.FALSE.                  !< Use opt-in SoA SIMD batch
 
 LOGICAL :: WALL_SUPERCELL_TILING=.FALSE.            !< Flag to enable dynamic 2x2 super-wall tiling for inert surfaces
 
+LOGICAL :: MIXED_CONVECTION_GLOBAL=.FALSE.          !< Global default for Churchill cubic mixed-convection HTC blend
+LOGICAL :: LOCAL_IMPINGING_JET_GLOBAL=.FALSE.       !< Global default for local normal impinging-jet stagnation HTC
+LOGICAL :: BLOWING_CORRECTION_GLOBAL=.FALSE.        !< Global default for Spalding pyrolysis-blowing HTC correction
+
 INTEGER, ALLOCATABLE, DIMENSION(:) :: CHANGE_TIME_STEP_INDEX      !< Flag to indicate if a mesh needs to change time step
 INTEGER, ALLOCATABLE, DIMENSION(:) :: SETUP_PRESSURE_ZONES_INDEX  !< Flag to indicate if a mesh needs to keep searching for ZONEs
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: MAX_CELL_ASPECT_RATIO      !< Max cell aspect ratio for each mesh
