@@ -4176,11 +4176,13 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       IF (M2%NIC_S>0 .AND. ALLOCATED(M2%IL_BG_S)) THEN
          DO LL=1,M2%NIC_S
             ILW_OLD = M2%IL_BG_S(LL,:)
-            M2%IL_BG_S(LL,:) = 0._EB
-            DO I_INTP=1,N_INTP
-               M2%IL_BG_S(LL,:) = M2%IL_BG_S(LL,:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+            DO NNEW = 1, NRA
+               RSUM_ROW = 0._EB
+               DO I_OV = 1, N_OV(NNEW)
+                  RSUM_ROW = RSUM_ROW + W_OV(NNEW, I_OV) * ILW_OLD(IDX_OV(NNEW, I_OV))
+               ENDDO
+               M2%IL_BG_S(LL, NNEW) = RSUM_ROW
             ENDDO
-            M2%IL_BG_S(LL,:) = M2%IL_BG_S(LL,:)/RSA(:)
          ENDDO
       ENDIF
    ENDDO
