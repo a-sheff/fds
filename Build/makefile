@@ -229,9 +229,9 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
    LFLAGS_HYPRE_WIN = ${HYPRE_HOME}\lib\HYPRE.lib
 endif
 
-obj_c = fds_fft_backend.o fds_platform_sys.o $(OBJ_AIO_C)
+obj_c = fds_fft_backend.o fds_cpu_geom_pres.o fds_platform_sys.o $(OBJ_AIO_C)
 obj_metal = metal_solver.o metal_geom_pres.o metal_ext_kernels.o
-objwin_c = fds_fft_backend.obj fds_platform_sys.obj $(OBJ_AIO_WIN_C)
+objwin_c = fds_fft_backend.obj fds_cpu_geom_pres.obj fds_platform_sys.obj $(OBJ_AIO_WIN_C)
 
 obj_mpi = vers.o prec.o cons.o aio_mod.o chem.o prop.o devc.o type.o data.o mesh.o func.o m_apple_gpu.o m_fds_accel.o gsmv.o smvv.o rcal.o turb.o soot.o \
           pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
@@ -769,6 +769,7 @@ ompi_gnu_osx_arm64_pgo_use : setup $(obj_c) $(obj_metal) $(obj_mpi)
 aio.o :
 fds_io_uring.o :
 fds_fft_backend.o :
+fds_cpu_geom_pres.o :
 fds_platform_sys.o :
 vers.o : .git_hash_stamp
 prec.o :
@@ -785,7 +786,7 @@ mesh.o : prec.o type.o
 func.o : prec.o prop.o cons.o type.o mesh.o devc.o
 m_apple_gpu.o : prec.o cons.o type.o mesh.o func.o devc.o
 metal_solver.o metal_geom_pres.o metal_ext_kernels.o : metal_solver_shared.h
-m_fds_accel.o : prec.o m_apple_gpu.o
+m_fds_accel.o : prec.o cons.o type.o mesh.o m_apple_gpu.o
 gsmv.o : prec.o func.o cons.o mesh.o
 smvv.o : geom.o prec.o func.o cons.o data.o aio_mod.o
 turb.o : prec.o func.o cons.o mesh.o m_apple_gpu.o
@@ -812,6 +813,7 @@ main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o v
 aio.obj :
 fds_io_uring.obj :
 fds_fft_backend.obj :
+fds_cpu_geom_pres.obj :
 fds_platform_sys.obj :
 vers.obj : .git_hash_stamp
 prec.obj :
@@ -827,7 +829,7 @@ rcal.obj : func.obj prec.obj cons.obj
 mesh.obj : prec.obj type.obj
 func.obj : prec.obj prop.obj cons.obj type.obj mesh.obj devc.obj
 m_apple_gpu.obj : prec.obj cons.obj type.obj mesh.obj func.obj devc.obj
-m_fds_accel.obj : prec.obj m_apple_gpu.obj
+m_fds_accel.obj : prec.obj cons.obj type.obj mesh.obj m_apple_gpu.obj
 gsmv.obj : prec.obj func.obj cons.obj mesh.obj
 smvv.obj : geom.obj prec.obj func.obj cons.obj data.obj aio_mod.obj
 turb.obj : prec.obj func.obj cons.obj mesh.obj m_apple_gpu.obj

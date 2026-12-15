@@ -571,8 +571,9 @@ static void run_separable_yz(const FdsFftMeshPlan *p, int forward) {
 
     /* 1. Transform along Y (contiguous lines of length M) */
     const int total_y = L * N;
+    const size_t lmn_sep = (size_t)L * (size_t)M * (size_t)N;
 #ifdef _OPENMP
-#pragma omp parallel
+#pragma omp parallel if (lmn_sep >= 16384UL)
 #endif
     {
         fftw_complex *cpx_local = NULL;
@@ -598,7 +599,7 @@ static void run_separable_yz(const FdsFftMeshPlan *p, int forward) {
 
     /* 2. Transpose each (M x N) slice -> tmp (N x M) so Z is unit-stride */
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (lmn_sep >= 16384UL)
 #endif
     for (int i = 0; i < L; ++i) {
         const double *src = ft  + (size_t)i * MN_pad;
@@ -619,7 +620,7 @@ static void run_separable_yz(const FdsFftMeshPlan *p, int forward) {
     /* 3. Transform along Z (now contiguous lines of length N) */
     const int total_z = L * M;
 #ifdef _OPENMP
-#pragma omp parallel
+#pragma omp parallel if (lmn_sep >= 16384UL)
 #endif
     {
         fftw_complex *cpx_local = NULL;
@@ -645,7 +646,7 @@ static void run_separable_yz(const FdsFftMeshPlan *p, int forward) {
 
     /* 4. Transpose back tmp (N x M) -> ft (M x N) */
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (lmn_sep >= 16384UL)
 #endif
     for (int i = 0; i < L; ++i) {
         const double *src = tmp + (size_t)i * MN_pad;
@@ -710,96 +711,109 @@ int fds_fft_h3czss(
     const double dlzrcp = 1.0 / dz;
     const double twdzsq = 2.0 / (dz * dz);
 
-    /* Step 1: Enter boundary data into F (identical to pois.f90:240-338) */
-    if (lp == 2 || lp == 3) {
-        const double fac = 2.0 * p->a_bc0;
-        for (int k = 0; k < N; ++k) {
-            for (int j = 0; j < M; ++j) {
-                f[(size_t)j * stride_j + (size_t)k * stride_k] -= fac * bdxs[j + k * mdimf];
+    /* Step 1: Enter boundary data into F (identical to pois.f90:240-338).
+     * NULL boundary pointers denote homogeneous zero BCs (used by FFT preconditioners). */
+    if (bdxs) {
+        if (lp == 2 || lp == 3) {
+            const double fac = 2.0 * p->a_bc0;
+            for (int k = 0; k < N; ++k) {
+                for (int j = 0; j < M; ++j) {
+                    f[(size_t)j * stride_j + (size_t)k * stride_k] -= fac * bdxs[j + k * mdimf];
+                }
             }
-        }
-    } else if (lp == 4 || lp == 5) {
-        const double fac = p->a_bc0 * dx;
-        for (int k = 0; k < N; ++k) {
-            for (int j = 0; j < M; ++j) {
-                f[(size_t)j * stride_j + (size_t)k * stride_k] += fac * bdxs[j + k * mdimf];
-            }
-        }
-    }
-
-    if (lp == 2 || lp == 5) {
-        const double fac = 2.0 * p->c_bcL;
-        for (int k = 0; k < N; ++k) {
-            for (int j = 0; j < M; ++j) {
-                f[(size_t)(L - 1) + (size_t)j * stride_j + (size_t)k * stride_k] -= fac * bdxf[j + k * mdimf];
-            }
-        }
-    } else if (lp == 3 || lp == 4) {
-        const double fac = p->c_bcL * dx;
-        for (int k = 0; k < N; ++k) {
-            for (int j = 0; j < M; ++j) {
-                f[(size_t)(L - 1) + (size_t)j * stride_j + (size_t)k * stride_k] -= fac * bdxf[j + k * mdimf];
+        } else if (lp == 4 || lp == 5) {
+            const double fac = p->a_bc0 * dx;
+            for (int k = 0; k < N; ++k) {
+                for (int j = 0; j < M; ++j) {
+                    f[(size_t)j * stride_j + (size_t)k * stride_k] += fac * bdxs[j + k * mdimf];
+                }
             }
         }
     }
 
-    if (mp == 2 || mp == 3) {
-        for (int k = 0; k < N; ++k) {
-            double *fk = f + (size_t)k * stride_k;
-            const double *bs = bdys + (size_t)k * (size_t)ldimf;
-            for (int i = 0; i < L; ++i) fk[i] -= bs[i] * twdysq;
-        }
-    } else if (mp == 4 || mp == 5) {
-        for (int k = 0; k < N; ++k) {
-            double *fk = f + (size_t)k * stride_k;
-            const double *bs = bdys + (size_t)k * (size_t)ldimf;
-            for (int i = 0; i < L; ++i) fk[i] += bs[i] * dlyrcp;
-        }
-    }
-
-    if (mp == 2 || mp == 5) {
-        const size_t y_hi = (size_t)(M - 1) * stride_j;
-        for (int k = 0; k < N; ++k) {
-            double *fk = f + y_hi + (size_t)k * stride_k;
-            const double *bf = bdyf + (size_t)k * (size_t)ldimf;
-            for (int i = 0; i < L; ++i) fk[i] -= bf[i] * twdysq;
-        }
-    } else if (mp == 3 || mp == 4) {
-        const size_t y_hi = (size_t)(M - 1) * stride_j;
-        for (int k = 0; k < N; ++k) {
-            double *fk = f + y_hi + (size_t)k * stride_k;
-            const double *bf = bdyf + (size_t)k * (size_t)ldimf;
-            for (int i = 0; i < L; ++i) fk[i] -= bf[i] * dlyrcp;
+    if (bdxf) {
+        if (lp == 2 || lp == 5) {
+            const double fac = 2.0 * p->c_bcL;
+            for (int k = 0; k < N; ++k) {
+                for (int j = 0; j < M; ++j) {
+                    f[(size_t)(L - 1) + (size_t)j * stride_j + (size_t)k * stride_k] -= fac * bdxf[j + k * mdimf];
+                }
+            }
+        } else if (lp == 3 || lp == 4) {
+            const double fac = p->c_bcL * dx;
+            for (int k = 0; k < N; ++k) {
+                for (int j = 0; j < M; ++j) {
+                    f[(size_t)(L - 1) + (size_t)j * stride_j + (size_t)k * stride_k] -= fac * bdxf[j + k * mdimf];
+                }
+            }
         }
     }
 
-    if (np == 2 || np == 3) {
-        for (int j = 0; j < M; ++j) {
-            double *fj = f + (size_t)j * stride_j;
-            const double *bs = bdzs + (size_t)j * (size_t)ldimf;
-            for (int i = 0; i < L; ++i) fj[i] -= bs[i] * twdzsq;
-        }
-    } else if (np == 4 || np == 5) {
-        for (int j = 0; j < M; ++j) {
-            double *fj = f + (size_t)j * stride_j;
-            const double *bs = bdzs + (size_t)j * (size_t)ldimf;
-            for (int i = 0; i < L; ++i) fj[i] += bs[i] * dlzrcp;
+    if (bdys) {
+        if (mp == 2 || mp == 3) {
+            for (int k = 0; k < N; ++k) {
+                double *fk = f + (size_t)k * stride_k;
+                const double *bs = bdys + (size_t)k * (size_t)ldimf;
+                for (int i = 0; i < L; ++i) fk[i] -= bs[i] * twdysq;
+            }
+        } else if (mp == 4 || mp == 5) {
+            for (int k = 0; k < N; ++k) {
+                double *fk = f + (size_t)k * stride_k;
+                const double *bs = bdys + (size_t)k * (size_t)ldimf;
+                for (int i = 0; i < L; ++i) fk[i] += bs[i] * dlyrcp;
+            }
         }
     }
 
-    if (np == 2 || np == 5) {
-        const size_t z_hi = (size_t)(N - 1) * stride_k;
-        for (int j = 0; j < M; ++j) {
-            double *fj = f + (size_t)j * stride_j + z_hi;
-            const double *bf = bdzf + (size_t)j * (size_t)ldimf;
-            for (int i = 0; i < L; ++i) fj[i] -= bf[i] * twdzsq;
+    if (bdyf) {
+        if (mp == 2 || mp == 5) {
+            const size_t y_hi = (size_t)(M - 1) * stride_j;
+            for (int k = 0; k < N; ++k) {
+                double *fk = f + y_hi + (size_t)k * stride_k;
+                const double *bf = bdyf + (size_t)k * (size_t)ldimf;
+                for (int i = 0; i < L; ++i) fk[i] -= bf[i] * twdysq;
+            }
+        } else if (mp == 3 || mp == 4) {
+            const size_t y_hi = (size_t)(M - 1) * stride_j;
+            for (int k = 0; k < N; ++k) {
+                double *fk = f + y_hi + (size_t)k * stride_k;
+                const double *bf = bdyf + (size_t)k * (size_t)ldimf;
+                for (int i = 0; i < L; ++i) fk[i] -= bf[i] * dlyrcp;
+            }
         }
-    } else if (np == 3 || np == 4) {
-        const size_t z_hi = (size_t)(N - 1) * stride_k;
-        for (int j = 0; j < M; ++j) {
-            double *fj = f + (size_t)j * stride_j + z_hi;
-            const double *bf = bdzf + (size_t)j * (size_t)ldimf;
-            for (int i = 0; i < L; ++i) fj[i] -= bf[i] * dlzrcp;
+    }
+
+    if (bdzs) {
+        if (np == 2 || np == 3) {
+            for (int j = 0; j < M; ++j) {
+                double *fj = f + (size_t)j * stride_j;
+                const double *bs = bdzs + (size_t)j * (size_t)ldimf;
+                for (int i = 0; i < L; ++i) fj[i] -= bs[i] * twdzsq;
+            }
+        } else if (np == 4 || np == 5) {
+            for (int j = 0; j < M; ++j) {
+                double *fj = f + (size_t)j * stride_j;
+                const double *bs = bdzs + (size_t)j * (size_t)ldimf;
+                for (int i = 0; i < L; ++i) fj[i] += bs[i] * dlzrcp;
+            }
+        }
+    }
+
+    if (bdzf) {
+        if (np == 2 || np == 5) {
+            const size_t z_hi = (size_t)(N - 1) * stride_k;
+            for (int j = 0; j < M; ++j) {
+                double *fj = f + (size_t)j * stride_j + z_hi;
+                const double *bf = bdzf + (size_t)j * (size_t)ldimf;
+                for (int i = 0; i < L; ++i) fj[i] -= bf[i] * twdzsq;
+            }
+        } else if (np == 3 || np == 4) {
+            const size_t z_hi = (size_t)(N - 1) * stride_k;
+            for (int j = 0; j < M; ++j) {
+                double *fj = f + (size_t)j * stride_j + z_hi;
+                const double *bf = bdzf + (size_t)j * (size_t)ldimf;
+                for (int i = 0; i < L; ++i) fj[i] -= bf[i] * dlzrcp;
+            }
         }
     }
 
@@ -829,9 +843,10 @@ int fds_fft_h3czss(
     double * __restrict__ ft = p->ft;
     const size_t MN     = p->MN;
     const size_t MN_pad = p->MN_pad;
+    const size_t lmn    = (size_t)L * MN;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (lmn >= 16384UL)
 #endif
     for (int k = 0; k < N; ++k) {
         const size_t k_off_f  = (size_t)k * stride_k;
@@ -854,7 +869,7 @@ int fds_fft_h3czss(
     /* Step 4: Forward 2D transform in (Y, Z) */
     if (p->use_2d_plan) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (lmn >= 16384UL)
 #endif
         for (int i = 0; i < L; ++i) {
             double *slice = ft + (size_t)i * MN_pad;
@@ -1009,7 +1024,7 @@ int fds_fft_h3czss(
     /* Step 6: Inverse 2D transform in (Y, Z) */
     if (p->use_2d_plan) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (lmn >= 16384UL)
 #endif
         for (int i = 0; i < L; ++i) {
             double *slice = ft + (size_t)i * MN_pad;
@@ -1039,7 +1054,7 @@ int fds_fft_h3czss(
 
     /* Step 8: Cache-tiled unpack FT(MN_pad, L) -> F(L, M, N) with fused -sol_mean */
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (lmn >= 16384UL)
 #endif
     for (int k = 0; k < N; ++k) {
         const size_t k_off_f  = (size_t)k * stride_k;
