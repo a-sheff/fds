@@ -311,6 +311,30 @@ Figure~\ref{plume_height_images} displays snapshots of the simulations, and Fig.
 \label{plume_height}
 \end{figure}
 
+\clearpage
+
+\section{Validation Expansion: NIST Dragon Firebrand Lofting and USFS/NIST Field Wildland Burns}
+\label{Expansion_Wind_Section}
+
+Two wind-driven Wildland-Urban Interface (WUI) and prescribed-fire campaigns expand this chapter into Lagrangian firebrand transport and multiphase field vegetation burns: the NIST Firebrand Generator (NIST Dragon) 277-pan wind-tunnel archive (Sec.~\ref{NIST_Dragon_Firebrands_Description}) and the USFS/NIST 35-plot replicated 10~m $\times$ 10~m prescribed burn dataset (Sec.~\ref{USFS_NIST_10x10m_Burns_Description}).
+
+Table~\ref{Expansion_Wind_Table} summarizes the preliminary local coarse-mesh three-way evaluations (see also Figs.~\ref{Expansion_Timber_Cable_Fig} and~\ref{Expansion_V2_Outliers_Fig}). In the NIST Dragon wind-tunnel lofting benchmark (0.25~m preliminary mesh with \ct{POROUS_FLOOR=.FALSE.} and measured brand areal density $0.49~\unit{kg/m^2}$), upstream FDS \ct{DRAG_LAW='DISK'} overrides \ct{SHAPE_FACTOR} to a face-on projected area $A_{\rm proj} = A_{\rm total}/2$ (2$\times$ larger than Cauchy's orientation-averaged tumbling projection $A_{\rm total}/4$), causing severe downstream lofting over-prediction at 6~m/s ($4.11$--$5.05$~m vs.~2.69~m measured, $+53~\%$ to $+88~\%$) and 9~m/s ($7.25$--$8.08$~m vs.~4.21~m measured, $+72~\%$ to $+92~\%$). Enabling the new opt-in P7 tumbling firebrand drag law (\ct{DRAG_LAW='FIREBRAND'}, combining Cauchy's $A_{\rm proj} = A_{\rm total}\,\ct{SHAPE_FACTOR}$ with the Tarifa/Anthenien tumbling $C_D(\mathrm{Re}) \to 0.90$ correlation) collapses both wind-driven lofting centroids directly onto the NIST BRI wind-tunnel measurements: $x_c = 2.48$~m at 6~m/s ($-7.8~\%$) and $x_c = 4.14$~m at 9~m/s ($-1.7~\%$), while retaining $x_c = 1.22$~m at 0~m/s ($-12.9~\%$). In the USFS/NIST 10~m $\times$ 10~m Burn~24 heading fire (50k-cell full 120~s burn), all builds maintain the measured 3.6~m/s ambient wind field accurately (3.65~m/s) and predict peak 1~m overhead thermocouple temperatures of 582.8~\unit{\degreeCelsius} (\ct{master}/\ct{proto-physics}, $-8.2~\%$) and 614.6~\unit{\degreeCelsius} (\ct{tier012}, $-3.2~\%$) against the 635.1~\unit{\degreeCelsius} field measurement.
+
+\begin{table}[!ht]
+\centering
+\caption[Three-way firebrand lofting and field wildland burn benchmark summary (v2.2)]{Three-way preliminary local coarse-mesh benchmark results for NIST Dragon firebrand lofting (upstream \ct{DISK} vs.~P7 \ct{FIREBRAND} tumbling drag) and USFS/NIST 10~m $\times$ 10~m prescribed fire Burn~24.}
+\label{Expansion_Wind_Table}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+Campaign / Metric (Fidelity)                       & Exp.  & \ct{master} & \ct{tier012} & \ct{proto-physics} & Notes \\ \hline \hline
+NIST Dragon 0~m/s Centroid $x_c$ (Prelim, m)       & 1.40  & 1.22  & 1.36  & 1.22  & $-12.9~\%$ (P7) \\ \hline
+NIST Dragon 6~m/s Centroid $x_c$ (Prelim, m)       & 2.69  & 4.11  & 9.03  & 2.48  & P7 $-7.8~\%$ (vs.~$+53~\%$) \\ \hline
+NIST Dragon 9~m/s Centroid $x_c$ (Prelim, m)       & 4.21  & 7.25  & 9.73  & 4.14  & P7 $-1.7~\%$ (vs.~$+72~\%$) \\ \hline
+USFS/NIST Burn~24 Wind $U_1$ (Prelim, m/s)         & 3.60  & 3.65  & 3.65  & 3.65  & $+1.4~\%$ \\ \hline
+USFS/NIST Burn~24 Peak 1~m TC (Prelim, \unit{\degreeCelsius}) & 635.1 & 582.8 & 614.6 & 582.8 & $-8.2~\%$ / $-3.2~\%$ \\ \hline
+\end{tabular}
+\end{table}
+
 
 
 

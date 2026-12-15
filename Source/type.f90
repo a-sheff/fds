@@ -367,11 +367,22 @@ TYPE BOUNDARY_PROP2_TYPE
    REAL(EB) :: V_DEP=0._EB           !< Deposition velocity (m/s)
    REAL(EB) :: Y_O2_F=0._EB          !< Oxygen mass fraction at the surface
    REAL(EB) :: BLOWING_CORRECTION=0._EB !< Ackermann blowing correction to heat transfer coefficient
+   REAL(EB) :: SPILL_FILM_THICKNESS=0._EB !< Liquid spill film thickness on horizontal floor cell (m)
+   REAL(EB) :: Q_WATER_FILM=0._EB    !< Evaporative/sensible water-film surface cooling flux (W/m2)
+   REAL(EB) :: NOTIONAL_THRUST=0._EB !< Sub-grid notional-nozzle momentum-conserving thrust per wall cell (N)
 
    INTEGER :: SURF_INDEX=-1          !< Surface index
    INTEGER :: HEAT_TRANSFER_REGIME=0 !< 1=Forced convection, 2=Natural convection, 3=Impact convection, 4=Resolved
    INTEGER :: Y_O2_ITER=0            !< Number of iterations for surface O2 solve
    INTEGER :: I_ASH_DEPTH=1          !< Index of solid cell where char formation starts
+
+   ! P4: Edge-Shaded Glazing Thermo-Mechanical Fracture & Fallout state
+
+   REAL(EB) :: GLASS_STRESS=0._EB    !< Edge thermal tensile stress (Pa)
+   REAL(EB) :: GLASS_TMP_0=0._EB     !< Initial pane reference temperature (K)
+   REAL(EB) :: GLASS_TMP_EDGE=0._EB  !< Shaded edge temperature (K)
+   REAL(EB) :: GLASS_T_CRACK=-1._EB  !< Time of crack initiation (s)
+   INTEGER  :: GLASS_STATE=0         !< 0=intact, 1=cracked, 2=fallen out
 
 END TYPE BOUNDARY_PROP2_TYPE
 
@@ -1065,6 +1076,22 @@ TYPE SURFACE_TYPE
    LOGICAL :: ALLOW_UNDERSIDE_PARTICLES=.FALSE.      !< Allow droplets to move along downward facing surfaces
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
    LOGICAL :: SKIP_INRAD = .FALSE.                   !< Only apply external flux to a surface
+   LOGICAL :: THIN_FILM_TRANSMISSION=.FALSE.         !< Exact Beer-Lambert multi-layer radiative transmission
+   REAL(EB) :: THIN_FILM_SURFACE_BAND=0.18_EB        !< Optically-thick C-H IR surface-absorption band fraction in [0,1]
+   LOGICAL :: SPILL_SPREADING=.FALSE.                !< 2D gravity-viscous thin liquid spill film model
+   REAL(EB) :: SPILL_MIN_THICKNESS=0.5E-3_EB         !< Capillary arrest minimum spill film thickness (m)
+   REAL(EB) :: SPILL_VISCOSITY=5.E-7_EB              !< Liquid spill kinematic viscosity (m2/s)
+   REAL(EB) :: SPILL_INITIAL_THICKNESS=-1._EB        !< Initial liquid spill film thickness (m); <0 uses THICKNESS(1)
+   REAL(EB) :: SPILL_MASS_FLOW_RATE=0._EB            !< Continuous liquid spill source mass flow rate (kg/s)
+   REAL(EB) :: SPILL_DURATION=1.E9_EB                !< Duration of continuous spill mass supply (s)
+   LOGICAL :: WATER_FILM_COOLING=.FALSE.             !< Physics-based water-film surface cooling/pyrolysis coupling
+   REAL(EB) :: WETTING_EFFICIENCY=1.0_EB             !< Surface wetting efficiency for water-film cooling in [0,1]
+   REAL(EB) :: MAX_WATER_FILM_THICKNESS=1.E-3_EB     !< Maximum retained water-film thickness before runoff (m)
+   REAL(EB) :: SHIELDED_PYROLYSIS_FRACTION=0._EB     !< Geometric shielded residual pyrolysis fraction in [0,1)
+   REAL(EB) :: E_COEFFICIENT_RUNDOWN=0._EB           !< Top-to-vertical-flue E_COEFFICIENT water rundown factor in [0,1]
+   REAL(EB) :: E_COEFFICIENT_RESIDUAL=0._EB          !< Shielded residual burning asymptote for E_COEFFICIENT in [0,1)
+   REAL(EB) :: E_COEFFICIENT_DECAY_TAU=-1._EB        !< Optional dry-out recovery time constant for K_SUPPRESSION (s)
+   REAL(EB) :: E_COEFFICIENT_MPUA_CRIT=0._EB         !< Critical minimum water MPUA before K_SUPPRESSION accumulates (kg/m2)
    INTEGER :: GEOMETRY,BACKING,PROFILE,HEAT_TRANSFER_MODEL=0,NEAR_WALL_TURB_MODEL=5
    CHARACTER(LABEL_LENGTH) :: PART_ID
    CHARACTER(LABEL_LENGTH) :: ID,TEXTURE_MAP,LEAK_PATH_ID(2)
@@ -1084,6 +1111,38 @@ TYPE SURFACE_TYPE
                VEG_LSET_CHAR_FRACTION,VEG_LSET_WIND_HEIGHT, &
                B_ROTH,C_ROTH,BETA_ROTH
    INTEGER :: VEG_LSET_FUEL_INDEX,I_RAMP_LS_WIND=-1
+
+   ! P2: Sub-Sonic Notional-Nozzle Choked Blowdown Boundary
+
+   LOGICAL :: NOTIONAL_NOZZLE=.FALSE.                  !< Enable choked notional-nozzle pseudo-source boundary
+   LOGICAL :: NOTIONAL_MOMENTUM_CONSERVATION=.TRUE.    !< Inject sub-grid jet thrust when A_vent > A_eff
+   INTEGER :: NOTIONAL_MODEL_INDEX=1                   !< 1=BIRCH87, 2=MOLKOV, 3=YUCEIL
+   INTEGER :: RAMP_P_STAG_INDEX=0                      !< Optional time ramp index multiplying STAGNATION_PRESSURE
+   REAL(EB) :: STAGNATION_PRESSURE=-1._EB              !< Reservoir stagnation pressure (Pa)
+   REAL(EB) :: STAGNATION_TEMPERATURE=-1._EB           !< Reservoir stagnation temperature (K)
+   REAL(EB) :: ORIFICE_DIAMETER=-1._EB                 !< Physical orifice diameter (m)
+   REAL(EB) :: DISCHARGE_COEFFICIENT=0.85_EB           !< Orifice discharge coefficient (-)
+   REAL(EB) :: COVOLUME=-1._EB                         !< Abel-Noble real-gas covolume b (m3/kg)
+   REAL(EB) :: NOTIONAL_MDOT_0=0._EB                   !< Initial choked/subsonic mass flow rate (kg/s)
+   REAL(EB) :: NOTIONAL_RHOEFF_0=0._EB                 !< Initial notional exit density (kg/m3)
+   REAL(EB) :: NOTIONAL_TEFF_0=0._EB                   !< Initial notional exit temperature (K)
+   REAL(EB) :: NOTIONAL_UEFF_0=0._EB                   !< Initial notional exit velocity (m/s)
+   REAL(EB) :: NOTIONAL_DEFF_0=0._EB                   !< Initial notional exit diameter (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: NOTIONAL_SPEC_FRAC !< Injected species mass fractions for notional nozzle
+
+   ! P4: Edge-Shaded Glazing Thermo-Mechanical Fracture & Fallout
+
+   LOGICAL  :: GLASS_FRACTURE=.FALSE.                  !< Enable edge-shaded thermal glass fracture model
+   LOGICAL  :: GLASS_TEMPERED=.FALSE.                  !< Tempered glass (80 MPa default, instant fallout)
+   REAL(EB) :: GLASS_MODULUS=7.0E10_EB                 !< Young's modulus E (Pa)
+   REAL(EB) :: GLASS_EXPANSION=8.5E-6_EB               !< Linear thermal expansion coefficient alpha (1/K)
+   REAL(EB) :: GLASS_POISSON=0.22_EB                   !< Poisson's ratio nu (-)
+   REAL(EB) :: GLASS_FRACTURE_STRESS=3.3E7_EB          !< Critical edge tensile fracture stress (Pa)
+   REAL(EB) :: GLASS_EDGE_SHADING_FACTOR=0.20_EB       !< Ratio of shaded-edge dT to exposed pane-center dT (-)
+   REAL(EB) :: GLASS_EDGE_TAU=-1._EB                   !< Optional first-order thermal lag time constant for edge (s)
+   REAL(EB) :: GLASS_FALLOUT_DELAY=1.0_EB              !< Fallout delay after cracking for tempered glass (s)
+   REAL(EB) :: GLASS_FALLOUT_TMP=720.15_EB             !< Float glass fallout pane temperature (K, default 447 C)
+   REAL(EB) :: GLASS_BENDING_WEIGHT=0.5_EB             !< Pagni through-thickness bending stress coupling weight (-)
 
 END TYPE SURFACE_TYPE
 
@@ -1159,6 +1218,8 @@ TYPE OBSTRUCTION_TYPE
    REAL(EB) :: TRANSPARENCY=1._EB             !< Transparency index for Smokeview, 0=invisible, 1=solid
    REAL(EB) :: VOLUME_ADJUST=1._EB            !< Effective volume divided by user specified volume
    REAL(EB) :: BULK_DENSITY=-1._EB            !< Mass per unit volume (kg/m3) of specified OBST
+   REAL(EB) :: TOP_WATER_MPUA=0._EB           !< Average water MPUA on top (IOR=3) faces for E_COEFFICIENT rundown (kg/m2)
+   REAL(EB) :: TOP_WATER_AREA=0._EB           !< Accumulated top (IOR=3) surface area for E_COEFFICIENT rundown (m2)
    REAL(EB) :: X1=0._EB                       !< Lower specified \f$ x \f$ boundary (m)
    REAL(EB) :: X2=1._EB                       !< Upper specified \f$ x \f$ boundary (m)
    REAL(EB) :: Y1=0._EB                       !< Lower specified \f$ y \f$ boundary (m)

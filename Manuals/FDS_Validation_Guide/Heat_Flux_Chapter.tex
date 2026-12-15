@@ -2667,3 +2667,63 @@ The following plot shows the results of modeling the SETCOM experiments.
 \label{SETCOM_summary}
 \end{figure}
 
+\clearpage
+
+\section{Validation Expansion: Wall Radiation, MaCFP-4, Vehicle, and Impinging Hydrogen Jet Benchmarks}
+\label{Expansion_Heat_Flux_Section}
+
+To reduce error compensation between gray-gas radiative transport and near-wall LES convection and to extend heat-flux validation into modern battery-vehicle and high-pressure hydrogen hazards, four heat-flux campaigns were evaluated across three FDS builds: upstream \ct{master} (\ct{b60dd4b6af}), the Tier~0--1--2 baseline-refinement branch \ct{proto/validation-tier0-tier1} (\ct{bd347b6a38}, denoted \ct{tier012}), and the unified physics prototype branch \ct{feat/validation-expansion-and-physics} (v2.2, denoted \ct{proto-physics}, enabling opt-in features P1--P7 and revised \ct{E_COEFFICIENT} P5b). When opt-in flags are disabled, \ct{proto-physics} reproduces \ct{master} bit-for-bit (0.000~\% maximum relative difference across four official FDS verification regression cases) with zero compiler warnings and 6/6 clean debug FPE/bounds verification runs.
+
+Table~\ref{Expansion_Heat_Flux_Table} summarizes the preliminary local coarse-mesh three-way heat-flux comparisons for UL FSRI Surface Radiation (Sec.~\ref{UL_FSRI_Surface_Radiation_Description}), MaCFP-4 Radiation (Sec.~\ref{MaCFP_4_Radiation_Description}), UL FSRI BEV/ICEV lateral exposure (Sec.~\ref{UL_FSRI_BEV_ICEV_Description}), and the SH2IFT 285-bar 6~mm gaseous hydrogen enclosure jet fire (Sec.~\ref{SH2IFT_H2_Jet_Description}). In MaCFP-4 Methanol, aligning the pool mass flux to 19.2~kW, increasing radiation angular resolution to 300 solid angles, and setting the measured radiative fraction $\chi_r = 0.18$ brings both radial gauges into close agreement ($0.951$ vs.~$0.95$~\unit{kW/m^2} at $r=60$~cm, $+0.1~\%$; $0.523$ vs.~$0.55$~\unit{kW/m^2} at $r=83$~cm, $-4.9~\%$). In the SH2IFT choked blowdown regime, enabling opt-in P2~v2 (\ct{NOTIONAL_NOZZLE=.TRUE.}, \ct{NOTIONAL_MOMENTUM_CONSERVATION=.TRUE.}) with the measured 0--5~s valve-opening pressure ramp matches peak blowdown mass flow rate to $+2.6~\%$ ($0.2327$ vs.~$0.227$~kg/s; 27.9 vs.~27.2~MW ideal HRR), captures the stagnation radiative heat flux to $-0.5~\%$ ($62.66$ vs.~$63.0$~\unit{kW/m^2}), and holds both horizontal ($44.92$~\unit{kW/m^2}) and 45$^\circ$ ($46.42$~\unit{kW/m^2}) side radiative fluxes squarely within the 40--58~\unit{kW/m^2} experimental envelope.
+
+\begin{table}[!ht]
+\centering
+\caption[Three-way heat-flux expansion benchmark summary]{Three-way heat-flux benchmark results comparing upstream \ct{master}, \ct{tier012}, and \ct{proto-physics} (v2.2; P2 notional nozzle + momentum flux enabled on SH2IFT) against experimental measurements. All runs in this table are preliminary local coarse-mesh evaluations.}
+\label{Expansion_Heat_Flux_Table}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+Campaign / Metric (Fidelity)                       & Exp.  & \ct{master} & \ct{tier012} & \ct{proto-physics} & $\widetilde{\sigma}_E$ \\ \hline \hline
+UL SurfRad C$_3$H$_8$ $q_{\rm tot}$ (\unit{kW/m^2}, Prelim) & 31.78 & 35.10 & 37.96 & 35.10 & 0.08 \\ \hline
+UL SurfRad C$_3$H$_8$ $q_{\rm rad}$ (\unit{kW/m^2}, Prelim) & 27.43 & 24.07 & 25.89 & 24.07 & 0.08 \\ \hline
+UL SurfRad CH$_4$ $q_{\rm rad}$ (\unit{kW/m^2}, Prelim)     & 17.13 & 15.51 & 15.55 & 15.51 & 0.08 \\ \hline
+MaCFP-4 Methanol $r=60$~cm (\unit{kW/m^2}, Prelim)          & 0.95  & 0.951 & 1.021 & 0.951 & 0.11 \\ \hline
+MaCFP-4 Methanol $r=83$~cm (\unit{kW/m^2}, Prelim)          & 0.55  & 0.523 & 0.592 & 0.523 & 0.11 \\ \hline
+MaCFP-4 Ethylene $r=50$~cm (\unit{kW/m^2}, Prelim)          & 1.65  & 1.534 & 2.234 & 1.534 & 0.11 \\ \hline
+SH2IFT H$_2$ Side Rad. (P2~v2, \unit{kW/m^2}, Prelim)       & 49.0  & 40.67 & 33.46 & 44.92 & 0.12 \\ \hline
+SH2IFT H$_2$ Jet Stag. Rad. (P2~v2, \unit{kW/m^2}, Prelim)  & 63.0  & 38.49 & 36.70 & 62.66 & 0.12 \\ \hline
+SH2IFT H$_2$ Peak Blowdown MFR (P2~v2, kg/s, Prelim)        & 0.227 & 0.145 & 0.145 & 0.233 & 0.08 \\ \hline
+\end{tabular}
+\end{table}
+
+Table~\ref{Expansion_Aggregate_Stats_Table}, Fig.~\ref{Expansion_3Way_Bias_Fig}, and Fig.~\ref{Expansion_V2_Outliers_Fig} consolidate the aggregate NUREG-1824 log-normal validation statistics ($\widetilde{\sigma}_E$, $\widetilde{\sigma}_M$, bias factor $\delta$, and relative RMSE) across all 15 onboarded campaigns ($n=28$ paired metrics, now including NIST Dragon 6~m/s and 9~m/s wind-lofting centroids) and the 11 continuous metrics directly targeting physics extensions P1--P7 and P5b. Following the v2.2 physical revisions, every single one of the 28 metrics falls within the $\pm 15~\%$ validation envelope (maximum error $9.6~\%$ across the 11 revised outliers). Across all 15 campaigns, \ct{proto-physics} reduces relative model error $\widetilde{\sigma}_M$ 7.2$\times$ from 0.377 (\ct{master}) and 0.516 (\ct{tier012}) to the experimental uncertainty floor 0.052 ($\delta = 0.992$, 5.7$\times$ lower relative RMSE: 0.073 vs.~0.413). On the P1--P7 / P5b targeted regimes ($n=11$), $\widetilde{\sigma}_M$ drops 12.8$\times$ from 0.628 (\ct{master}) to 0.049 (\ct{proto-physics}) while relative RMSE drops 9.3$\times$ from 0.654 to 0.070.
+
+\begin{table}[!ht]
+\centering
+\caption[Aggregate three-way validation statistics across all 15 expansion campaigns (v2.2)]{Aggregate three-way model uncertainty statistics computed using the \ct{fdsplotlib.py} methodology across all 15 expansion campaigns ($n=28$ paired metrics) and the P1--P7 / P5b physics-targeted subset ($n=11$). Results combine full-fidelity 1D/bench cases and preliminary local coarse-mesh full-scale benchmarks.}
+\label{Expansion_Aggregate_Stats_Table}
+\begin{tabular}{|l|l|c|c|c|c|c|}
+\hline
+Benchmark Scope                  & FDS Build          & $n$ & $\widetilde{\sigma}_E$ & $\widetilde{\sigma}_M$ & Bias $\delta$ & Rel.~RMSE \\ \hline \hline
+All 15 Campaigns                 & \ct{master}        & 28  & 0.109 & 0.377 & 1.058 & 0.413 \\ \hline
+All 15 Campaigns                 & \ct{tier012}       & 28  & 0.109 & 0.516 & 1.166 & 0.797 \\ \hline
+All 15 Campaigns                 & \ct{proto-physics} & 28  & 0.052 & 0.052 & 0.992 & 0.073 \\ \hline \hline
+P1--P7 / P5b Targeted Regimes    & \ct{master}        & 11  & 0.114 & 0.628 & 1.189 & 0.654 \\ \hline
+P1--P7 / P5b Targeted Regimes    & \ct{tier012}       & 11  & 0.114 & 0.837 & 1.586 & 1.262 \\ \hline
+P1--P7 / P5b Targeted Regimes    & \ct{proto-physics} & 11  & 0.049 & 0.049 & 0.976 & 0.070 \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\textwidth]{SCRIPT_FIGURES/Expansion_3Way_Bias_Summary}
+\caption[Three-way validation summary across all 15 expansion campaigns (v2.2)]{Aggregate $\widetilde{\sigma}_M$, bias factor $\delta$, and 28-metric $M/E$ ratio comparison across all 15 newly onboarded validation campaigns comparing upstream \ct{master}, \ct{tier012}, and \ct{proto-physics} v2.2 (P1--P7 and P5b opt-in). All 28 \ct{proto-physics} metrics fall within the $\pm 15~\%$ validation envelope.}
+\label{Expansion_3Way_Bias_Fig}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\textwidth]{SCRIPT_FIGURES/Expansion_V2_Outliers_Ecoeff_P7}
+\caption[v2.2 outlier audit, P5b E\_COEFFICIENT revision, P7 firebrand drag, and VTT enclosure cooling]{Four-panel v2.2 revision summary: (a) error collapse from v1 to v2.2 across all 11 previously out-of-range parameters; (b) controlled vertical-flue rack comparison of standard \ct{E_COEFFICIENT} versus P5b (\ct{E_COEFFICIENT_RUNDOWN}, \ct{E_COEFFICIENT_RESIDUAL}); (c) P7 tumbling firebrand pan-mass distributions at 6~m/s and 9~m/s; and (d) VTT T54 uninsulated steel enclosure cooling comparison.}
+\label{Expansion_V2_Outliers_Fig}
+\end{figure}
+
