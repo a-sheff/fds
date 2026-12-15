@@ -2779,7 +2779,11 @@ REAL(EB) :: R_LOG_KAPPA_X_FAC,R_LOG_KAPPA_C_FAC     !< Reciprocals of LOG_KAPPA_
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: Y2RADCAL_SPECIES !< Primitive species mapping to radcal species
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: Z2RADCAL_SPECIES !< Tracked species mapping to radcal species (with KAPPA_COND)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: MWR_Z_COND   !< Reciprocal molecular weight scaled by KAPPA_COND
-REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RADCAL_SPECIES2KAPPA ! Absorption coefficient look-up table
+REAL(EB), ALLOCATABLE, TARGET, DIMENSION(:,:,:,:) :: RADCAL_SPECIES2KAPPA ! Absorption coefficient look-up table
+REAL(EB), ALLOCATABLE, TARGET, DIMENSION(:,:,:,:) :: KAPPA_ARRAY_FAR !< Far-field (non-flaming) RadCal lookup table
+REAL(EB), ALLOCATABLE, TARGET, DIMENSION(:,:,:,:,:) :: MESH_KAPPA_TABLES !< Deduplicated per-mesh RadCal lookup tables
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: MESH_KAPPA_PATH_LENGTHS !< Unique non-negative per-mesh RadCal path lengths (m)
+INTEGER :: N_MESH_KAPPA_TABLES=0 !< Number of deduplicated per-mesh RadCal lookup tables
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: KAPPA_COND  !< Array to remove condensed species from absorption coefficient look-up
 INTEGER :: N_RADCAL_ARRAY_SIZE                     !< Number of radcal species present
 INTEGER :: RADCAL_SPECIES_INDEX(16)                !< Mapping of radcal species present to radcal calling function
@@ -2823,12 +2827,12 @@ USE COMP_FUNCTIONS, ONLY: SHUTDOWN
 USE MIEV
 USE RADCAL_CALC
 USE WSGG_ARRAYS
-REAL(EB) :: PLANCK_C2,KSI,LT,RCRHO,YY,BBF,AP0,AMEAN,RADIANCE,TRANSMISSIVITY,XX
-REAL(EB) :: TEMP_LOC(1), PP_LOC(16,1)
-INTEGER  :: N,I,J,K,IPC,IZERO,IBND,NS,NRA,NSB,RADCAL_TEMP(16)=0,RCT_SKIP=-1,NM,IERR
+REAL(EB) :: PLANCK_C2,KSI,LT
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: TMP_MESH_PLEN
+INTEGER  :: N,I,J,IPC,IZERO,NS,NRA,NSB,RADCAL_TEMP(16)=0,NM,IT,IERR
 INTEGER  :: ENV_LEN,ENV_STAT
 CHARACTER(LEN=16) :: ENV_VAL
-LOGICAL  :: HAS_RADF_LOCAL,HAS_RADF_GLOBAL
+LOGICAL  :: HAS_RADF_LOCAL,HAS_RADF_GLOBAL,FOUND_TABLE
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE (RAD_FILE_TYPE), POINTER :: RF
 TYPE (SPECIES_TYPE), POINTER :: SS
@@ -3043,6 +3047,7 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
    ! Check for valid RADCAL species and setup arrays from ZZ to RADCAL_YY
 
    N_RADCAL_ARRAY_SIZE = 0
+   RADCAL_TEMP = 0
    GET_RADCAL_SPECIES: DO NS=1,N_SPECIES
       SELECT CASE (SPECIES(NS)%RADCAL_ID)
          CASE('CARBON DIOXIDE')
@@ -3224,104 +3229,70 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
 
       ALLOCATE (RADCAL_SPECIES2KAPPA(N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,NSB),STAT=IZERO)
       CALL ChkMemErr('RADI','RADCAL_SPECIES2KAPPA',IZERO)
-      RADCAL_SPECIES2KAPPA = 0._EB
-      BBF = 1._EB
-      OMMIN = 50._EB
-      OMMAX = 10000._EB
-      BAND_LOOP_Z: DO IBND = 1,NSB
-         IF (NSB>1) THEN
-            OMMIN = REAL(NINT(1.E4_EB/WL_HIGH(IBND)),EB)
-            OMMAX = REAL(NINT(1.E4_EB/WL_LOW(IBND)),EB)
+      CALL BUILD_RADCAL_TABLE(PATH_LENGTH,RADCAL_SPECIES2KAPPA)
+
+      ! Optionally precompute far-field (non-flaming) RadCal lookup table (skip if KAPPA0 >= 0 or matches PATH_LENGTH)
+
+      IF (KAPPA0 < 0._EB .AND. PATH_LENGTH_FARFIELD >= 0._EB) THEN
+         IF (ABS(PATH_LENGTH_FARFIELD - PATH_LENGTH) > TWENTY_EPSILON_EB*MAX(1._EB,PATH_LENGTH)) THEN
+            ALLOCATE (KAPPA_ARRAY_FAR(N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,NSB),STAT=IZERO)
+            CALL ChkMemErr('RADI','KAPPA_ARRAY_FAR',IZERO)
+            CALL BUILD_RADCAL_TABLE(PATH_LENGTH_FARFIELD,KAPPA_ARRAY_FAR)
          ENDIF
-         CALL INIT_RADCAL
-         RCT_SKIP = -1
-         IF (PATH_LENGTH > TWENTY_EPSILON_EB) THEN
-            DO K = 0, N_KAPPA_T
-               IF (ABS(RTMPMIN + K*(RTMPMAX-RTMPMIN)/N_KAPPA_T - RADTMP) <= 0.4_EB*(RTMPMAX-RTMPMIN)/N_KAPPA_T) THEN
-                  RCT_SKIP = K
+      ENDIF
+
+      ! Optionally precompute deduplicated per-mesh RadCal lookup tables for owned meshes
+
+      N_MESH_KAPPA_TABLES = 0
+      IF (KAPPA0 < 0._EB .AND. ANY(MESHES(LOWER_MESH_INDEX:UPPER_MESH_INDEX)%RADIATION_PATH_LENGTH >= 0._EB)) THEN
+         ALLOCATE(TMP_MESH_PLEN(UPPER_MESH_INDEX-LOWER_MESH_INDEX+1),STAT=IZERO)
+         CALL ChkMemErr('RADI','TMP_MESH_PLEN',IZERO)
+         DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+            M => MESHES(NM)
+            M%RADCAL_TABLE_INDEX = 0
+            IF (M%RADIATION_PATH_LENGTH < 0._EB) CYCLE
+            IF (ABS(M%RADIATION_PATH_LENGTH - PATH_LENGTH) <= TWENTY_EPSILON_EB*MAX(1._EB,PATH_LENGTH)) THEN
+               M%RADCAL_TABLE_INDEX = -1
+               CYCLE
+            ENDIF
+            IF (ALLOCATED(KAPPA_ARRAY_FAR)) THEN
+               IF (ABS(M%RADIATION_PATH_LENGTH - PATH_LENGTH_FARFIELD) <= &
+                   TWENTY_EPSILON_EB*MAX(1._EB,PATH_LENGTH_FARFIELD)) THEN
+                  M%RADCAL_TABLE_INDEX = -2
+                  CYCLE
+               ENDIF
+            ENDIF
+            FOUND_TABLE = .FALSE.
+            DO IT=1,N_MESH_KAPPA_TABLES
+               IF (ABS(M%RADIATION_PATH_LENGTH - TMP_MESH_PLEN(IT)) <= &
+                   TWENTY_EPSILON_EB*MAX(1._EB,TMP_MESH_PLEN(IT))) THEN
+                  M%RADCAL_TABLE_INDEX = IT
+                  FOUND_TABLE = .TRUE.
                   EXIT
                ENDIF
             ENDDO
-         ENDIF
-         !$OMP PARALLEL DO SCHEDULE(DYNAMIC,2) &
-         !$OMP& PRIVATE(K,J,NS,TEMP_LOC,PP_LOC,RCRHO,BBF,XX,YY,AMEAN,AP0,RADIANCE,TRANSMISSIVITY)
-         T_LOOP_Z: DO K = 0,N_KAPPA_T
-            IF (K == RCT_SKIP) CYCLE T_LOOP_Z
-            TEMP_LOC(1) = RTMPMIN + K*(RTMPMAX-RTMPMIN)/N_KAPPA_T
-            RCRHO = MW_AIR*P_INF/(R0*TEMP_LOC(1))
-            IF (NSB>1) THEN
-               BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TEMP_LOC(1))
-            ELSE
-               BBF = 1._EB
+            IF (.NOT.FOUND_TABLE) THEN
+               N_MESH_KAPPA_TABLES = N_MESH_KAPPA_TABLES + 1
+               TMP_MESH_PLEN(N_MESH_KAPPA_TABLES) = M%RADIATION_PATH_LENGTH
+               M%RADCAL_TABLE_INDEX = N_MESH_KAPPA_TABLES
             ENDIF
-            X_LOOP_Z: DO J=0,N_KAPPA_X-1
-               IF (J==N_KAPPA_X-1) THEN
-                  XX = KAPPA_X_MAX
-                  YY = KAPPA_C_MAX
-               ELSE
-                  XX = MIN(1._EB,KAPPA_X_MIN*KAPPA_X_FAC**J)
-                  YY = MIN(1._EB,KAPPA_C_MIN*KAPPA_C_FAC**J)
-               ENDIF
-               RADCAL_SPECIES_LOOP: DO NS = 1, N_RADCAL_ARRAY_SIZE
-                  PP_LOC = 0._EB
-                  SELECT CASE(RADCAL_SPECIES_INDEX(NS))
-                     CASE(1:12) ! All non-soot, non NITROGEN species
-                        PP_LOC(RADCAL_SPECIES_INDEX(NS),1) = XX
-                        PP_LOC(14,1) = 1._EB - XX
-                     CASE(16) ! SOOT
-                        PP_LOC(16,1) = YY*RCRHO/SPECIES(SOOT_INDEX)%DENSITY_SOLID
-                        PP_LOC(14,1) = 1._EB
-                  END SELECT
-                  CALL SUB_RADCAL(AMEAN,AP0,RADIANCE,TRANSMISSIVITY,OPT_WIDE_BAND=(NSB>1), &
-                                  OPT_TEMP_GAS=TEMP_LOC,OPT_PARTIAL_PRESSURES_ATM=PP_LOC)
-                  IF (NSB > 1) THEN
-                     ! In wide-band mode, SUB_RADCAL integrates strictly over [OMMIN, OMMAX],
-                     ! so AMEAN is already the band effective absorption coefficient (-ln(tau_band)/L),
-                     ! while AP0 is normalized by total sigma*T^4/pi and requires /BBF.
-                     IF (PATH_LENGTH > TWENTY_EPSILON_EB) THEN
-                        IF (BBF > TWENTY_EPSILON_EB) THEN
-                           RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = MIN(AMEAN,AP0/BBF)
-                        ELSE
-                           RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AMEAN
-                        ENDIF
-                     ELSE
-                        IF (BBF > TWENTY_EPSILON_EB) THEN
-                           RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AP0/BBF
-                        ELSE
-                           RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = 0._EB
-                        ENDIF
-                     ENDIF
-                  ELSE
-                     IF (PATH_LENGTH > TWENTY_EPSILON_EB) THEN
-                        RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = MIN(AMEAN,AP0)
-                     ELSE ! zero path length
-                        RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AP0
-                     ENDIF
-                  ENDIF
-               END DO RADCAL_SPECIES_LOOP
-            ENDDO X_LOOP_Z
-         ENDDO T_LOOP_Z
-         !$OMP END PARALLEL DO
-         ! Interpolate KAPPA at RADTMP
-         IF (RCT_SKIP == 0) THEN
-            RADCAL_SPECIES2KAPPA(:,:,0,IBND) = RADCAL_SPECIES2KAPPA(:,:,1,IBND)
-         ELSEIF (RCT_SKIP == N_KAPPA_T) THEN
-            RADCAL_SPECIES2KAPPA(:,:,N_KAPPA_T,IBND) = RADCAL_SPECIES2KAPPA(:,:,N_KAPPA_T-1,IBND)
-         ELSEIF (RCT_SKIP > 0) THEN
-            RADCAL_SPECIES2KAPPA(:,:,RCT_SKIP,IBND) = 0.5_EB*(RADCAL_SPECIES2KAPPA(:,:,RCT_SKIP-1,IBND)+ &
-                                                              RADCAL_SPECIES2KAPPA(:,:,RCT_SKIP+1,IBND))
+         ENDDO
+         IF (N_MESH_KAPPA_TABLES > 0) THEN
+            ALLOCATE(MESH_KAPPA_PATH_LENGTHS(N_MESH_KAPPA_TABLES),STAT=IZERO)
+            CALL ChkMemErr('RADI','MESH_KAPPA_PATH_LENGTHS',IZERO)
+            MESH_KAPPA_PATH_LENGTHS(1:N_MESH_KAPPA_TABLES) = TMP_MESH_PLEN(1:N_MESH_KAPPA_TABLES)
+            ALLOCATE(MESH_KAPPA_TABLES(N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,NSB,N_MESH_KAPPA_TABLES),STAT=IZERO)
+            CALL ChkMemErr('RADI','MESH_KAPPA_TABLES',IZERO)
+            DO IT=1,N_MESH_KAPPA_TABLES
+               CALL BUILD_RADCAL_TABLE(MESH_KAPPA_PATH_LENGTHS(IT),MESH_KAPPA_TABLES(:,:,:,:,IT))
+            ENDDO
          ENDIF
-         CALL RCDEALLOC2  ! Deallocate RadCal wavelength dependent arrays
-      ENDDO BAND_LOOP_Z
-      !Adjust values from /cm to /m
-      RADCAL_SPECIES2KAPPA =  RADCAL_SPECIES2KAPPA * 100._EB
+         DEALLOCATE(TMP_MESH_PLEN)
+      ENDIF
+
       CALL RCDEALLOC  ! Deallocate RadCal arrays
 
    ENDIF BUILD_KAPPA_ARRAY
-
-   ! Trap any errors
-
-   IF (ANY(RADCAL_SPECIES2KAPPA<0._EB)) CALL SHUTDOWN('ERROR: KAPPA < 0 in RADCAL')
 
 ENDIF MAKE_KAPPA_ARRAYS
 
@@ -3414,6 +3385,109 @@ ENDDO
 ! Precompute deterministic QMC cosine-weighted hemisphere directions for opt-in DEVC ray-tracing
 
 IF (RAY_TRACE_DEVC .AND. RADIATION .AND. .NOT.CYLINDRICAL .AND. .NOT.CC_IBM) CALL INIT_RAY_TRACE_DIRECTIONS
+
+CONTAINS
+
+SUBROUTINE BUILD_RADCAL_TABLE(PLEN,KAPPA_TABLE)
+
+REAL(EB), INTENT(IN) :: PLEN
+REAL(EB), INTENT(OUT) :: KAPPA_TABLE(1:N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,1:NSB)
+INTEGER :: IBND_L,K_L,J_L,NS_L,RCT_SKIP_L
+REAL(EB) :: BBF_L,RCRHO_L,XX_L,YY_L,AMEAN_L,AP0_L,RADIANCE_L,TRANSMISSIVITY_L
+REAL(EB) :: TEMP_LOC(1), PP_LOC(16,1)
+
+SEGMENT_LENGTH_M(1) = MAX(PLEN,1.0E-4_EB)
+KAPPA_TABLE = 0._EB
+BBF_L = 1._EB
+OMMIN = 50._EB
+OMMAX = 10000._EB
+BAND_LOOP_Z: DO IBND_L = 1,NSB
+   RCT_SKIP_L = -1
+   IF (NSB>1) THEN
+      OMMIN = REAL(NINT(1.E4_EB/WL_HIGH(IBND_L)),EB)
+      OMMAX = REAL(NINT(1.E4_EB/WL_LOW(IBND_L)),EB)
+   ENDIF
+   CALL INIT_RADCAL
+   IF (PLEN > TWENTY_EPSILON_EB) THEN
+      DO K_L = 0, N_KAPPA_T
+         IF (ABS(RTMPMIN + K_L*(RTMPMAX-RTMPMIN)/N_KAPPA_T - RADTMP) <= 0.4_EB*(RTMPMAX-RTMPMIN)/N_KAPPA_T) THEN
+            RCT_SKIP_L = K_L
+            EXIT
+         ENDIF
+      ENDDO
+   ENDIF
+   !$OMP PARALLEL DO SCHEDULE(DYNAMIC,2) &
+   !$OMP& PRIVATE(K_L,J_L,NS_L,TEMP_LOC,PP_LOC,RCRHO_L,BBF_L,XX_L,YY_L,AMEAN_L,AP0_L,RADIANCE_L,TRANSMISSIVITY_L)
+   T_LOOP_Z: DO K_L = 0,N_KAPPA_T
+      IF (K_L == RCT_SKIP_L) CYCLE T_LOOP_Z
+      TEMP_LOC(1) = RTMPMIN + K_L*(RTMPMAX-RTMPMIN)/N_KAPPA_T
+      RCRHO_L = MW_AIR*P_INF/(R0*TEMP_LOC(1))
+      IF (NSB>1) THEN
+         BBF_L = BLACKBODY_FRACTION(WL_LOW(IBND_L),WL_HIGH(IBND_L),TEMP_LOC(1))
+      ELSE
+         BBF_L = 1._EB
+      ENDIF
+      X_LOOP_Z: DO J_L=0,N_KAPPA_X-1
+         IF (J_L==N_KAPPA_X-1) THEN
+            XX_L = KAPPA_X_MAX
+            YY_L = KAPPA_C_MAX
+         ELSE
+            XX_L = MIN(1._EB,KAPPA_X_MIN*KAPPA_X_FAC**J_L)
+            YY_L = MIN(1._EB,KAPPA_C_MIN*KAPPA_C_FAC**J_L)
+         ENDIF
+         RADCAL_SPECIES_LOOP: DO NS_L = 1, N_RADCAL_ARRAY_SIZE
+            PP_LOC = 0._EB
+            SELECT CASE(RADCAL_SPECIES_INDEX(NS_L))
+               CASE(1:12) ! All non-soot, non NITROGEN species
+                  PP_LOC(RADCAL_SPECIES_INDEX(NS_L),1) = XX_L
+                  PP_LOC(14,1) = 1._EB - XX_L
+               CASE(16) ! SOOT
+                  PP_LOC(16,1) = YY_L*RCRHO_L/SPECIES(SOOT_INDEX)%DENSITY_SOLID
+                  PP_LOC(14,1) = 1._EB
+            END SELECT
+            CALL SUB_RADCAL(AMEAN_L,AP0_L,RADIANCE_L,TRANSMISSIVITY_L,OPT_WIDE_BAND=(NSB>1), &
+                            OPT_TEMP_GAS=TEMP_LOC,OPT_PARTIAL_PRESSURES_ATM=PP_LOC)
+            IF (NSB > 1) THEN
+               IF (PLEN > TWENTY_EPSILON_EB) THEN
+                  IF (BBF_L > TWENTY_EPSILON_EB) THEN
+                     KAPPA_TABLE(NS_L,J_L+1,K_L,IBND_L) = MIN(AMEAN_L,AP0_L/BBF_L)
+                  ELSE
+                     KAPPA_TABLE(NS_L,J_L+1,K_L,IBND_L) = AMEAN_L
+                  ENDIF
+               ELSE
+                  IF (BBF_L > TWENTY_EPSILON_EB) THEN
+                     KAPPA_TABLE(NS_L,J_L+1,K_L,IBND_L) = AP0_L/BBF_L
+                  ELSE
+                     KAPPA_TABLE(NS_L,J_L+1,K_L,IBND_L) = 0._EB
+                  ENDIF
+               ENDIF
+            ELSE
+               IF (PLEN > TWENTY_EPSILON_EB) THEN
+                  KAPPA_TABLE(NS_L,J_L+1,K_L,IBND_L) = MIN(AMEAN_L,AP0_L)
+               ELSE ! zero path length
+                  KAPPA_TABLE(NS_L,J_L+1,K_L,IBND_L) = AP0_L
+               ENDIF
+            ENDIF
+         END DO RADCAL_SPECIES_LOOP
+      ENDDO X_LOOP_Z
+   ENDDO T_LOOP_Z
+   !$OMP END PARALLEL DO
+   ! Interpolate KAPPA at RADTMP
+   IF (RCT_SKIP_L == 0) THEN
+      KAPPA_TABLE(:,:,0,IBND_L) = KAPPA_TABLE(:,:,1,IBND_L)
+   ELSEIF (RCT_SKIP_L == N_KAPPA_T) THEN
+      KAPPA_TABLE(:,:,N_KAPPA_T,IBND_L) = KAPPA_TABLE(:,:,N_KAPPA_T-1,IBND_L)
+   ELSEIF (RCT_SKIP_L > 0) THEN
+      KAPPA_TABLE(:,:,RCT_SKIP_L,IBND_L) = 0.5_EB*(KAPPA_TABLE(:,:,RCT_SKIP_L-1,IBND_L)+ &
+                                                   KAPPA_TABLE(:,:,RCT_SKIP_L+1,IBND_L))
+   ENDIF
+   CALL RCDEALLOC2  ! Deallocate RadCal wavelength dependent arrays
+ENDDO BAND_LOOP_Z
+! Adjust values from /cm to /m
+KAPPA_TABLE = KAPPA_TABLE * 100._EB
+IF (ANY(KAPPA_TABLE<0._EB)) CALL SHUTDOWN('ERROR: KAPPA < 0 in RADCAL')
+
+END SUBROUTINE BUILD_RADCAL_TABLE
 
 END SUBROUTINE INIT_RADIATION
 
@@ -4213,15 +4287,16 @@ REAL(EB) :: XID,YJD,ZKD,KAPPA_PART_SINGLE,DLF,DLA(3),TSI,TMP_EXTERIOR,TEMP_ORIEN
             COS_DLO_ARR(NUMBER_RADIATION_ANGLES)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE, IL_PREV
-INTEGER :: IID,JJD,KKD,IP,IM_MIR,N_MIRROR_W,N_NIC_S_TOT,OFF_S
+INTEGER :: IID,JJD,KKD,IP,IM_MIR,N_MIRROR_W,N_NIC_S_TOT,OFF_S,TABLE_IDX
 INTEGER, ALLOCATABLE, DIMENSION(:) :: MIR_IW_MAP,IL_S_OFF
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: INRAD_W_FLAME,PART_INRAD_FLAME,PART_IL_FLAME
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: IL_MIRROR_FLAME,IL_S_FLAME
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: UII_FLAME
 LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP, USE_HIGH_ORDER_RTE, USE_ADAPTIVE_RAD, BASE_RAD_STEP, &
            HALO_SHIFTED, WALL_BC_SHIFTED, ACTIVE_TRIGGER, RESTART_SYNC_NEEDED, FAST_EMISSION_ONLY, HAS_PARTICLE_RAD, &
-           USE_SOURCE_SPLIT, HAS_FLAME_SPLIT
+           USE_SOURCE_SPLIT, HAS_FLAME_SPLIT, USE_TWO_SCALE_KAPPA
 REAL(EB) :: TMP_MAX, TMP_MEAN, WALL_TMP_MAX, Q_MAX, HALO_IL_SUM, WALL_BC_SUM
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:,:) :: KAPPA_TABLE_PTR
 REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: IL,UIIOLD,KAPPA_PART,KFST4_PART,EXTCOE,SCAEFF,SCAEFF_G,IL_UP
 REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:)     :: OUTRAD_W,INRAD_W,OUTRAD_F,INRAD_F,IL_F
 TYPE (OMESH_TYPE), POINTER :: M2
@@ -5038,7 +5113,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             DUMMY_Y2R, DUMMY_KC, DUMMY_RCIDX, DUMMY_RCTAB, ALPHA_CC_F32, UII, KAPPA_GAS, KFST4_GAS, &
             RQ_GPU_BAND, KF_GPU_BAND)
          DEALLOCATE(DUMMY_KC)
-      ELSEIF (N_RADCAL_ARRAY_SIZE > 0) THEN
+      ELSEIF (N_RADCAL_ARRAY_SIZE > 0 .AND. MESHES(NM)%RADCAL_TABLE_INDEX == 0 .AND. .NOT.ALLOCATED(KAPPA_ARRAY_FAR)) THEN
          GPU_KAPPA_CORR_DONE = APPLE_RADI_GRAY_KAPPA(NM, RTE_SOURCE_CORRECTION, .FALSE., KAPPA0, &
             N_RADCAL_ARRAY_SIZE, N_KAPPA_X, N_KAPPA_T, RTMPMIN, TYY_FAC, &
             KAPPA_C_MIN, LOG_KAPPA_C_FAC, KAPPA_X_MIN, LOG_KAPPA_X_FAC, &
@@ -5059,22 +5134,63 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
    ELSEIF (N_RADCAL_ARRAY_SIZE>0) THEN
 
+      ! Precedence for RadCal path-length lookup tables:
+      !   1. Per-mesh RADIATION_PATH_LENGTH >= 0 (TABLE_IDX /= 0) applies to all cells of this mesh.
+      !   2. Global PATH_LENGTH_FARFIELD >= 0 (TABLE_IDX == 0, KAPPA_ARRAY_FAR allocated) uses global
+      !      PATH_LENGTH in flaming cells (CHI_R*Q > QR_CLIP) and PATH_LENGTH_FARFIELD elsewhere.
+      !   3. Default (both OFF): uses global PATH_LENGTH everywhere via RADCAL_SPECIES2KAPPA.
+
+      NULLIFY(KAPPA_TABLE_PTR)
+      TABLE_IDX = MESHES(NM)%RADCAL_TABLE_INDEX
+      USE_TWO_SCALE_KAPPA = (TABLE_IDX==0 .AND. ALLOCATED(KAPPA_ARRAY_FAR))
+      IF (.NOT.USE_TWO_SCALE_KAPPA) THEN
+         IF (TABLE_IDX>0) THEN
+            KAPPA_TABLE_PTR(1:N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,1:NUMBER_SPECTRAL_BANDS) => &
+               MESH_KAPPA_TABLES(:,:,:,:,TABLE_IDX)
+         ELSEIF (TABLE_IDX==-2) THEN
+            KAPPA_TABLE_PTR => KAPPA_ARRAY_FAR
+         ELSE
+            KAPPA_TABLE_PTR => RADCAL_SPECIES2KAPPA
+         ENDIF
+      ENDIF
+
       !$OMP PARALLEL PRIVATE(ZZ_GET)
       ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
-      !$OMP DO SCHEDULE(STATIC)
-      DO K=1,KBAR
-         DO J=1,JBAR
-            DO I=1,IBAR
-               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-               IF (CC_IBM) THEN
-                  IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
-               ENDIF
-               ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
-               KAPPA_GAS(I,J,K) = GET_KAPPA(ZZ_GET,TMP(I,J,K),IBND)
+      IF (USE_TWO_SCALE_KAPPA) THEN
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (CC_IBM) THEN
+                     IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                  ENDIF
+                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                  IF (CHI_R(I,J,K)*Q(I,J,K) > QR_CLIP) THEN
+                     KAPPA_GAS(I,J,K) = GET_KAPPA(ZZ_GET,TMP(I,J,K),IBND,RADCAL_SPECIES2KAPPA)
+                  ELSE
+                     KAPPA_GAS(I,J,K) = GET_KAPPA(ZZ_GET,TMP(I,J,K),IBND,KAPPA_ARRAY_FAR)
+                  ENDIF
+               ENDDO
             ENDDO
          ENDDO
-      ENDDO
-      !$OMP END DO
+         !$OMP END DO
+      ELSE
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (CC_IBM) THEN
+                     IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                  ENDIF
+                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                  KAPPA_GAS(I,J,K) = GET_KAPPA(ZZ_GET,TMP(I,J,K),IBND,KAPPA_TABLE_PTR)
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO
+      ENDIF
       DEALLOCATE(ZZ_GET)
       !$OMP END PARALLEL
    ENDIF
@@ -9224,13 +9340,15 @@ END FUNCTION BLACKBODY_FRACTION
 !> \param Z_IN Array of tracked species
 !> \param TMP Temperature (K)
 !> \param IBND Radiation band
+!> \param KAPPA_TABLE RadCal species-to-kappa lookup table
 
-REAL(EB) FUNCTION GET_KAPPA(Z_IN,TMP,IBND)
+REAL(EB) FUNCTION GET_KAPPA(Z_IN,TMP,IBND,KAPPA_TABLE)
 
 ! Returns the radiative absorption using precomputed Z->RadCal projection and zero-guarded MWA
 
 REAL(EB), INTENT(IN) :: Z_IN(1:N_TRACKED_SPECIES)
 REAL(EB), INTENT(IN) :: TMP
+REAL(EB), INTENT(IN), OPTIONAL :: KAPPA_TABLE(1:N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,1:NUMBER_SPECTRAL_BANDS)
 REAL(EB) :: KAPPA_TEMP,INT_FAC,KAPPA_SUM,SCALED_X_RADCAL_SPECIES,MWA
 INTEGER, INTENT(IN) :: IBND
 INTEGER :: LBND,UBND,N,TYY
@@ -9253,8 +9371,13 @@ DO N = 1, N_RADCAL_ARRAY_SIZE
    INT_FAC = INT_FAC - LBND
    LBND = MIN(LBND,N_KAPPA_X)
    UBND = MIN(LBND+1,N_KAPPA_X)
-   KAPPA_TEMP = RADCAL_SPECIES2KAPPA(N,LBND,TYY,IBND)
-   KAPPA_SUM  = KAPPA_SUM + KAPPA_TEMP + INT_FAC*(RADCAL_SPECIES2KAPPA(N,UBND,TYY,IBND)-KAPPA_TEMP)
+   IF (PRESENT(KAPPA_TABLE)) THEN
+      KAPPA_TEMP = KAPPA_TABLE(N,LBND,TYY,IBND)
+      KAPPA_SUM  = KAPPA_SUM + KAPPA_TEMP + INT_FAC*(KAPPA_TABLE(N,UBND,TYY,IBND)-KAPPA_TEMP)
+   ELSE
+      KAPPA_TEMP = RADCAL_SPECIES2KAPPA(N,LBND,TYY,IBND)
+      KAPPA_SUM  = KAPPA_SUM + KAPPA_TEMP + INT_FAC*(RADCAL_SPECIES2KAPPA(N,UBND,TYY,IBND)-KAPPA_TEMP)
+   ENDIF
 ENDDO
 
 GET_KAPPA = KAPPA_SUM
