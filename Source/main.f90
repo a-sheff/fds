@@ -21,7 +21,7 @@ USE PART
 USE VEGE
 USE VELO
 USE RAD
-USE RADCONS, ONLY : DLN,TIME_STEP_INCREMENT,RADIATION_FP32
+USE RADCONS, ONLY : ADAPTIVE_RADIATION_STEPPING,DLN,TIME_STEP_INCREMENT,RADIATION_FP32
 USE MISC_FUNCTIONS, ONLY : VERBOSE_PRINTOUT
 USE OUTPUT_DATA
 USE MEMORY_FUNCTIONS, ONLY: EXCHANGE_GEOMETRY_INFO
@@ -3962,34 +3962,61 @@ SENDING_MESH_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       SEND_RADIATION: IF (CODE==2 .AND. M3%NIC_S>0) THEN
          IF (RNODE/=SNODE) THEN
             T_NOW_SUB = CURRENT_TIME()
-            IF (ICYC>1) THEN
-               AIC = M%ANGLE_INC_COUNTER
-            ELSE
-               AIC = ANG_INC_COUNTER
-            ENDIF
-            LLL = 0
-            IF (RADIATION_FP32) THEN
-               PACK_REAL_SEND_PKG5_FB: DO LL=1,M3%NIC_S
-                  IOR = M3%IOR_S(LL)
-                  DO NN2=1,NUMBER_SPECTRAL_BANDS
-                     DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
-                        IF (DLN(IOR,NN1)<=0._EB) CYCLE
-                        LLL = LLL + 1
-                        M3%REAL_SEND_PKG5_FB(LLL) = REAL(M3%IL_S(LL,NN1,NN2),FB)
+            IF (ADAPTIVE_RADIATION_STEPPING) THEN
+               LLL = 0
+               IF (RADIATION_FP32) THEN
+                  PACK_REAL_SEND_PKG5_ALL_FB: DO LL=1,M3%NIC_S
+                     IOR = M3%IOR_S(LL)
+                     DO NN2=1,NUMBER_SPECTRAL_BANDS
+                        DO NN1=1,NUMBER_RADIATION_ANGLES
+                           IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                           LLL = LLL + 1
+                           M3%REAL_SEND_PKG5_FB(LLL) = REAL(M3%IL_S(LL,NN1,NN2),FB)
+                        ENDDO
                      ENDDO
-                  ENDDO
-               ENDDO PACK_REAL_SEND_PKG5_FB
-            ELSE
-               PACK_REAL_SEND_PKG5: DO LL=1,M3%NIC_S
-                  IOR = M3%IOR_S(LL)
-                  DO NN2=1,NUMBER_SPECTRAL_BANDS
-                     DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
-                        IF (DLN(IOR,NN1)<=0._EB) CYCLE
-                        LLL = LLL + 1
-                        M3%REAL_SEND_PKG5(LLL) = M3%IL_S(LL,NN1,NN2)
+                  ENDDO PACK_REAL_SEND_PKG5_ALL_FB
+               ELSE
+                  PACK_REAL_SEND_PKG5_ALL: DO LL=1,M3%NIC_S
+                     IOR = M3%IOR_S(LL)
+                     DO NN2=1,NUMBER_SPECTRAL_BANDS
+                        DO NN1=1,NUMBER_RADIATION_ANGLES
+                           IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                           LLL = LLL + 1
+                           M3%REAL_SEND_PKG5(LLL) = M3%IL_S(LL,NN1,NN2)
+                        ENDDO
                      ENDDO
-                  ENDDO
-               ENDDO PACK_REAL_SEND_PKG5
+                  ENDDO PACK_REAL_SEND_PKG5_ALL
+               ENDIF
+            ELSE
+               IF (ICYC>1) THEN
+                  AIC = M%ANGLE_INC_COUNTER
+               ELSE
+                  AIC = ANG_INC_COUNTER
+               ENDIF
+               LLL = 0
+               IF (RADIATION_FP32) THEN
+                  PACK_REAL_SEND_PKG5_FB: DO LL=1,M3%NIC_S
+                     IOR = M3%IOR_S(LL)
+                     DO NN2=1,NUMBER_SPECTRAL_BANDS
+                        DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+                           IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                           LLL = LLL + 1
+                           M3%REAL_SEND_PKG5_FB(LLL) = REAL(M3%IL_S(LL,NN1,NN2),FB)
+                        ENDDO
+                     ENDDO
+                  ENDDO PACK_REAL_SEND_PKG5_FB
+               ELSE
+                  PACK_REAL_SEND_PKG5: DO LL=1,M3%NIC_S
+                     IOR = M3%IOR_S(LL)
+                     DO NN2=1,NUMBER_SPECTRAL_BANDS
+                        DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+                           IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                           LLL = LLL + 1
+                           M3%REAL_SEND_PKG5(LLL) = M3%IL_S(LL,NN1,NN2)
+                        ENDDO
+                     ENDDO
+                  ENDDO PACK_REAL_SEND_PKG5
+               ENDIF
             ENDIF
             T_USED(12) = T_USED(12) + CURRENT_TIME() - T_NOW_SUB
          ELSE
@@ -4348,34 +4375,61 @@ RECV_MESH_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
 
       RECEIVE_RADIATION: IF (CODE==2 .AND. M2%NIC_R>0 .AND. RNODE/=SNODE) THEN
          T_NOW_SUB = CURRENT_TIME()
-         IF (ICYC>1) THEN
-            AIC = M%ANGLE_INC_COUNTER
-         ELSE
-            AIC = ANG_INC_COUNTER
-         ENDIF
-         LLL = 0
-         IF (RADIATION_FP32) THEN
-            UNPACK_REAL_RECV_PKG5_FB: DO LL=1,M2%NIC_R
-               IOR = M2%IOR_R(LL)
-               DO NN2=1,NUMBER_SPECTRAL_BANDS
-                  DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
-                     IF (DLN(IOR,NN1)<=0._EB) CYCLE
-                     LLL = LLL + 1
-                     M2%IL_R(LL,NN1,NN2) = REAL(M2%REAL_RECV_PKG5_FB(LLL),EB)
+         IF (ADAPTIVE_RADIATION_STEPPING) THEN
+            LLL = 0
+            IF (RADIATION_FP32) THEN
+               UNPACK_REAL_RECV_PKG5_ALL_FB: DO LL=1,M2%NIC_R
+                  IOR = M2%IOR_R(LL)
+                  DO NN2=1,NUMBER_SPECTRAL_BANDS
+                     DO NN1=1,NUMBER_RADIATION_ANGLES
+                        IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                        LLL = LLL + 1
+                        M2%IL_R(LL,NN1,NN2) = REAL(M2%REAL_RECV_PKG5_FB(LLL),EB)
+                     ENDDO
                   ENDDO
-               ENDDO
-            ENDDO UNPACK_REAL_RECV_PKG5_FB
-         ELSE
-            UNPACK_REAL_RECV_PKG5: DO LL=1,M2%NIC_R
-               IOR = M2%IOR_R(LL)
-               DO NN2=1,NUMBER_SPECTRAL_BANDS
-                  DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
-                     IF (DLN(IOR,NN1)<=0._EB) CYCLE
-                     LLL = LLL + 1
-                     M2%IL_R(LL,NN1,NN2) = M2%REAL_RECV_PKG5(LLL)
+               ENDDO UNPACK_REAL_RECV_PKG5_ALL_FB
+            ELSE
+               UNPACK_REAL_RECV_PKG5_ALL: DO LL=1,M2%NIC_R
+                  IOR = M2%IOR_R(LL)
+                  DO NN2=1,NUMBER_SPECTRAL_BANDS
+                     DO NN1=1,NUMBER_RADIATION_ANGLES
+                        IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                        LLL = LLL + 1
+                        M2%IL_R(LL,NN1,NN2) = M2%REAL_RECV_PKG5(LLL)
+                     ENDDO
                   ENDDO
-               ENDDO
-            ENDDO UNPACK_REAL_RECV_PKG5
+               ENDDO UNPACK_REAL_RECV_PKG5_ALL
+            ENDIF
+         ELSE
+            IF (ICYC>1) THEN
+               AIC = M%ANGLE_INC_COUNTER
+            ELSE
+               AIC = ANG_INC_COUNTER
+            ENDIF
+            LLL = 0
+            IF (RADIATION_FP32) THEN
+               UNPACK_REAL_RECV_PKG5_FB: DO LL=1,M2%NIC_R
+                  IOR = M2%IOR_R(LL)
+                  DO NN2=1,NUMBER_SPECTRAL_BANDS
+                     DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+                        IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                        LLL = LLL + 1
+                        M2%IL_R(LL,NN1,NN2) = REAL(M2%REAL_RECV_PKG5_FB(LLL),EB)
+                     ENDDO
+                  ENDDO
+               ENDDO UNPACK_REAL_RECV_PKG5_FB
+            ELSE
+               UNPACK_REAL_RECV_PKG5: DO LL=1,M2%NIC_R
+                  IOR = M2%IOR_R(LL)
+                  DO NN2=1,NUMBER_SPECTRAL_BANDS
+                     DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+                        IF (DLN(IOR,NN1)<=0._EB) CYCLE
+                        LLL = LLL + 1
+                        M2%IL_R(LL,NN1,NN2) = M2%REAL_RECV_PKG5(LLL)
+                     ENDDO
+                  ENDDO
+               ENDDO UNPACK_REAL_RECV_PKG5
+            ENDIF
          ENDIF
          T_USED(12) = T_USED(12) + CURRENT_TIME() - T_NOW_SUB
       ENDIF RECEIVE_RADIATION
@@ -4559,15 +4613,25 @@ RECEIVING_MESH_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       M3=>MESHES(NM)%OMESH(NOM)
       IF (M3%NIC_R>0) THEN
          NRA_MAX = 0
-         DO AIC=1,ANGLE_INCREMENT
+         IF (ADAPTIVE_RADIATION_STEPPING) THEN
             DO LL=1,M3%NIC_R
                NRA = 0
-               DO N=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+               DO N=1,NUMBER_RADIATION_ANGLES
                   IF (DLN(M3%IOR_R(LL),N)>0._EB) NRA = NRA + 1
                ENDDO
                NRA_MAX = MAX(NRA_MAX,NRA)
             ENDDO
-         ENDDO
+         ELSE
+            DO AIC=1,ANGLE_INCREMENT
+               DO LL=1,M3%NIC_R
+                  NRA = 0
+                  DO N=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+                     IF (DLN(M3%IOR_R(LL),N)>0._EB) NRA = NRA + 1
+                  ENDDO
+                  NRA_MAX = MAX(NRA_MAX,NRA)
+               ENDDO
+            ENDDO
+         ENDIF
 
          IF (RADIATION_FP32) THEN
             IF(ALLOCATED(M3%REAL_RECV_PKG5_FB))DEALLOCATE(M3%REAL_RECV_PKG5_FB)
@@ -4612,15 +4676,25 @@ SENDING_MESH_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       RNODE = PROCESS(NOM)
       IF (M3%NIC_S>0 .AND. RNODE/=SNODE) THEN
          NRA_MAX = 0
-         DO AIC=1,ANGLE_INCREMENT
+         IF (ADAPTIVE_RADIATION_STEPPING) THEN
             DO LL=1,M3%NIC_S
                NRA = 0
-               DO N=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+               DO N=1,NUMBER_RADIATION_ANGLES
                   IF (DLN(M3%IOR_S(LL),N)>0._EB) NRA = NRA + 1
                ENDDO
                NRA_MAX = MAX(NRA_MAX,NRA)
             ENDDO
-         ENDDO
+         ELSE
+            DO AIC=1,ANGLE_INCREMENT
+               DO LL=1,M3%NIC_S
+                  NRA = 0
+                  DO N=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+                     IF (DLN(M3%IOR_S(LL),N)>0._EB) NRA = NRA + 1
+                  ENDDO
+                  NRA_MAX = MAX(NRA_MAX,NRA)
+               ENDDO
+            ENDDO
+         ENDIF
          IF (RADIATION_FP32) THEN
             IF(ALLOCATED(M3%REAL_SEND_PKG5_FB))DEALLOCATE(M3%REAL_SEND_PKG5_FB)
             ALLOCATE(M3%REAL_SEND_PKG5_FB(NRA_MAX*NUMBER_SPECTRAL_BANDS*M3%NIC_S))
