@@ -21,11 +21,16 @@ ifeq ($(shell echo "check_quotes"),"check_quotes")
   GIT_STAT := $(shell ..\Scripts\gitstat)
   GIT_DATE := $(shell ..\Scripts\gitlog)
   GIT_BRANCH := $(shell ..\Scripts\gitbranch)
-  BUILD_DATE := $(shell powershell -Command "(Get-Date).ToString('ddd-MM/dd/yyyy-hh:mm-tt')")
+  ifndef BUILD_DATE
+    BUILD_DATE := $(shell powershell -NoProfile -Command "(Get-Date).ToString('ddd-MM/dd/yyyy-hh:mm-tt', [Globalization.CultureInfo]::InvariantCulture)")
+  endif
 else
 # linux/osx
   IS_WINDOWS := 0
   SHELL:=/bin/bash
+  ifndef HOST_ARCH
+    HOST_ARCH := $(shell uname -m)
+  endif
   GIT_HASH := $(shell git describe --long --abbrev=7)
   ifeq ("$(shell git diff --shortstat $(VPATH)/*.f90)","")
     GIT_STAT :=
@@ -34,7 +39,9 @@ else
   endif
   GIT_DATE := $(shell git log -1 --format=%cd)
   GIT_BRANCH := $(shell git rev-parse --abbrev-ref HEAD)
-  BUILD_DATE := $(shell date "+%b %d, %Y  %T")
+  ifndef BUILD_DATE
+    BUILD_DATE := $(shell date "+%b %d, %Y  %T")
+  endif
 # The preprocessor used by xlf uses comma as separation between preprocessing commands.
 # Commas needs to be escaped if they are to be used as part of a value in a preprocessing variable.
   BUILD_DATE_XLF := $(shell date "+%b %d\, %Y  %T")
@@ -65,11 +72,25 @@ FORCE:
 HYPRE_INFO=-DHYPRE_PP=\"$(HYPRE_VERSION)\"
 SUNDIALS_INFO=-DSUNDIALS_PP=\"$(SUNDIALS_VERSION)\"
 
+# Guard BUILDDATE_PP against empty values, spaces, or leading non-letter characters on Windows ifx -fpp (FDS #13132 / #14085)
+_EMPTY :=
+_SPACE := $(_EMPTY) $(_EMPTY)
+BUILD_DATE_SAFE := $(BUILD_DATE)
+ifeq ($(strip $(BUILD_DATE_SAFE)),)
+  BUILD_DATE_SAFE := unknown
+endif
+ifeq ($(IS_WINDOWS),1)
+  BUILD_DATE_SAFE := $(subst $(_SPACE),-,$(strip $(BUILD_DATE_SAFE)))
+  ifeq ($(filter A% B% C% D% E% F% G% H% I% J% K% L% M% N% O% P% Q% R% S% T% U% V% W% X% Y% Z% a% b% c% d% e% f% g% h% i% j% k% l% m% n% o% p% q% r% s% t% u% v% w% x% y% z%,$(BUILD_DATE_SAFE)),)
+    BUILD_DATE_SAFE := Built-$(BUILD_DATE_SAFE)
+  endif
+endif
+
 GITINFO_BASE=-DGITHASH_PP=\"$(GIT_HASH)$(GIT_STAT)-$(GIT_BRANCH)\" -DGITDATE_PP=\""$(GIT_DATE)\""
-GITINFO=-fpp $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE)\""
-GITINFOGNU=-cpp $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE)\""
+GITINFO=-fpp $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE_SAFE)\""
+GITINFOGNU=-cpp $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE_SAFE)\""
 GITINFOXLF=-qsuffix=cpp=f90 '-WF,-DGITHASH_PP=\"$(GIT_HASH)\",-DGITDATE_PP=\"$(GIT_DATE)\",-DBUILDDATE_PP=\"$(BUILD_DATE_XLF)\"'
-GITINFOPGI=-Mpreprocess $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE)\""
+GITINFOPGI=-Mpreprocess $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE_SAFE)\""
 GFORTRAN_OPTIONS=
 LTO_FLAGS ?= -flto=auto
 SAFE_GNU_OPT_FLAGS = -fno-math-errno -fno-trapping-math
@@ -223,10 +244,10 @@ ifdef SUNDIALS_HOME # This assumes the SUNDIALS library is available.
 endif
 
 ifdef HYPRE_HOME # This assumes the HYPRE library is available.
-   FFLAGS_HYPRE = -DWITH_HYPRE ${HYPRE_INFO} -I${HYPRE_HOME}/include
-   FFLAGS_HYPRE_WIN = -DWITH_HYPRE ${HYPRE_INFO} /I"${HYPRE_HOME}\include"
-   LFLAGS_HYPRE = -L${HYPRE_HOME}/lib -lHYPRE -lm
-   LFLAGS_HYPRE_WIN = ${HYPRE_HOME}\lib\HYPRE.lib
+   FFLAGS_HYPRE = -DWITH_HYPRE ${HYPRE_INFO} -I"$(HYPRE_HOME)/include"
+   FFLAGS_HYPRE_WIN = -DWITH_HYPRE ${HYPRE_INFO} /I"$(HYPRE_HOME)\include"
+   LFLAGS_HYPRE = -L"$(HYPRE_HOME)/lib" -lHYPRE -lm
+   LFLAGS_HYPRE_WIN = "$(HYPRE_HOME)\lib\HYPRE.lib"
 endif
 
 obj_c = fds_fft_backend.o fds_cpu_geom_pres.o fds_platform_sys.o $(OBJ_AIO_C)
@@ -318,11 +339,13 @@ wall.obj: FFLAGS += $(FOPENMPFLAGS)
 # Windows Intel Fortran Compiler (ifx) and Intel MPI
 #*** Note: the script, Build\Scripts\setup_intel_compilers.bat, must be run before running make with this target
 #*** Uses AMD-safe /arch:AVX2 (never /Qx* Intel-only CPUID lockout) + /assume:buffered_io + /fp:precise
+#*** /Qipo is opt-in (WIN_IPO=/Qipo) because Windows ifx + lld-link.exe can crash (0xC0000005 / error #10401, FDS #13132)
+WIN_IPO ?=
 
-WIN_OPT_AVX2   = /O3 /arch:AVX2 /Qipo /assume:buffered_io /fp:precise
-WIN_OPT_AVX512 = /O3 /arch:CORE-AVX512 /Qopt-zmm-usage:high /Qipo /assume:buffered_io /fp:precise
-WIN_C_OPT_AVX2   = /O3 /arch:AVX2 /Qipo /fp:precise
-WIN_C_OPT_AVX512 = /O3 /arch:CORE-AVX512 /Qopt-zmm-usage:high /Qipo /fp:precise
+WIN_OPT_AVX2     = $(strip /O3 /arch:AVX2 $(WIN_IPO) /assume:buffered_io /fp:precise)
+WIN_OPT_AVX512   = $(strip /O3 /arch:CORE-AVX512 /Qopt-zmm-usage:high $(WIN_IPO) /assume:buffered_io /fp:precise)
+WIN_C_OPT_AVX2   = $(strip /O3 /arch:AVX2 $(WIN_IPO) /fp:precise)
+WIN_C_OPT_AVX512 = $(strip /O3 /arch:CORE-AVX512 /Qopt-zmm-usage:high $(WIN_IPO) /fp:precise)
 WIN_STACK_BYTES ?= 67108864
 
 impi_intel_win : MPILIB = "$(I_MPI_ROOT)\lib\impi.lib"
@@ -599,8 +622,15 @@ else
   GNU_C_OMP_DBG     =
 endif
 
-ompi_gnu_linux : FFLAGS = -O3 $(LTO_FLAGS) $(SAFE_GNU_OPT_FLAGS) -funroll-loops -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) $(FFLAGS_AMREX_PFFT)
-ompi_gnu_linux : CFLAGS = -O3 $(SAFE_GNU_OPT_FLAGS) $(GNU_C_LTO_OMP_REL) $(CFLAGS_FFTW) $(CFLAGSMKL)
+# Portable AVX2+FMA+BMI2 baseline for x86_64 Linux GNU Release builds (gated by HOST_ARCH so ARM64 never breaks)
+ifneq ($(filter x86_64 amd64,$(HOST_ARCH)),)
+  GNU_LINUX_ARCH ?= -march=x86-64-v3
+else
+  GNU_LINUX_ARCH ?=
+endif
+
+ompi_gnu_linux : FFLAGS = $(strip -O3 $(GNU_LINUX_ARCH) $(LTO_FLAGS) $(SAFE_GNU_OPT_FLAGS) -funroll-loops -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS) $(FFLAGS_AMREX_PFFT)
+ompi_gnu_linux : CFLAGS = $(strip -O3 $(GNU_LINUX_ARCH) $(SAFE_GNU_OPT_FLAGS) $(GNU_C_LTO_OMP_REL)) $(CFLAGS_FFTW) $(CFLAGSMKL)
 ompi_gnu_linux : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_AMREX_PFFT) $(LFLAGS_AIO)
 ompi_gnu_linux : FCOMPL = $(COMP_FC)
 ompi_gnu_linux : CCOMPL = $(GNU_CC_MATCH)
@@ -661,7 +691,7 @@ ompi_gnu_linux_dv : setup $(obj_c) $(obj_mpi)
 
 #*** Linux LLVM Flang & NVIDIA HPC SDK (nvfortran) Targets ***
 
-ompi_flang_linux : FFLAGS = -O3 -march=native -cpp $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE)\"" $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_flang_linux : FFLAGS = -O3 -march=native -cpp $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE_SAFE)\"" $(FFLAGSMKL) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
 ompi_flang_linux : CFLAGS = -O3 -march=native -fopenmp $(CFLAGS_FFTW) $(CFLAGSMKL)
 ompi_flang_linux : LFLAGSMKL = $(LFLAGS_FFTW) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_AIO)
 ompi_flang_linux : FCOMPL = $(or $(COMP_FC),mpifort)
