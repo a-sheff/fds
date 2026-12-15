@@ -1032,6 +1032,7 @@ REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: DLO_ORIENTATION    !< COS of orientatio
 
 INTEGER, ALLOCATABLE, DIMENSION(:,:)  :: DLM                !< Mirroring indices
 INTEGER, ALLOCATABLE, DIMENSION(:)    :: NRP                !< Number of radiation phi angles at each theta band
+REAL(EB), ALLOCATABLE, DIMENSION(:)   :: THETA_LIMIT        !< Polar angle band edges (0:NRT) for non-uniform weighting
 
 REAL(EB) :: RADTMP                !< Radiation temperature (K) for absorption properties (Mie)
 REAL(EB) :: PATH_LENGTH           !< Mean path length for the gray gas absorption coefficient (m)
@@ -1047,6 +1048,24 @@ REAL(EB) :: RTMPMIN               !< Minimum temperature (K) for tabulation of r
 REAL(EB) :: MIE_MINIMUM_DIAMETER  !< Minimum droplet size (micron) considered in Mie initialization
 REAL(EB) :: MIE_MAXIMUM_DIAMETER  !< Maximum droplet size (micron) considered in Mie initialization
 REAL(EB) :: RADIATION_TEMP_TOL=10.0_EB !< Per-mesh temperature-change threshold (K) forcing an adaptive radiation sweep
+REAL(EB) :: ANGULAR_WEIGHT_ALPHA=1._EB !< Equatorial concentration factor for non-uniform angular weighting
+REAL(EB) :: NRA_CRIT_A_FIRE=0._EB      !< Prescribed burner area (m2) for Kim & Trouve N_crit check
+REAL(EB) :: NRA_CRIT_D_EQ=0._EB        !< Equivalent fire diameter (m)
+REAL(EB) :: NRA_CRIT_Q_DOT=0._EB       !< Peak prescribed HRR (kW)
+REAL(EB) :: NRA_CRIT_L_FLAME=0._EB     !< Heskestad mean flame height (m)
+REAL(EB) :: NRA_CRIT_S_FLAME=0._EB     !< Pre-run flame emitting area MAX(A_fire,L_f*D) (m2)
+REAL(EB) :: NRA_CRIT_R_TARGET=0._EB    !< Mean target separation distance (m)
+REAL(EB) :: NRA_CRIT_R_MAX=0._EB       !< Max target separation distance (m)
+REAL(EB) :: NRA_CRIT_5=0._EB           !< Pre-run Kim & Trouve N_crit (N_Omega=5)
+REAL(EB) :: NRA_CRIT_10=0._EB          !< Pre-run Kim & Trouve N_crit (N_Omega=10)
+REAL(EB) :: NRA_CRIT_X_FIRE=0._EB      !< Prescribed burner centroid x (m)
+REAL(EB) :: NRA_CRIT_Y_FIRE=0._EB      !< Prescribed burner centroid y (m)
+REAL(EB) :: NRA_CRIT_Z_FIRE=0._EB      !< Prescribed burner centroid z (m)
+REAL(EB) :: NRA_ACT_VOL_SUM=0._EB      !< Time-summed active flame volume on this rank (m3)
+REAL(EB) :: NRA_ACT_VX_SUM=0._EB       !< Time-summed volume-weighted x moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VY_SUM=0._EB       !< Time-summed volume-weighted y moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VZ_SUM=0._EB       !< Time-summed volume-weighted z moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VZ2_SUM=0._EB      !< Time-summed volume-weighted z^2 moment of active flame (m5)
 
 INTEGER :: TIME_STEP_INCREMENT    !< Frequency of calls to radiation solver
 INTEGER :: RADIATION_DT_MAX_MULT=4 !< Maximum cadence multiplier on TIME_STEP_INCREMENT for calm/far-field meshes
@@ -1079,6 +1098,16 @@ LOGICAL :: THURGOOD_QUADRATURE = .FALSE. !< Opt-in equal-solid-angle Thurgood T_
 INTEGER :: THURGOOD_ORDER = 0            !< Derived T_N order when THURGOOD_QUADRATURE=.TRUE. (NRA = 8*N_T^2)
 LOGICAL :: WSGG_SOOT_COUPLED = .FALSE.   !< Opt-in spectral-weighted non-gray soot coupling in 5-band WSGG
 LOGICAL :: RADIATION_FP32 = .FALSE.      !< Opt-in FP32 (REAL(FB)) octant-batched radiation transport and MPI halo exchange
+INTEGER :: NRA_CRIT_N_DEVC=0      !< Number of heat-flux DEVC targets used in N_crit check
+INTEGER :: NRA_ACT_GLOBAL_STEPS=0 !< Global count of radiation updates with active flame on any mesh
+
+CHARACTER(LABEL_LENGTH) :: ANGULAR_WEIGHTING='UNIFORM' !< Solid-angle weighting ('UNIFORM','EQUATORIAL','ASPECT_RATIO')
+
+LOGICAL :: CHECK_NRA_CRITICAL=.FALSE. !< Enable Kim & Trouve (2023) N_crit starburst diagnostic
+LOGICAL :: NRA_CRIT_HAS_FIRE=.FALSE.  !< True if prescribed burner surface found at initialization
+LOGICAL :: NRA_CRIT_HAS_DEVC=.FALSE.  !< True if heat-flux DEVC target found at initialization
+LOGICAL :: NRA_ACT_STEP_LOCAL=.FALSE. !< True if any local mesh had active flame on current radiation step
+LOGICAL :: RANDOM_ROTATION_DISABLED_WEIGHT=.FALSE. !< True if RANDOM_ROTATION was disabled due to non-uniform weighting
 
 END MODULE RADCONS
 
