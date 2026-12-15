@@ -4156,6 +4156,14 @@ REAL(FB), ALLOCATABLE :: CELL_ILW_OCT_FB(:,:,:)
 REAL(EB), ALLOCATABLE :: BBFA_MB(:), BBF_TMP(:), KAPPA_TMP(:), OUTRAD_W_MB(:,:)
 REAL(EB), POINTER :: IL_OCT_PTR(:,:,:,:), IL_UP_OCT_PTR(:,:,:,:), UIID_OCT_PTR(:,:,:)
 REAL(FB), POINTER :: IL_OCT_FB_PTR(:,:,:,:), IL_UP_OCT_FB_PTR(:,:,:,:)
+! Variables for opt-in 2x2x2 far-field coarsened RTE
+LOGICAL :: USE_COARSE_RTE, FULL_PROLONGATE
+INTEGER :: ICBAR,JCBAR,KCBAR,IC_C,JC_C,KC_C,ICN_C,ICSTART,ICEND,JCSTART,JCEND,KCSTART,KCEND, &
+           IC_GHOST,JC_GHOST,KC_GHOST,I_GH,J_GH,K_GH,I1,I2,J1,J2,K1,K2,UIID_IDX, &
+           IIO_C,JJO_C,KKO_C
+REAL(EB) :: EXT_SUM,SRC_SUM,AX_C_FAC,AY_C_FAC,AZ_C_FAC,W_ANG,OUTRAD_MIN,OUTRAD_MAX
+REAL(EB), ALLOCATABLE, DIMENSION(:)     :: DX_C,DY_C,DZ_C,XC_C,YC_C,ZC_C,WX_P,WY_P,WZ_P
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: EXT_VOL_C,SRC_VOL_C,IL_C,UIID_C,IL_UP_C
 
 KFST4_GAS  => WORK1
 IL         => WORK2
@@ -5253,6 +5261,141 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
          ENDIF
       ENDDO
 
+      ! Determine eligibility for opt-in 2x2x2 coarsened RTE on far-field meshes
+      USE_COARSE_RTE  = .FALSE.
+      FULL_PROLONGATE = .FALSE.
+      ICBAR = 0 ; JCBAR = 0 ; KCBAR = 0
+      IF (FARFIELD_RADIATION_COARSEN) THEN
+         IF (.NOT.CYLINDRICAL .AND. .NOT.TWO_D .AND. .NOT.CC_IBM .AND. &
+             MOD(IBAR,2)==0 .AND. MOD(JBAR,2)==0 .AND. MOD(KBAR,2)==0 .AND. &
+             IBAR>=8 .AND. JBAR>=8 .AND. KBAR>=8 .AND. &
+             N_INTERNAL_WALL_CELLS==0) THEN
+            IF (.NOT.CELL(CELL_INDEX(1,1,1))%SOLID) THEN
+               USE_COARSE_RTE = .TRUE.
+               FLAME_CHECK_LOOP: DO K=1,KBAR
+                  DO J=1,JBAR
+                     DO I=1,IBAR
+                        IF (CHI_R(I,J,K)*Q(I,J,K) > QR_CLIP .OR. Q(I,J,K) > QR_CLIP .OR. &
+                            KAPPA_PART(I,J,K) > 0.1_EB) THEN
+                           USE_COARSE_RTE = .FALSE.
+                           EXIT FLAME_CHECK_LOOP
+                        ENDIF
+                     ENDDO
+                  ENDDO
+               ENDDO FLAME_CHECK_LOOP
+               IF (USE_COARSE_RTE) THEN
+                  OUTRAD_MIN =  HUGE_EB
+                  OUTRAD_MAX = -HUGE_EB
+                  DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+                     WC => WALL(IW)
+                     IF (WC%BOUNDARY_TYPE/=SOLID_BOUNDARY .AND. WC%BOUNDARY_TYPE/=OPEN_BOUNDARY) CYCLE
+                     IF (OUTRAD_W(IW) < OUTRAD_MIN) OUTRAD_MIN = OUTRAD_W(IW)
+                     IF (OUTRAD_W(IW) > OUTRAD_MAX) OUTRAD_MAX = OUTRAD_W(IW)
+                  ENDDO
+                  IF (OUTRAD_MAX > OUTRAD_MIN) THEN
+                     IF (OUTRAD_MAX - OUTRAD_MIN > 5._EB*BBFA*RPI_SIGMA*TMPA4) USE_COARSE_RTE = .FALSE.
+                  ENDIF
+               ENDIF
+            ENDIF
+         ENDIF
+      ENDIF
+
+      IF (USE_COARSE_RTE) THEN
+         ICBAR = IBAR / 2
+         JCBAR = JBAR / 2
+         KCBAR = KBAR / 2
+         ALLOCATE(DX_C(1:ICBAR), DY_C(1:JCBAR), DZ_C(1:KCBAR))
+         ALLOCATE(XC_C(1:ICBAR), YC_C(1:JCBAR), ZC_C(1:KCBAR))
+         ALLOCATE(WX_P(1:IBAR),  WY_P(1:JBAR),  WZ_P(1:KBAR))
+         ALLOCATE(EXT_VOL_C(1:ICBAR,1:JCBAR,1:KCBAR))
+         ALLOCATE(SRC_VOL_C(1:ICBAR,1:JCBAR,1:KCBAR))
+         ALLOCATE(IL_C(0:ICBAR+1,0:JCBAR+1,0:KCBAR+1))
+         ALLOCATE(UIID_C(0:ICBAR+1,0:JCBAR+1,0:KCBAR+1))
+         IF (ORIENTED_PARTICLES) THEN
+            ALLOCATE(IL_UP_C(0:ICBAR+1,0:JCBAR+1,0:KCBAR+1))
+            IL_UP_C = 0._EB
+         ENDIF
+         DO IC_C=1,ICBAR
+            I1 = 2*IC_C - 1 ; I2 = I1 + 1
+            DX_C(IC_C) = DX(I1) + DX(I2)
+            XC_C(IC_C) = (DX(I1)*XC(I1) + DX(I2)*XC(I2)) / DX_C(IC_C)
+         ENDDO
+         DO JC_C=1,JCBAR
+            J1 = 2*JC_C - 1 ; J2 = J1 + 1
+            DY_C(JC_C) = DY(J1) + DY(J2)
+            YC_C(JC_C) = (DY(J1)*YC(J1) + DY(J2)*YC(J2)) / DY_C(JC_C)
+         ENDDO
+         DO KC_C=1,KCBAR
+            K1 = 2*KC_C - 1 ; K2 = K1 + 1
+            DZ_C(KC_C) = DZ(K1) + DZ(K2)
+            ZC_C(KC_C) = (DZ(K1)*ZC(K1) + DZ(K2)*ZC(K2)) / DZ_C(KC_C)
+         ENDDO
+         DO I=1,IBAR
+            IC_C = (I+1)/2
+            IF (MOD(I,2)==1) THEN
+               ICN_C = MAX(1,IC_C-1)
+            ELSE
+               ICN_C = MIN(ICBAR,IC_C+1)
+            ENDIF
+            IF (ICN_C==IC_C) THEN
+               WX_P(I) = 0._EB
+            ELSE
+               WX_P(I) = MAX(0._EB, MIN(0.5_EB, (XC(I)-XC_C(IC_C))/(XC_C(ICN_C)-XC_C(IC_C))))
+            ENDIF
+         ENDDO
+         DO J=1,JBAR
+            JC_C = (J+1)/2
+            IF (MOD(J,2)==1) THEN
+               ICN_C = MAX(1,JC_C-1)
+            ELSE
+               ICN_C = MIN(JCBAR,JC_C+1)
+            ENDIF
+            IF (ICN_C==JC_C) THEN
+               WY_P(J) = 0._EB
+            ELSE
+               WY_P(J) = MAX(0._EB, MIN(0.5_EB, (YC(J)-YC_C(JC_C))/(YC_C(ICN_C)-YC_C(JC_C))))
+            ENDIF
+         ENDDO
+         DO K=1,KBAR
+            KC_C = (K+1)/2
+            IF (MOD(K,2)==1) THEN
+               ICN_C = MAX(1,KC_C-1)
+            ELSE
+               ICN_C = MIN(KCBAR,KC_C+1)
+            ENDIF
+            IF (ICN_C==KC_C) THEN
+               WZ_P(K) = 0._EB
+            ELSE
+               WZ_P(K) = MAX(0._EB, MIN(0.5_EB, (ZC(K)-ZC_C(KC_C))/(ZC_C(ICN_C)-ZC_C(KC_C))))
+            ENDIF
+         ENDDO
+         DO KC_C=1,KCBAR
+            K1 = 2*KC_C - 1 ; K2 = K1 + 1
+            DO JC_C=1,JCBAR
+               J1 = 2*JC_C - 1 ; J2 = J1 + 1
+               DO IC_C=1,ICBAR
+                  I1 = 2*IC_C - 1 ; I2 = I1 + 1
+                  EXT_SUM = 0._EB
+                  SRC_SUM = 0._EB
+                  DO K=K1,K2
+                     DO J=J1,J2
+                        DO I=I1,I2
+                           VOL = DX(I)*DY(J)*DZ(K)
+                           EXT_SUM = EXT_SUM + EXTCOE(I,J,K)*VOL
+                           SRC_SUM = SRC_SUM + RTE_SOURCE(I,J,K)*VOL
+                        ENDDO
+                     ENDDO
+                  ENDDO
+                  EXT_VOL_C(IC_C,JC_C,KC_C) = EXT_SUM
+                  SRC_VOL_C(IC_C,JC_C,KC_C) = RFPI*SRC_SUM
+               ENDDO
+            ENDDO
+         ENDDO
+         IL_C   = BBFA*RPI_SIGMA*TMPA4
+         UIID_C = 0._EB
+         FULL_PROLONGATE = ORIENTED_PARTICLES .OR. N_RADF>0
+      ENDIF
+
       ! Compute boundary condition term incoming radiation integral
 
       DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
@@ -5334,7 +5477,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
          NEND      = 1
          NSTEP     = -ANGLE_INCREMENT
 
-         OCTANT_BATCH_IF: IF (USE_OCTANT_BATCH) THEN
+         OCTANT_BATCH_IF: IF (USE_OCTANT_BATCH .AND. .NOT.USE_COARSE_RTE) THEN
 
             IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
                IU_IDX = IBND
@@ -6621,10 +6764,14 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
          ELSE OCTANT_BATCH_IF
 
          IL(:,:,:) = BBFA*RPI_SIGMA*TMPA4
+         IF (USE_COARSE_RTE) THEN
+            IL_C   = BBFA*RPI_SIGMA*TMPA4
+            UIID_C = 0._EB
+         ENDIF
 
          ANGLE_LOOP: DO N = NSTART,NEND,NSTEP  ! Sweep through control angles
 
-            CELL_ILW = -HUGE(1._EB)
+            IF (.NOT.USE_COARSE_RTE) CELL_ILW = -HUGE(1._EB)
 
             ! Boundary conditions: Intensities leaving the boundaries.
 
@@ -6665,8 +6812,12 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         IL(II,JJ,KK) = IL(II,JJ,KK)/REAL(EXTERNAL_WALL(IW)%NIC_MAX-EXTERNAL_WALL(IW)%NIC_MIN+1,EB)
                      CASE DEFAULT ! solid wall
                         BR%BAND(IBND)%ILW(N) = OUTRAD_W(IW) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_W(IW)
-                        IC = CELL_INDEX(BC%IIG,BC%JJG,BC%KKG)
-                        CELL_ILW(IC,ABS(IOR)) = BR%BAND(IBND)%ILW(N)
+                        IF (USE_COARSE_RTE) THEN
+                           IL(II,JJ,KK) = BR%BAND(IBND)%ILW(N)
+                        ELSE
+                           IC = CELL_INDEX(BC%IIG,BC%JJG,BC%KKG)
+                           CELL_ILW(IC,ABS(IOR)) = BR%BAND(IBND)%ILW(N)
+                        ENDIF
                   END SELECT
                ELSEIF (CYLINDRICAL) THEN
                   IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) CYCLE WALL_LOOP1
@@ -6788,6 +6939,115 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      IF (SOLID_PARTICLES) IL_UP(I,J,K) = MAX(0._EB,AIU_SUM/A_SUM)
                   ENDDO I2LOOP
                ENDDO K2LOOP
+
+            ELSEIF (USE_COARSE_RTE) THEN GEOMETRY2  ! 2x2x2 coarsened sweep for eligible 3D far-field meshes
+
+               IF (ISTEP > 0) THEN
+                  ICSTART  = 1     ; ICEND = ICBAR ; IC_GHOST = 0       ; I_GH = 0
+               ELSE
+                  ICSTART  = ICBAR ; ICEND = 1     ; IC_GHOST = ICBAR+1 ; I_GH = IBP1
+               ENDIF
+               IF (JSTEP > 0) THEN
+                  JCSTART  = 1     ; JCEND = JCBAR ; JC_GHOST = 0       ; J_GH = 0
+               ELSE
+                  JCSTART  = JCBAR ; JCEND = 1     ; JC_GHOST = JCBAR+1 ; J_GH = JBP1
+               ENDIF
+               IF (KSTEP > 0) THEN
+                  KCSTART  = 1     ; KCEND = KCBAR ; KC_GHOST = 0       ; K_GH = 0
+               ELSE
+                  KCSTART  = KCBAR ; KCEND = 1     ; KC_GHOST = KCBAR+1 ; K_GH = KBP1
+               ENDIF
+
+               ! Restrict incoming X-face boundary intensities (area-weighted 2x2 average)
+               DO KC_C=1,KCBAR
+                  K1 = 2*KC_C - 1 ; K2 = K1 + 1
+                  DO JC_C=1,JCBAR
+                     J1 = 2*JC_C - 1 ; J2 = J1 + 1
+                     IL_C(IC_GHOST,JC_C,KC_C) = ( &
+                        (DY(J1)*IL(I_GH,J1,K1) + DY(J2)*IL(I_GH,J2,K1))*DZ(K1) + &
+                        (DY(J1)*IL(I_GH,J1,K2) + DY(J2)*IL(I_GH,J2,K2))*DZ(K2) ) / &
+                        (DY_C(JC_C)*DZ_C(KC_C))
+                  ENDDO
+               ENDDO
+
+               ! Restrict incoming Y-face boundary intensities (area-weighted 2x2 average)
+               DO KC_C=1,KCBAR
+                  K1 = 2*KC_C - 1 ; K2 = K1 + 1
+                  DO IC_C=1,ICBAR
+                     I1 = 2*IC_C - 1 ; I2 = I1 + 1
+                     IL_C(IC_C,JC_GHOST,KC_C) = ( &
+                        (DX(I1)*IL(I1,J_GH,K1) + DX(I2)*IL(I2,J_GH,K1))*DZ(K1) + &
+                        (DX(I1)*IL(I1,J_GH,K2) + DX(I2)*IL(I2,J_GH,K2))*DZ(K2) ) / &
+                        (DX_C(IC_C)*DZ_C(KC_C))
+                  ENDDO
+               ENDDO
+
+               ! Restrict incoming Z-face boundary intensities (area-weighted 2x2 average)
+               DO JC_C=1,JCBAR
+                  J1 = 2*JC_C - 1 ; J2 = J1 + 1
+                  DO IC_C=1,ICBAR
+                     I1 = 2*IC_C - 1 ; I2 = I1 + 1
+                     IL_C(IC_C,JC_C,KC_GHOST) = ( &
+                        (DX(I1)*IL(I1,J1,K_GH) + DX(I2)*IL(I2,J1,K_GH))*DY(J1) + &
+                        (DX(I1)*IL(I1,J2,K_GH) + DX(I2)*IL(I2,J2,K_GH))*DY(J2) ) / &
+                        (DX_C(IC_C)*DY_C(JC_C))
+                  ENDDO
+               ENDDO
+
+               ! Sweep the 2x2x2 coarsened Cartesian grid (no internal solid cells)
+               AX_C_FAC = ABS(DLX(N))
+               AY_C_FAC = ABS(DLY(N))
+               AZ_C_FAC = ABS(DLZ(N))
+               W_ANG    = WEIGH_CYL*RSA(N)
+               IF (ORIENTED_PARTICLES) THEN
+                  DO KC_C=KCSTART,KCEND,KSTEP
+                     AY1 = DZ_C(KC_C)*AY_C_FAC
+                     DO JC_C=JCSTART,JCEND,JSTEP
+                        AX  = DY_C(JC_C)*DZ_C(KC_C)*AX_C_FAC
+                        AZ1 = DY_C(JC_C)*AZ_C_FAC
+                        DO IC_C=ICSTART,ICEND,ISTEP
+                           AY = DX_C(IC_C)*AY1
+                           AZ = DX_C(IC_C)*AZ1
+                           A_SUM = AX + AY + AZ
+                           AIU_SUM = AX*IL_C(IC_C-ISTEP,JC_C,KC_C) + &
+                                     AY*IL_C(IC_C,JC_C-JSTEP,KC_C) + &
+                                     AZ*IL_C(IC_C,JC_C,KC_C-KSTEP)
+                           IL_UP_C(IC_C,JC_C,KC_C) = MAX(0._EB, AIU_SUM/A_SUM)
+                           RAP = 1._EB/(A_SUM + EXT_VOL_C(IC_C,JC_C,KC_C)*RSA(N))
+                           IL_C(IC_C,JC_C,KC_C) = MAX(0._EB, RAP*(AIU_SUM + SRC_VOL_C(IC_C,JC_C,KC_C)*RSA(N)))
+                           UIID_C(IC_C,JC_C,KC_C) = UIID_C(IC_C,JC_C,KC_C) + W_ANG*IL_C(IC_C,JC_C,KC_C)
+                        ENDDO
+                     ENDDO
+                  ENDDO
+               ELSE
+                  DO KC_C=KCSTART,KCEND,KSTEP
+                     AY1 = DZ_C(KC_C)*AY_C_FAC
+                     DO JC_C=JCSTART,JCEND,JSTEP
+                        AX  = DY_C(JC_C)*DZ_C(KC_C)*AX_C_FAC
+                        AZ1 = DY_C(JC_C)*AZ_C_FAC
+                        DO IC_C=ICSTART,ICEND,ISTEP
+                           AY = DX_C(IC_C)*AY1
+                           AZ = DX_C(IC_C)*AZ1
+                           A_SUM = AX + AY + AZ
+                           AIU_SUM = AX*IL_C(IC_C-ISTEP,JC_C,KC_C) + &
+                                     AY*IL_C(IC_C,JC_C-JSTEP,KC_C) + &
+                                     AZ*IL_C(IC_C,JC_C,KC_C-KSTEP)
+                           RAP = 1._EB/(A_SUM + EXT_VOL_C(IC_C,JC_C,KC_C)*RSA(N))
+                           IL_C(IC_C,JC_C,KC_C) = MAX(0._EB, RAP*(AIU_SUM + SRC_VOL_C(IC_C,JC_C,KC_C)*RSA(N)))
+                           UIID_C(IC_C,JC_C,KC_C) = UIID_C(IC_C,JC_C,KC_C) + W_ANG*IL_C(IC_C,JC_C,KC_C)
+                        ENDDO
+                     ENDDO
+                  ENDDO
+               ENDIF
+
+               ! Prolongate coarse intensities to fine grid (full 3D if oriented particles or RADF, else outgoing faces)
+               IF (FULL_PROLONGATE) THEN
+                  CALL PROLONGATE_COARSE_FIELD(IL_C,IL,IBAR,JBAR,KBAR,ICBAR,JCBAR,KCBAR,WX_P,WY_P,WZ_P)
+                  IF (ORIENTED_PARTICLES) &
+                     CALL PROLONGATE_COARSE_FIELD(IL_UP_C,IL_UP,IBAR,JBAR,KBAR,ICBAR,JCBAR,KCBAR,WX_P,WY_P,WZ_P)
+               ELSE
+                  CALL PROLONGATE_COARSE_FACES(IL_C,IL,IEND,JEND,KEND,IBAR,JBAR,KBAR,ICBAR,JCBAR,KCBAR,WX_P,WY_P,WZ_P)
+               ENDIF
 
             ELSE GEOMETRY2  ! Sweep in 3D cartesian geometry
 
@@ -7151,10 +7411,12 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             ! Calculate integrated intensity UIID
 
-            IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
-               UIID(:,:,:,IBND) = UIID(:,:,:,IBND) + WEIGH_CYL*RSA(N)*IL
-            ELSE
-               UIID(:,:,:,ANGLE_INC_COUNTER) = UIID(:,:,:,ANGLE_INC_COUNTER) + WEIGH_CYL*RSA(N)*IL
+            IF (.NOT.USE_COARSE_RTE) THEN
+               IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
+                  UIID(:,:,:,IBND) = UIID(:,:,:,IBND) + WEIGH_CYL*RSA(N)*IL
+               ELSE
+                  UIID(:,:,:,ANGLE_INC_COUNTER) = UIID(:,:,:,ANGLE_INC_COUNTER) + WEIGH_CYL*RSA(N)*IL
+               ENDIF
             ENDIF
 
             ! Interpolate boundary intensities onto other meshes.
@@ -7164,9 +7426,24 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                IF (NM==NOM) CYCLE INTERPOLATION_LOOP
                M2=>OMESH(NOM)
                IF (M2%NIC_S==0) CYCLE INTERPOLATION_LOOP
-               OTHER_WALL_LOOP: DO LL=1,M2%NIC_S
-                  M2%IL_S(LL,N,IBND) = IL(M2%IIO_S(LL),M2%JJO_S(LL),M2%KKO_S(LL))
-               ENDDO OTHER_WALL_LOOP
+               IF (USE_COARSE_RTE .AND. .NOT.FULL_PROLONGATE) THEN
+                  OTHER_WALL_LOOP_C: DO LL=1,M2%NIC_S
+                     IIO_C = M2%IIO_S(LL)
+                     JJO_C = M2%JJO_S(LL)
+                     KKO_C = M2%KKO_S(LL)
+                     IF (IIO_C>=1 .AND. IIO_C<=IBAR .AND. JJO_C>=1 .AND. JJO_C<=JBAR .AND. &
+                         KKO_C>=1 .AND. KKO_C<=KBAR) THEN
+                        M2%IL_S(LL,N,IBND) = PROLONGATE_COARSE_POINT(IL_C,IIO_C,JJO_C,KKO_C,ICBAR,JCBAR,KCBAR, &
+                                                                     WX_P(IIO_C),WY_P(JJO_C),WZ_P(KKO_C))
+                     ELSE
+                        M2%IL_S(LL,N,IBND) = IL(IIO_C,JJO_C,KKO_C)
+                     ENDIF
+                  ENDDO OTHER_WALL_LOOP_C
+               ELSE
+                  OTHER_WALL_LOOP: DO LL=1,M2%NIC_S
+                     M2%IL_S(LL,N,IBND) = IL(M2%IIO_S(LL),M2%JJO_S(LL),M2%KKO_S(LL))
+                  ENDDO OTHER_WALL_LOOP
+               ENDIF
             ENDDO INTERPOLATION_LOOP
 
             ! Compute projected intensity on particles with a specified ORIENTATION
@@ -7225,6 +7502,21 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
          ENDIF OCTANT_BATCH_IF
 
+         IF (USE_COARSE_RTE) THEN
+            IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
+               UIID_IDX = IBND
+            ELSE
+               UIID_IDX = ANGLE_INC_COUNTER
+            ENDIF
+            CALL PROLONGATE_COARSE_FIELD(UIID_C,UIID(:,:,:,UIID_IDX),IBAR,JBAR,KBAR,ICBAR,JCBAR,KCBAR,WX_P,WY_P,WZ_P)
+            UIID(0   ,1:JBAR,1:KBAR,UIID_IDX) = UIID(1   ,1:JBAR,1:KBAR,UIID_IDX)
+            UIID(IBP1,1:JBAR,1:KBAR,UIID_IDX) = UIID(IBAR,1:JBAR,1:KBAR,UIID_IDX)
+            UIID(0:IBP1,0   ,1:KBAR,UIID_IDX) = UIID(0:IBP1,1   ,1:KBAR,UIID_IDX)
+            UIID(0:IBP1,JBP1,1:KBAR,UIID_IDX) = UIID(0:IBP1,JBAR,1:KBAR,UIID_IDX)
+            UIID(0:IBP1,0:JBP1,0   ,UIID_IDX) = UIID(0:IBP1,0:JBP1,1   ,UIID_IDX)
+            UIID(0:IBP1,0:JBP1,KBP1,UIID_IDX) = UIID(0:IBP1,0:JBP1,KBAR,UIID_IDX)
+         ENDIF
+
       ENDDO UPDATE_LOOP
       ENDIF CPU_UPDATE_IF
 
@@ -7278,6 +7570,11 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             CALL APPLE_RADI_RAYTRACE_STAGE_BAND(NM, T, IBND, WORK4, RTE_SOURCE, WALL_WORK1, WALL_WORK2, &
                                                 BBFA, RPI_SIGMA, TMPA4, RFPI, RPI)
          ENDIF
+      ENDIF
+
+      IF (USE_COARSE_RTE) THEN
+         DEALLOCATE(DX_C,DY_C,DZ_C,XC_C,YC_C,ZC_C,WX_P,WY_P,WZ_P,EXT_VOL_C,SRC_VOL_C,IL_C,UIID_C)
+         IF (ALLOCATED(IL_UP_C)) DEALLOCATE(IL_UP_C)
       ENDIF
 
       DEALLOCATE(RTE_SOURCE)
@@ -9691,6 +9988,186 @@ FRAC   = MIN(W_FACE*PSI, 1._EB - 1.E-12_EB)
 TVD_FACE_DELTA = FRAC * D_DN
 
 END FUNCTION TVD_FACE_DELTA
+
+!> \brief Prolongate a 2x2x2 coarsened intensity field to the fine Cartesian mesh using bounded trilinear interpolation.
+
+SUBROUTINE PROLONGATE_COARSE_FIELD(ARR_C,ARR_F,NF_I,NF_J,NF_K,NC_I,NC_J,NC_K,WX_P,WY_P,WZ_P)
+
+INTEGER, INTENT(IN) :: NF_I,NF_J,NF_K,NC_I,NC_J,NC_K
+REAL(EB), INTENT(IN) :: ARR_C(0:NC_I+1,0:NC_J+1,0:NC_K+1)
+REAL(EB), INTENT(INOUT) :: ARR_F(0:NF_I+1,0:NF_J+1,0:NF_K+1)
+REAL(EB), INTENT(IN) :: WX_P(1:NF_I),WY_P(1:NF_J),WZ_P(1:NF_K)
+INTEGER :: I,J,K,IC,JC,KC,ICN,JCN,KCN
+REAL(EB) :: V00,V10,V01,V11,V0,V1,WX,WY,WZ
+
+DO K=1,NF_K
+   KC = (K+1)/2
+   IF (MOD(K,2)==1) THEN
+      KCN = MAX(1,KC-1)
+   ELSE
+      KCN = MIN(NC_K,KC+1)
+   ENDIF
+   WZ = WZ_P(K)
+   DO J=1,NF_J
+      JC = (J+1)/2
+      IF (MOD(J,2)==1) THEN
+         JCN = MAX(1,JC-1)
+      ELSE
+         JCN = MIN(NC_J,JC+1)
+      ENDIF
+      WY = WY_P(J)
+      DO I=1,NF_I
+         IC = (I+1)/2
+         IF (MOD(I,2)==1) THEN
+            ICN = MAX(1,IC-1)
+         ELSE
+            ICN = MIN(NC_I,IC+1)
+         ENDIF
+         WX  = WX_P(I)
+         V00 = ARR_C(IC,JC ,KC ) + WX*(ARR_C(ICN,JC ,KC ) - ARR_C(IC,JC ,KC ))
+         V10 = ARR_C(IC,JCN,KC ) + WX*(ARR_C(ICN,JCN,KC ) - ARR_C(IC,JCN,KC ))
+         V01 = ARR_C(IC,JC ,KCN) + WX*(ARR_C(ICN,JC ,KCN) - ARR_C(IC,JC ,KCN))
+         V11 = ARR_C(IC,JCN,KCN) + WX*(ARR_C(ICN,JCN,KCN) - ARR_C(IC,JCN,KCN))
+         V0  = V00 + WY*(V10 - V00)
+         V1  = V01 + WY*(V11 - V01)
+         ARR_F(I,J,K) = V0 + WZ*(V1 - V0)
+      ENDDO
+   ENDDO
+ENDDO
+
+END SUBROUTINE PROLONGATE_COARSE_FIELD
+
+
+!> \brief Prolongate coarse intensity field onto the three outgoing fine boundary faces (I_OUT, J_OUT, K_OUT).
+
+SUBROUTINE PROLONGATE_COARSE_FACES(ARR_C,ARR_F,I_OUT,J_OUT,K_OUT,NF_I,NF_J,NF_K,NC_I,NC_J,NC_K,WX_P,WY_P,WZ_P)
+
+INTEGER, INTENT(IN) :: I_OUT,J_OUT,K_OUT,NF_I,NF_J,NF_K,NC_I,NC_J,NC_K
+REAL(EB), INTENT(IN) :: ARR_C(0:NC_I+1,0:NC_J+1,0:NC_K+1)
+REAL(EB), INTENT(INOUT) :: ARR_F(0:NF_I+1,0:NF_J+1,0:NF_K+1)
+REAL(EB), INTENT(IN) :: WX_P(1:NF_I),WY_P(1:NF_J),WZ_P(1:NF_K)
+INTEGER :: IC,JC,KC,I1,I2,J1,J2,K1,K2,IM,IP,JM,JP,KM,KP,IC_F,JC_F,KC_F
+REAL(EB) :: C00,CM0,CP0,C0M,CMM,CPM,C0P,CMP,CPP,WX1,WX2,WY1,WY2,WZ1,WZ2
+
+! Outgoing X-face (I = I_OUT)
+IC_F = (I_OUT+1)/2
+DO KC=1,NC_K
+   K1 = 2*KC - 1 ; K2 = K1 + 1
+   KM = MAX(1,KC-1) ; KP = MIN(NC_K,KC+1)
+   WZ1 = WZ_P(K1) ; WZ2 = WZ_P(K2)
+   DO JC=1,NC_J
+      J1 = 2*JC - 1 ; J2 = J1 + 1
+      JM = MAX(1,JC-1) ; JP = MIN(NC_J,JC+1)
+      WY1 = WY_P(J1) ; WY2 = WY_P(J2)
+      C00 = ARR_C(IC_F,JC,KC)
+      CM0 = C00 + WY1*(ARR_C(IC_F,JM,KC) - C00)
+      CP0 = C00 + WY2*(ARR_C(IC_F,JP,KC) - C00)
+      C0M = ARR_C(IC_F,JC,KM)
+      CMM = C0M + WY1*(ARR_C(IC_F,JM,KM) - C0M)
+      CPM = C0M + WY2*(ARR_C(IC_F,JP,KM) - C0M)
+      C0P = ARR_C(IC_F,JC,KP)
+      CMP = C0P + WY1*(ARR_C(IC_F,JM,KP) - C0P)
+      CPP = C0P + WY2*(ARR_C(IC_F,JP,KP) - C0P)
+      ARR_F(I_OUT,J1,K1) = CM0 + WZ1*(CMM - CM0)
+      ARR_F(I_OUT,J2,K1) = CP0 + WZ1*(CPM - CP0)
+      ARR_F(I_OUT,J1,K2) = CM0 + WZ2*(CMP - CM0)
+      ARR_F(I_OUT,J2,K2) = CP0 + WZ2*(CPP - CP0)
+   ENDDO
+ENDDO
+
+! Outgoing Y-face (J = J_OUT)
+JC_F = (J_OUT+1)/2
+DO KC=1,NC_K
+   K1 = 2*KC - 1 ; K2 = K1 + 1
+   KM = MAX(1,KC-1) ; KP = MIN(NC_K,KC+1)
+   WZ1 = WZ_P(K1) ; WZ2 = WZ_P(K2)
+   DO IC=1,NC_I
+      I1 = 2*IC - 1 ; I2 = I1 + 1
+      IM = MAX(1,IC-1) ; IP = MIN(NC_I,IC+1)
+      WX1 = WX_P(I1) ; WX2 = WX_P(I2)
+      C00 = ARR_C(IC,JC_F,KC)
+      CM0 = C00 + WX1*(ARR_C(IM,JC_F,KC) - C00)
+      CP0 = C00 + WX2*(ARR_C(IP,JC_F,KC) - C00)
+      C0M = ARR_C(IC,JC_F,KM)
+      CMM = C0M + WX1*(ARR_C(IM,JC_F,KM) - C0M)
+      CPM = C0M + WX2*(ARR_C(IP,JC_F,KM) - C0M)
+      C0P = ARR_C(IC,JC_F,KP)
+      CMP = C0P + WX1*(ARR_C(IM,JC_F,KP) - C0P)
+      CPP = C0P + WX2*(ARR_C(IP,JC_F,KP) - C0P)
+      ARR_F(I1,J_OUT,K1) = CM0 + WZ1*(CMM - CM0)
+      ARR_F(I2,J_OUT,K1) = CP0 + WZ1*(CPM - CP0)
+      ARR_F(I1,J_OUT,K2) = CM0 + WZ2*(CMP - CM0)
+      ARR_F(I2,J_OUT,K2) = CP0 + WZ2*(CPP - CP0)
+   ENDDO
+ENDDO
+
+! Outgoing Z-face (K = K_OUT)
+KC_F = (K_OUT+1)/2
+DO JC=1,NC_J
+   J1 = 2*JC - 1 ; J2 = J1 + 1
+   JM = MAX(1,JC-1) ; JP = MIN(NC_J,JC+1)
+   WY1 = WY_P(J1) ; WY2 = WY_P(J2)
+   DO IC=1,NC_I
+      I1 = 2*IC - 1 ; I2 = I1 + 1
+      IM = MAX(1,IC-1) ; IP = MIN(NC_I,IC+1)
+      WX1 = WX_P(I1) ; WX2 = WX_P(I2)
+      C00 = ARR_C(IC,JC,KC_F)
+      CM0 = C00 + WX1*(ARR_C(IM,JC,KC_F) - C00)
+      CP0 = C00 + WX2*(ARR_C(IP,JC,KC_F) - C00)
+      C0M = ARR_C(IC,JM,KC_F)
+      CMM = C0M + WX1*(ARR_C(IM,JM,KC_F) - C0M)
+      CPM = C0M + WX2*(ARR_C(IP,JM,KC_F) - C0M)
+      C0P = ARR_C(IC,JP,KC_F)
+      CMP = C0P + WX1*(ARR_C(IM,JP,KC_F) - C0P)
+      CPP = C0P + WX2*(ARR_C(IP,JP,KC_F) - C0P)
+      ARR_F(I1,J1,K_OUT) = CM0 + WY1*(CMM - CM0)
+      ARR_F(I2,J1,K_OUT) = CP0 + WY1*(CPM - CP0)
+      ARR_F(I1,J2,K_OUT) = CM0 + WY2*(CMP - CM0)
+      ARR_F(I2,J2,K_OUT) = CP0 + WY2*(CPP - CP0)
+   ENDDO
+ENDDO
+
+END SUBROUTINE PROLONGATE_COARSE_FACES
+
+
+!> \brief Prolongate coarse intensity field to a single fine cell (I,J,K) using bounded trilinear interpolation.
+
+PURE REAL(EB) FUNCTION PROLONGATE_COARSE_POINT(ARR_C,I,J,K,NC_I,NC_J,NC_K,WX_I,WY_J,WZ_K) RESULT(VAL)
+
+INTEGER, INTENT(IN) :: I,J,K,NC_I,NC_J,NC_K
+REAL(EB), INTENT(IN) :: ARR_C(0:NC_I+1,0:NC_J+1,0:NC_K+1)
+REAL(EB), INTENT(IN) :: WX_I,WY_J,WZ_K
+INTEGER :: IC,JC,KC,ICN,JCN,KCN
+REAL(EB) :: V00,V10,V01,V11,V0,V1
+
+IC = (I+1)/2
+IF (MOD(I,2)==1) THEN
+   ICN = MAX(1,IC-1)
+ELSE
+   ICN = MIN(NC_I,IC+1)
+ENDIF
+JC = (J+1)/2
+IF (MOD(J,2)==1) THEN
+   JCN = MAX(1,JC-1)
+ELSE
+   JCN = MIN(NC_J,JC+1)
+ENDIF
+KC = (K+1)/2
+IF (MOD(K,2)==1) THEN
+   KCN = MAX(1,KC-1)
+ELSE
+   KCN = MIN(NC_K,KC+1)
+ENDIF
+
+V00 = ARR_C(IC,JC ,KC ) + WX_I*(ARR_C(ICN,JC ,KC ) - ARR_C(IC,JC ,KC ))
+V10 = ARR_C(IC,JCN,KC ) + WX_I*(ARR_C(ICN,JCN,KC ) - ARR_C(IC,JCN,KC ))
+V01 = ARR_C(IC,JC ,KCN) + WX_I*(ARR_C(ICN,JC ,KCN) - ARR_C(IC,JC ,KCN))
+V11 = ARR_C(IC,JCN,KCN) + WX_I*(ARR_C(ICN,JCN,KCN) - ARR_C(IC,JCN,KCN))
+V0  = V00 + WY_J*(V10 - V00)
+V1  = V01 + WY_J*(V11 - V01)
+VAL = V0 + WZ_K*(V1 - V0)
+
+END FUNCTION PROLONGATE_COARSE_POINT
 
 
 END MODULE RAD

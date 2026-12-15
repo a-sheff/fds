@@ -1064,6 +1064,7 @@ LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
 LOGICAL :: ADAPTIVE_RADIATION_STEPPING=.FALSE. !< Opt-in fast emission refresh and per-mesh adaptive radiation cadence
 LOGICAL :: QUASI_RANDOM_ROTATION=.FALSE. !< Use low-discrepancy R3 Kronecker sequence for radiation angle rotation
+LOGICAL :: FARFIELD_RADIATION_COARSEN = .FALSE. !< Use 2x2x2 coarsened RTE on eligible far-field meshes
 
 ! [HOOK:rad-chem] High-order RTE, Thurgood T_N quadrature, and soot-coupled WSGG parameters
 INTEGER, PARAMETER :: RAD_SCHEME_UPWIND = 1 !< First-order upwind RTE spatial scheme (default)
