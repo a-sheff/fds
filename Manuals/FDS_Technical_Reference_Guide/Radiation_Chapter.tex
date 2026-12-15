@@ -538,6 +538,26 @@ three spatial directions are known, and the intensity $I_{ijk}^l$ can be solved 
 all the upwind intensities are determined from solid or gas phase boundaries. In theory, iterations are needed if the reflections
 or scattering are important, or if the scenario is optically very thick. Currently, no iterations are made.
 
+\subsubsection{Quasi-Random Rotation of Angular Directions}
+
+To mitigate ray effects associated with a fixed discrete angular quadrature in three-dimensional Cartesian simulations, FDS provides an opt-in quasi-random rotation option activated by setting \ct{QUASI_RANDOM_ROTATION=T} on the \ct{RADI} line (inactive for two-dimensional and cylindrical geometries). After each complete sweep over all $N_{\Omega}$ discrete control angles, the local meridional, azimuthal, and axial reference frame $(\mathbf{v}_{\rm mer}, \mathbf{v}_{\rm azi}, \mathbf{v}_{\rm axi})$ orienting the solid-angle discretization of Section~\ref{radiation-discre} is rotated deterministically using the three-dimensional low-discrepancy $R_3$ Kronecker sequence:
+\be
+  u_k^{(m)} = \left(\frac{1}{2} + m\,\alpha_k\right) \bmod 1, \qquad \alpha_k = \phi_3^{-k}, \qquad k = 1, 2, 3
+\ee
+where $m = 1, 2, \dots$ is the rotation counter and $\phi_3 \approx 1.2207440846$ is the unique real root of $x^4 = x + 1$, giving $(\alpha_1, \alpha_2, \alpha_3) \approx (0.81917, 0.67104, 0.54970)$. Each triple $(u_1^{(m)}, u_2^{(m)}, u_3^{(m)})$ generates a uniform rotation of the local frame via the polar and azimuthal Euler angles of the rotated axial unit vector $\mathbf{v}_{\rm axi}$,
+\be
+  \theta_{\rm ax} = \arccos\!\left(1 - 2 u_1^{(m)}\right), \qquad \phi_{\rm ax} = 2\pi u_2^{(m)}
+\ee
+together with a roll angle $\psi = 2\pi u_3^{(m)}$ rotating the orthogonal axes $(\mathbf{v}_{\rm mer}, \mathbf{v}_{\rm azi})$ about $\mathbf{v}_{\rm axi}$. The local direction integrals from Eqs.~(\ref{eq:directional_weights1})--(\ref{eq:directional_weights3}) are projected into the global Cartesian frame and renormalized along each coordinate axis so that $\frac{1}{2}\sum_{l=1}^{N_{\Omega}}|D_{\alpha}^l| = \pi$ for $\alpha \in \{x, y, z\}$. Because the $R_3$ sequence is deterministic and identical across all MPI processes without random-number broadcasts, consecutive rotations fill the unit sphere more uniformly and reproducibly than pseudo-random rotations.
+
+Following each rotation from prior directions $\bs_{\rm old}^{l'}$ to updated directions $\bs_{\rm new}^l$, stored directional intensities on solid walls, cut faces, oriented Lagrangian particles, and neighboring mesh interfaces are remapped via inverse-distance-squared interpolation over the $N_{\rm intp} = 4$ nearest prior directions:
+\be
+  I_{\rm new}^l = \sum_{p=1}^{N_{\rm intp}} w_{l,p}\, I_{\rm old}^{l'_p}, \qquad
+  w_{l,p} = \frac{d_{l,p}^{-2}}{\sum_{q=1}^{N_{\rm intp}} d_{l,q}^{-2}}, \qquad
+  d_{l,p} = \max\!\left(1 - \bs_{\rm new}^l \cdot \bs_{\rm old}^{l'_p},\; \varepsilon_{\rm ang}\right)
+\ee
+Because the remapping is a direct convex combination of intensities ($\sum_{p=1}^{N_{\rm intp}} w_{l,p} = 1$) without rescaling by unequal control solid angles $\delta\Omega^l$, it is solid-angle-consistent and preserves any uniform isothermal intensity field identically ($I_{\rm new}^l = I_{\rm old}$).
+
 % \textbf{Random rotation of angular directions:}
 % To mitigate ray effects in the predicted wall radiative heat flux, the local meridional ($x'$), azimuthal ($y'$), and axial ($z'$) coordinate system may be randomly rotated at selected time steps. The angular coordinates, $\theta$ and $\phi$, are then evaluated with respect to the rotated coordinate system. Figure~\ref{fig:FVMAngularRotation} illustrates the angular discretization for several orientations of the local coordinate system. In this example, the azimuthal ($y'$) and axial ($z'$) axes are rotated in the $YZ$ plane, while the meridional ($x'$) axis remains unchanged. When random rotation is enabled, a new random orientation of the local coordinate system is assigned at each selected time step. Consequently, rays originating from a source intersect distant target surfaces along different discrete directions over time. This variation improves the effective angular coverage and substantially reduces ray effects in the time-averaged wall radiative heat flux. Figure~\ref{fig:rad_rand_rot_cube_hit} demonstrates this effect for an angular discretization containing 24 discrete directions. After 100 random rotations, the ray-intersection locations provide nearly uniform coverage of the enclosure surfaces. Increasing the number of rotations to 500 produces still more uniform surface coverage.
 
