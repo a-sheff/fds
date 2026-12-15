@@ -293,6 +293,8 @@ LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kine
 LOGICAL :: CEILING_JET_TURB_MODEL=.FALSE.           !< P6: Opt-in grid-convergent tunnel ceiling-jet turbulence refinement
 LOGICAL :: WALL_SIMD_BATCH=.FALSE.                  !< Use opt-in SoA SIMD batched Thomas solver for 1D inert wall conduction
 
+LOGICAL :: WALL_SUPERCELL_TILING=.FALSE.            !< Flag to enable dynamic 2x2 super-wall tiling for inert surfaces
+
 INTEGER, ALLOCATABLE, DIMENSION(:) :: CHANGE_TIME_STEP_INDEX      !< Flag to indicate if a mesh needs to change time step
 INTEGER, ALLOCATABLE, DIMENSION(:) :: SETUP_PRESSURE_ZONES_INDEX  !< Flag to indicate if a mesh needs to keep searching for ZONEs
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: MAX_CELL_ASPECT_RATIO      !< Max cell aspect ratio for each mesh
@@ -379,6 +381,7 @@ REAL(EB) :: GEOSTROPHIC_WIND(2)=0._EB          !< Wind vector (m/s)
 REAL(EB) :: DY_MIN_BLOWING=1.E-8_EB            !< Parameter in liquid evaporation algorithm (m)
 REAL(EB) :: SOOT_DENSITY=1800._EB              !< Density of solid soot (kg/m3)
 REAL(EB) :: HVAC_MASS_TRANSPORT_CELL_L=-1._EB  !< Global cell size for HVAC mass transport (m)
+REAL(EB) :: WALL_TILE_FLUX_TOL=25.0_EB         !< Max heat flux spread (W/m2) across 2x2 wall tile before splitting
 
 REAL(EB), PARAMETER :: TMPM=273.15_EB                       !< Melting temperature of water, conversion factor (K)
 REAL(EB), PARAMETER :: P_STP=101325._EB                     !< Standard pressure (Pa)
