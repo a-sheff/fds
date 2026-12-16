@@ -3798,6 +3798,7 @@ USE TRAN, ONLY : GET_IJK
 USE COMPLEX_GEOMETRY, ONLY : CC_CGSC,CC_SOLID
 USE CC_SCALARS, ONLY : GET_CFACE_RAD_NVEC
 USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
+!$ USE OMP_LIB, ONLY : OMP_IN_PARALLEL
 REAL(EB) :: RAP, AX, AXU, AXD, AY, AYU, AYD, AZ, VC, RU, RD, RP, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,VC1,AY1,AZ1,DLO,COS_DLO, &
@@ -3807,14 +3808,13 @@ INTEGER  :: N,NN,IIG,JJG,KKG,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
             KSTART, KEND, KSTEP, NSTART, NEND, NSTEP, &
             I_UIID, N_UPDATES, IBND, NOM, ARRAY_INDEX,NRA, &
-            JMIN, KMIN, JMAX, KMAX, N_SLICE, LL,IO, &
-            N_FWD_SLICES, I_BASE, J_BASE, K_BASE, IF_S, JF_S, KF_S, M_UIID, N_UIID
+            N_SLICE, LL, IO, J_BASE, K_BASE, KF_S, M_UIID, N_UIID, N_SWEEP_THREADS
 REAL(EB) :: XID,YJD,ZKD,KAPPA_PART_SINGLE,DLF,DLA(3),TSI,TMP_EXTERIOR,TEMP_ORIENTATION(3),&
             COS_DLO_ARR(NUMBER_RADIATION_ANGLES),ADLX,ADLY,ADLZ,RSA_N,RSA_RFPI,WEIGH_RSA
 REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES)
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE
 INTEGER :: IID,JJD,KKD,IP
-LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP, USE_WAVEFRONT_OMP, SKIP_CELL
+LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP, USE_PENCIL_OMP, SKIP_CELL
 REAL(EB), POINTER, DIMENSION(:,:,:) :: IL,UIIOLD,KAPPA_PART,KFST4_PART,EXTCOE,SCAEFF,SCAEFF_G,IL_UP
 REAL(EB), POINTER, DIMENSION(:)     :: OUTRAD_W,INRAD_W,OUTRAD_F,INRAD_F,IL_F
 TYPE (OMESH_TYPE), POINTER :: M2
@@ -4230,9 +4230,14 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       ENDDO
       !$OMP END PARALLEL DO
 
-      USE_WAVEFRONT_OMP = (.NOT.TWO_D .AND. .NOT.CYLINDRICAL .AND. OPENMP_AVAILABLE_THREADS>=4 .AND. &
-                           IBAR*JBAR*KBAR>=524288 .AND. KBAR>=OPENMP_AVAILABLE_THREADS)
-      N_FWD_SLICES = IBAR + JBAR + KBAR - 2
+      N_SWEEP_THREADS = 1
+      IF (.NOT.TWO_D .AND. .NOT.CYLINDRICAL .AND. OPENMP_AVAILABLE_THREADS>1 .AND. MIN(JBAR,KBAR)>=2) THEN
+         N_SWEEP_THREADS = MIN(OPENMP_AVAILABLE_THREADS, MIN(JBAR,KBAR), &
+                               INT(REAL(IBAR,EB)*REAL(JBAR,EB)*REAL(KBAR,EB) / (REAL(JBAR+KBAR-1,EB)*1024._EB)))
+      ENDIF
+      USE_PENCIL_OMP = (N_SWEEP_THREADS >= 2)
+      !$ IF (OMP_IN_PARALLEL()) USE_PENCIL_OMP = .FALSE.
+      IF (.NOT.USE_PENCIL_OMP) N_SWEEP_THREADS = 1
 
       ! Compute boundary condition intensity emissivity*sigma*Tw**4/pi or emissivity*QRADOUT/pi for wall with internal radiation
 
@@ -4494,103 +4499,52 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                RSA_N = RSA(N)
                RSA_RFPI = RSA_N * RFPI
 
-               IF (.NOT.USE_WAVEFRONT_OMP) THEN
+               J_BASE = JSTART - JSTEP
+               K_BASE = KSTART - KSTEP
 
-                  K3LOOP: DO K=KSTART,KEND,KSTEP
+               !$OMP PARALLEL IF(USE_PENCIL_OMP) NUM_THREADS(N_SWEEP_THREADS) PRIVATE(N_SLICE, KF_S, I, J, K, &
+               !$OMP& AY1, AX, VC1, AZ1, IC, ILXU, ILYU, ILZU, VC, AY, AZ, A_SUM, AIU_SUM, RAP, SKIP_CELL)
+               SLICE_LOOP: DO N_SLICE = 2, JBAR + KBAR
+                  !$OMP DO SCHEDULE(STATIC)
+                  LINE_LOOP: DO KF_S = MAX(1, N_SLICE - JBAR), MIN(KBAR, N_SLICE - 1)
+                     K   = K_BASE + KSTEP * KF_S
+                     J   = J_BASE + JSTEP * (N_SLICE - KF_S)
                      AY1 = DZ(K) * ADLY
-                     J3LOOP: DO J=JSTART,JEND,JSTEP
-                        VC1 = DY(J) * DZ(K)
-                        AX  = VC1 * ADLX
-                        AZ1 = DY(J) * ADLZ
-                        I3LOOP: DO I=ISTART,IEND,ISTEP
-                           ILXU = IL(I-ISTEP,J,K)
-                           ILYU = IL(I,J-JSTEP,K)
-                           ILZU = IL(I,J,K-KSTEP)
-                           IC = CELL_INDEX(I,J,K)
-                           IF (IC/=0) THEN
-                              IF (CELL(IC)%SOLID) CYCLE I3LOOP
-                              IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
-                              IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
-                              IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
-                           ENDIF
-                           VC = DX(I) * VC1
-                           AY = DX(I) * AY1
-                           AZ = DX(I) * AZ1
+                     VC1 = DY(J) * DZ(K)
+                     AX  = VC1 * ADLX
+                     AZ1 = DY(J) * ADLZ
+                     I_LOOP: DO I = ISTART, IEND, ISTEP
+                        ILXU = IL(I-ISTEP,J,K)
+                        ILYU = IL(I,J-JSTEP,K)
+                        ILZU = IL(I,J,K-KSTEP)
+                        IC = CELL_INDEX(I,J,K)
+                        IF (IC/=0) THEN
+                           IF (CELL(IC)%SOLID) CYCLE I_LOOP
+                           IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
+                           IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
+                           IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
+                        ENDIF
+                        VC = DX(I) * VC1
+                        AY = DX(I) * AY1
+                        AZ = DX(I) * AZ1
 
-                           IF (.NOT.CC_IBM) THEN
-                              A_SUM   = AX + AY + AZ
-                              AIU_SUM = AX*ILXU + AY*ILYU + AZ*ILZU
-                           ELSE
-                              CALL CC_IBM_CELL_SWEEP(I,J,K,ISTEP,JSTEP,KSTEP,IBND,N,DLA,ILXU,ILYU,ILZU, &
-                                                     AX,AY,AZ,EXTCOE(I,J,K),VC,A_SUM,AIU_SUM,SKIP_CELL)
-                              IF (SKIP_CELL) CYCLE I3LOOP
-                           ENDIF
+                        IF (.NOT.CC_IBM) THEN
+                           A_SUM   = AX + AY + AZ
+                           AIU_SUM = AX*ILXU + AY*ILYU + AZ*ILZU
+                        ELSE
+                           CALL CC_IBM_CELL_SWEEP(I,J,K,ISTEP,JSTEP,KSTEP,IBND,N,DLA,ILXU,ILYU,ILZU, &
+                                                  AX,AY,AZ,EXTCOE(I,J,K),VC,A_SUM,AIU_SUM,SKIP_CELL)
+                           IF (SKIP_CELL) CYCLE I_LOOP
+                        ENDIF
 
-                           IF (SOLID_PARTICLES) IL_UP(I,J,K) = MAX(0._EB,AIU_SUM/A_SUM)
-                           RAP = 1._EB/(A_SUM + EXTCOE(I,J,K)*VC*RSA_N)
-                           IL(I,J,K) = MAX(0._EB, RAP * (AIU_SUM + VC*RSA_RFPI*RTE_SOURCE(I,J,K)))
-                        ENDDO I3LOOP
-                     ENDDO J3LOOP
-                  ENDDO K3LOOP
-
-               ELSE
-
-                  IF (ISTEP==1) THEN; I_BASE = 0; ELSE; I_BASE = IBAR + 1; ENDIF
-                  IF (JSTEP==1) THEN; J_BASE = 0; ELSE; J_BASE = JBAR + 1; ENDIF
-                  IF (KSTEP==1) THEN; K_BASE = 0; ELSE; K_BASE = KBAR + 1; ENDIF
-
-                  !$OMP PARALLEL PRIVATE(N_SLICE, KMIN, KMAX, JMIN, JMAX, KF_S, JF_S, IF_S, I, J, K, &
-                  !$OMP& AY1, AX, VC1, AZ1, IC, ILXU, ILYU, ILZU, VC, AY, AZ, A_SUM, AIU_SUM, RAP, SKIP_CELL)
-                  IPROP_LOOP: DO N_SLICE = 1, N_FWD_SLICES
-                     KMIN = MAX(1, N_SLICE + 2 - IBAR - JBAR)
-                     KMAX = MIN(KBAR, N_SLICE)
-                     !$OMP DO SCHEDULE(STATIC,1)
-                     K_SLICE_LOOP: DO KF_S = KMIN, KMAX
-                        K   = K_BASE + KSTEP*KF_S
-                        AY1 = DZ(K) * ADLY
-                        JMIN = MAX(1, N_SLICE + 2 - KF_S - IBAR)
-                        JMAX = MIN(JBAR, N_SLICE + 2 - KF_S - 1)
-                        J_SLICE_LOOP: DO JF_S = JMIN, JMAX
-                           J    = J_BASE + JSTEP*JF_S
-                           IF_S = N_SLICE + 2 - KF_S - JF_S
-                           I    = I_BASE + ISTEP*IF_S
-
-                           VC1 = DY(J) * DZ(K)
-                           AX  = VC1 * ADLX
-                           AZ1 = DY(J) * ADLZ
-                           ILXU = IL(I-ISTEP,J,K)
-                           ILYU = IL(I,J-JSTEP,K)
-                           ILZU = IL(I,J,K-KSTEP)
-                           IC = CELL_INDEX(I,J,K)
-                           IF (IC/=0) THEN
-                              IF (CELL(IC)%SOLID) CYCLE J_SLICE_LOOP
-                              IF (CELL_ILW(IC,1)>-1.E6_EB) ILXU = CELL_ILW(IC,1)
-                              IF (CELL_ILW(IC,2)>-1.E6_EB) ILYU = CELL_ILW(IC,2)
-                              IF (CELL_ILW(IC,3)>-1.E6_EB) ILZU = CELL_ILW(IC,3)
-                           ENDIF
-                           VC = DX(I) * VC1
-                           AY = DX(I) * AY1
-                           AZ = DX(I) * AZ1
-
-                           IF (.NOT.CC_IBM) THEN
-                              A_SUM   = AX + AY + AZ
-                              AIU_SUM = AX*ILXU + AY*ILYU + AZ*ILZU
-                           ELSE
-                              CALL CC_IBM_CELL_SWEEP(I,J,K,ISTEP,JSTEP,KSTEP,IBND,N,DLA,ILXU,ILYU,ILZU, &
-                                                     AX,AY,AZ,EXTCOE(I,J,K),VC,A_SUM,AIU_SUM,SKIP_CELL)
-                              IF (SKIP_CELL) CYCLE J_SLICE_LOOP
-                           ENDIF
-
-                           IF (SOLID_PARTICLES) IL_UP(I,J,K) = MAX(0._EB,AIU_SUM/A_SUM)
-                           RAP = 1._EB/(A_SUM + EXTCOE(I,J,K)*VC*RSA_N)
-                           IL(I,J,K) = MAX(0._EB, RAP * (AIU_SUM + VC*RSA_RFPI*RTE_SOURCE(I,J,K)))
-                        ENDDO J_SLICE_LOOP
-                     ENDDO K_SLICE_LOOP
-                     !$OMP END DO
-                  ENDDO IPROP_LOOP
-                  !$OMP END PARALLEL
-
-               ENDIF
+                        IF (SOLID_PARTICLES) IL_UP(I,J,K) = MAX(0._EB,AIU_SUM/A_SUM)
+                        RAP = 1._EB/(A_SUM + EXTCOE(I,J,K)*VC*RSA_N)
+                        IL(I,J,K) = MAX(0._EB, RAP * (AIU_SUM + VC*RSA_RFPI*RTE_SOURCE(I,J,K)))
+                     ENDDO I_LOOP
+                  ENDDO LINE_LOOP
+                  !$OMP END DO
+               ENDDO SLICE_LOOP
+               !$OMP END PARALLEL
 
             ENDIF GEOMETRY2
 
