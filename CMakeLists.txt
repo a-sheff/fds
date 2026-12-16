@@ -31,7 +31,6 @@ set_property(CACHE MKL_LINK PROPERTY STRINGS static dynamic)
 add_executable(fds
     Source/vers.f90
     Source/main.f90
-    Source/vers.f90
     Source/prec.f90
     Source/cons.f90
     Source/chem.f90
@@ -195,7 +194,7 @@ if(USE_HYPRE OR USE_HYPRE_NVIDIA OR USE_HYPRE_AMDGPU OR USE_HYPRE_INTELGPU)
             set(HYPRE_ENABLE_SYCL ON CACHE BOOL "" FORCE)
         endif()
         if (USE_HYPRE_NVIDIA OR USE_HYPRE_AMDGPU OR USE_HYPRE_INTELGPU)
-            set(CMAKE_POSITION_INDEPEDENT_CODE ON CACHE BOOL "" FORCE)
+            set(CMAKE_POSITION_INDEPENDENT_CODE ON CACHE BOOL "" FORCE)
         endif()
 
         message(STATUS "Fetching HYPRE")
@@ -203,7 +202,10 @@ if(USE_HYPRE OR USE_HYPRE_NVIDIA OR USE_HYPRE_AMDGPU OR USE_HYPRE_INTELGPU)
     endif()
 
     # Use hypre if found
-    find_package(HYPRE 2.32.0 REQUIRED)
+    find_package(HYPRE REQUIRED)
+    if(HYPRE_VERSION AND HYPRE_VERSION VERSION_LESS "2.32.0")
+        message(FATAL_ERROR "HYPRE >= 2.32.0 is required (found ${HYPRE_VERSION})")
+    endif()
     if(HYPRE_FOUND)
         if(NOT(HYPRE_VERSION))
             # We aren't using the system version so we'll revert to the git
