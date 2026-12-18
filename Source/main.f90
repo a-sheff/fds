@@ -477,6 +477,14 @@ IF (.NOT.RESTART) THEN
    IF (MY_RANK==0 .AND. VERBOSE) CALL VERBOSE_PRINTOUT('Completed radiation initialization')
    IF (CC_IBM) CALL CC_RHO0W_INTERP
 
+ELSE
+
+   IF (RADIATION .AND. ALLOW_RANDOM_RADIATION_ROTATION) THEN
+      CALL CALCULATE_DIRECTION_COEFFICIENTS()
+      CALL ALLOCATE_RADIATION_RECV_PKG()
+      CALL ALLOCATE_RADIATION_SEND_PKG()
+   ENDIF
+
 ENDIF
 
 ! Initialize particle distributions
@@ -3596,7 +3604,22 @@ SENDING_MESH_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             T_USED(12) = T_USED(12) + CURRENT_TIME() - T_NOW_SUB
          ELSE
             M2=>MESHES(NOM)%OMESH(NM)
-            M2%IL_R = M3%IL_S
+            IF (ALLOW_RANDOM_RADIATION_ROTATION) THEN
+               IF (ICYC>1) THEN
+                  AIC = M%ANGLE_INC_COUNTER
+               ELSE
+                  AIC = ANG_INC_COUNTER
+               ENDIF
+               DO LL=1,M3%NIC_S
+                  DO NN2=1,NUMBER_SPECTRAL_BANDS
+                     DO NN1=NUMBER_RADIATION_ANGLES-AIC+1,1,-ANGLE_INCREMENT
+                        M2%IL_R(LL,NN1,NN2) = M3%IL_S(LL,NN1,NN2)
+                     ENDDO
+                  ENDDO
+               ENDDO
+            ELSE
+               M2%IL_R = M3%IL_S
+            ENDIF
          ENDIF
       ENDIF SEND_RADIATION
 
