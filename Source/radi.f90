@@ -174,7 +174,7 @@ DATA ((CPLXREF_WATER(I,J), J = 1,2), I =141,150)  &
 8.0000000E-6_EB,  3.4313806E-2_EB,&
 8.2000000E-6_EB,  3.5106397E-2_EB,&
 8.4000000E-6_EB,  3.6096341E-2_EB,&
-8.6000000E-6_EB,  3.1001791E-2_EB,&
+8.6000000E-6_EB,  3.7200000E-2_EB,&
 8.8000000E-6_EB,  3.8515496E-2_EB,&
 9.0000000E-6_EB,  3.9892186E-2_EB,&
 9.2000000E-6_EB,  4.1510792E-2_EB /
@@ -532,8 +532,8 @@ BANDLOOP: DO IBND = 1,NSB
       NLAMBDALOW = 1
       NLAMBDAHIGH = NLMBDMIE
    ELSE
-      NLAMBDALOW  = MINLOC(LMBDMIE,MASK=LMBDMIE>=WL_LOW(IBND)*1.E-6)
-      NLAMBDAHIGH = MAXLOC(LMBDMIE,MASK=LMBDMIE<=WL_HIGH(IBND)*1.0E-6)
+      NLAMBDALOW  = MINLOC(LMBDMIE,MASK=LMBDMIE>=WL_LOW(IBND)*1.E-6_EB)
+      NLAMBDAHIGH = MAXLOC(LMBDMIE,MASK=LMBDMIE<=WL_HIGH(IBND)*1.0E-6_EB)
    ENDIF
 
    !     LOOP OVER ALL PARTICLE SIZE GROUPS
@@ -752,7 +752,7 @@ LAMBDALOOP: DO NLAMBDA = 1, NLMBDMIE
 
 ! CHOOSE PERFECTLY REFLECTING SPHERE, IF LARGE REAL INDEX IS GIVEN.
 
-   IF (REAL_REF_INDX(NLAMBDA) > 10._EB) PERFCT = .TRUE.
+   PERFCT = (REAL_REF_INDX(NLAMBDA) > 10._EB)
 
 !     LOOP OVER PARTICLE RADIUS
 
@@ -2943,7 +2943,8 @@ INIT_WIDE_BAND: IF (WIDE_BAND_MODEL) THEN
       KSI = PLANCK_C2/LT
 
       DO J = 1,50
-         BBFRAC(I) = BBFRAC(I) + EXP(-KSI*REAL(J))/REAL(J) * (KSI**3 + 3.*KSI**2/REAL(J) + 6.*KSI/REAL(J)**2 + 6./REAL(J)**3)
+         BBFRAC(I) = BBFRAC(I) + EXP(-KSI*REAL(J,EB))/REAL(J,EB) * &
+                     (KSI**3 + 3._EB*KSI**2/REAL(J,EB) + 6._EB*KSI/REAL(J,EB)**2 + 6._EB/REAL(J,EB)**3)
       ENDDO
    ENDDO
 
@@ -2991,6 +2992,9 @@ INIT_WIDE_BAND: IF (WIDE_BAND_MODEL) THEN
             CASE('MMA')
                WL_LOW(1:NSB)  = (/ 1.000_EB, 2.632_EB, 3.077_EB, 3.774_EB, 4.878_EB,   8.000_EB /)
                WL_HIGH(1:NSB) = (/ 2.632_EB, 3.077_EB, 3.774_EB, 4.878_EB, 8.000_EB, 200.000_EB /)
+            CASE DEFAULT
+               WL_LOW(1:NSB)  = (/ 1.000_EB, 2.630_EB, 2.940_EB, 4.170_EB, 4.600_EB,  10.000_EB /)
+               WL_HIGH(1:NSB) = (/ 2.630_EB, 2.940_EB, 4.170_EB, 4.600_EB, 10.00_EB, 200.000_EB /)
          END SELECT
 
       ELSE
@@ -3754,37 +3758,38 @@ ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL POINT_TO_MESH(NM)
 
-   ! Interpolate intensity
+   ! Interpolate intensity (convex combination preserves uniform isothermal intensity exactly)
    DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
       WC => WALL(IW)
+      IF (WC%BR_INDEX==0 .OR. WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==OPEN_BOUNDARY) CYCLE
       BR => BOUNDARY_RADIA(WC%BR_INDEX)
       DO IBND = 1,NUMBER_SPECTRAL_BANDS
          ILW_OLD = BR%BAND(IBND)%ILW(:)
          BR%BAND(IBND)%ILW(:) = 0._EB
          DO I_INTP=1,N_INTP
-            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
          ENDDO
-         BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
       ENDDO
    ENDDO
 
    ! Cut-cells
    DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
       CFA => CFACE(ICF)
+      IF (CFA%BR_INDEX==0 .OR. CFA%BOUNDARY_TYPE==NULL_BOUNDARY .OR. CFA%BOUNDARY_TYPE==OPEN_BOUNDARY) CYCLE
       BR  => BOUNDARY_RADIA(CFA%BR_INDEX)
       DO IBND = 1,NUMBER_SPECTRAL_BANDS
          ILW_OLD = BR%BAND(IBND)%ILW(:)
          BR%BAND(IBND)%ILW(:) = 0._EB
          DO I_INTP=1,N_INTP
-            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
          ENDDO
-         BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
       ENDDO
    ENDDO
 
    ! Particles
    DO IP=1,NLP
       LP => LAGRANGIAN_PARTICLE(IP)
+      IF (LP%BR_INDEX==0) CYCLE
       LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
       IF (LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET) THEN
          IF (LP%ORIENTATION_INDEX>0) THEN
@@ -3793,9 +3798,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                ILW_OLD = BR%BAND(IBND)%ILW(:)
                BR%BAND(IBND)%ILW(:) = 0._EB
                DO I_INTP=1,N_INTP
-                  BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+                  BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
                ENDDO
-               BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
             ENDDO
          ENDIF
       ENDIF
@@ -3812,9 +3816,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          DO LL=1,M2%NIC_R
             DO IBND=1,NUMBER_SPECTRAL_BANDS
                DO I_INTP=1,N_INTP
-                   M2%IL_R(LL,:,IBND) = M2%IL_R(LL,:,IBND) + W(:,I_INTP)*M2%IL_R_OLD(LL,IDX(:,I_INTP),IBND)*RSA(IDX(:,I_INTP))
+                  M2%IL_R(LL,:,IBND) = M2%IL_R(LL,:,IBND) + W(:,I_INTP)*M2%IL_R_OLD(LL,IDX(:,I_INTP),IBND)
                ENDDO
-               M2%IL_R(LL,:,IBND) = M2%IL_R(LL,:,IBND)/RSA(:)
             ENDDO
          ENDDO
       ENDIF
@@ -4535,6 +4538,17 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             B1 => BOUNDARY_PROP1(LP%B1_INDEX)
             BC => BOUNDARY_COORD(LP%BC_INDEX)
             CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XID,YJD,ZKD,IID,JJD,KKD)
+            IF (NUMBER_SPECTRAL_BANDS==1) THEN
+               BBF = 1._EB
+            ELSEIF (WSGG_MODEL) THEN
+               Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(IID,JJD,KKD,1:N_TRACKED_SPECIES)
+               R_MIXTURE = RSUM(IID,JJD,KKD)
+               MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
+                  (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB)
+               BBF = A_WSGG(B1%TMP_F,MOL_RAT,IBND)
+            ELSE
+               BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),B1%TMP_F)
+            ENDIF
             KAPPA_PART_SINGLE = 0.25_EB*LP%PWT*B1%AREA*LP%RVC*B1%EMISSIVITY
             KAPPA_PART(IID,JJD,KKD) = KAPPA_PART(IID,JJD,KKD) + KAPPA_PART_SINGLE
             KFST4_PART(IID,JJD,KKD) = KFST4_PART(IID,JJD,KKD) + BBF*KAPPA_PART_SINGLE*FOUR_SIGMA*B1%TMP_F**4
@@ -4715,7 +4729,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       ! Add contribution to source term from a user-specified volumetric heat release rate
 
-      IF (INIT_HRRPUV) CALL ADD_VOLUMETRIC_HEAT_SOURCE(1)
+      IF (INIT_HRRPUV) CALL ADD_VOLUMETRIC_HEAT_SOURCE(1,OPT_IBND=IBND)
 
       ! Compute the added contribution of any condensed species
 
@@ -4723,8 +4737,10 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
          IF (NUMBER_SPECTRAL_BANDS==1) THEN
             BBF = 1._EB
-         ELSE
+         ELSEIF (.NOT. WSGG_MODEL) THEN
             BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),RADTMP)
+         ELSE
+            BBF = 0._EB
          ENDIF
 
          SLOOP: DO N = 1, N_TRACKED_SPECIES
@@ -4737,6 +4753,13 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
                      ENDIF
                      IF (ZZ(I,J,K,N) < TWENTY_EPSILON_EB) CYCLE
+                     IF (WSGG_MODEL) THEN
+                        Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                        R_MIXTURE = RSUM(I,J,K)
+                        MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
+                           (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB)
+                        BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)
+                     ENDIF
                      NCSDROP = 1.5_EB*ZZ(I,J,K,N)*RHO(I,J,K)/ &
                                (SPECIES(SPECIES_MIXTURE(N)%SINGLE_SPEC_INDEX)%DENSITY_LIQUID*SPECIES_MIXTURE(N)%MEAN_DIAMETER)
                      CALL INTERPOLATE1D(SPECIES_MIXTURE(N)%R50,SPECIES_MIXTURE(N)%WQABS(:,IBND),&
@@ -4802,6 +4825,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
          BBF = 1.0_EB
          DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
             CFA => CFACE(ICF)
+            IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
             B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
             BC    => BOUNDARY_COORD(CFA%BC_INDEX)
             IF (WIDE_BAND_MODEL) BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),B1%TMP_F)
@@ -4941,7 +4965,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             IF (KBA_SWEEP) CALL KBA_RECEIVE(NM,N,IBND)
 
-            CELL_ILW = -HUGE(EB)
+            CELL_ILW = -HUGE(1._EB)
 
             ! Boundary conditions: Intensities leaving the boundaries.
 
@@ -5278,29 +5302,6 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             ENDIF GEOMETRY2
 
-            ! Copy the Y-downwind intensities to Y-upwind in cylindrical case
-
-            IF (CYLINDRICAL) THEN
-               J=1
-               CKLOOP2: DO K=1,KBAR
-               CILOOP2: DO I=1,IBAR
-                  IC = CELL_INDEX(I,J,K)
-                  IF (CELL(IC)%SOLID) CYCLE CILOOP2
-                  IWUP   = CELL(CELL_INDEX(I,J,K))%WALL_INDEX(-2)
-                  IWDOWN = CELL(CELL_INDEX(I,J,K))%WALL_INDEX( 2)
-                  IF (IWUP /=0 .AND. IWDOWN /= 0) THEN
-                     BR_UP   => BOUNDARY_RADIA(WALL(IWUP)%BR_INDEX)
-                     BR_DOWN => BOUNDARY_RADIA(WALL(IWDOWN)%BR_INDEX)
-                     IF (MODULO(N,NRP(1))==1) THEN
-                        BR_UP%BAND(IBND)%ILW(N)   = BR_DOWN%BAND(IBND)%ILW(N)
-                     ELSE
-                        BR_UP%BAND(IBND)%ILW(N-1) = BR_DOWN%BAND(IBND)%ILW(N)
-                     ENDIF
-                  ENDIF
-               ENDDO CILOOP2
-               ENDDO CKLOOP2
-            ENDIF
-
             ! Boundary values: Incoming radiation
 
             !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IOR, IIG, JJG, KKG, WC, BC, BR)
@@ -5335,6 +5336,29 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                ENDIF
             ENDDO WALL_LOOP2
             !$OMP END PARALLEL DO
+
+            ! Copy the Y-downwind intensities to Y-upwind in cylindrical case
+
+            IF (CYLINDRICAL) THEN
+               J=1
+               CKLOOP2: DO K=1,KBAR
+               CILOOP2: DO I=1,IBAR
+                  IC = CELL_INDEX(I,J,K)
+                  IF (CELL(IC)%SOLID) CYCLE CILOOP2
+                  IWUP   = CELL(CELL_INDEX(I,J,K))%WALL_INDEX(-2)
+                  IWDOWN = CELL(CELL_INDEX(I,J,K))%WALL_INDEX( 2)
+                  IF (IWUP /=0 .AND. IWDOWN /= 0) THEN
+                     BR_UP   => BOUNDARY_RADIA(WALL(IWUP)%BR_INDEX)
+                     BR_DOWN => BOUNDARY_RADIA(WALL(IWDOWN)%BR_INDEX)
+                     IF (MODULO(N,NRP(1))==1) THEN
+                        BR_UP%BAND(IBND)%ILW(N)   = BR_DOWN%BAND(IBND)%ILW(N)
+                     ELSE
+                        BR_UP%BAND(IBND)%ILW(N-1) = BR_DOWN%BAND(IBND)%ILW(N)
+                     ENDIF
+                  ENDIF
+               ENDDO CILOOP2
+               ENDDO CKLOOP2
+            ENDIF
 
             CFACE_LOOP2: DO ICF=INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
                CFA => CFACE(ICF)
@@ -5524,6 +5548,11 @@ FINISH_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
 
    CALL SET_RADIATION_MESH(NM_LOOP)
 
+   ! Add user-specified volumetric HRRPUV to Q once after the spectral band loop so Q contains
+   ! only chemical HRR during RTE source correction in every band.
+
+   IF (INIT_HRRPUV) CALL ADD_VOLUMETRIC_HEAT_SOURCE(0)
+
    ! Sum up intensities and compute incoming flux at open boundaries
 
    IF (UPDATE_INTENSITY) THEN
@@ -5624,7 +5653,7 @@ FINISH_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
                   ENDIF
                   B1%Q_RAD_IN = B1%Q_RAD_IN + B1%EMISSIVITY*WEIGH_CYL*SUMILW
                ENDDO
-               B1%Q_RAD_IN = B1%Q_RAD_IN + EFLUX
+               B1%Q_RAD_IN = B1%Q_RAD_IN + B1%EMISSIVITY*EFLUX
                ! Running average: the directional flux of a target fixed in space and orientation is averaged like the
                ! incident flux of a wall. A moving particle or a ramped orientation gets the current directional flux.
                IF (DT_AVG>=0._EB .AND. (LPC%STATIC .OR. LPC%MASSLESS_TARGET) .AND. .NOT.LP%EMBER .AND. &
@@ -5689,22 +5718,26 @@ END SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION
 
 
 
-!> \brief Add user-specified HRRPUV to the heat release rate term, Q
-!> \param MODE Indicator of whether volumetric heat release rate, HRRPUV, is to be added to or subtracted from Q
-!> \details If MODE=0, add the user-specified volumetric HRRPUV to the total, Q (W/m3)
-!> \details If MODE=1, add the user-specified volumetric HRRPUV to the total, Q (W/m3), and add radiative emission
-!> \details If MODE=2, subtract the user-specified volumetric HRRPUV from the total, Q (W/m3)
+!> \brief Add user-specified HRRPUV to the heat release rate term, Q, or band radiative source KFST4_GAS
+!> \param MODE Indicator: 0=add HRRPUV to Q/CV%Q, 1=add band-weighted emission to KFST4_GAS, 2=subtract HRRPUV from Q/CV%Q
+!> \param OPT_IBND Optional spectral band index (used when MODE==1 in multi-band simulations)
 
-SUBROUTINE ADD_VOLUMETRIC_HEAT_SOURCE(MODE)
+SUBROUTINE ADD_VOLUMETRIC_HEAT_SOURCE(MODE,OPT_IBND)
 
 USE CC_SCALARS, ONLY: GET_FV_CV_FOR_CUTCELL
 USE TYPES, ONLY: CC_CV_TYPE
+USE PHYSICAL_FUNCTIONS, ONLY: GET_VOLUME_FRACTION
 INTEGER, INTENT(IN) :: MODE
-REAL(EB) :: TIME_RAMP_FACTOR,RR
-INTEGER :: N,I,J,K,ICC,JCC
+INTEGER, INTENT(IN), OPTIONAL :: OPT_IBND
+REAL(EB) :: TIME_RAMP_FACTOR,RR,Q_VOL,BBF_LOC,MOL_RAT_LOC,Z_LOC(N_TRACKED_SPECIES)
+INTEGER :: N,I,J,K,ICC,JCC,IG,IBND_LOC
 TYPE(INITIALIZATION_TYPE), POINTER :: IN
 TYPE(CC_CV_TYPE), POINTER :: CV
 
+IBND_LOC = 1
+IF (PRESENT(OPT_IBND)) IBND_LOC = OPT_IBND
+
+NULLIFY(CV)
 IF (CC_IBM) CV => MESHES(NM)%FV%CV
 
 DO N=1,N_INIT
@@ -5712,6 +5745,7 @@ DO N=1,N_INIT
    IF (IN%HRRPUV<=0._EB) CYCLE
    TIME_RAMP_FACTOR=1._EB
    IF (IN%RAMP_Q_INDEX>0) TIME_RAMP_FACTOR = EVALUATE_RAMP(T,IN%RAMP_Q_INDEX)
+   Q_VOL = TIME_RAMP_FACTOR*IN%HRRPUV*IN%VOLUME_ADJUST(NM)
    DO K=0,KBP1
       DO J=0,JBP1
          DO I=0,IBP1
@@ -5725,24 +5759,46 @@ DO N=1,N_INIT
                   IF ((XC(I)-IN%X0)**2+(YC(J)-IN%Y0)**2>RR**2) CYCLE
             END SELECT
             IF (MODE==1) THEN
-               Q(I,J,K) = Q(I,J,K) + TIME_RAMP_FACTOR*IN%HRRPUV*IN%VOLUME_ADJUST(NM)
-               KFST4_GAS(I,J,K) = KFST4_GAS(I,J,K) + IN%CHI_R*TIME_RAMP_FACTOR*IN%HRRPUV*IN%VOLUME_ADJUST(NM)
-            ELSEIF (MODE==2) THEN
-               Q(I,J,K) = Q(I,J,K) - TIME_RAMP_FACTOR*IN%HRRPUV*IN%VOLUME_ADJUST(NM)
-            ELSE
-               Q(I,J,K) = Q(I,J,K) + TIME_RAMP_FACTOR*IN%HRRPUV*IN%VOLUME_ADJUST(NM)
-            ENDIF
-            ! handle HRRPUV initialization in cutcells
-            ! note: CC not yet connected to radiant fraction correction
-            CC_IBM_IF: IF (CC_IBM) THEN
-               IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) EXIT CC_IBM_IF
-               IF (CCVAR(I,J,K,CC_IDCC) > 0) THEN ! we have a cutcell
-                  ICC=CCVAR(I,J,K,CC_IDCC)
-                  DO JCC=1,CUT_CELL(ICC)%NCELL
-                     CV%Q(CUT_CELL(ICC)%IG(JCC))=CV%Q(CUT_CELL(ICC)%IG(JCC))+TIME_RAMP_FACTOR*IN%HRRPUV
-                  ENDDO
+               IF (NUMBER_SPECTRAL_BANDS==1) THEN
+                  BBF_LOC = 1._EB
+               ELSEIF (WSGG_MODEL) THEN
+                  Z_LOC(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                  MOL_RAT_LOC = GET_VOLUME_FRACTION(H2O_INDEX,Z_LOC,RSUM(I,J,K))/&
+                     (GET_VOLUME_FRACTION(CO2_INDEX,Z_LOC,RSUM(I,J,K))+TWENTY_EPSILON_EB)
+                  BBF_LOC = A_WSGG(TMP(I,J,K),MOL_RAT_LOC,IBND_LOC)
+               ELSE
+                  BBF_LOC = BLACKBODY_FRACTION(WL_LOW(IBND_LOC),WL_HIGH(IBND_LOC),TMP(I,J,K))
                ENDIF
-            ENDIF CC_IBM_IF
+               KFST4_GAS(I,J,K) = KFST4_GAS(I,J,K) + BBF_LOC*IN%CHI_R*Q_VOL
+            ELSEIF (MODE==2) THEN
+               Q(I,J,K) = Q(I,J,K) - Q_VOL
+               CC_IBM_SUB: IF (CC_IBM) THEN
+                  IF (.NOT. ALLOCATED(CV%Q)) EXIT CC_IBM_SUB
+                  IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) EXIT CC_IBM_SUB
+                  IF (CCVAR(I,J,K,CC_IDCC) > 0) THEN
+                     ICC=CCVAR(I,J,K,CC_IDCC)
+                     DO JCC=1,CUT_CELL(ICC)%NCELL
+                        IG = CUT_CELL(ICC)%IG(JCC)
+                        IF (IG>0) CV%Q(IG) = CV%Q(IG) - Q_VOL
+                     ENDDO
+                  ENDIF
+               ENDIF CC_IBM_SUB
+            ELSE
+               Q(I,J,K) = Q(I,J,K) + Q_VOL
+               ! handle HRRPUV initialization in cutcells
+               ! note: CC not yet connected to radiant fraction correction
+               CC_IBM_IF: IF (CC_IBM) THEN
+                  IF (.NOT. ALLOCATED(CV%Q)) EXIT CC_IBM_IF
+                  IF (CCVAR(I,J,K,CC_CGSC) == CC_SOLID) EXIT CC_IBM_IF
+                  IF (CCVAR(I,J,K,CC_IDCC) > 0) THEN ! we have a cutcell
+                     ICC=CCVAR(I,J,K,CC_IDCC)
+                     DO JCC=1,CUT_CELL(ICC)%NCELL
+                        IG = CUT_CELL(ICC)%IG(JCC)
+                        IF (IG>0) CV%Q(IG) = CV%Q(IG) + Q_VOL
+                     ENDDO
+                  ENDIF
+               ENDIF CC_IBM_IF
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
