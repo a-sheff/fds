@@ -3771,7 +3771,7 @@ ENDDO
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL POINT_TO_MESH(NM)
 
-   ! Interpolate intensity
+   ! Interpolate intensity (convex combination preserves uniform isothermal intensity exactly)
    DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
       WC => WALL(IW)
       IF (WC%BR_INDEX<=0 .OR. WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==OPEN_BOUNDARY) CYCLE
@@ -3780,9 +3780,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ILW_OLD = BR%BAND(IBND)%ILW(:)
          BR%BAND(IBND)%ILW(:) = 0._EB
          DO I_INTP=1,N_INTP
-            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
          ENDDO
-         BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
       ENDDO
    ENDDO
 
@@ -3795,15 +3794,15 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ILW_OLD = BR%BAND(IBND)%ILW(:)
          BR%BAND(IBND)%ILW(:) = 0._EB
          DO I_INTP=1,N_INTP
-            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+            BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
          ENDDO
-         BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
       ENDDO
    ENDDO
 
    ! Particles
    DO IP=1,NLP
       LP => LAGRANGIAN_PARTICLE(IP)
+      IF (LP%BR_INDEX<=0) CYCLE
       LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
       IF (LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET) THEN
          IF (LP%ORIENTATION_INDEX>0) THEN
@@ -3812,9 +3811,8 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                ILW_OLD = BR%BAND(IBND)%ILW(:)
                BR%BAND(IBND)%ILW(:) = 0._EB
                DO I_INTP=1,N_INTP
-                  BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))*RSA(IDX(:,I_INTP))
+                  BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
                ENDDO
-               BR%BAND(IBND)%ILW(:) = BR%BAND(IBND)%ILW(:)/RSA(:)
             ENDDO
          ENDIF
       ENDIF
@@ -3831,9 +3829,19 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          DO LL=1,M2%NIC_R
             DO IBND=1,NUMBER_SPECTRAL_BANDS
                DO I_INTP=1,N_INTP
-                  M2%IL_R(LL,:,IBND) = M2%IL_R(LL,:,IBND) + W(:,I_INTP)*M2%IL_R_OLD(LL,IDX(:,I_INTP),IBND)*RSA(IDX(:,I_INTP))
+                  M2%IL_R(LL,:,IBND) = M2%IL_R(LL,:,IBND) + W(:,I_INTP)*M2%IL_R_OLD(LL,IDX(:,I_INTP),IBND)
                ENDDO
-               M2%IL_R(LL,:,IBND) = M2%IL_R(LL,:,IBND)/RSA(:)
+            ENDDO
+         ENDDO
+      ENDIF
+      IF (M2%NIC_S>0 .AND. ALLOCATED(M2%IL_S) .AND. .NOT.KBA_SWEEP) THEN
+         DO LL=1,M2%NIC_S
+            DO IBND=1,NUMBER_SPECTRAL_BANDS
+               ILW_OLD = M2%IL_S(LL,:,IBND)
+               M2%IL_S(LL,:,IBND) = 0._EB
+               DO I_INTP=1,N_INTP
+                  M2%IL_S(LL,:,IBND) = M2%IL_S(LL,:,IBND) + W(:,I_INTP)*ILW_OLD(IDX(:,I_INTP))
+               ENDDO
             ENDDO
          ENDDO
       ENDIF
@@ -6572,7 +6580,6 @@ LANE_LOOP: DO L=1,N_LANE
 
          A_SUM = AX*FWXD + AY*FWYD + AZ*FWZD
          AIU_SUM = AX*FWX*ILXU + AY*FWY*ILYU + AZ*FWZ*ILZU
-         IF (SPECIAL .AND. SOLID_PARTICLES) ILUP(L) = MAX(0._EB,AIU_SUM/A_SUM)
          RAP = 1._EB/(A_SUM + KAP*VC*RSA(N))
          ILV = MAX(0._EB, RAP * (AIU_SUM + VC*RSA(N)*RFPI*SRC))
          IF (.NOT.NEGATIVE_MASK(1)) ILXD = FWX*ILV - (FWX - 1._EB)*ILXU
