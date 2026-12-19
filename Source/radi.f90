@@ -5372,6 +5372,16 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       ENDDO UPDATE_LOOP
 
+      ! Target-patch backward (adjoint) Reverse Photon Monte Carlo for ray-effect-free wall irradiance
+      IF (.NOT.CYLINDRICAL .AND. .NOT.TWO_D) THEN
+         IF (AUTO_TARGET_PMC .OR. ANY(SURFACE(0:N_SURF)%TARGET_PMC)) THEN
+            TARGET_PMC_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
+               CALL SET_RADIATION_MESH(NM_LOOP)
+               CALL COMPUTE_WALL_REVERSE_PMC(IBND,BBFA)
+            ENDDO TARGET_PMC_LOOP
+         ENDIF
+      ENDIF
+
       WALL_FLUX_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
 
          CALL SET_RADIATION_MESH(NM_LOOP)
@@ -5692,6 +5702,333 @@ DO N=1,N_INIT
 ENDDO
 
 END SUBROUTINE ADD_VOLUMETRIC_HEAT_SOURCE
+
+!> \brief Exact backward (adjoint) Reverse Photon Monte Carlo (rPMC) evaluator for INRAD_W on target SOLID_BOUNDARY wall cells.
+!> Casts TARGET_PMC_RAYS cosine-weighted hemisphere rays (Malley's method) per target wall cell using a deterministic 2D R2
+!> low-discrepancy quasi-Monte Carlo lattice with Cranley-Patterson shift per (IW, RAD_CALL_COUNTER) and 3D Amanatides-Woo
+!> fast voxel traversal across the Cartesian mesh.
+!> \param IBND Current spectral band or FSK quadrature index
+!> \param BBFA Ambient blackbody fraction for band IBND
+
+SUBROUTINE COMPUTE_WALL_REVERSE_PMC(IBND,BBFA)
+
+USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY : INT64
+INTEGER,  INTENT(IN) :: IBND
+REAL(EB), INTENT(IN) :: BBFA
+
+REAL(EB), PARAMETER :: R2_ALPHA1 = 0.75487766624669276005_EB !< 1 / phi_2 (2D R2 plastic constant generator)
+REAL(EB), PARAMETER :: R2_ALPHA2 = 0.56984029099805326591_EB !< 1 / phi_2^2
+
+INTEGER :: NW_TOT,IW,IRAY,N_RAYS,IOR,I,J,K,IAX,ISTEP_HIT,STEP_X,STEP_Y,STEP_Z,MAX_STEPS,ISTEP_CNT,IC,IW_HIT,BTYPE, &
+           NOM_HIT,N_ANG,N_BEST,LL_HIT,CALL_IDX
+INTEGER(INT64) :: H1,H2,RAY_BASE
+REAL(EB) :: RAY_WEIGHT,SHIFT_U1,SHIFT_U2,U1,U2,COS_TH,SIN_TH,PHI_R,CS_PHI,SN_PHI,CT1,CT2, &
+            X0,Y0,Z0,DX_RAY,DY_RAY,DZ_RAY,T_CUR,T_NEXT,T_MAX_X,T_MAX_Y,T_MAX_Z,DS, &
+            T_RAY,I_RAY_ACC,I_SUM,KAP,SRC_PI,TAU,ATTEN,EMIS_HIT,I_WALL_LEAVE,TMP_EXT_LOC, &
+            DOT_BEST,DOT_CUR,S_IN
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: INRAD_PMC_NEW
+LOGICAL,  ALLOCATABLE, DIMENSION(:) :: IS_PMC_WALL
+
+NW_TOT = N_EXTERNAL_WALL_CELLS + N_INTERNAL_WALL_CELLS
+IF (NW_TOT <= 0) RETURN
+
+N_RAYS     = MAX(1, TARGET_PMC_RAYS)
+RAY_WEIGHT = PI / REAL(N_RAYS, EB)
+MAX_STEPS  = 2*(IBAR + JBAR + KBAR) + 16
+IF (TIME_STEP_INCREMENT > 1 .AND. .NOT.INITIALIZATION_PHASE) THEN
+   CALL_IDX = MAX(0, RAD_CALL_COUNTER / TIME_STEP_INCREMENT)
+ELSE
+   CALL_IDX = MAX(0, RAD_CALL_COUNTER)
+ENDIF
+
+ALLOCATE(INRAD_PMC_NEW(1:NW_TOT), IS_PMC_WALL(1:NW_TOT))
+INRAD_PMC_NEW = 0._EB
+IS_PMC_WALL   = .FALSE.
+
+DO IW = 1, NW_TOT
+   IF (WALL(IW)%BOUNDARY_TYPE /= SOLID_BOUNDARY) CYCLE
+   IF (SURFACE(WALL(IW)%SURF_INDEX)%SKIP_INRAD) CYCLE
+   IF (AUTO_TARGET_PMC .OR. SURFACE(WALL(IW)%SURF_INDEX)%TARGET_PMC) IS_PMC_WALL(IW) = .TRUE.
+ENDDO
+
+IF (.NOT.ANY(IS_PMC_WALL)) THEN
+   DEALLOCATE(INRAD_PMC_NEW, IS_PMC_WALL)
+   RETURN
+ENDIF
+
+! Thread-safe OpenMP loop: all shared mesh/wall arrays (including pre-update INRAD_W for secondary wall reflection)
+! are strictly read-only; each thread writes exclusively to INRAD_PMC_NEW(IW).
+
+!$OMP PARALLEL DO SCHEDULE(DYNAMIC,16) &
+!$OMP PRIVATE(IW,IOR,X0,Y0,Z0,H1,H2,RAY_BASE,SHIFT_U1,SHIFT_U2,I_SUM,IRAY,U1,U2,COS_TH,SIN_TH,PHI_R,CS_PHI,SN_PHI, &
+!$OMP         CT1,CT2,DX_RAY,DY_RAY,DZ_RAY,I,J,K,STEP_X,STEP_Y,STEP_Z,T_MAX_X,T_MAX_Y,T_MAX_Z,T_CUR,T_NEXT, &
+!$OMP         T_RAY,I_RAY_ACC,ISTEP_CNT,IAX,ISTEP_HIT,DS,KAP,SRC_PI,TAU,ATTEN,IC,IW_HIT,BTYPE,EMIS_HIT, &
+!$OMP         I_WALL_LEAVE,TMP_EXT_LOC,NOM_HIT,N_BEST,DOT_BEST,N_ANG,DOT_CUR,LL_HIT)
+WALL_PMC_LOOP: DO IW = 1, NW_TOT
+   IF (.NOT.IS_PMC_WALL(IW)) CYCLE WALL_PMC_LOOP
+
+   IOR = BOUNDARY_COORD(WALL(IW)%BC_INDEX)%IOR
+   IF (IOR == 0) CYCLE WALL_PMC_LOOP
+   X0  = BOUNDARY_COORD(WALL(IW)%BC_INDEX)%X
+   Y0  = BOUNDARY_COORD(WALL(IW)%BC_INDEX)%Y
+   Z0  = BOUNDARY_COORD(WALL(IW)%BC_INDEX)%Z
+
+   ! Deterministic integer hash -> Cranley-Patterson shift in [0, 1)^2 per (IW, RAD_CALL_COUNTER)
+   H1 = INT(IW, INT64)*2654435761_INT64 + INT(NM, INT64)*2246822519_INT64
+   H1 = IEOR(H1, ISHFT(H1, -15))
+   H1 = IAND(H1, 2147483647_INT64)*2246822519_INT64
+   H1 = IEOR(H1, ISHFT(H1, -13))
+   H1 = IAND(H1, 2147483647_INT64)
+
+   H2 = INT(IW, INT64)*3266489917_INT64 + INT(NM, INT64)*668265263_INT64 + 1013904223_INT64
+   H2 = IEOR(H2, ISHFT(H2, -16))
+   H2 = IAND(H2, 2147483647_INT64)*2654435761_INT64
+   H2 = IEOR(H2, ISHFT(H2, -15))
+   H2 = IAND(H2, 2147483647_INT64)
+
+   RAY_BASE = INT(CALL_IDX, INT64)*INT(N_RAYS, INT64)
+   SHIFT_U1 = MOD(REAL(H1, EB)/2147483648.0_EB + MOD(REAL(RAY_BASE, EB)*R2_ALPHA1, 1.0_EB), 1.0_EB)
+   SHIFT_U2 = MOD(REAL(H2, EB)/2147483648.0_EB + MOD(REAL(RAY_BASE, EB)*R2_ALPHA2, 1.0_EB), 1.0_EB)
+
+   I_SUM = 0._EB
+
+   RAY_LOOP: DO IRAY = 1, N_RAYS
+      ! 2D R2 low-discrepancy quasi-Monte Carlo point in (0, 1)^2
+      U1 = SHIFT_U1 + REAL(IRAY, EB)*R2_ALPHA1
+      U1 = U1 - AINT(U1)
+      U2 = SHIFT_U2 + REAL(IRAY, EB)*R2_ALPHA2
+      U2 = U2 - AINT(U2)
+      U1 = MIN(MAX(U1, 1.E-12_EB), 1._EB - 1.E-12_EB)
+
+      ! Malley's cosine-weighted hemisphere sampling around inward gas normal
+      COS_TH = SQRT(1._EB - U1)
+      SIN_TH = SQRT(U1)
+      PHI_R  = TWOPI*U2
+      CS_PHI = COS(PHI_R)
+      SN_PHI = SIN(PHI_R)
+      CT1    = SIN_TH*CS_PHI
+      CT2    = SIN_TH*SN_PHI
+
+      SELECT CASE (IOR)
+         CASE ( 1) ; DX_RAY =  COS_TH ; DY_RAY =  CT1    ; DZ_RAY =  CT2
+         CASE (-1) ; DX_RAY = -COS_TH ; DY_RAY = -CT1    ; DZ_RAY =  CT2
+         CASE ( 2) ; DX_RAY =  CT1    ; DY_RAY =  COS_TH ; DZ_RAY =  CT2
+         CASE (-2) ; DX_RAY = -CT1    ; DY_RAY = -COS_TH ; DZ_RAY =  CT2
+         CASE ( 3) ; DX_RAY =  CT1    ; DY_RAY =  CT2    ; DZ_RAY =  COS_TH
+         CASE (-3) ; DX_RAY = -CT1    ; DY_RAY =  CT2    ; DZ_RAY = -COS_TH
+         CASE DEFAULT ; CYCLE RAY_LOOP
+      END SELECT
+
+      ! Initialize 3D Amanatides-Woo DDA voxel traversal in adjacent gas cell (IIG, JJG, KKG)
+      I = BOUNDARY_COORD(WALL(IW)%BC_INDEX)%IIG
+      J = BOUNDARY_COORD(WALL(IW)%BC_INDEX)%JJG
+      K = BOUNDARY_COORD(WALL(IW)%BC_INDEX)%KKG
+
+      IF (DX_RAY > 1.E-14_EB) THEN
+         STEP_X  = 1
+         T_MAX_X = (X(I) - X0)/DX_RAY
+      ELSEIF (DX_RAY < -1.E-14_EB) THEN
+         STEP_X  = -1
+         T_MAX_X = (X(I-1) - X0)/DX_RAY
+      ELSE
+         STEP_X  = 0
+         T_MAX_X = HUGE_EB
+      ENDIF
+
+      IF (DY_RAY > 1.E-14_EB) THEN
+         STEP_Y  = 1
+         T_MAX_Y = (Y(J) - Y0)/DY_RAY
+      ELSEIF (DY_RAY < -1.E-14_EB) THEN
+         STEP_Y  = -1
+         T_MAX_Y = (Y(J-1) - Y0)/DY_RAY
+      ELSE
+         STEP_Y  = 0
+         T_MAX_Y = HUGE_EB
+      ENDIF
+
+      IF (DZ_RAY > 1.E-14_EB) THEN
+         STEP_Z  = 1
+         T_MAX_Z = (Z(K) - Z0)/DZ_RAY
+      ELSEIF (DZ_RAY < -1.E-14_EB) THEN
+         STEP_Z  = -1
+         T_MAX_Z = (Z(K-1) - Z0)/DZ_RAY
+      ELSE
+         STEP_Z  = 0
+         T_MAX_Z = HUGE_EB
+      ENDIF
+
+      T_CUR     = 0._EB
+      T_RAY     = 1._EB
+      I_RAY_ACC = 0._EB
+
+      VOXEL_LOOP: DO ISTEP_CNT = 1, MAX_STEPS
+         IF (T_MAX_X <= T_MAX_Y .AND. T_MAX_X <= T_MAX_Z) THEN
+            T_NEXT    = T_MAX_X
+            IAX       = 1
+            ISTEP_HIT = STEP_X
+         ELSEIF (T_MAX_Y <= T_MAX_Z) THEN
+            T_NEXT    = T_MAX_Y
+            IAX       = 2
+            ISTEP_HIT = STEP_Y
+         ELSE
+            T_NEXT    = T_MAX_Z
+            IAX       = 3
+            ISTEP_HIT = STEP_Z
+         ENDIF
+
+         DS    = MAX(0._EB, T_NEXT - T_CUR)
+         T_CUR = T_NEXT
+
+         ! Exact analytical path integral across gas voxel (I, J, K)
+         KAP    = EXTCOE(I,J,K)
+         SRC_PI = RTE_SOURCE(I,J,K)*RFPI
+         TAU    = KAP*DS
+         IF (TAU < 1.E-5_EB) THEN
+            I_RAY_ACC = I_RAY_ACC + T_RAY*SRC_PI*DS*(1._EB - 0.5_EB*TAU)
+            ATTEN     = 1._EB - TAU + 0.5_EB*TAU*TAU
+         ELSE
+            ATTEN     = EXP(-TAU)
+            I_RAY_ACC = I_RAY_ACC + T_RAY*(SRC_PI/KAP)*(1._EB - ATTEN)
+         ENDIF
+         T_RAY = T_RAY*ATTEN
+         IF (T_RAY < 1.E-4_EB) EXIT VOXEL_LOOP
+
+         ! Check if exited cell face is a boundary / obstruction wall
+         IW_HIT = 0
+         IC     = CELL_INDEX(I,J,K)
+         IF (IC > 0) IW_HIT = CELL(IC)%WALL_INDEX(ISTEP_HIT*IAX)
+
+         IF (IW_HIT > 0) THEN
+            BTYPE = WALL(IW_HIT)%BOUNDARY_TYPE
+            IF (BTYPE == SOLID_BOUNDARY) THEN
+               EMIS_HIT     = BOUNDARY_PROP1(WALL(IW_HIT)%B1_INDEX)%EMISSIVITY
+               I_WALL_LEAVE = OUTRAD_W(IW_HIT) + RPI*(1._EB - EMIS_HIT)*INRAD_W(IW_HIT)
+               I_RAY_ACC    = I_RAY_ACC + T_RAY*I_WALL_LEAVE
+               EXIT VOXEL_LOOP
+            ELSEIF (BTYPE == OPEN_BOUNDARY) THEN
+               I_WALL_LEAVE = BBFA*RPI_SIGMA*TMPA4
+               IF (WALL(IW_HIT)%VENT_INDEX > 0) THEN
+                  IF (VENTS(WALL(IW_HIT)%VENT_INDEX)%TMP_EXTERIOR > 0._EB) THEN
+                     TMP_EXT_LOC  = TMP_0(K) + EVALUATE_RAMP(T-T_BEGIN, &
+                                    VENTS(WALL(IW_HIT)%VENT_INDEX)%TMP_EXTERIOR_RAMP_INDEX)* &
+                                    (VENTS(WALL(IW_HIT)%VENT_INDEX)%TMP_EXTERIOR - TMP_0(K))
+                     I_WALL_LEAVE = BBFA*RPI_SIGMA*(TMP_EXT_LOC**4)
+                  ENDIF
+               ENDIF
+               I_RAY_ACC = I_RAY_ACC + T_RAY*I_WALL_LEAVE
+               EXIT VOXEL_LOOP
+            ELSEIF (BTYPE == MIRROR_BOUNDARY) THEN
+               ! Specular reflection back into voxel (I, J, K)
+               SELECT CASE (IAX)
+                  CASE (1)
+                     DX_RAY  = -DX_RAY
+                     STEP_X  = -STEP_X
+                     T_MAX_X = T_CUR + (X(I) - X(I-1))/MAX(ABS(DX_RAY), 1.E-14_EB)
+                  CASE (2)
+                     DY_RAY  = -DY_RAY
+                     STEP_Y  = -STEP_Y
+                     T_MAX_Y = T_CUR + (Y(J) - Y(J-1))/MAX(ABS(DY_RAY), 1.E-14_EB)
+                  CASE (3)
+                     DZ_RAY  = -DZ_RAY
+                     STEP_Z  = -STEP_Z
+                     T_MAX_Z = T_CUR + (Z(K) - Z(K-1))/MAX(ABS(DZ_RAY), 1.E-14_EB)
+               END SELECT
+               CYCLE VOXEL_LOOP
+            ELSEIF (BTYPE == INTERPOLATED_BOUNDARY) THEN
+               NOM_HIT = EXTERNAL_WALL(IW_HIT)%NOM
+               I_WALL_LEAVE = BBFA*RPI_SIGMA*TMPA4
+               IF (NOM_HIT > 0 .AND. EXTERNAL_WALL(IW_HIT)%NIC_MAX >= EXTERNAL_WALL(IW_HIT)%NIC_MIN) THEN
+                  N_BEST   = 1
+                  DOT_BEST = -HUGE_EB
+                  DO N_ANG = 1, NUMBER_RADIATION_ANGLES
+                     DOT_CUR = -(DX_RAY*DLANG(1,N_ANG) + DY_RAY*DLANG(2,N_ANG) + DZ_RAY*DLANG(3,N_ANG))
+                     IF (DOT_CUR > DOT_BEST) THEN
+                        DOT_BEST = DOT_CUR
+                        N_BEST   = N_ANG
+                     ENDIF
+                  ENDDO
+                  I_WALL_LEAVE = 0._EB
+                  DO LL_HIT = EXTERNAL_WALL(IW_HIT)%NIC_MIN, EXTERNAL_WALL(IW_HIT)%NIC_MAX
+                     I_WALL_LEAVE = I_WALL_LEAVE + OMESH(NOM_HIT)%IL_R(LL_HIT,N_BEST,IBND)
+                  ENDDO
+                  I_WALL_LEAVE = I_WALL_LEAVE / REAL(EXTERNAL_WALL(IW_HIT)%NIC_MAX - EXTERNAL_WALL(IW_HIT)%NIC_MIN + 1, EB)
+               ENDIF
+               I_RAY_ACC = I_RAY_ACC + T_RAY*I_WALL_LEAVE
+               EXIT VOXEL_LOOP
+            ENDIF
+         ENDIF
+
+         ! Advance to adjacent gas voxel along axis IAX
+         SELECT CASE (IAX)
+            CASE (1)
+               I = I + STEP_X
+               IF (I < 1 .OR. I > IBAR) THEN
+                  I_RAY_ACC = I_RAY_ACC + T_RAY*BBFA*RPI_SIGMA*TMPA4
+                  EXIT VOXEL_LOOP
+               ENDIF
+               IF (STEP_X > 0) THEN
+                  T_MAX_X = (X(I) - X0)/DX_RAY
+               ELSE
+                  T_MAX_X = (X(I-1) - X0)/DX_RAY
+               ENDIF
+            CASE (2)
+               J = J + STEP_Y
+               IF (J < 1 .OR. J > JBAR) THEN
+                  I_RAY_ACC = I_RAY_ACC + T_RAY*BBFA*RPI_SIGMA*TMPA4
+                  EXIT VOXEL_LOOP
+               ENDIF
+               IF (STEP_Y > 0) THEN
+                  T_MAX_Y = (Y(J) - Y0)/DY_RAY
+               ELSE
+                  T_MAX_Y = (Y(J-1) - Y0)/DY_RAY
+               ENDIF
+            CASE (3)
+               K = K + STEP_Z
+               IF (K < 1 .OR. K > KBAR) THEN
+                  I_RAY_ACC = I_RAY_ACC + T_RAY*BBFA*RPI_SIGMA*TMPA4
+                  EXIT VOXEL_LOOP
+               ENDIF
+               IF (STEP_Z > 0) THEN
+                  T_MAX_Z = (Z(K) - Z0)/DZ_RAY
+               ELSE
+                  T_MAX_Z = (Z(K-1) - Z0)/DZ_RAY
+               ENDIF
+         END SELECT
+
+         IC = CELL_INDEX(I,J,K)
+         IF (IC > 0) THEN
+            IF (CELL(IC)%SOLID) THEN
+               I_RAY_ACC = I_RAY_ACC + T_RAY*BBFA*RPI_SIGMA*TMPA4
+               EXIT VOXEL_LOOP
+            ENDIF
+         ENDIF
+      ENDDO VOXEL_LOOP
+
+      I_SUM = I_SUM + I_RAY_ACC
+   ENDDO RAY_LOOP
+
+   INRAD_PMC_NEW(IW) = RAY_WEIGHT * I_SUM
+ENDDO WALL_PMC_LOOP
+!$OMP END PARALLEL DO
+
+! Commit updated INRAD_W and synchronize BOUNDARY_RADIA incoming intensities for BAND_INCREMENT > 1 sub-cycling
+DO IW = 1, NW_TOT
+   IF (.NOT.IS_PMC_WALL(IW)) CYCLE
+   INRAD_W(IW) = INRAD_PMC_NEW(IW)
+   IF (WALL(IW)%BR_INDEX > 0) THEN
+      IOR  = BOUNDARY_COORD(WALL(IW)%BC_INDEX)%IOR
+      S_IN = SUM(-DLN(IOR,1:NUMBER_RADIATION_ANGLES), MASK=DLN(IOR,1:NUMBER_RADIATION_ANGLES)<0._EB)
+      IF (S_IN > TWENTY_EPSILON_EB) THEN
+         DO N_ANG = 1, NUMBER_RADIATION_ANGLES
+            IF (DLN(IOR,N_ANG) < 0._EB) BOUNDARY_RADIA(WALL(IW)%BR_INDEX)%BAND(IBND)%ILW(N_ANG) = INRAD_W(IW)/S_IN
+         ENDDO
+      ENDIF
+   ENDIF
+ENDDO
+
+DEALLOCATE(INRAD_PMC_NEW, IS_PMC_WALL)
+
+END SUBROUTINE COMPUTE_WALL_REVERSE_PMC
 
 END SUBROUTINE COMPUTE_RADIATION
 

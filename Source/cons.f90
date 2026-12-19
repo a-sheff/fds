@@ -916,6 +916,8 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+INTEGER :: TARGET_PMC_RAYS=128    !< Number of backward QMC rays per target wall cell
+LOGICAL :: AUTO_TARGET_PMC=.FALSE. !< Enable reverse PMC automatically on solid target wall cells
 
 END MODULE RADCONS
 
