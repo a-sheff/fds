@@ -493,6 +493,7 @@ REAL(EB) :: RAD_DYNAMIC_E_MEAN=-1._EB              !< Averaged total emission (W
 REAL(EB) :: RAD_DYNAMIC_VAR=1._EB                  !< Sum of the squared sample weights of the average, 1/(effective
                                                    !< number of radiation solves in the average)
 LOGICAL :: ALLOW_RANDOM_RADIATION_ROTATION=.FALSE.         !< A derived variable, to block random rotation fo cyl and 2d cases
+INTEGER :: RAD_ROT_COUNTER=0                               !< Counter for deterministic random radiation rotation PRNG
 
 INTEGER :: NUMBER_SPECTRAL_BANDS=0                         !< Number of wavelength bands for rad solver (1 for gray gas)
 INTEGER :: NUMBER_RADIATION_ANGLES=0                       !< Number of solid angles over which radiation is solved
