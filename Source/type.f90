@@ -549,6 +549,7 @@ TYPE SPECIES_TYPE
    REAL(EB) :: POLYNOMIAL_COEFF(9,3)              !< Coefficients for user polynomial
    REAL(EB) :: REAL_REFRACTIVE_INDEX
    REAL(EB) :: COMPLEX_REFRACTIVE_INDEX
+   REAL(EB) :: CHEM_INHIBITION_FACTOR=0._EB       !< Chemical kinetic flame inhibition factor for clean agents
 
    LOGICAL ::  ISFUEL=.FALSE.                     !< Fuel species
    LOGICAL ::  LISTED=.FALSE.                     !< Properties are known to FDS
@@ -625,6 +626,7 @@ TYPE SPECIES_MIXTURE_TYPE
    REAL(EB) :: H_F_HOC = -1.E30_EB                 !< Heat of formation used in RN%HEAT_OF_COMBUSTION calculation (J/kg)
    REAL(EB) :: ODE_ABS_ERROR                       !< Absolute error for finite rate chemistry
    REAL(EB) :: ODE_REL_ERROR                       !< Relative error for finite rate chemistry
+   REAL(EB) :: CHEM_INHIBITION_FACTOR=0._EB        !< Mass-fraction weighted chemical inhibition factor
 
    CHARACTER(LABEL_LENGTH), ALLOCATABLE, DIMENSION(:) :: SPEC_ID  !< Array of component species names
    CHARACTER(LABEL_LENGTH) :: ID='null'                           !< Name of lumped species
