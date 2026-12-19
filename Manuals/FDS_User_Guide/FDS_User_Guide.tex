@@ -2306,6 +2306,28 @@ If a surface is emitting (``blowing'') or removing (``sucking'') gas, the flow n
 \end{equation}
 where $h$ is the unadjusted heat transfer coefficient, $\dot{m}''$ is the mass flow rate per unit area (positive for blowing), and $c_p$ is the specific heat of the gas.,
 
+\subsubsection{Mixed Convection, Local Impinging-Jet, and Pyrolysis-Blowing Options (Beta)}
+\label{info:convection_beta}
+
+Three opt-in beta extensions to the empirical LES convective heat transfer model can be enabled globally on the \ct{MISC} line (all default to \ct{F}) and overridden individually on any \ct{SURF} line:
+\begin{itemize}
+    \item \ct{MIXED_CONVECTION}: Replaces the abrupt maximum selection in Eq.~(\ref{q_con}) with Churchill's cubic mixed-convection blend for the default and impinging-jet heat transfer models:
+    \begin{equation}
+        \NU_{\rm mixed} = \left( \NU_{\rm free,+}^3 + \max(\NU_{\rm forced,+},\, \NU_{\rm impinge,+})^3 \right)^{1/3}
+        \quad ; \quad
+        h = \frac{k}{L} \, \max \left( \NU_{\rm mixed} , \frac{2L}{\delta n} \right)
+    \end{equation}
+    where subscript $+$ denotes non-negative clamping and $\NU_{\rm impinge}=0$ unless an impinging-jet model is active. For Lagrangian particles, $h = (k/L) \left( \NU_{\rm free,+}^3 + \NU_{\rm forced,+}^3 \right)^{1/3}$.
+    \item \ct{LOCAL_IMPINGING_JET}: Automatically adds local stagnation heat transfer on Cartesian walls and immersed-boundary cut-faces subjected to flow directed toward the surface, without requiring manual \ct{XYZ} or \ct{HEAT_TRANSFER_COEFFICIENT_SIGMA} parameters. Using the local normal approach velocity $u_{\rm imp} = \max(0, -\bu_{\rm off} \cdot \bn)$ on the off-wall face of the adjacent gas cell (or the cell-centered velocity on cut-faces), FDS evaluates the forced-convection Reynolds number with $u_{\rm eff} = \sqrt{u_{\rm tang}^2 + u_{\rm imp}^2}$ and computes a local stagnation Nusselt number $\NU_{\rm stag} = 4.0 \, \RE_{\rm imp}^{1/2} \, \PR^{1/3}$ with $\RE_{\rm imp} = \rho u_{\rm imp} L / \mu$ (zero when $u_{\rm imp} \le 0$), setting $\NU_{\rm impinge} = \max(\NU_{\rm impinge}, \NU_{\rm stag})$.
+    \item \ct{BLOWING_CORRECTION}: Applies the Spalding stagnant-film blowing attenuation~\cite{Spalding:1} to surfaces emitting gas ($\dm_{\rm g}'' > 0$) in non-DNS simulations (excluding the boundary fuel model):
+    \begin{equation}
+        h_{\rm eff} = h_0 \, \frac{B}{\exp(B) - 1}
+        \quad ; \quad
+        B = \min\!\left( 50 ,\; \frac{\sum_\alpha \dm_{\alpha,{\rm actual}}'' c_{p,\alpha}(T_{\rm film})}{h_0} \right)
+    \end{equation}
+    where $h_0$ is the unattenuated convective heat transfer coefficient, $\dm_{\alpha,{\rm actual}}''$ is the emitted mass flux of species $\alpha$ (with total $\dm_{\rm g}'' = \sum_\alpha \dm_{\alpha,{\rm actual}}'' > 0$), and $c_{p,\alpha}(T_{\rm film})$ is each emitted species' specific heat evaluated at the film temperature. Unlike \ct{BLOWING}, \ct{BLOWING_CORRECTION} applies only to outward gas blowing (factor of 1 when $\dm_{\rm g}'' \le 0$), takes precedence over \ct{BLOWING} when both are set to \ct{T}, and is bypassed when computing \ct{GAUGE HEAT FLUX}.
+\end{itemize}
+
 
 \subsubsection{Specifying the Heat Flux at a Solid Surface}
 \label{info:net_and_convective_heat_flux}
@@ -2406,6 +2428,12 @@ The solid material can be given an \ct{ABSORPTION_COEFFICIENT} (1/m) that allows
 
 There are several options for defining the back surface boundary condition of a thermally-thick obstruction. The default, \ct{BACKING='EXPOSED'} on the \ct{SURF} line, assumes that the back side is exposed to the thermal environment behind the solid. FDS calculates the heat transfer through the solid into the space behind the solid and vice versa. This heat conduction calculation in the solid is based on the \ct{THICKNESS} of the material layers specified on the \ct{SURF} line, not the dimension of the \ct{OBST} or other solid to which the \ct{SURF} is applied. For example, when modeling a steel plate that is 5~mm thick, if the \ct{OBST} is approximated as a zero-cell thick sheet because 5~mm is less than half the grid dimension of 5~cm, then FDS will still compute the heat transfer through a 5~mm thick plate of steel. If a \ct{SURF} with \ct{BACKING='EXPOSED'} is applied to the surface of a solid whose dimension in the normal direction is at least one gas phase grid cell length greater than \ct{THICKNESS}, FDS will then ignore \ct{BACKING='EXPOSED'} and apply \ct{BACKING='VOID'} instead. For a \ct{GEOM}, the dimension of the solid is measured along the normal of the surface triangle, and the diagonal of the grid cell is used in place of the grid cell length. The \ct{BACKING='VOID'} boundary condition is described below.
 
+Two opt-in beta options on the \ct{MISC} line control multi-cell \ct{EXPOSED} backing behavior and related diagnostics (both default to \ct{F}):
+\begin{itemize}
+    \item \ct{MULTICELL_EXPOSED_BACKING=T} enables 1-D \ct{EXPOSED} heat transfer across multi-cell-thick obstructions for surfaces that explicitly specify \ct{BACKING='EXPOSED'} by continuing the normal-direction search across contiguous solid cells belonging to the same \ct{OBST} within the same mesh until the opposing surface is reached. The paired surfaces exchange heat through the specified \ct{THICKNESS} rather than falling back to \ct{BACKING='VOID'}. If the obstruction terminates at a mesh boundary before an opposing surface is found, \ct{BACKING='VOID'} is used.
+    \item \ct{CHECK_SOLID_WARNINGS=T} writes explicit warnings to \ct{CHID.out} during setup whenever a \ct{SURF} that explicitly sets \ct{BACKING='EXPOSED'} has internal wall cells downgraded to \ct{BACKING='VOID'} (reporting the number of affected wall cells across all MPI processes), as well as whenever a reacting material layer uses the stretched default solid-phase grid (see Sec.~\ref{info:solid_phase_stability}).
+\end{itemize}
+
 If a \ct{VENT} is applied to a thermally-thick obstruction with 3-D heat conduction, the \ct{SURF_ID} associated with this \ct{VENT} must describe a thermally-thick, 3-D solid as well; that is, the \ct{SURF} line must have a \ct{MATL_ID} and \ct{HT3D=T}.
 
 An alternative back side boundary condition, \ct{BACKING='INSULATED'}, assumes that the solid backs up to a perfectly insulated material, in which case there is no heat transfer to or from the back side. Use of this condition means specifying properties of the inner insulating material is not necessary because it is assumed to be perfectly insulated.
@@ -2505,7 +2533,7 @@ Inside solids, FDS solves the one-dimensional heat transfer equation numerically
 
 The default parameters governing the node spacing are appropriate for simple heat transfer calculations, but sometimes pyrolysis reactions cause spurious fluctuations in temperature and burning rate. The numerical accuracy and stability of the solid phase solution may be improved as follows:
 \begin{description}
-    \item[Make the node spacing more uniform] inside the material by setting \ct{STRETCH_FACTOR(NL)=1.} on the \ct{SURF} line, where \ct{NL} designates a particular layer. This will generate a perfectly uniform mesh. Values between 1 and 2 give different levels of stretching. The default value of 2 indicates that the second cell is twice as thick as the first, the third is twice the second, and so on until the mid-depth of the layer is reached, at which point the cells shrink following the same pattern.
+    \item[Make the node spacing more uniform] inside the material by setting \ct{STRETCH_FACTOR(NL)=1.} on the \ct{SURF} line, where \ct{NL} designates a particular layer. This will generate a perfectly uniform mesh. Values between 1 and 2 give different levels of stretching. The default value of 2 indicates that the second cell is twice as thick as the first, the third is twice the second, and so on until the mid-depth of the layer is reached, at which point the cells shrink following the same pattern. As an opt-in beta convenience, setting \ct{AUTO_UNIFORM_PYROLYSIS_GRID=T} on the \ct{MISC} line (default \ct{F}) automatically assigns \ct{STRETCH_FACTOR=1.0} to any layer containing a reacting material whenever \ct{STRETCH_FACTOR} is not explicitly specified for that layer, while preserving any explicitly specified values. Setting \ct{CHECK_SOLID_WARNINGS=T} on \ct{MISC} (default \ct{F}) reports reacting layers that remain on the stretched default grid in \ct{CHID.out}.
     \item[Make the mesh cells smaller] by setting \ct{CELL_SIZE_FACTOR(NL)} less than 1, where \ct{NL} designates a particular layer. For example, a value of 0.5 makes the mesh cells in the layer half the size.
     \item[Specify the desired cell size] by specifying \ct{CELL_SIZE(NL)} directly, where \ct{NL} designates a particular layer. This parameter over-rides \ct{STRETCH_FACTOR} and \ct{CELL_SIZE_FACTOR}.
     \item[Improve the time resolution] by setting \ct{WALL_INCREMENT=1} on the \ct{TIME} line. This forces the solid phase solution to be updated every time step instead of the default every 2 time steps. If this is still not sufficient, you can direct that FDS use smaller time steps to update the solid phase heat conduction calculation than that used by the gas phase solver. This can be done specifically for a selected surface (\ct{SURF}) type using the parameter \ct{TIME_STEP_FACTOR}. Its default value is 10, meaning that the solid phase time step for that particular \ct{SURF} type can be sub-divided by {\em at most} a factor of 10. The decision to sub-divide the time step is based on the criterion that the internal temperature of the solid should not change by more than \ct{DELTA_TMP_MAX} \unit{\degreeCelsius} during that sub-step. The default value of \ct{DELTA_TMP_MAX} is 25 \unit{\degreeCelsius}, and this is also a \ct{SURF} parameter. You can choose \ct{QUANTITY='SUBSTEPS'} on either a \ct{DEVC} or \ct{BNDF} output line to see how many sub-steps are being used by a particular surface cell or the entire domain, respectively.  You can also ask FDS to use a solid phase time step that obeys the Fourier number constraint, $\mathrm{Fo}=\delta t \alpha/\delta x^2=1$; this is done by setting \ct{CHECK_FO=T} on \ct{MISC}.
@@ -2514,6 +2542,16 @@ The default parameters governing the node spacing are appropriate for simple hea
     \item[Make a very thin solid layer disappear] by specifying a lower bound on it thickness or mass. If all the material components react and leave no solid residue, the thickness of the solid will shrink to zero. Each of the shrinking layers will vanish from the computation when its thickness gets smaller than a prescribed limiting value. This value can be set on the \ct{SURF} line using \ct{MINIMUM_LAYER_THICKNESS(N)}, where \ct{N} is the index of the layer. If you do not specify a layer index, the value shall be applied to all layers. The default value is \qty{1e-6}{\meter} or 0.1 times the specified \ct{THICKNESS}, whichever is less. Alternatively, you can specify \ct{MINIMUM_LAYER_MASS_FRACTION(N)}, the fraction of the layer mass below which the layer is removed.
 \end{description}
 When all the material of a shrinking surface is consumed but \ct{BURN_AWAY} is not prescribed, the surface temperature is set to \ct{TMP_GAS_BACK}, the convective heat flux to zero, and the burning rate to zero.
+
+As an opt-in beta performance feature, setting \ct{WALL_SIMD_BATCH=T} on the \ct{MISC} line (default \ct{F}) enables an 8-wide Structure-of-Arrays (SoA) SIMD batched tridiagonal Thomas solver for eligible 1-D inert thermally-thick wall cells. Eligible wall cells sharing the same \ct{SURF} definition (and therefore identical in-depth node count and geometry) are grouped into 8-wide batches and solved simultaneously using the exact discrete Crank--Nicolson formulation, matching the scalar solver for both constant and temperature-dependent material properties, adaptive sub-stepping (\ct{DELTA_TMP_MAX} and \ct{TIME_STEP_FACTOR}), \ct{INSULATED} and \ct{VOID} backings, Dirichlet boundary temperatures, and volumetric \ct{HEAT_SOURCE} terms. Ineligible surfaces---including walls with more than 256 in-depth nodes, pyrolyzing or reacting surfaces, shrinking or burning-away walls (\ct{BURN_AWAY} or variable thickness), surfaces with in-depth radiation penetration, \ct{BACKING='EXPOSED'} coupled walls, 3-D heat conduction (\ct{HT3D=T}), boundary fuel models, particle-emitting surfaces, thin walls, and cut-faces---fall back automatically to the standard scalar \ct{SOLID_HEAT_TRANSFER} solver, as do all walls when liquid droplets, wall condensation, or \ct{CHECK_FO=T} are active.
+
+As an opt-in beta feature, setting \ct{ADAPTIVE_WALL_NODES=T} on the \ct{MISC} line (default \ct{F}) enables $r$-adaptive moving in-depth solid nodes for 1-D single-layer thermally-thick solids containing at least 8 in-depth cells (excluding surfaces with in-depth radiation penetration or \ct{GEOMETRY='INNER CYLINDRICAL'}). Whenever the in-depth temperature span exceeds 20~K, FDS periodically redistributes the fixed number of solid cells toward regions of steep temperature gradient, high temperature curvature, and active pyrolysis using a smoothed monitor function with bounded cell-size grading, and transfers per-component solid masses and sensible enthalpy onto the updated grid via conservative volume-overlap remapping. The integer parameter \ct{ADAPTIVE_WALL_REMESH_INTERVAL} on \ct{MISC} (default 10, clamped to at least 1) sets the number of solid heat-transfer updates between remesh checks (restarting cleanly with full upstream restart-file compatibility, since node coordinates and fields are stored in standard restart arrays). When \ct{ADAPTIVE_WALL_NODES=T}, in-depth solid \ct{DEVC} outputs on eligible adaptive walls evaluate quantities at the specified \ct{DEPTH} using piecewise-linear interpolation across the moving node centers (see Sec.~\ref{info:DEPTH}).
+
+As an opt-in beta performance feature, setting \ct{ADAPTIVE_WALL_STEPPING=T} on the \ct{MISC} line (default \ct{F}) enables per-wall adaptive time-stepping strides for eligible 1-D inert thermally-thick wall cells. Eligible surfaces (1-D inert solid boundaries with \ct{INSULATED} or \ct{VOID} backing and without pyrolysis, \ct{BURN_AWAY}, boundary fuel models, in-depth radiation, Dirichlet temperatures, backside gas heating, ignition criteria, particle emission, internal heat sources, liquid droplets, or condensation) adapt their local update stride up to \ct{WALL_MAX_STRIDE} (integer on \ct{MISC}, default 8, clamped between 1 and 32) multiples of the global solid update interval (\ct{WALL_INCREMENT}). Quiescent walls remaining within 0.05~K of ambient temperature whose instantaneous net heat flux magnitude stays below \ct{WALL_QNET_WAKE_TOL} (real on \ct{MISC}, default 5.0~\unit{W/m^2}, clamped to at least 0) and whose accumulated step time is below 1.0~s skip conduction solves while keeping stride 1, ensuring immediate wake-up as soon as the net heat flux reaches \ct{WALL_QNET_WAKE_TOL} (and striding walls also wake immediately upon sharp jumps in net surface heat flux). Across skipped updates, FDS accumulates elapsed time and time-integrated incident radiative flux, convective heat transfer coefficient, and $h$-weighted gas temperature, then advances the 1-D solid solver over the accumulated interval using exact time-averaged gas-side forcing. After each solve, the per-wall stride doubles (up to \ct{WALL_MAX_STRIDE}) when the maximum wall temperature change is below 0.5~K and resets to 1 when it exceeds 2.0~K. Pyrolyzing, reacting, exposed-backing, 3-D (\ct{HT3D=T}), and other active or ineligible surfaces automatically run at stride 1, flushing any accumulated forcing if a cell transitions to ineligible. All pending forcing is synchronized automatically before restart files are written and at simulation end, keeping restart files fully compatible with standard FDS (with striding resuming cleanly at stride~1 upon restart).
+
+As an opt-in beta performance feature, setting \ct{WALL_SUPERCELL_TILING=T} on the \ct{MISC} line (default \ct{F}) dynamically groups contiguous planar $2 \times 2$ blocks of uniform 1-D inert thermally-thick wall cells into super-wall tiles. Eligible cells share the same orientation, \ct{SURF} definition, obstruction or vent association, layer discretization, and initial thermal and density state, with \ct{INSULATED} or \ct{VOID} backing and without pyrolysis, \ct{BURN_AWAY}, variable thickness, boundary fuel models, particle emission, leak paths, ignition criteria, cut-faces, or backside coupling (tiling is globally bypassed when liquid droplets or condensation models are active). On each solid update, an active tile remains merged when all four member cells stay valid, the heat-flux spread across the four cells (checked independently on incident radiative, convective, and total incoming fluxes) does not exceed \ct{WALL_TILE_FLUX_TOL} (real on \ct{MISC}, default 25.0~\unit{W/m^2}, clamped to at least 0), and the adjacent gas-temperature spread does not exceed 2.0~K. Merged tiles solve the 1-D heat conduction equation once on a single leader cell using area-weighted averages of the four cells' incident radiative flux and heat transfer coefficient together with the conductance-weighted ($A_k h_k$) average gas temperature, then scatter the updated surface thermal state to the three follower cells. Whenever the flux spread exceeds \ct{WALL_TILE_FLUX_TOL}, the gas-temperature spread exceeds 2.0~K, or any member cell becomes invalid, the leader's full in-depth solid state is cloned into the three followers and the tile splits permanently into four independent $1 \times 1$ wall cells. In-depth \ct{DEVC} and \ct{PROF} queries on follower cells transparently read from the active tile leader, active tiles synchronize their in-depth state prior to restart writes and obstruction creation or removal, and a tiling summary is printed in \ct{CHID.out} at simulation completion.
+
+For thermally-thin, inert, single-layer Cartesian 1-D solids (such as thin sheet metal walls, cut-faces, or solid particles without internal radiation, burn-away, or Dirichlet temperature boundaries), an opt-in beta lumped-capacitance fast-path can be enabled by setting \ct{LUMPED_THIN_SOLID=T} on the \ct{MISC} line (default \ct{F}). When the existing internal temperature profile is uniform within 1~K, the effective Biot number (including linearized radiative conductance) satisfies $\mathrm{Bi} < 0.05$, and the estimated through-thickness temperature drops from net surface radiation and any internal heat source remain below 1~K, FDS advances the solid with an energy-conserving semi-implicit lumped update (including adaptive substepping against \ct{DELTA_TMP_MAX}) instead of assembling and solving the 1-D tridiagonal system. If $\mathrm{Bi}$ rises to 0.05 or above, or if an internal temperature gradient develops, FDS reverts automatically to the full 1-D conduction solver for that cell.
 
 See Sec.~\ref{solid_phase_verification} for ways to check and improve the accuracy of the solid phase calculation.
 
@@ -2554,6 +2592,17 @@ An appropriate \ct{CELL_SIZE}, $\delta$, for 3-D heat conduction is based on the
 Here, $\tau$ is just a unity time scale for the purpose of unit consistency. The gas phase grid cell size is $\dx$. In the example above, the \ct{'STEEL'} has a conductivity of 0.05~\unit{kW/(m.K)}, specific heat 0.5~\unit{kJ/(kg.K)}, and density 7500~\unit{kg/m^3}; thus, an appropriate \ct{CELL_SIZE} would be on the order of 0.004~m. FDS will adjust this value so that an integral number of cells will span the width of the solid object. Choosing a \ct{CELL_SIZE} much lower than this recommended value might lead to spurious results, especially if materials of very different thermal diffusivities are components of the solid object.
 
 You can specify an internal source for the solid obstruction using \ct{INTERNAL_HEAT_SOURCE} on the \ct{OBST} line. Its units are \unit{kW/m^3} and the default value is zero. An optional time ramp can be specified using \ct{RAMP_IHS}.
+
+\subsubsection{Localized Adaptive and SIMD-Batched 3-D Conduction (Beta)}
+\label{info:HT3D_Adaptive}
+
+For large domains containing extensive \ct{HT3D} solids where heating is localized, an opt-in beta performance acceleration can be enabled by setting \ct{ADAPTIVE_HT3D=T} on the \ct{MISC} line (default \ct{F}). When enabled, FDS accelerates the 3-D ADI solid conduction sweeps in three ways without modifying the underlying Crank-Nicolson discretization for active cells:
+\begin{itemize}
+    \item \emph{Quiescent 1-D line skipping:} Inert Cartesian \ct{HT3D} sweep lines with zero internal and liquid heat sources skip the tridiagonal solve whenever both the front and back boundary heat fluxes are negligible and the temperature spread across all internal and ghost nodes along the line is less than \ct{HT3D_GRAD_TOL} on \ct{MISC} (units of K, default 0.5~K). Surface temperature and flux diagnostics remain updated on skipped lines. Setting \ct{HT3D_GRAD_TOL=0} disables quiescent line skipping while retaining SIMD batching and fast temperature exchange (negative values raise an input error), and skipping is automatically bypassed every 20 solid updates to prevent cumulative drift under gentle heating.
+    \item \emph{8-wide SIMD batched Thomas sweeps:} Active inert Cartesian \ct{HT3D} lines are grouped per mesh and sweep direction by material/grid class (uniform constant-property, heterogeneous or non-uniform constant-property, and temperature-dependent $k(T)$ or $c_p(T)$) and node count, then solved in 8-wide Structure-of-Arrays (SoA) SIMD batches. High-Fourier-number uniform lines that exceed \ct{DELTA_TMP_MAX} perform masked 8-wide SIMD substepping; pyrolyzing or other ineligible lines fall back automatically to the scalar solver.
+    \item \emph{Active bounding-box pruning and CSR temperature exchange:} Transverse temperature exchange between orthogonal sweep directions skips lines outside the active bounding box of nodes whose temperature changed during the current sweep. For single-mesh inert domains with constant specific heat and no thin walls, overlap weights are precompiled into flat Compressed Sparse Row (CSR) exchange tables for fast contiguous updates.
+\end{itemize}
+At normal simulation completion, \ct{CHID.out} reports the fraction of skipped \ct{HT3D} sweeps and the fraction of active sweeps executed in SIMD batches.
 
 \subsection{Limitations}
 \label{info:HT3D_Limitations}
@@ -2852,8 +2901,11 @@ Data from up to ten experiments can be specified by specifying arrays for \ct{RE
 There are other optional parameters which can be used to adjust the model behavior, which are described below.
 
 \begin{itemize}
+    \item \ct{EXTINCTION_HEAT_FLUX} (Beta) Specifies a critical incident heat flux in \unit{kW/m^2} below which local flaming burning pauses (disabled by default; any non-positive value disables flux-based extinction). Requires \ct{REFERENCE_HEAT_FLUX}, and when specified, \ct{MINIMUM_SCALING_HEAT_FLUX} must be strictly less than \ct{EXTINCTION_HEAT_FLUX}. While the unclipped smoothed incident heat flux (or incident radiative flux when \ct{SOLID_PHASE_ONLY=T} and \ct{INERT_Q_REF=F}) is below \ct{EXTINCTION_HEAT_FLUX}, the burning mass flux is set to zero and the integrated incident energy and cumulative burning integrals are paused so remaining fuel energy is conserved. Burning resumes from the conserved state if the incident heat flux recovers to or above \ct{EXTINCTION_HEAT_FLUX}.
+    \item \ct{EXTINCTION_TEMPERATURE} Specifies a surface temperature in \unit{\degreeCelsius} below which burning stops (default $-273.15$~\unit{\degreeCelsius}, disabled). When set above absolute zero on an SPyro surface and the surface temperature drops below \ct{EXTINCTION_TEMPERATURE}, burning stops immediately, the SPyro integrated incident energy and cumulative burning integrals are paused to conserve remaining fuel energy, and the surface ignition state (including any \ct{FTP_CR} flux-time product integral) is reset so that re-ignition requires satisfying the ignition criterion again before burning resumes from the conserved fuel state.
     \item \ct{MAXIMUM_SCALING_HEAT_FLUX} The upper limit on the predicted heat flux used to scale the test data (Default 1500 \unit{kW/m^2}).
     \item \ct{MINIMUM_SCALING_HEAT_FLUX} By default the model does not set a lower limit on the predicted heat flux used to scale the test data. Setting a lower bound to the flux used for scaling may help the model predictions in some cases such as weakly burning sources on coarse grids which may have poorly resolved heat feedback (Default 0 \unit{kW/m^2}).
+    \item \ct{RAMP_HOC} (Beta) Specifies the \ct{ID} of a \ct{RAMP} defining a time-dependent effective heat of combustion (\ct{F} in \unit{kJ/kg}, required to be strictly positive and clamped below at 1~\unit{kJ/kg}) as a function of the SPyro scaled (equivalent) burning time (\ct{T} in s), disabled by default. Requires \ct{REFERENCE_HEAT_FLUX}. The equivalent time is interpolated across the reference heat flux and thickness curves identically to the scaled burning rate, and the solid mass loss rate is scaled by the ratio of the base gas-phase heat of combustion to the ramped effective heat of combustion while preserving the scaled heat release rate curve.
     \item \ct{REFERENCE_HEAT_FLUX_TIME_INTERVAL} The instantaneous heat feedback in FDS can vary greatly from time step to time step. In an actual fire the burning rate is tied to the sample temperature, and thermal inertia means the burning rate changes more slowly than then instantaneous flux. This natural smoothing can be approximated by setting a smoothing window using \ct{REFERENCE_HEAT_FLUX_TIME_INTERVAL} in s (Default 1~s).
 \end{itemize}
 
@@ -5902,9 +5954,69 @@ Additionally, to mitigate ray effects in the wall radiative heat flux, the optio
 
 The spatial differencing of the RTE is set with \ct{DIFFERENCING_SCHEME}. \ct{'STEP'} is the first-order upwind scheme~\cite{FDS_Math_Guide}, \ct{'DIAMOND'} takes the cell intensity as the average of the upwind and downwind face intensities, and \ct{'EXPONENTIAL'} varies between the two with the optical depth of the cell: it tends to \ct{'DIAMOND'} in optically thin cells and to \ct{'STEP'} in optically thick cells. The default is \ct{'EXPONENTIAL'} with random rotation and \ct{'STEP'} without.
 
+As an opt-in beta feature on three-dimensional Cartesian meshes, setting \ct{QUASI_RANDOM_ROTATION=T} on the \ct{RADI} line (default \ct{F}) mitigates ray effects by deterministically rotating the local coordinate frame of the discrete radiation angles after each complete sweep of all angles using the three-dimensional low-discrepancy $R_3$ Kronecker sequence. Because consecutive rotations cover the unit sphere more uniformly than pseudo-random draws and are identical across all MPI processes without random-number broadcasts, the time-averaged radiative heat flux converges more smoothly and reproducibly. After each rotation, stored wall, cut-face, oriented-particle, and mesh-interface intensities are mapped onto the rotated control angles via solid-angle-consistent inverse-distance-squared interpolation that preserves uniform isothermal radiation fields exactly. This option is inactive for two-dimensional (\ct{TWO_D=T}) and cylindrical (\ct{CYLINDRICAL=T}) simulations.
+
 For 3D Cartesian cases, the radiation solver sweeps the meshes in upwind order by default (Koch-Baker-Alcouffe sweep~\cite{Koch:1992}, \ct{KBA_SWEEP=T}). For each angle, a mesh begins its sweep as soon as its upwind neighbors have sent their outgoing face intensities, so radiation crosses all mesh boundaries within a single update. The KBA sweep is not available for 2D and cylindrical cases. With \ct{KBA_SWEEP=F}, the meshes exchange intensities only after each update, so radiation cannot pass from one mesh to the next within a single time step. If this causes a noticeable delay in the propagation of radiation across meshes, increase \ct{RADIATION_ITERATIONS} (1 by default), the number of times the radiative intensity is updated within a time step. This is rarely needed.
 
 The radiation solver is called before the start of the calculation to establish the radiation field in the event that you specify something to have a non-ambient temperature initially. By default, the radiation and wall boundary routines are iterated three times to establish thermal equilibrium. To change the number of iterations, set \ct{INITIAL_RADIATION_ITERATIONS} on the \ct{RADI} line.
+
+As an opt-in beta performance feature for three-dimensional Cartesian gray-gas simulations, setting \ct{ADAPTIVE_RADIATION_STEPPING=T} on the \ct{RADI} line (default \ct{F}) enables a lightweight every-step emission refresh combined with per-mesh adaptive radiation sweep cadence. On each base radiation step (every \ct{TIME_STEP_INCREMENT} calls), each mesh checks whether combustion is active ($\chi_{\rm r}\dot{q}'''$ exceeds \ct{QR_CLIP}), whether its maximum gas, mean gas, or maximum wall/solid-particle surface temperature has changed by more than \ct{RADIATION_TEMP_TOL} (default 10.0~K) since its last full sweep, or whether the boundary radiative fluxes or incoming radiation across neighboring mesh interfaces have shifted by more than 1~\%. Active meshes sweep at the base \ct{TIME_STEP_INCREMENT} cadence, whereas calm or far-field meshes progressively double their effective sweep interval up to \ct{RADIATION_DT_MAX_MULT} (default~4, clamped to the range 1 to 16) times \ct{TIME_STEP_INCREMENT}. On time steps between discrete-angle sweeps (when no radiative particles or evaporating droplets are active), FDS refreshes the local gas-phase radiative loss term using the current gas temperature and cached incident radiation intensity and absorption coefficient (updating the absorption coefficient in hot or reacting cells) without performing an angular transport sweep. This option is restricted to three-dimensional gray-gas radiation and is automatically disabled for two-dimensional (\ct{TWO_D=T}), cylindrical (\ct{CYLINDRICAL=T}), \ct{WIDE_BAND_MODEL=T}, \ct{WSGG_MODEL=T}, multi-band \ct{BAND_LIMITS}, or \ct{RANDOM_ROTATION=T} simulations.
+\subsection{Far-Field Radiation Coarsening (Beta)}
+\label{info:RADI_Farfield_Coarsen}
+
+In multi-mesh simulations with large far-field domains away from the fire, the discrete RTE can optionally be solved on a $2 \times 2 \times 2$ coarsened radiation grid on eligible far-field meshes by setting \ct{FARFIELD_RADIATION_COARSEN=T} on the \ct{RADI} line (default \ct{F}). This is an opt-in beta feature intended to reduce the computational cost of radiation sweeps in meshes where radiative gradients are smooth.
+
+Eligibility for coarsening is evaluated dynamically for each mesh and spectral band at every radiation update. A mesh uses the $2 \times 2 \times 2$ coarsened RTE sweep only when all of the following conditions are satisfied:
+\begin{itemize}
+\item The mesh is three-dimensional and Cartesian (not 2D, not cylindrical, and without immersed-boundary cut cells).
+\item The number of grid cells in each coordinate direction (\ct{IJK}) is even and at least 8.
+\item The mesh contains no internal obstructions or solid walls (an obstacle-free gas-phase mesh).
+\item No gas cell in the mesh exceeds the flaming or volumetric heat-source threshold ($\max(\chi_{\rm r} \, \dot{q}''', \dot{q}''') \le$~\ct{QR_CLIP}), particle extinction stays low ($\kappa_{\rm part} \le 0.1~\unit{m^{-1}}$), and boundary emission across mesh faces remains smooth.
+\end{itemize}
+Any mesh that does not satisfy these criteria---for example, a mesh containing active combustion, internal obstructions, odd or small cell counts, or cut cells---automatically falls back to the standard full-resolution RTE sweep without user intervention. If active combustion later enters a previously coarsened mesh, that mesh reverts automatically to full resolution on the next radiation update.
+
+On an eligible mesh, paired cell widths are combined (supporting stretched grids), gas and particle extinction and emission source terms are restricted to the coarse grid by volume weighting, incoming external boundary intensities are restricted by area-weighted $2 \times 2$ averaging, and the coarsened RTE is swept across the active discrete angles. Outgoing boundary intensities (and full 3D per-angle intensities when oriented particles or \ct{RADF} output files are present) as well as the angle-integrated intensity are then prolongated back to the fine grid via bounded trilinear interpolation so that boundary heat fluxes, mesh-to-mesh intensity exchanges, and the gas-phase radiative divergence are evaluated on the native fine mesh.
+\subsection{Source-Isolated Two-Component Radiation Split (Beta)}
+\label{info:RADI_Source_Split}
+
+In simulations with a localized fire inside a much larger ambient or slowly varying domain, you can optionally decouple bright localized flame emission from the smooth background radiation field by setting \ct{RADIATION_SOURCE_SPLIT=T} on the \ct{RADI} line (default \ct{F}). This opt-in beta feature exploits the linearity of the discrete RTE to keep flame radiation temporally responsive across all discrete angles while sweeping the smooth background on a coarser angular schedule.
+
+When \ct{RADIATION_SOURCE_SPLIT=T} is active, the angular update stride for the background component is controlled by \ct{RADIATION_BG_ANGLE_INCREMENT} (default 5, clamped between 1 and 50). FDS sets \ct{ANGLE_INCREMENT} to \ct{RADIATION_BG_ANGLE_INCREMENT} (capped by \ct{NUMBER_RADIATION_ANGLES}) for the background pass, while sweeping the isolated flame emission across all \ct{NUMBER_RADIATION_ANGLES} solid angles on every radiation update. Because the flame emission is confined to a tight axis-aligned bounding box around active flaming and hot-source cells, each angle sweep in the flame pass marches only over the downwind sub-box starting from the flame bounding box and skips cold upstream cells. Diffuse wall reflections, mirror boundaries, multi-mesh intensity exchanges, and oriented particle or radiometer targets automatically superpose the background and flame contributions.
+
+This option applies to three-dimensional, gray-gas (single-band) Cartesian meshes without immersed-boundary cut cells or \ct{RADF} radiation output files. Two-dimensional, cylindrical, cut-cell, multi-band (wide-band or WSGG), or \ct{RADF}-enabled simulations---as well as meshes with neither localized bright flame cells nor bright incoming flame radiation from a neighboring mesh on a given update---automatically fall back to the standard single-pass RTE sweep.
+\subsection{Non-Uniform Angular Weighting (Beta)}
+\label{info:RADI_Angular_Weighting}
+
+In horizontally elongated domains such as wide open spaces, corridors, tunnels, or outdoor fire scenarios, distant targets generally lie near the horizontal plane ($\theta \approx \pi/2$), while uniform solid-angle discretization devotes a significant fraction of the discrete directions to steep polar angles. As an opt-in beta feature for three-dimensional Cartesian simulations, you can concentrate discrete control angles near the horizontal plane without increasing the total \ct{NUMBER_RADIATION_ANGLES} by setting \ct{ANGULAR_WEIGHTING} on the \ct{RADI} line. The available options are:
+\begin{itemize}
+\item \ct{'UNIFORM'} (default): Standard uniform solid-angle discretization ($\alpha = 1$).
+\item \ct{'EQUATORIAL'}: Applies an ellipsoid-projected equatorial weighting with a fixed concentration factor $\alpha = 2.5$.
+\item \ct{'ASPECT_RATIO'}: Automatically sets the equatorial concentration factor from the overall domain extents $(L_x, L_y, L_z)$ as $\alpha = \min\!\left(4, \, \max\!\left(1, \, \max(L_x, L_y)/L_z\right)\right)$.
+\end{itemize}
+Two-dimensional and cylindrical simulations automatically fall back to \ct{'UNIFORM'}, and \ct{RANDOM_ROTATION} is automatically disabled (with a note in \ct{CHID.out}) when a non-uniform weighting mode is active. Both weighted options preserve an even number of polar bands with an exact boundary at the horizontal plane ($\theta = \pi/2$), azimuthal counts divisible by 4 in every band, exact symmetry across the $x=0$, $y=0$, and $z=0$ planes (avoiding control-angle overhangs and preserving mirror boundary reflections), and exact $4\pi$ solid-angle normalization. Because the equatorial control angles subtend smaller solid angles $\delta\Omega_{\rm eq} < 4\pi/N_{\rm total}$, the effective horizontal angular resolution increases relative to a uniform sphere with the same total number of angles.
+
+\subsection{Critical Angular Resolution Diagnostic (Beta)}
+\label{info:RADI_Check_NRA_Critical}
+
+To assess whether \ct{NUMBER_RADIATION_ANGLES} is sufficient to avoid ray effects (starburst patterns) at distant targets according to the criterion of Kim and Trouv\'{e}~\cite{KimYJ_Trouve:FSJ2023} (Eq.~(\ref{eq:NRA_critical})), you can enable an opt-in beta diagnostic by setting \ct{CHECK_NRA_CRITICAL=T} on the \ct{RADI} line (default \ct{F}). Diagnostic summaries are written to the \ct{CHID.out} file both before time stepping begins and at the end of the simulation (skipped automatically in two-dimensional and cylindrical simulations, where the 3-D $4\pi R^2/S_{\rm flame}$ scaling does not apply).
+
+During initialization, FDS inspects solid surfaces with prescribed \ct{HRRPUA} or \ct{MLRPUA} to compute the total burner area $A_{\rm fire}$, equivalent diameter $D$, peak prescribed heat release rate, Heskestad mean flame height $L_{\rm f}$, and pre-run emitting area $S_{\rm flame} = \max(A_{\rm fire}, \, L_{\rm f} D)$. It evaluates the mean and maximum separation distance $R$ from the estimated flame midpoint to radiative heat-flux, radiometer, or integrated-intensity \ct{DEVC} targets (defaulting to half the domain diagonal if no such devices exist) and reports $N_{\rm crit}$ for $N_\Omega = 5$ and $N_\Omega = 10$. When \ct{ANGULAR_WEIGHTING} is non-uniform, the diagnostic also reports the effective equatorial resolution $4\pi/\delta\Omega_{\rm eq}$. A starburst advisory is printed whenever \ct{NUMBER_RADIATION_ANGLES} is below $N_{\rm crit}$ for $N_\Omega = 5$.
+
+During the simulation, FDS accumulates global volume and vertical spatial moments of active flaming cells ($\chi_{\rm r} \, \dot{q}''' >$~\ct{QR_CLIP}) on radiation updates. At the end of the run, these moments are used to compute the time-averaged active flame volume, effective flame height, effective diameter, and active emitting area $S_{\rm act}$, and a runtime $N_{\rm crit}$ summary is appended to \ct{CHID.out}.
+
+\subsection{Target-Only Backward Ray-Tracing for Heat-Flux Devices (Beta)}
+\label{info:RADI_Ray_Trace}
+
+When accurate radiative heat flux measurements are needed at a small number of distant target devices without increasing \ct{NUMBER_RADIATION_ANGLES} globally across the entire domain, you can enable target-only backward quasi-Monte Carlo (QMC) ray-tracing on individual \ct{DEVC} lines by setting \ct{RAY_TRACE=T} (default \ct{F}). The number of cosine-weighted hemisphere rays traced per flagged device is controlled by the integer parameter \ct{RAY_TRACE_RAYS} on the \ct{RADI} line (default 512, minimum 16). This is an opt-in beta feature for Cartesian simulations (3D and 2D, gray-gas and multi-band wide-band or WSGG models; automatically falling back to standard FVM in cylindrical or immersed-boundary \ct{CC_IBM=T} simulations) with \ct{RADIATION=T}.
+
+Backward ray-tracing is a target-only diagnostic that replaces the incident radiative heat flux $\dot{q}_{\rm inc}''$ reported by flagged heat-flux devices without modifying the underlying FVM radiation field or the gas-phase and solid-phase energy balances. The supported \ct{DEVC} output \ct{QUANTITY} types are:
+\begin{itemize}
+\item Wall devices on solid or open boundaries: \ct{'RADIATIVE HEAT FLUX'}, \ct{'TOTAL HEAT FLUX'}, \ct{'GAUGE HEAT FLUX'}, \ct{'INCIDENT HEAT FLUX'}, and \ct{'RADIOMETER'}.
+\item Oriented gas-phase target devices: \ct{'RADIATIVE HEAT FLUX GAS'}, \ct{'GAUGE HEAT FLUX GAS'}, and \ct{'RADIOMETER GAS'} (honoring the device \ct{ORIENTATION} and \ct{VIEW_ANGLE}).
+\end{itemize}
+Surface options such as \ct{EXTERNAL_FLUX} and \ct{SKIP_INRAD} are respected. When no \ct{DEVC} line sets \ct{RAY_TRACE=T}, no extra arrays are allocated and there is zero memory or computational overhead. When enabled, FDS caches only the per-cell extinction and RTE emission/in-scattering source fields on each radiation update, and point devices reuse their ray-traced incident heat flux until the next radiation update.
+
+Rays march across stretched grid cells, internal obstructions, specular mirror boundaries, and adjacent meshes belonging to the same MPI process (up to 32 mesh crossings). When a ray encounters an MPI rank boundary (or a partial solid overlap or crossing limit), it terminates smoothly by sampling the nearest incoming-angle interpolated FVM boundary intensity from the neighboring mesh.
 
 
 \section{Absorption Coefficient of Gases and Soot}
@@ -5925,6 +6037,13 @@ The absorption coefficient is a function of gas composition and temperature. In 
 \subsubsection{Path Length}
 
 For a given gas temperature and species composition, RadCal computes a single effective absorption coefficient that is independent of wavelength. To calculate this coefficient, a user-specified \ct{PATH_LENGTH} (m) is needed. Its default value is 0.1~m. The choice of \ct{PATH_LENGTH} can be based on the physical size of the fire, the compartment, or the overall computational domain, depending on the application. The default value has been chosen to capture accurately radiation heat transfer in and around the fire itself. A useful ``rule of thumb'' for this length scale is $4V/A$, where $V$ is the volume of the region of interest and $A$ is the encompassing surface area. This region might be the volume occupied by the fire itself or a flashed-over compartment. Alternatively, if the application involves calculating the heat flux to distant targets, a more appropriate \ct{PATH_LENGTH} might be the distance from the fire to the target. A sensitivity analysis should be done in any case to determine how the chosen \ct{PATH_LENGTH} affects the predicted values.
+
+In large open-space or multi-scale domains, a single global \ct{PATH_LENGTH} forces a trade-off between flame-scale radiation and long-range far-field gas attenuation. As an opt-in beta feature for RadCal-based gray-gas and wide-band models (when \ct{KAPPA0} is not set and \ct{WSGG_MODEL=F}), two additional path-length parameters are available:
+\begin{itemize}
+\item \ct{PATH_LENGTH_FARFIELD} (m) on the \ct{RADI} line (default $-1.0$, disabled): when set to a non-negative value ($\ge 0$, where $0.0$ selects the optically-thin Planck-mean limit), FDS precomputes a second RadCal absorption-coefficient lookup table at \ct{PATH_LENGTH_FARFIELD}. Active flaming gas cells ($\chi_{\rm r} \, \dot{q}''' >$~\ct{QR_CLIP}) continue to use the short global \ct{PATH_LENGTH} table, while all non-flaming far-field gas cells use the \ct{PATH_LENGTH_FARFIELD} table.
+\item \ct{RADIATION_PATH_LENGTH} (m) on individual \ct{MESH} lines (default $-1.0$, disabled): when set to a non-negative value ($\ge 0$, where $0.0$ selects the Planck-mean limit) on a mesh, all gas cells in that mesh use a RadCal lookup table evaluated at \ct{RADIATION_PATH_LENGTH}, overriding both the global \ct{PATH_LENGTH} and \ct{PATH_LENGTH_FARFIELD} on that mesh.
+\end{itemize}
+Per-mesh RadCal lookup tables are automatically deduplicated across meshes owned by each MPI process: meshes sharing the same non-negative \ct{RADIATION_PATH_LENGTH} (or matching \ct{PATH_LENGTH} or \ct{PATH_LENGTH_FARFIELD}) reuse a single lookup table without redundant initialization or memory allocation. Active far-field and per-mesh mean beam lengths are reported in the \ct{CHID.out} file.
 
 \subsubsection{Radiation temperature}
 
@@ -9780,7 +9899,7 @@ FDS has various types of output files that store computed data. Some of the file
     \item A list of HVAC output quantities is given in Sec.~\ref{info:hvacoutputquantities}.
 \end{itemize}
 The namelist group \ct{DUMP} contains parameters (Table \ref{tbl:DUMP}) that control the rate at which output files are written, and various other global parameters associated with output files. There can only be one \ct{DUMP} line in the input file.
-By default, FDS outputs all result files to the current working directory. A separate output directory for binary files can be specified by the user by setting \ct{RESULTS_DIR} on the \ct{DUMP} line. A single text file \ct{CHID.smv} is always written with high level information about the case~\cite{Smokeview_Users_Guide}. By default, the information is gathered in MPI rank 0 which writes the file. For computations involving parallel file systems and many MPI processes, the file can also be written in parallel using MPI I/O routines setting \ct{SMV_PARALLEL_WRITE=T} in the \ct{DUMP} line.
+By default, FDS outputs all result files to the current working directory. A separate output directory for binary files can be specified by the user by setting \ct{RESULTS_DIR} on the \ct{DUMP} line. A single text file \ct{CHID.smv} is always written with high level information about the case~\cite{Smokeview_Users_Guide}. By default, the information is gathered in MPI rank 0 which writes the file. For computations involving parallel file systems and many MPI processes, the file can also be written in parallel using MPI I/O routines setting \ct{SMV_PARALLEL_WRITE=T} in the \ct{DUMP} line. To enable opt-in beta piecewise-linear interpolation at exact depth for \ct{'INSIDE WALL TEMPERATURE'} devices, set \ct{INTERPOLATE_WALL_DEPTH=T} on the \ct{DUMP} line (see Sec.~\ref{info:DEPTH}).
 
 
 \section{Controlling the Frequency of Output}
@@ -9877,7 +9996,7 @@ In general, the discrete points within a solid are stretched starting at the sur
 \begin{lstlisting}
     &DEVC XYZ=..., QUANTITY='INSIDE WALL DEPTH', DEPTH=0.005, ID='XC_1', IOR=3 /
 \end{lstlisting}
-The output value should lie within half a solid cell distance from the specified \ct{DEPTH}.
+The output value should lie within half a solid cell distance from the specified \ct{DEPTH}. By default, \ct{'INSIDE WALL TEMPERATURE'} reports the temperature at the center of the solid cell containing \ct{DEPTH}. Setting the opt-in beta parameter \ct{INTERPOLATE_WALL_DEPTH=T} on the \ct{DUMP} line (default \ct{F}) instead evaluates \ct{'INSIDE WALL TEMPERATURE'} on point \ct{DEVC} outputs at the exact requested \ct{DEPTH} using piecewise-linear interpolation between the two bracketing solid cell centers, or between the front or back surface temperature and the adjacent cell center when \ct{DEPTH} lies near a boundary. Profile (\ct{PROF}) outputs continue to report cell-center temperatures directly.
 
 To record the material component's density with time, use the output quantity \ct{'SOLID DENSITY'} in the following way:
 \begin{lstlisting}
@@ -9890,6 +10009,8 @@ To record the mass fraction of a material in a solid use \ct{QUANTITY='SOLID MAS
 To record the solid conductivity (\unit{W/(m.K)}), use \ct{QUANTITY='SOLID CONDUCTIVITY'}. To record the solid specific heat (\unit{kJ/(kg.K)}), use \ct{QUANTITY='SOLID SPECIFIC HEAT'}.  To record the solid enthalpy (\unit{kJ/m^3}), use \ct{QUANTITY='SOLID ENTHALPY'}. These quantities do not take the optional \ct{MATL_ID} keyword.
 
 Note that these inner solid quantities are allowed only for devices (\ct{DEVC}) or profiles (\ct{PROF}), not contoured boundaries (\ct{BNDF}).
+
+When the opt-in beta $r$-adaptive node option \ct{ADAPTIVE_WALL_NODES=T} is enabled on \ct{MISC} (Sec.~\ref{info:solid_phase_stability}), solid cell centers move over time. To prevent step discontinuities at a fixed measurement location, in-depth \ct{DEVC} outputs on eligible adaptive walls---\ct{'INSIDE WALL TEMPERATURE'}, \ct{'SOLID DENSITY'} (total or per \ct{MATL_ID}), \ct{'SOLID SPECIFIC HEAT'}, \ct{'SOLID CONDUCTIVITY'}, \ct{'SOLID MASS FRACTION'}, and \ct{'SOLID ENTHALPY'}---are evaluated by piecewise-linear interpolation between the moving node centers bracketing the requested \ct{DEPTH} (and linearly to the front or back surface temperature when \ct{DEPTH} lies between a boundary surface and its adjacent cell center). In this mode, \ct{'INSIDE WALL DEPTH'} returns the clamped target depth, and \ct{PROF} profiles output values at the current moving node coordinates.
 
 \subsubsection{Back Surface Temperature}
 \label{info:BACK}
@@ -10857,6 +10978,8 @@ The units for \ct{'RADIANCE'} are \unit{kW/m^2}/sr.
 \end{itemize}
 
 For \ct{QUANTITY} types ending in \ct{GAS}, a view angle for the radiation component of the device can be set using \ct{VIEW_ANGLE} on \ct{PROP}. Wall devices can only have a 180\unit{\degree} view angle.
+
+To mitigate FVM ray effects at distant targets (opt-in beta feature), you can set \ct{RAY_TRACE=T} on individual \ct{DEVC} lines requesting \ct{'RADIATIVE HEAT FLUX'}, \ct{'TOTAL HEAT FLUX'}, \ct{'GAUGE HEAT FLUX'}, \ct{'INCIDENT HEAT FLUX'}, \ct{'RADIOMETER'}, or their oriented \ct{GAS} counterparts; see Section~\ref{info:RADI_Ray_Trace}.
 
 
 \subsection{Adiabatic Surface Temperature}
@@ -12242,6 +12365,7 @@ Keyword                 & Type            & Description                         
 \ct{QUANTITY}           & Character       & Section~\ref{info:DEVC}                                         &       &               \\ \hline
 \ct{QUANTITY2}          & Character       & Section~\ref{info:time_integral}                                &       &               \\ \hline
 \ct{QUANTITY_RANGE}     & Real(2)         & Section~\ref{info:statistics}                                   &       & \num{-1E50},\num{1E50} \rule{0pt}{2.3ex} \\ \hline
+\ct{RAY_TRACE}          & Logical         & Section~\ref{info:RADI_Ray_Trace}                               &       & \ct{F}       \\ \hline
 \ct{REAC_ID}            & Character       & Section~\ref{info:gasoutputquantities}                          &       &               \\ \hline
 \ct{RELATIVE}           & Logical         & Section~\ref{info:out:DEVC}                                     &       & \ct{F}       \\ \hline
 \ct{R_ID}               & Character       & Section~\ref{info:line_file}                                    &       &               \\ \hline
@@ -12321,6 +12445,7 @@ Keyword                           & Type         & Description                  
 \ct{DT_UVW}                       & Real         & Section~\ref{info:CSVF}                &  s        &                               \\ \hline
 \ct{FLUSH_FILE_BUFFERS}           & Logical      & Section~\ref{info:DT_DUMP}             &           & \ct{T}                        \\ \hline
 \ct{HRRPUV_MAX_SMV}               & Real         & Section~\ref{info:SMOKE3D}             & \unit{kW/m^3} & 1200 \rule{0pt}{2.3ex}      \\ \hline
+\ct{INTERPOLATE_WALL_DEPTH}       & Logical      & Section~\ref{info:DEPTH}               &           & \ct{F}                        \\ \hline
 \ct{MASS_FILE}                    & Logical      & Section~\ref{info:MASS_FILE}           &           & \ct{F}                        \\ \hline
 \ct{MAXIMUM_PARTICLES}            & Integer      & Section~\ref{info:controlling_droplets}&           & \num{1e6} \rule{0pt}{2.3ex}   \\ \hline
 \ct{NFRAMES}                      & Integer      & Section~\ref{info:DT_DUMP}             &           & 1000                          \\ \hline
@@ -12772,6 +12897,7 @@ Keyword                           & Type                      & Description     
 \ct{IJK}                          & Integer Triplet           & Section~\ref{info:MESH_Basics}           &       & 10,10,10         \\ \hline
 \ct{MPI_PROCESS}                  & Integer                   & Section~\ref{info:multimesh}             &       &                  \\ \hline
 \ct{MULT_ID}                      & Character                 & Section~\ref{info:MULT}                  &       &                  \\ \hline
+\ct{RADIATION_PATH_LENGTH}        & Real                      & Section~\ref{info:RadCal}                & m     & -1.0             \\ \hline
 \ct{RGB}                          & Integer Triplet           & Section~\ref{info:multimesh}             &       &                  \\ \hline
 \ct{TRNX_ID}                      & Character                 & Section~\ref{info:TRNX}                  &       &                  \\ \hline
 \ct{TRNY_ID}                      & Character                 & Section~\ref{info:TRNX}                  &       &                  \\ \hline
@@ -12800,10 +12926,19 @@ Keyword                                         & Type         & Description    
 \hline
 Keyword                                         & Type         & Description                             & Units        & Default   \\ \hline  \hline
 \endhead
+\ct{ADAPTIVE_WALL_NODES}                        & Logical      & Section~\ref{info:solid_phase_stability}&              & \ct{F}           \\ \hline
+\ct{ADAPTIVE_WALL_REMESH_INTERVAL}              & Integer      & Section~\ref{info:solid_phase_stability}&              & 10               \\ \hline
+
+\ct{ADAPTIVE_WALL_STEPPING}                     & Logical      & Section~\ref{info:solid_phase_stability}&              & \ct{F}           \\ \hline
+
+\ct{ADAPTIVE_HT3D}                              & Logical      & Section~\ref{info:HT3D_Basics}          &              & \ct{F}           \\ \hline
 \ct{AEROSOL_AL2O3}                              & Logical      & Section~\ref{info:RADI_Gas_and_Soot}    &              & \ct{F}           \\ \hline
 \ct{AEROSOL_SCRUBBING}                          & Logical      & Section~\ref{info:scrubbing}            &              & \ct{F}           \\ \hline
 \ct{AGGLOMERATION}                              & Logical      & Section~\ref{info:agglomeration}        &              & \ct{T}           \\ \hline
 \ct{ALIGNMENT_TOLERANCE}                        & Real         & Section~\ref{info:mesh_alignment}       &              & 0.001             \\ \hline
+\ct{BLOWING_CORRECTION}                         & Logical      & Section~\ref{info:convection_beta}      &              & \ct{F}           \\ \hline
+
+\ct{AUTO_UNIFORM_PYROLYSIS_GRID}                & Logical      & Section~\ref{info:solid_phase_stability}&              & \ct{F}           \\ \hline
 \ct{BNDF_DEFAULT}                               & Logical      & Section~\ref{info:BNDF}                 &              & \ct{T}           \\ \hline
 \ct{C_DEARDORFF}                                & Real         & Section~\ref{info:LES}                  &              & 0.1               \\ \hline
 \ct{CFL_MAX}                                    & Real         & Section~\ref{info:CFL}                  &              & 1.0               \\ \hline
@@ -12811,6 +12946,7 @@ Keyword                                         & Type         & Description    
 \ct{CFL_VELOCITY_NORM}                          & Integer      & Section~\ref{info:CFL}                  &              & Table~\ref{tbl:SIMULATION_MODE} \\ \hline
 \ct{CHECK_FO}                                   & Logical      & Section~\ref{info:solid_phase_stability}&              & \ct{F}           \\ \hline
 \ct{CHECK_HT}                                   & Logical      & Section~\ref{info:HT}                   &              & \ct{F}           \\ \hline
+\ct{CHECK_SOLID_WARNINGS}                       & Logical      & Sections~\ref{info:BACKING}, \ref{info:solid_phase_stability} & & \ct{F}          \\ \hline
 \ct{CHECK_VN}                                   & Logical      & Section~\ref{info:VN}                   &              & \ct{T}           \\ \hline
 \ct{CNF_CUTOFF}                                 & Real         & Section~\ref{info:particle_size}        &              & 0.005             \\ \hline
 \ct{CONSTANT_SPECIFIC_HEAT_RATIO}               & Logical      & Section~\ref{info:Enthalpy}             &              & \ct{F}           \\ \hline
@@ -12827,6 +12963,7 @@ Keyword                                         & Type         & Description    
 \ct{GRAVITATIONAL_SETTLING}                     & Logical      & Section~\ref{info:deposition}           &              & \ct{T}           \\ \hline
 \ct{GVEC(3)}                                    & Real Array   & Section~\ref{info:GVEC}                 & \unit{m/s^2} & 0,0,-9.81 \rule{0pt}{2.3ex} \\ \hline
 \ct{H_F_REFERENCE_TEMPERATURE}                  & Real         & Section~\ref{info:enthalpy}             & \unit{\degreeCelsius} & 25.               \\ \hline
+\ct{HT3D_GRAD_TOL}                              & Real         & Section~\ref{info:HT3D_Basics}          & K            & 0.5               \\ \hline
 \ct{HUMIDITY}                                   & Real         & Section~\ref{info:humidity}             & \%           & 40                \\ \hline
 \ct{HVAC_LOCAL_PRESSURE}                        & Logical      & Section~\ref{info:HVAC}                 &              &  \ct{T}          \\ \hline
 \ct{HVAC_MASS_TRANSPORT_CELL_L}                 & Real         & Section ~\ref{info:hvacmasstransport}   & m            &                   \\ \hline
@@ -12837,11 +12974,16 @@ Keyword                                         & Type         & Description    
 \ct{LES_FILTER_TYPE}                            & Character    & Section~\ref{info:LES}                  &              & \ct{'MEAN'}      \\ \hline
 \ct{LEVEL_SET_MODE}                             & Integer      & Section~\ref{info:level_set}            &              & 0                 \\ \hline
 \ct{LEVEL_SET_PROJECTION_MODE}                  & Character    & Section~\ref{info:level_set_projection} &              & \ct{'ELLIPSE'}   \\ \hline
+\ct{LOCAL_IMPINGING_JET}                        & Logical      & Section~\ref{info:convection_beta}      &              & \ct{F}           \\ \hline
+
+\ct{LUMPED_THIN_SOLID}                          & Logical      & Section~\ref{info:solid_phase_stability}&              & \ct{F}           \\ \hline
 \ct{MAXIMUM_VISIBILITY}                         & Real         & Section~\ref{info:visibility}           &  m           &  30               \\ \hline
 \ct{MAX_LEAK_PATHS}                             & Integer      & Section~\ref{info:Leaks}                &              &  200              \\ \hline
 \ct{MAX_RAMPS}                                  & Integer      & Section~\ref{info:RAMP}                 &              &  100              \\ \hline
 \ct{MINIMUM_ZONE_VOLUME}                        & Real         & Section~\ref{info:filling_zones}        & \unit{m^3}   & 0 \rule{0pt}{2.3ex} \\ \hline
+\ct{MIXED_CONVECTION}                           & Logical      & Section~\ref{info:convection_beta}      &              & \ct{F}           \\ \hline
 \ct{MPI_TIMEOUT}                                & Real         & Section~\ref{info:Errors}               &  s           & 600               \\ \hline
+\ct{MULTICELL_EXPOSED_BACKING}                  & Logical      & Section~\ref{info:BACKING}              &              & \ct{F}           \\ \hline
 \ct{NEAR_WALL_PARTICLE_INTERPOLATION}           & Logical      & Section~\ref{info:particle_drag}        &              & \ct{F}            \\ \hline
 \ct{NEIGHBOR_SEPARATION_DISTANCE}               & Real         & Section~\ref{info:HT3D_Limitations}     &  m           & 0                 \\ \hline
 \ct{NOISE}                                      & Logical      & Section~\ref{info:NOISE}                &              & \ct{T}           \\ \hline
@@ -12893,6 +13035,13 @@ Keyword                                         & Type         & Description    
 \ct{VISIBILITY_FACTOR}                          & Real         & Section~\ref{info:visibility}           &             & 3                 \\ \hline
 \ct{VN_MAX}                                     & Real         & Section~\ref{info:VN}                   &             & 1.0               \\ \hline
 \ct{VN_MIN}                                     & Real         & Section~\ref{info:VN}                   &             & 0.8               \\ \hline
+\ct{WALL_SIMD_BATCH}                            & Logical      & Section~\ref{info:solid_phase_stability}&             & \ct{F}            \\ \hline
+
+\ct{WALL_MAX_STRIDE}                            & Integer      & Section~\ref{info:solid_phase_stability}&             & 8                 \\ \hline
+\ct{WALL_QNET_WAKE_TOL}                         & Real         & Section~\ref{info:solid_phase_stability}& \unit{W/m^2}& 5.0 \rule{0pt}{2.3ex} \\ \hline
+
+\ct{WALL_SUPERCELL_TILING}                      & Logical      & Section~\ref{info:solid_phase_stability}&             & \ct{F}            \\ \hline
+\ct{WALL_TILE_FLUX_TOL}                         & Real         & Section~\ref{info:solid_phase_stability}& \unit{W/m^2}& 25.0 \rule{0pt}{2.3ex} \\ \hline
 \ct{Y_CO2_INFTY}                                & Real         & Section~\ref{info:simple_chemistry}     &  kg/kg      & 0.000595          \\ \hline
 \ct{Y_O2_INFTY}                                 & Real         & Section~\ref{info:simple_chemistry}     &  kg/kg      & 0.232378          \\ \hline
 \end{xltabular}
@@ -13329,11 +13478,15 @@ Keyword                            & Type         & Description                 
 \hline
 Keyword                            & Type         & Description                          & Units           & Default   \\ \hline  \hline
 \endhead
+\ct{ADAPTIVE_RADIATION_STEPPING}   & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{F}         \\ \hline
 \ct{ANGLE_INCREMENT}               & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 1\,(rotation),5\,(3D),4\,(2D) \\ \hline
+\ct{ANGULAR_WEIGHTING}             & Character    & Section~\ref{info:RADI_Angular_Weighting} &            & \ct{'UNIFORM'} \\ \hline
 \ct{BAND_LIMITS}                   & Real Array   & Section~\ref{info:RADI_Wide_Band}    & \unit{\micro m} &                \\ \hline
 \ct{C_MAX}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 100            \\ \hline
 \ct{C_MIN}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 0.1            \\ \hline
+\ct{CHECK_NRA_CRITICAL}            & Logical      & Section~\ref{info:RADI_Check_NRA_Critical} &           & \ct{F}         \\ \hline
 \ct{DIFFERENCING_SCHEME}           & Character    & Section~\ref{info:RADI_Resolution}   &                 & \ct{'EXPONENTIAL'}\,(rotation),\ct{'STEP'} \\ \hline
+\ct{FARFIELD_RADIATION_COARSEN}    & Logical      & Section~\ref{info:RADI_Farfield_Coarsen} &                 & \ct{F}         \\ \hline
 \ct{INITIAL_RADIATION_ITERATIONS}  & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3              \\ \hline
 \ct{KAPPA0}                        & Real         & Section~\ref{info:RADI_Gas_and_Soot} & 1/m             & 0              \\ \hline
 \ct{KBA_SWEEP}                     & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{T}\,(3D),\ct{F}\,(2D) \\ \hline
@@ -13344,14 +13497,21 @@ Keyword                            & Type         & Description                 
 \ct{NUMBER_RADIATION_ANGLES}       & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 24\,(rotation),100\,(3D),60\,(2D) \\ \hline
 \ct{OPTICALLY_THIN}                & Logical      & Section~\ref{info:OPTICALLY_THIN}    &                 & \ct{F}  \\ \hline
 \ct{PATH_LENGTH}                   & Real         & Section~\ref{info:RadCal}            &   m             & 0.1            \\ \hline
+\ct{PATH_LENGTH_FARFIELD}          & Real         & Section~\ref{info:RadCal}            &   m             & -1.0           \\ \hline
 \ct{QR_CLIP}                       & Real         & Section~\ref{info:RTE_Source_Correction} & \unit{kW/m^3}   & 1              \\ \hline
+\ct{QUASI_RANDOM_ROTATION}         & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{F}         \\ \hline
 \ct{RADIATION}                     & Logical      & Section~\ref{info:radiation_off}     &                 & \ct{T}   \\ \hline
 \ct{RADIATION_AVERAGE}             & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{RANDOM_ROTATION} \\ \hline
+\ct{RADIATION_BG_ANGLE_INCREMENT}  & Integer      & Section~\ref{info:RADI_Source_Split} &                 & 5              \\ \hline
+\ct{RADIATION_DT_MAX_MULT}         & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 4              \\ \hline
 \ct{RADIATION_ITERATIONS}          & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 1              \\ \hline
 \ct{RADIATION_SMOOTHING_FACTOR}    & Real         & Section~\ref{info:RADI_Resolution}   &                 & 0.99833 \\ \hline
 \ct{RADIATION_SMOOTHING_TIME}      & Real         & Section~\ref{info:RADI_Resolution}   & s               &  \\ \hline
+\ct{RADIATION_SOURCE_SPLIT}        & Logical      & Section~\ref{info:RADI_Source_Split} &                 & \ct{F}         \\ \hline
+\ct{RADIATION_TEMP_TOL}            & Real         & Section~\ref{info:RADI_Resolution}   & K               & 10.0           \\ \hline
 \ct{RADTMP}                        & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\degreeCelsius} & 900            \\ \hline
 \ct{RANDOM_ROTATION}               & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{T}\,(3D),\ct{F}\,(2D) \\ \hline
+\ct{RAY_TRACE_RAYS}                & Integer      & Section~\ref{info:RADI_Ray_Trace}    &                 & 512            \\ \hline
 \ct{TIME_STEP_INCREMENT}           & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3\,(3D),2\,(2D) \\ \hline
 \ct{WIDE_BAND_MODEL}               & Logical      & Section~\ref{info:RADI_Wide_Band}    &                 & \ct{F}  \\ \hline
 \ct{WSGG_MODEL}                    & Logical      & Section~\ref{info:RADI_WSGG}         &                 & \ct{F}  \\ \hline
@@ -13627,6 +13787,7 @@ Keyword                                               & Type            & Descri
 \ct{AREA_MULTIPLIER}                                  & Real            & Section~\ref{info:area_mult}              &                     & 1.0                     \\ \hline
 \ct{BACKING}                                          & Character       & Section~\ref{info:BACKING}                &                     & \ct{'EXPOSED'}         \\ \hline
 \ct{BLOWING}                                          & Logical         & Section~\ref{info:blowing}                &                     &                         \\ \hline
+\ct{BLOWING_CORRECTION}                               & Logical         & Section~\ref{info:convection_beta}        &                     & \ct{F}                  \\ \hline
 \ct{BURN_AWAY}                                        & Logical         & Section~\ref{info:BURN_AWAY}              &                     & \ct{F}                  \\ \hline
 \ct{BURN_DURATION}                                    & Real            &  Section~\ref{info:BURN_DURATION}          & s                   & 1000000                 \\ \hline
 \ct{CELL_SIZE(:)}                                     & Real Array      & Section~\ref{info:solid_phase_stability}  & m                   &                         \\ \hline
@@ -13651,7 +13812,8 @@ Keyword                                               & Type            & Descri
 \ct{EMISSIVITY}                                       & Real            & Section~\ref{info:convection}             &                     & 0.9                     \\ \hline
 \ct{EMISSIVITY_BACK}                                  & Real            & Section~\ref{info:BACKING}                &                     &                         \\ \hline
 \ct{EXTERNAL_FLUX}                                    & Real            & Section~\ref{info:net_and_convective_heat_flux} & \unit{kW/m^2}       &   \rule{0pt}{2.3ex}     \\ \hline
-\ct{EXTINCTION_TEMPERATURE}                           & Real            & Section~\ref{info:specified_burning}      & \unit{\degreeCelsius} & -273.15               \\ \hline
+\ct{EXTINCTION_HEAT_FLUX}                             & Real            & Section~\ref{info:scaled_burning}         & \unit{kW/m^2}       &   \rule{0pt}{2.3ex}     \\ \hline
+\ct{EXTINCTION_TEMPERATURE}                           & Real            & Sections~\ref{info:specified_burning}, \ref{info:scaled_burning} & \unit{\degreeCelsius} & -273.15 \\ \hline
 \ct{FREE_SLIP}                                        & Logical         & Section~\ref{info:WALL_MODEL}             &                     & \ct{F}                  \\ \hline
 \ct{FTP_CR}                                           & Real            & Section~\ref{info:flux_time_product}      & \unit{kJ/m^2}       &                         \\ \hline
 \ct{FTP_N}                                            & Real            & Section~\ref{info:flux_time_product}      &                     & 1                       \\ \hline
@@ -13677,6 +13839,7 @@ Keyword                                               & Type            & Descri
 \ct{LEAK_PATH}                                        & Int.~Pair       & Section~\ref{info:Leaks}                  &                     &                         \\ \hline
 \ct{LEAK_PATH_ID}                                     & Character~Pair  & Section~\ref{info:Leaks}                  &                     &                         \\ \hline
 \ct{LENGTH}                                           & Real            & Section~\ref{info:PART_GEOMETRY}          & m                   &                         \\ \hline
+\ct{LOCAL_IMPINGING_JET}                              & Logical         & Section~\ref{info:convection_beta}        &                     & \ct{F}                  \\ \hline
 \ct{MASS_FLUX(:)}                                     & Real Array      & Section~\ref{info:MASS_FLUX}              & \unit{kg/(m^2.s)}   &  \rule{0pt}{2.3ex}      \\ \hline
 \ct{MASS_FLUX_TOTAL}                                  & Real            & Section~\ref{info:MASS_FLUX_TOTAL}        & \unit{kg/(m^2.s)}   &  \rule{0pt}{2.3ex}      \\ \hline
 \ct{MASS_FLUX_VAR}                                    & Real            & Section~\ref{info:MASS_FLUX_VAR}          &                     &                         \\ \hline
@@ -13691,6 +13854,7 @@ Keyword                                               & Type            & Descri
 \ct{MINIMUM_LAYER_MASS_FRACTION(:)}                   & Real Array      & Section~\ref{info:solid_phase_stability}  &                     & \num{1e-12} \rule{0pt}{2.3ex} \\ \hline
 \ct{MINIMUM_LAYER_THICKNESS(:)}                       & Real Array      & Section~\ref{info:solid_phase_stability}  & m                   & \num{1E-6} \rule{0pt}{2.3ex} \\ \hline
 \ct{MINIMUM_SCALING_HEAT_FLUX}                        & Real            & Section~\ref{info:scaled_burning}         & \unit{kW/m^2}       & 0                       \\ \hline
+\ct{MIXED_CONVECTION}                                 & Logical         & Section~\ref{info:convection_beta}        &                     & \ct{F}                  \\ \hline
 \ct{MLRPUA}                                           & Real            & Section~\ref{info:gas_burner}             & \unit{kg/(m^2.s)}   &                         \\ \hline
 \ct{MOISTURE_CONTENT(:)}                              & Real Array      & Section~\ref{info:vegetation}             &                     & 0                       \\ \hline
 \ct{N_LAYER_CELLS_MAX(:)}                             & Integer Array   & Section~\ref{info:solid_phase_stability}  &                     & 1000                    \\ \hline
@@ -13714,6 +13878,7 @@ Keyword                                               & Type            & Descri
 \ct{RAMP_EF}                                          & Character       & Section~\ref{info:simulating_the_cone_calorimeter} &                     &                         \\ \hline
 \ct{RAMP_HEAT_TRANSFER_COEFFICIENT}                   & Real            & Section~\ref{info:convection}             &                     &                         \\ \hline
 \ct{RAMP_HEAT_TRANSFER_COEFFICIENT_BACK}              & Real            & Section~\ref{info:convection}             &                     &                         \\ \hline
+\ct{RAMP_HOC}                                         & Character       & Section~\ref{info:scaled_burning}         &                     &                         \\ \hline
 \ct{RAMP_IHS}                                         & Character       & Section~\ref{info:INTERNAL_HEAT_SOURCE}   &                     &                         \\ \hline
 \ct{RAMP_MF(:)}                                       & Character       & Section~\ref{info:RAMP_Time}              &                     &                         \\ \hline
 \ct{RAMP_PART}                                        & Character       & Section~\ref{info:RAMP_Time}              &                     &                         \\ \hline

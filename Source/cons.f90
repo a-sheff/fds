@@ -82,6 +82,10 @@ INTEGER, PARAMETER :: SPECIFIED_MASS_FRACTION=2    !< Flag for SF\%SPECIES_BC_IN
 INTEGER, PARAMETER :: SPECIFIED_MASS_FLUX=3        !< Flag for SF\%SPECIES_BC_INDEX
 INTEGER, PARAMETER :: INFLOW_OUTFLOW_MASS_FLUX=4   !< Flag for SF\%SPECIES_BC_INDEX
 
+INTEGER, PARAMETER :: NOTIONAL_BIRCH87=1           !< Flag for SF\%NOTIONAL_MODEL_INDEX: Birch et al. (1987)
+INTEGER, PARAMETER :: NOTIONAL_MOLKOV=2            !< Flag for SF\%NOTIONAL_MODEL_INDEX: Molkov et al. (2009)
+INTEGER, PARAMETER :: NOTIONAL_YUCEIL=3            !< Flag for SF\%NOTIONAL_MODEL_INDEX: Yuceil & Otugen (2002)
+
 INTEGER, PARAMETER :: NULL_BOUNDARY=0              !< Flag for SF\%BOUNDARY_TYPE, VT\%BOUNDARY_TYPE, WC\%BOUNDARY_TYPE
 INTEGER, PARAMETER :: SOLID_BOUNDARY=1             !< Flag for SF\%BOUNDARY_TYPE, VT\%BOUNDARY_TYPE, WC\%BOUNDARY_TYPE
 INTEGER, PARAMETER :: OPEN_BOUNDARY=2              !< Flag for SF\%BOUNDARY_TYPE, VT\%BOUNDARY_TYPE, WC\%BOUNDARY_TYPE
@@ -135,6 +139,7 @@ INTEGER, PARAMETER :: USER_DRAG=3                      !< Flag for LPC\%DRAG_LAW
 INTEGER, PARAMETER :: SCREEN_DRAG=4                    !< Flag for LPC\%DRAG_LAW: Special drag model for screens
 INTEGER, PARAMETER :: POROUS_DRAG=5                    !< Flag for LPC\%DRAG_LAW: Special drag model for porous media
 INTEGER, PARAMETER :: DISK_DRAG=6                      !< Flag for LPC\%DRAG_LAW: Disk drag for cartesian particles
+INTEGER, PARAMETER :: FIREBRAND_DRAG=7                 !< Flag for LPC\%DRAG_LAW: Tumbling non-spherical firebrand drag
 
 INTEGER, PARAMETER :: OLD=1                            !< Argument for DUCT()\%VEL()
 INTEGER, PARAMETER :: NEW=2                            !< Argument for DUCT()\%VEL()
@@ -200,6 +205,9 @@ LOGICAL :: SETUP_ONLY=.FALSE.               !< Indicates that the calculation sh
 LOGICAL :: CHECK_MESH_ALIGNMENT=.FALSE.     !< Indicates that the user wants to check the mesh alignment and then stop
 LOGICAL :: SMOKE3D=.TRUE.                   !< Indicates that the 3D smoke and fire output is desired
 LOGICAL :: SMV_PARALLEL_WRITE=.FALSE.       !< If true, the CHID.smv file is written in parallel using MPI-IO.
+LOGICAL :: ASYNC_IO=.FALSE.                 !< [HOOK:io-init] If true, stage high-volume binary DUMP frames asynchronously.
+CHARACTER(16) :: ASYNC_IO_MODE='AUTO'       !< [HOOK:io-init] Async I/O backend: AUTO, POSIX, FORTRAN, or NONE.
+INTEGER :: ASYNC_IO_BUFFER_MB=256           !< [HOOK:io-init] Per-rank memory limit (MiB) for the native async I/O queue.
 LOGICAL :: STATUS_FILES=.FALSE.             !< Produce an output file CHID.notready which is deleted if the simulation completes
 LOGICAL :: LOCK_TIME_STEP=.FALSE.           !< Do not allow time step to change for diagnostic purposes
 LOGICAL :: RESTRICT_TIME_STEP=.TRUE.        !< Do not let the time step increase above its intial value
@@ -215,6 +223,13 @@ LOGICAL :: BNDF_DEFAULT=.TRUE.              !< Output boundary output files
 LOGICAL :: SPATIAL_GRAVITY_VARIATION=.FALSE.!< Assume gravity varies as a function of the \f$ x \f$ coordinate
 LOGICAL :: CHECK_VN=.TRUE.                  !< Check the Von Neumann number
 LOGICAL :: CHECK_FO=.FALSE.                 !< Check the solid phase Fourier number
+LOGICAL :: ADAPTIVE_WALL_NODES=.FALSE.      !< Use r-adaptive moving in-depth solid nodes
+
+LOGICAL :: MULTICELL_EXPOSED_BACKING=.FALSE. !< Allow 1-D EXPOSED backing across multi-cell-thick obstructions
+LOGICAL :: CHECK_SOLID_WARNINGS=.FALSE.     !< Emit .out diagnostics for downgraded EXPOSED backing and stretched pyrolysis
+LOGICAL :: LUMPED_THIN_SOLID=.FALSE.        !< Use lumped-capacitance fast-path for thermally-thin 1-D inert solids
+LOGICAL :: AUTO_UNIFORM_PYROLYSIS_GRID=.FALSE. !< Automatically set STRETCH_FACTOR=1.0 on layers with reacting materials
+LOGICAL :: INTERPOLATE_WALL_DEPTH=.FALSE.   !< Linearly interpolate INSIDE WALL TEMPERATURE at exact DV%DEPTH
 LOGICAL :: LIQUID_DROPLETS=.FALSE.          !< Indicates the existence of liquid droplets
 LOGICAL :: SOLID_PARTICLES=.FALSE.          !< Indicates the existence of solid particles
 LOGICAL :: ORIENTED_PARTICLES=.FALSE.       !< Indicates the existence of particles with a specified orientation
@@ -251,6 +266,7 @@ LOGICAL :: SIMPLE_CHEMISTRY=.FALSE.         !< Use simple chemistry combustion m
 LOGICAL :: FIRST_PASS                       !< The point in the time step before the CFL constraint is applied
 LOGICAL :: VERBOSE=.FALSE.                  !< Add extra output in the .err file
 LOGICAL :: SOLID_HEAT_TRANSFER_3D=.FALSE.
+LOGICAL :: ADAPTIVE_HT3D=.FALSE.              !< Skip quiescent 1D sweeps during 3D heat transfer
 LOGICAL :: HVAC_MASS_TRANSPORT=.FALSE.
 LOGICAL :: DUCT_HT=.FALSE.
 LOGICAL :: DUCT_HT_INSERTED=.FALSE.
@@ -281,7 +297,15 @@ LOGICAL :: STORE_LS_SPREAD_RATE=.FALSE.             !< Flag for outputting local
 LOGICAL :: TEST_NEW_CHAR_MODEL=.FALSE.              !< Flag to envoke new char model
 LOGICAL :: FLUX_LIMITER_MW_CORRECTION=.TRUE.        !< Flag for MW correction ensure consistent equation of state at face
 LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kinetic energy model from Pope model spectrum
-LOGICAL :: STOP_FILE_READ=.FALSE.                    !< Flag indicating a stop file has been read in
+LOGICAL :: STOP_FILE_READ=.FALSE.                   !< Flag indicating a stop file has been read in
+LOGICAL :: CEILING_JET_TURB_MODEL=.FALSE.           !< P6: Opt-in grid-convergent tunnel ceiling-jet turbulence refinement
+LOGICAL :: WALL_SIMD_BATCH=.FALSE.                  !< Use opt-in SoA SIMD batched Thomas solver for 1D inert wall conduction
+
+LOGICAL :: WALL_SUPERCELL_TILING=.FALSE.            !< Flag to enable dynamic 2x2 super-wall tiling for inert surfaces
+
+LOGICAL :: MIXED_CONVECTION_GLOBAL=.FALSE.          !< Global default for Churchill cubic mixed-convection HTC blend
+LOGICAL :: LOCAL_IMPINGING_JET_GLOBAL=.FALSE.       !< Global default for local normal impinging-jet stagnation HTC
+LOGICAL :: BLOWING_CORRECTION_GLOBAL=.FALSE.        !< Global default for Spalding pyrolysis-blowing HTC correction
 
 INTEGER, ALLOCATABLE, DIMENSION(:) :: CHANGE_TIME_STEP_INDEX      !< Flag to indicate if a mesh needs to change time step
 INTEGER, ALLOCATABLE, DIMENSION(:) :: SETUP_PRESSURE_ZONES_INDEX  !< Flag to indicate if a mesh needs to keep searching for ZONEs
@@ -330,6 +354,8 @@ REAL(EB) :: C_SMAGORINSKY=0.2_EB               !< Coefficient in turbulence mode
 REAL(EB) :: C_DEARDORFF=0.1_EB                 !< Coefficient in turbulence model
 REAL(EB) :: C_VREMAN=0.07_EB                   !< Coefficient in turbulence model
 REAL(EB) :: C_WALE=0.60_EB                     !< Coefficient in turbulence model
+REAL(EB) :: CEILING_JET_RI_CRIT=0.25_EB        !< P6: Critical gradient Richardson number for ceiling-jet stratification
+REAL(EB) :: CEILING_JET_ROUGHNESS=0.02_EB      !< P6: Effective hot ceiling-jet roughness length scale (m) at IOR=-3
 REAL(EB) :: LAPSE_RATE                         !< Temperature change with height (K/m)
 REAL(EB) :: TEX_ORI(3)                         !< Origin of the texture map for Smokeview (m)
 REAL(EB) :: KAPPA0                             !< Background gas radiative absorption coefficient (1/m)
@@ -367,6 +393,9 @@ REAL(EB) :: GEOSTROPHIC_WIND(2)=0._EB          !< Wind vector (m/s)
 REAL(EB) :: DY_MIN_BLOWING=1.E-8_EB            !< Parameter in liquid evaporation algorithm (m)
 REAL(EB) :: SOOT_DENSITY=1800._EB              !< Density of solid soot (kg/m3)
 REAL(EB) :: HVAC_MASS_TRANSPORT_CELL_L=-1._EB  !< Global cell size for HVAC mass transport (m)
+REAL(EB) :: WALL_TILE_FLUX_TOL=25.0_EB         !< Max heat flux spread (W/m2) across 2x2 wall tile before splitting
+
+REAL(EB) :: HT3D_GRAD_TOL=0.5_EB               !< Temperature spread threshold (K) to skip quiescent HT3D sweeps
 
 REAL(EB), PARAMETER :: TMPM=273.15_EB                       !< Melting temperature of water, conversion factor (K)
 REAL(EB), PARAMETER :: P_STP=101325._EB                     !< Standard pressure (Pa)
@@ -493,6 +522,7 @@ REAL(EB) :: RAD_DYNAMIC_E_MEAN=-1._EB              !< Averaged total emission (W
 REAL(EB) :: RAD_DYNAMIC_VAR=1._EB                  !< Sum of the squared sample weights of the average, 1/(effective
                                                    !< number of radiation solves in the average)
 LOGICAL :: ALLOW_RANDOM_RADIATION_ROTATION=.FALSE.         !< A derived variable, to block random rotation fo cyl and 2d cases
+LOGICAL :: RAY_TRACE_DEVC=.FALSE.                          !< True if any DEVC requests opt-in backward ray-tracing
 
 INTEGER :: NUMBER_SPECTRAL_BANDS=0                         !< Number of wavelength bands for rad solver (1 for gray gas)
 INTEGER :: NUMBER_RADIATION_ANGLES=0                       !< Number of solid angles over which radiation is solved
@@ -501,7 +531,8 @@ INTEGER :: RADIATION_ITERATIONS=1                          !< Number of times to
 LOGICAL :: KBA_SWEEP=.TRUE.                                !< Pipeline each angle's sweep across meshes in upwind order (KBA)
 CHARACTER(100) :: KBA_SWEEP_OFF_REASON=''                  !< Why KBA_SWEEP is off (written to the .out file)
 INTEGER :: INITIAL_RADIATION_ITERATIONS                    !< Number of radiation solves before time stepping starts
-INTEGER :: RAD_DIFF_SCHEME=1                         !< FVM spatial differencing: 1=STEP, 2=DIAMOND, 3=EXPONENTIAL
+INTEGER :: RAD_DIFF_SCHEME=1                               !< FVM spatial differencing: 1=STEP, 2=DIAMOND, 3=EXPONENTIAL
+INTEGER :: RAY_TRACE_RAYS=512                              !< Number of cosine-weighted QMC rays per ray-traced DEVC
 
 REAL(EB) :: RTE_SOURCE_CORRECTION_FACTOR=1._EB   !< Multiplicative factor used in correcting RTE source term
 REAL(EB) :: RAD_Q_SUM=0._EB   !< \f$ \sum_{ijk} \left( \chi_{\rm r} \dot{q}_{ijk}''' + \kappa_{ijk} U_{ijk} \right) V_{ijk} \f$
@@ -557,6 +588,7 @@ INTEGER, PARAMETER :: FFT_FLAG=0                                 !< Integer pres
 INTEGER, PARAMETER :: GLMAT_FLAG=1                               !< Integer pressure solver parameter GLMAT
 INTEGER, PARAMETER :: UGLMAT_FLAG=2                              !< Integer pressure solver parameter UGLMAT
 INTEGER, PARAMETER :: ULMAT_FLAG=3                               !< Integer pressure solver parameter ULMAT
+INTEGER, PARAMETER :: PFFT_FLAG=4                                !< Integer pressure solver parameter AMReX PFFT
 INTEGER, PARAMETER :: MKL_PARDISO_FLAG=1                         !< Integer matrix solver library flag for MKL PARDISO
 INTEGER, PARAMETER :: MKL_CPARDISO_FLAG=1                        !< Integer matrix solver library flag for MKL CLUSTER PARDISO
 INTEGER, PARAMETER :: HYPRE_FLAG=2                               !< Integer matrix solver library flag for HYPRE
@@ -579,9 +611,12 @@ INTEGER, ALLOCATABLE, DIMENSION(:) :: I_OFFSET                   !< Spatial inde
 
 INTEGER :: ICYC,NFRAMES,PERIODIC_TEST=0,SIM_MODE=3,TURB_MODEL=0,FISHPAK_BC(3)=-1,&
            STOP_AT_ITER=0,WALL_INCREMENT=2,WALL_COUNTER=0,&
-           CLIP_DT_RESTRICTIONS_MAX=5,BNDF_TIME_INTEGRALS=0
+           CLIP_DT_RESTRICTIONS_MAX=5,BNDF_TIME_INTEGRALS=0,ADAPTIVE_WALL_REMESH_INTERVAL=10,&
+           WALL_MAX_STRIDE=8
 
 LOGICAL  :: UPDATE_DEVICES_AGAIN=.FALSE.
+LOGICAL  :: ADAPTIVE_WALL_STEPPING=.FALSE.        !< Enable per-wall adaptive time-stepping for inert 1-D walls
+REAL(EB) :: WALL_QNET_WAKE_TOL=5.0_EB             !< Net heat-flux threshold (W/m2) to wake a quiescent wall cell
 
 ! Miscellaneous mesh dimensions
 
@@ -677,7 +712,8 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: MIN_PARTICLE_DIAMETER,MAX_PARTICLE_DIAMET
 ! Number of initial value, pressure zone, and multiplier derived types
 
 INTEGER :: N_INIT,N_ZONE,N_MULT,N_MOVE
-INTEGER, ALLOCATABLE, DIMENSION(:,:) :: CONNECTED_ZONES
+INTEGER, ALLOCATABLE, DIMENSION(:) :: CONNECTED_ZONE_PARENT !< Disjoint-set parent (0:N_ZONE), canonical root = min zone index
+INTEGER, ALLOCATABLE, DIMENSION(:) :: CONNECTED_ZONE_COUNT  !< Number of zones in each connected component (0:N_ZONE)
 REAL(EB) :: MINIMUM_ZONE_VOLUME=0._EB
 REAL(EB) :: PRESSURE_RELAX_TIME=1._EB
 
@@ -809,6 +845,156 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: VENT_TOTAL_AREA  !< Array holding grid-sn
 
 LOGICAL :: HAS_MIRROR_BOUNDARY=.FALSE. !< To decide if mirror boundary exist for the setup.
 
+CONTAINS
+
+!> \brief Allocate (if needed) and reset the 1D connected-zone disjoint-set forest.
+!> \param N_Z Number of pressure zones (upper bound of 0:N_Z)
+!> \param IERR Optional allocation error status
+
+SUBROUTINE RESET_CONNECTED_ZONES(N_Z,IERR)
+
+INTEGER, INTENT(IN) :: N_Z
+INTEGER, INTENT(OUT), OPTIONAL :: IERR
+INTEGER :: I,ISTAT
+
+ISTAT = 0
+IF (ALLOCATED(CONNECTED_ZONE_PARENT)) THEN
+   IF (LBOUND(CONNECTED_ZONE_PARENT,1)/=0 .OR. UBOUND(CONNECTED_ZONE_PARENT,1)/=N_Z) THEN
+      DEALLOCATE(CONNECTED_ZONE_PARENT,STAT=ISTAT)
+      IF (ISTAT/=0) THEN
+         IF (PRESENT(IERR)) IERR = ISTAT
+         RETURN
+      ENDIF
+   ENDIF
+ENDIF
+IF (.NOT.ALLOCATED(CONNECTED_ZONE_PARENT)) THEN
+   ALLOCATE(CONNECTED_ZONE_PARENT(0:N_Z),STAT=ISTAT)
+   IF (ISTAT/=0) THEN
+      IF (PRESENT(IERR)) IERR = ISTAT
+      RETURN
+   ENDIF
+ENDIF
+
+IF (ALLOCATED(CONNECTED_ZONE_COUNT)) THEN
+   IF (LBOUND(CONNECTED_ZONE_COUNT,1)/=0 .OR. UBOUND(CONNECTED_ZONE_COUNT,1)/=N_Z) THEN
+      DEALLOCATE(CONNECTED_ZONE_COUNT,STAT=ISTAT)
+      IF (ISTAT/=0) THEN
+         IF (PRESENT(IERR)) IERR = ISTAT
+         RETURN
+      ENDIF
+   ENDIF
+ENDIF
+IF (.NOT.ALLOCATED(CONNECTED_ZONE_COUNT)) THEN
+   ALLOCATE(CONNECTED_ZONE_COUNT(0:N_Z),STAT=ISTAT)
+   IF (ISTAT/=0) THEN
+      IF (PRESENT(IERR)) IERR = ISTAT
+      RETURN
+   ENDIF
+ENDIF
+
+DO I=0,N_Z
+   CONNECTED_ZONE_PARENT(I) = I
+   CONNECTED_ZONE_COUNT(I)  = 1
+ENDDO
+
+IF (PRESENT(IERR)) IERR = 0
+
+END SUBROUTINE RESET_CONNECTED_ZONES
+
+
+!> \brief Return the canonical root (minimum zone index) of zone Z's connected component.
+!> \details Pure read-only traversal so it is safe to call from OpenMP parallel loops.
+!> \param Z Pressure zone index (0..N_ZONE)
+
+PURE INTEGER FUNCTION FIND_CONNECTED_ZONE_ROOT(Z) RESULT(ROOT)
+
+INTEGER, INTENT(IN) :: Z
+
+ROOT = Z
+DO WHILE (CONNECTED_ZONE_PARENT(ROOT)/=ROOT)
+   ROOT = CONNECTED_ZONE_PARENT(ROOT)
+ENDDO
+
+END FUNCTION FIND_CONNECTED_ZONE_ROOT
+
+
+!> \brief Return .TRUE. if pressure zones Z1 and Z2 belong to the same connected component.
+!> \param Z1 First pressure zone index (0..N_ZONE)
+!> \param Z2 Second pressure zone index (0..N_ZONE)
+
+PURE LOGICAL FUNCTION ZONES_ARE_CONNECTED(Z1,Z2)
+
+INTEGER, INTENT(IN) :: Z1,Z2
+
+ZONES_ARE_CONNECTED = (FIND_CONNECTED_ZONE_ROOT(Z1) == FIND_CONNECTED_ZONE_ROOT(Z2))
+
+END FUNCTION ZONES_ARE_CONNECTED
+
+
+!> \brief Merge the connected components of zones Z1 and Z2, preserving the minimum zone index as canonical root.
+!> \param Z1 First pressure zone index (0..N_ZONE)
+!> \param Z2 Second pressure zone index (0..N_ZONE)
+
+SUBROUTINE UNION_CONNECTED_ZONES(Z1,Z2)
+
+INTEGER, INTENT(IN) :: Z1,Z2
+INTEGER :: R1,R2,RMIN,CUR,NXT
+
+IF (Z1==Z2) RETURN
+
+R1 = FIND_CONNECTED_ZONE_ROOT(Z1)
+R2 = FIND_CONNECTED_ZONE_ROOT(Z2)
+
+IF (R1/=R2) THEN
+   IF (R1<R2) THEN
+      RMIN = R1
+      CONNECTED_ZONE_PARENT(R2) = R1
+   ELSE
+      RMIN = R2
+      CONNECTED_ZONE_PARENT(R1) = R2
+   ENDIF
+ELSE
+   RMIN = R1
+ENDIF
+
+CUR = Z1
+DO WHILE (CONNECTED_ZONE_PARENT(CUR)/=RMIN)
+   NXT = CONNECTED_ZONE_PARENT(CUR)
+   CONNECTED_ZONE_PARENT(CUR) = RMIN
+   CUR = NXT
+ENDDO
+
+CUR = Z2
+DO WHILE (CONNECTED_ZONE_PARENT(CUR)/=RMIN)
+   NXT = CONNECTED_ZONE_PARENT(CUR)
+   CONNECTED_ZONE_PARENT(CUR) = RMIN
+   CUR = NXT
+ENDDO
+
+END SUBROUTINE UNION_CONNECTED_ZONES
+
+
+!> \brief Flatten all parent links directly to canonical minimum roots and compute component sizes.
+
+SUBROUTINE FLATTEN_CONNECTED_ZONES()
+
+INTEGER :: I,R,N_Z
+
+IF (.NOT.ALLOCATED(CONNECTED_ZONE_PARENT)) RETURN
+N_Z = UBOUND(CONNECTED_ZONE_PARENT,1)
+
+CONNECTED_ZONE_COUNT(0:N_Z) = 0
+DO I=0,N_Z
+   R = FIND_CONNECTED_ZONE_ROOT(I)
+   CONNECTED_ZONE_PARENT(I) = R
+   CONNECTED_ZONE_COUNT(R)  = CONNECTED_ZONE_COUNT(R) + 1
+ENDDO
+DO I=0,N_Z
+   CONNECTED_ZONE_COUNT(I) = CONNECTED_ZONE_COUNT(CONNECTED_ZONE_PARENT(I))
+ENDDO
+
+END SUBROUTINE FLATTEN_CONNECTED_ZONES
+
 END MODULE GLOBAL_CONSTANTS
 
 
@@ -886,12 +1072,15 @@ REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DLB                !< Mean bottom compo
 REAL(EB), ALLOCATABLE, DIMENSION(:)   :: DLB_COMP           !< Mean bottom component of RAYN vector (cylindrical case)
 REAL(EB), ALLOCATABLE, DIMENSION(:)   :: RSA                !< Array of solid angles
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: DLO_ORIENTATION    !< COS of orientation vector w.r.t fvm angle vectors
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RT_DIR_LOCAL       !< Precomputed QMC hemisphere directions (3, RAY_TRACE_RAYS)
 
 INTEGER, ALLOCATABLE, DIMENSION(:,:)  :: DLM                !< Mirroring indices
 INTEGER, ALLOCATABLE, DIMENSION(:)    :: NRP                !< Number of radiation phi angles at each theta band
+REAL(EB), ALLOCATABLE, DIMENSION(:)   :: THETA_LIMIT        !< Polar angle band edges (0:NRT) for non-uniform weighting
 
 REAL(EB) :: RADTMP                !< Radiation temperature (K) for absorption properties (Mie)
 REAL(EB) :: PATH_LENGTH           !< Mean path length for the gray gas absorption coefficient (m)
+REAL(EB) :: PATH_LENGTH_FARFIELD=-1._EB !< Mean path length for far-field (non-flaming) absorption coefficient (m)
 REAL(EB) :: DGROUP_A
 REAL(EB) :: DGROUP_B
 REAL(EB) :: WEIGH_CYL             !< Weight factor for cylindrical coordinates where all intensities represent 2 angles
@@ -903,9 +1092,29 @@ REAL(EB) :: RTMPMAX               !< Maximum temperature (K) for tabulation of r
 REAL(EB) :: RTMPMIN               !< Minimum temperature (K) for tabulation of radiative properties
 REAL(EB) :: MIE_MINIMUM_DIAMETER  !< Minimum droplet size (micron) considered in Mie initialization
 REAL(EB) :: MIE_MAXIMUM_DIAMETER  !< Maximum droplet size (micron) considered in Mie initialization
+REAL(EB) :: RADIATION_TEMP_TOL=10.0_EB !< Per-mesh temperature-change threshold (K) forcing an adaptive radiation sweep
+REAL(EB) :: ANGULAR_WEIGHT_ALPHA=1._EB !< Equatorial concentration factor for non-uniform angular weighting
+REAL(EB) :: NRA_CRIT_A_FIRE=0._EB      !< Prescribed burner area (m2) for Kim & Trouve N_crit check
+REAL(EB) :: NRA_CRIT_D_EQ=0._EB        !< Equivalent fire diameter (m)
+REAL(EB) :: NRA_CRIT_Q_DOT=0._EB       !< Peak prescribed HRR (kW)
+REAL(EB) :: NRA_CRIT_L_FLAME=0._EB     !< Heskestad mean flame height (m)
+REAL(EB) :: NRA_CRIT_S_FLAME=0._EB     !< Pre-run flame emitting area MAX(A_fire,L_f*D) (m2)
+REAL(EB) :: NRA_CRIT_R_TARGET=0._EB    !< Mean target separation distance (m)
+REAL(EB) :: NRA_CRIT_R_MAX=0._EB       !< Max target separation distance (m)
+REAL(EB) :: NRA_CRIT_5=0._EB           !< Pre-run Kim & Trouve N_crit (N_Omega=5)
+REAL(EB) :: NRA_CRIT_10=0._EB          !< Pre-run Kim & Trouve N_crit (N_Omega=10)
+REAL(EB) :: NRA_CRIT_X_FIRE=0._EB      !< Prescribed burner centroid x (m)
+REAL(EB) :: NRA_CRIT_Y_FIRE=0._EB      !< Prescribed burner centroid y (m)
+REAL(EB) :: NRA_CRIT_Z_FIRE=0._EB      !< Prescribed burner centroid z (m)
+REAL(EB) :: NRA_ACT_VOL_SUM=0._EB      !< Time-summed active flame volume on this rank (m3)
+REAL(EB) :: NRA_ACT_VX_SUM=0._EB       !< Time-summed volume-weighted x moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VY_SUM=0._EB       !< Time-summed volume-weighted y moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VZ_SUM=0._EB       !< Time-summed volume-weighted z moment of active flame (m4)
+REAL(EB) :: NRA_ACT_VZ2_SUM=0._EB      !< Time-summed volume-weighted z^2 moment of active flame (m5)
 
 INTEGER :: TIME_STEP_INCREMENT    !< Frequency of calls to radiation solver
-INTEGER :: BAND_INCREMENT = 1     !< Spectral band cycling increment for multi-band / WSGG models
+INTEGER :: BAND_INCREMENT = 1      !< Spectral band cycling increment for multi-band / WSGG models
+INTEGER :: RADIATION_DT_MAX_MULT=4 !< Maximum cadence multiplier on TIME_STEP_INCREMENT for calm/far-field meshes
 INTEGER :: NMIEANG                !< Number of angle bins in forward scattering integration
 INTEGER :: NRDMIE                 !< Number of particle radii in Mie calculations
 INTEGER :: NLMBDMIE               !< Number of wavelengths in Mie calculations
@@ -914,11 +1123,38 @@ INTEGER :: NRT                    !< Number of radiation theta angles
 INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
+INTEGER :: QMC_ROT_INDEX=0        !< Sequence counter for quasi-random radiation angle rotation
+INTEGER :: RADIATION_BG_ANGLE_INCREMENT=5 !< Background angular stride for source-isolated split
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
 LOGICAL :: AUTO_PATH_LENGTH = .FALSE. !< Parameter-free local absorber-scale multi-table gray RADCAL closure
-LOGICAL :: RADIATION_FP32 = .FALSE. !< Opt-in FP32 (REAL(FB)) octant-batched radiation transport and MPI halo exchange
+LOGICAL :: ADAPTIVE_RADIATION_STEPPING=.FALSE. !< Opt-in fast emission refresh and per-mesh adaptive radiation cadence
+LOGICAL :: QUASI_RANDOM_ROTATION=.FALSE. !< Use low-discrepancy R3 Kronecker sequence for radiation angle rotation
+LOGICAL :: FARFIELD_RADIATION_COARSEN = .FALSE. !< Use 2x2x2 coarsened RTE on eligible far-field meshes
+LOGICAL :: RADIATION_SOURCE_SPLIT=.FALSE. !< Split RTE into coarse background and full-sphere flame pass
+
+! [HOOK:rad-chem] High-order RTE, Thurgood T_N quadrature, and soot-coupled WSGG parameters
+INTEGER, PARAMETER :: RAD_SCHEME_UPWIND = 1 !< First-order upwind RTE spatial scheme (default)
+INTEGER, PARAMETER :: RAD_SCHEME_CLAM   = 2 !< Second-order Darwish-Moukalled stretched CLAM TVD RTE scheme
+INTEGER, PARAMETER :: RAD_SCHEME_MINMOD = 3 !< Second-order MINMOD TVD RTE scheme
+INTEGER :: RADIATION_SCHEME_FLAG = RAD_SCHEME_UPWIND !< Active RTE spatial differencing scheme
+INTEGER :: RTE_DEFERRED_CORRECTION_ITERATIONS = 1    !< Deferred-correction sweeps per angle for high-order RTE
+CHARACTER(LABEL_LENGTH) :: RADIATION_SCHEME = 'UPWIND' !< Namelist selector: UPWIND, CLAM (or SECOND_ORDER/TVD), MINMOD
+LOGICAL :: THURGOOD_QUADRATURE = .FALSE. !< Opt-in equal-solid-angle Thurgood T_N octahedral quadrature (3D)
+INTEGER :: THURGOOD_ORDER = 0            !< Derived T_N order when THURGOOD_QUADRATURE=.TRUE. (NRA = 8*N_T^2)
+LOGICAL :: WSGG_SOOT_COUPLED = .FALSE.   !< Opt-in spectral-weighted non-gray soot coupling in 5-band WSGG
+LOGICAL :: RADIATION_FP32 = .FALSE.      !< Opt-in FP32 (REAL(FB)) octant-batched radiation transport and MPI halo exchange
+INTEGER :: NRA_CRIT_N_DEVC=0      !< Number of heat-flux DEVC targets used in N_crit check
+INTEGER :: NRA_ACT_GLOBAL_STEPS=0 !< Global count of radiation updates with active flame on any mesh
+
+CHARACTER(LABEL_LENGTH) :: ANGULAR_WEIGHTING='UNIFORM' !< Solid-angle weighting ('UNIFORM','EQUATORIAL','ASPECT_RATIO')
+
+LOGICAL :: CHECK_NRA_CRITICAL=.FALSE. !< Enable Kim & Trouve (2023) N_crit starburst diagnostic
+LOGICAL :: NRA_CRIT_HAS_FIRE=.FALSE.  !< True if prescribed burner surface found at initialization
+LOGICAL :: NRA_CRIT_HAS_DEVC=.FALSE.  !< True if heat-flux DEVC target found at initialization
+LOGICAL :: NRA_ACT_STEP_LOCAL=.FALSE. !< True if any local mesh had active flame on current radiation step
+LOGICAL :: RANDOM_ROTATION_DISABLED_WEIGHT=.FALSE. !< True if RANDOM_ROTATION was disabled due to non-uniform weighting
 
 END MODULE RADCONS
 

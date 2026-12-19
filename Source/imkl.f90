@@ -201,6 +201,7 @@ MODULE HYPRE_INTERFACE
    IMPLICIT NONE(TYPE,EXTERNAL)
    INCLUDE 'HYPREf.h' ! defines the integer parameters
    INTEGER :: HYPRE_IERR = 0
+   LOGICAL :: HYPRE_IS_INITIALIZED = .FALSE.
    INTEGER, PARAMETER :: HYPRE_SOLVER_ID = 1                 ! Preconditioned Conjugate Gradient (PCG) solver
    INTEGER, PARAMETER :: HYPRE_PRECOND_ID = 2                ! Algebraic Multi-Grid (AMG) preconditioner
    INTEGER, PARAMETER :: HYPRE_SOLVER_MAXIT = 1000           ! Max iterations of PCG solver
@@ -227,20 +228,34 @@ MODULE HYPRE_INTERFACE
    INTEGER, PARAMETER :: HYPRE_PRECOND_NUMSWEEPS = 1         ! Number of sweeps on each level of preconditioner
    REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_TOL = 0.D0       ! Preconditioner convergence tolerance
    INTEGER, PARAMETER :: HYPRE_PRECOND_MAXITER = 1           ! Max number of iterations for preconditioner
+   REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_STRONG_THRES_3D = 0.5D0  ! 3D Poisson strong threshold (HYPRE default 0.25 is 2D)
+   REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_STRONG_THRES_2D = 0.25D0 ! 2D Poisson strong threshold
+   REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_TRUNC_FACTOR    = 0.3D0  ! Interpolation truncation factor
+   INTEGER, PARAMETER :: HYPRE_PRECOND_PMAXELMTS            = 4      ! Max interpolation elements per row
+   INTEGER, PARAMETER :: HYPRE_PRECOND_AGG_MIN_UNKH         = 100000 ! Min unknowns to enable 1-level aggressive coarsening (non-CC_IBM 3D)
+#ifdef WITH_HYPRE_GPU
+   INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE_ACTIVE = 8     ! PMIS coarsening (GPU-friendly)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE_ACTIVE   = 18    ! L1-Jacobi smoother (GPU-friendly)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_INTERPTYPE            = 18    ! Extended+i MM interpolation (GPU-friendly)
+#else
+   INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE_ACTIVE = HYPRE_PRECOND_COARSENINGTYPE ! HMIS coarsening (10)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE_ACTIVE   = HYPRE_PRECOND_SETRELAXTYPE   ! L1-hybrid-SGS (8)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_INTERPTYPE            = 6     ! Extended+i interpolation
+#endif
 
 
    TYPE HYPRE_ZM_TYPE
-      INTEGER(KIND=8) :: A_H                                 ! Matrix handle
-      INTEGER(KIND=8) :: F_H                                 ! RHS handle
-      INTEGER(KIND=8) :: X_H                                 ! Solution handle
-      INTEGER(KIND=8) :: PARCSR_A_H                          ! Parallel Compressed Sparse Row matrix object
-      INTEGER(KIND=8) :: PAR_F_H                             ! RHS object
-      INTEGER(KIND=8) :: PAR_X_H                             ! Solution object
-      INTEGER(KIND=8) :: SOLVER                              ! Solver handle
-      INTEGER(KIND=8) :: PRECOND                             ! Preconditioner handle
+      INTEGER(KIND=8) :: A_H = 0                             ! Matrix handle
+      INTEGER(KIND=8) :: F_H = 0                             ! RHS handle
+      INTEGER(KIND=8) :: X_H = 0                             ! Solution handle
+      INTEGER(KIND=8) :: PARCSR_A_H = 0                      ! Parallel Compressed Sparse Row matrix object
+      INTEGER(KIND=8) :: PAR_F_H = 0                         ! RHS object
+      INTEGER(KIND=8) :: PAR_X_H = 0                         ! Solution object
+      INTEGER(KIND=8) :: SOLVER = 0                          ! Solver handle
+      INTEGER(KIND=8) :: PRECOND = 0                         ! Preconditioner handle
       INTEGER, ALLOCATABLE, DIMENSION(:) :: INDICES          ! Row indices of rhs and solution vectors
-      INTEGER :: NUM_ITERATIONS                              ! Output number of iterations
-      REAL(KIND=8) :: FINAL_RES_NORM                         ! Final residual norm
+      INTEGER :: NUM_ITERATIONS = 0                          ! Output number of iterations
+      REAL(KIND=8) :: FINAL_RES_NORM = 0.D0                  ! Final residual norm
    END TYPE HYPRE_ZM_TYPE
 
    INTERFACE
@@ -293,6 +308,11 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_IJMATRIXGETOBJECT
 
+      SUBROUTINE HYPRE_IJMATRIXDESTROY(A,IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: A
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_IJMATRIXDESTROY
+
       SUBROUTINE HYPRE_IJVECTORCREATE(COMM, ILOWER, IUPPER, X, IERR)
          USE MPI_F08
          TYPE(MPI_COMM),  INTENT(IN)  :: COMM
@@ -338,6 +358,11 @@ MODULE HYPRE_INTERFACE
          INTEGER(KIND=8), INTENT(OUT) :: PAR_X
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_IJVECTORGETOBJECT
+
+      SUBROUTINE HYPRE_IJVECTORDESTROY(X, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: X
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_IJVECTORDESTROY
 
       SUBROUTINE HYPRE_PARCSRPCGCREATE(COMM, SOLVER, IERR)
          USE MPI_F08
@@ -428,6 +453,46 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_BOOMERAMGSETMAXITER
 
+      SUBROUTINE HYPRE_BOOMERAMGSETSTRONGTHRSHLD(PRECOND, VAL, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         REAL(KIND=8),    INTENT(IN)  :: VAL
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETSTRONGTHRSHLD
+
+      SUBROUTINE HYPRE_BOOMERAMGSETAGGNUMLEVELS(PRECOND, N, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         INTEGER,         INTENT(IN)  :: N
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETAGGNUMLEVELS
+
+      SUBROUTINE HYPRE_BOOMERAMGSETINTERPTYPE(PRECOND, IFLAG, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         INTEGER,         INTENT(IN)  :: IFLAG
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETINTERPTYPE
+
+      SUBROUTINE HYPRE_BOOMERAMGSETPMAXELMTS(PRECOND, N, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         INTEGER,         INTENT(IN)  :: N
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETPMAXELMTS
+
+      SUBROUTINE HYPRE_BOOMERAMGSETTRUNCFACTOR(PRECOND, VAL, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         REAL(KIND=8),    INTENT(IN)  :: VAL
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETTRUNCFACTOR
+
+      SUBROUTINE HYPRE_SETMEMORYLOCATION(MEMLOC, IERR)
+         INTEGER,         INTENT(IN)  :: MEMLOC
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_SETMEMORYLOCATION
+
+      SUBROUTINE HYPRE_SETEXECUTIONPOLICY(EXECPOL, IERR)
+         INTEGER,         INTENT(IN)  :: EXECPOL
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_SETEXECUTIONPOLICY
+
       SUBROUTINE HYPRE_PARCSRPCGSETPRECOND(SOLVER, PRECOND_ID, PRECOND, IERR)
          INTEGER(KIND=8), INTENT(IN)  :: SOLVER
          INTEGER,         INTENT(IN)  :: PRECOND_ID
@@ -463,6 +528,16 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT)    :: IERR
       END SUBROUTINE HYPRE_PARCSRPCGGETFINALRELATIVE
 
+      SUBROUTINE HYPRE_PARCSRPCGDESTROY(SOLVER, IERR)
+         INTEGER(KIND=8), INTENT(IN)     :: SOLVER
+         INTEGER,         INTENT(OUT)    :: IERR
+      END SUBROUTINE HYPRE_PARCSRPCGDESTROY
+
+      SUBROUTINE HYPRE_BOOMERAMGDESTROY(PRECOND, IERR)
+         INTEGER(KIND=8), INTENT(IN)     :: PRECOND
+         INTEGER,         INTENT(OUT)    :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGDESTROY
+
       SUBROUTINE HYPRE_PARCSRMATRIXPRINT(PARCSR_A, FILE_NAME, FILE_NAME_SIZE, IERR)
          INTEGER(KIND=8), INTENT(IN)     :: PARCSR_A
          CHARACTER(*),    INTENT(IN)     :: FILE_NAME
@@ -475,6 +550,7 @@ MODULE HYPRE_INTERFACE
    ! HYPRE info for ZONE_MESH defined in HYPRE_ZM, ZONE_MESH_TYPE, type.f90.
    PRIVATE
    PUBLIC :: HYPRE_IERR,                          &  ! introduced by FDS interface
+             HYPRE_IS_INITIALIZED,                &  ! introduced by FDS interface
              HYPRE_SOLVER_ID,                     &  ! introduced by FDS interface
              HYPRE_PRECOND_ID,                    &  ! introduced by FDS interface
              HYPRE_SOLVER_MAXIT,                  &  ! introduced by FDS interface
@@ -485,6 +561,14 @@ MODULE HYPRE_INTERFACE
              HYPRE_PRECOND_SETPRINTLEVEL,         &  ! introduced by FDS interface
              HYPRE_PRECOND_COARSENINGTYPE,        &  ! introduced by FDS interface
              HYPRE_PRECOND_SETRELAXTYPE,          &  ! introduced by FDS interface
+             HYPRE_PRECOND_COARSENINGTYPE_ACTIVE, &  ! introduced by FDS interface
+             HYPRE_PRECOND_SETRELAXTYPE_ACTIVE,   &  ! introduced by FDS interface
+             HYPRE_PRECOND_INTERPTYPE,            &  ! introduced by FDS interface
+             HYPRE_PRECOND_STRONG_THRES_3D,       &  ! introduced by FDS interface
+             HYPRE_PRECOND_STRONG_THRES_2D,       &  ! introduced by FDS interface
+             HYPRE_PRECOND_TRUNC_FACTOR,          &  ! introduced by FDS interface
+             HYPRE_PRECOND_PMAXELMTS,             &  ! introduced by FDS interface
+             HYPRE_PRECOND_AGG_MIN_UNKH,          &  ! introduced by FDS interface
              HYPRE_PRECOND_NUMSWEEPS,             &  ! introduced by FDS interface
              HYPRE_PRECOND_TOL,                   &  ! introduced by FDS interface
              HYPRE_PRECOND_MAXITER,               &  ! introduced by FDS interface
@@ -511,6 +595,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_IJMATRIXSETVALUES,             &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXASSEMBLE,              &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXGETOBJECT,             &  ! subroutine in HYPRE library
+             HYPRE_IJMATRIXDESTROY,               &  ! subroutine in HYPRE library
              HYPRE_IJVECTORCREATE,                &  ! subroutine in HYPRE library
              HYPRE_IJVECTORSETOBJECTTYPE,         &  ! subroutine in HYPRE library
              HYPRE_IJVECTORINITIALIZE,            &  ! subroutine in HYPRE library
@@ -518,6 +603,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_IJVECTORGETVALUES,             &  ! subroutine in HYPRE library
              HYPRE_IJVECTORASSEMBLE,              &  ! subroutine in HYPRE library
              HYPRE_IJVECTORGETOBJECT,             &  ! subroutine in HYPRE library
+             HYPRE_IJVECTORDESTROY,               &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGCREATE,               &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETMAXITER,           &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETTOL,               &  ! subroutine in HYPRE library
@@ -533,11 +619,20 @@ MODULE HYPRE_INTERFACE
              HYPRE_BOOMERAMGSETNUMSWEEPS,         &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETTOL,               &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETMAXITER,           &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETSTRONGTHRSHLD,     &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETAGGNUMLEVELS,      &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETINTERPTYPE,        &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETPMAXELMTS,         &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETTRUNCFACTOR,       &  ! subroutine in HYPRE library
+             HYPRE_SETMEMORYLOCATION,             &  ! subroutine in HYPRE library
+             HYPRE_SETEXECUTIONPOLICY,            &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETPRECOND,           &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETUP,                &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSOLVE,                &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGGETNUMITERATIONS,     &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGGETFINALRELATIVE,     &  ! subroutine in HYPRE library
+             HYPRE_PARCSRPCGDESTROY,              &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGDESTROY,              &  ! subroutine in HYPRE library
              HYPRE_PARCSRMATRIXPRINT                 ! subroutine in HYPRE library
 
 END MODULE HYPRE_INTERFACE

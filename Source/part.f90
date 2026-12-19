@@ -7,12 +7,35 @@ USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
 USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
 USE COMPLEX_GEOMETRY, ONLY: CC_IDCC,CC_IDCF,CC_CGSC,CC_SOLID
+!$ USE OMP_LIB, ONLY: OMP_GET_MAX_THREADS, OMP_GET_THREAD_NUM
 
 IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
 
 PUBLIC INSERT_ALL_PARTICLES,MOVE_PARTICLES,PARTICLE_MASS_ENERGY_TRANSFER,REMOVE_PARTICLES,&
        GENERATE_PARTICLE_DISTRIBUTIONS,PARTICLE_MOMENTUM_TRANSFER,GET_RVC
+
+! Persistent per-cell bucket scratch for lock-free OpenMP PARTICLE_MASS_ENERGY_TRANSFER (B-07)
+INTEGER, ALLOCATABLE, SAVE :: PMET_CELL_HEAD(:), PMET_PART_NEXT(:), PMET_ACTIVE_CELLS(:)
+! Active OpenMP region flag so single-threaded MOVE_PARTICLES pays zero atomic/critical overhead
+LOGICAL :: PART_OMP_ACTIVE = .FALSE.
+
+! Opt-in SoA / Morton cell-sort runtime controls (FDS_PART_SOA, FDS_PART_SORT_INTERVAL, FDS_PART_SORT_MODE)
+INTEGER, PARAMETER :: PART_SORT_MORTON = 1, PART_SORT_LINEAR = 2
+LOGICAL, SAVE :: PART_SOA_CONFIG_INIT   = .FALSE.
+LOGICAL, SAVE :: PART_SOA_ENABLED       = .FALSE.
+INTEGER, SAVE :: PART_SOA_SORT_INTERVAL = 16
+INTEGER, SAVE :: PART_SOA_SORT_MODE     = PART_SORT_MORTON
+
+! Per-thread lock-free overflow buffer for rare cross-cell ITER>=2 drag deposits under OpenMP
+TYPE PART_DRAG_OVF_TYPE
+   INTEGER :: COUNT = 0
+   INTEGER :: CAP   = 0
+   INTEGER,  ALLOCATABLE :: AXIS(:), IL(:), JL(:), KL(:)
+   REAL(EB), ALLOCATABLE :: DFV(:,:,:,:)
+END TYPE PART_DRAG_OVF_TYPE
+
+TYPE(PART_DRAG_OVF_TYPE), ALLOCATABLE, SAVE :: PART_OVF_THREADS(:)
 
 CONTAINS
 
@@ -134,7 +157,7 @@ REAL(EB) :: PHI_RN,FLOW_RATE,THETA_RN,SPHI,CPHI,MASS_SUM,D_PRES_FACTOR, &
             VXMIN,VXMAX,VYMIN,VYMAX,VZMIN,VZMAX,VDX,VDY,VDZ
 REAL(EB), PARAMETER :: VENT_OFFSET=0.5
 INTEGER :: IP,KS,II,JJ,KK,IC,IL,IU,ILPC,DROP_SUM,IIG,JJG,KKG,IW,IOR,STRATUM,INIT_INDEX,ICF,ITS,ITERATIONS
-INTEGER :: N,N_INSERT,ILAT,NEW_LP_INDEX,III,IOS,LU_VEG_IN,NVOX,VXI
+INTEGER :: N,N_INSERT,ILAT,NEW_LP_INDEX,III,IOS,LU_VEG_IN,NVOX,VXI,K_LU
 INTEGER, ALLOCATABLE, DIMENSION(:) :: LP_INDEX_LOOKUP
 LOGICAL :: INSERT_ANOTHER_BATCH
 TYPE (PROPERTY_TYPE), POINTER :: PY
@@ -193,6 +216,7 @@ OVERALL_INSERT_LOOP: DO
                READ(LU_VEG_IN) VXMIN,VXMAX,VYMIN,VYMAX,VZMIN,VZMAX
                ! Skip if volume containing vegetation is entirely outside the current mesh
                IF (VXMIN>XF .OR. VXMAX<XS .OR. VYMIN>YF .OR. VYMAX<YS .OR. VZMIN>ZF .OR. VZMAX<ZS) THEN
+                  CLOSE(LU_VEG_IN)
                   IN%ALREADY_INSERTED(NM)=.TRUE.
                   CLOSE(LU_VEG_IN)
                   CYCLE
@@ -376,11 +400,12 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
    ! Direction initialization stuff
 
    OI = DV%ORIENTATION_INDEX
-   TRIGT1 = ACOS(-ORIENTATION_VECTOR(3,OI))
+   TRIGT1 = ACOS(MAX(-1._EB,MIN(1._EB,-ORIENTATION_VECTOR(3,OI))))
    IF (ABS(ORIENTATION_VECTOR(2,OI))<=TWENTY_EPSILON_EB) THEN
       TRIGT2 = ACOS(1._EB)
    ELSE
-      TRIGT2 = ACOS(ABS(ORIENTATION_VECTOR(1,OI))/SQRT(ORIENTATION_VECTOR(1,OI)**2+ORIENTATION_VECTOR(2,OI)**2))
+      TRIGT2 = ACOS(MAX(-1._EB,MIN(1._EB, &
+         ABS(ORIENTATION_VECTOR(1,OI))/SQRT(ORIENTATION_VECTOR(1,OI)**2+ORIENTATION_VECTOR(2,OI)**2))))
    ENDIF
 
    ! PARTICLE insertion loop
@@ -397,7 +422,14 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
 
       IF (NLP+1>MAXIMUM_PARTICLES) THEN
          CALL REMOVE_OLDEST_PARTICLE(NM,PY%PART_INDEX,NLP,NEW_LP_INDEX)
-         IF (I>1) LP_INDEX_LOOKUP(I-1) = NEW_LP_INDEX
+         IF (NEW_LP_INDEX<=0) EXIT PARTICLE_INSERT_LOOP
+         DO K_LU=1,I-1
+            IF (LP_INDEX_LOOKUP(K_LU)==NEW_LP_INDEX) THEN
+               LP_INDEX_LOOKUP(K_LU) = 0
+            ELSEIF (LP_INDEX_LOOKUP(K_LU)==NLP) THEN
+               LP_INDEX_LOOKUP(K_LU) = NEW_LP_INDEX
+            ENDIF
+         ENDDO
       ELSE
          NLP = NLP+1
       ENDIF
@@ -433,7 +465,7 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
             ETA_MAX=0.5_EB*(COS(TA%TABLE_DATA(II,1))+1._EB)
             ETA_MIN=0.5_EB*(COS(TA%TABLE_DATA(II,2))+1._EB)
             ETA=ETA_MIN+(ETA_MAX-ETA_MIN)*REAL(RN,EB)
-            THETA_RN=ACOS(2._EB*ETA-1._EB)
+            THETA_RN=ACOS(MAX(-1._EB,MIN(1._EB,2._EB*ETA-1._EB)))
             CALL RANDOM_NUMBER(RN)
             PHI_RN = TA%TABLE_DATA(II,3) + REAL(RN,EB)*(TA%TABLE_DATA(II,4)-TA%TABLE_DATA(II,3))
 
@@ -468,7 +500,11 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
          ! First rotate about y-axis away from x-axis
 
          VLEN   = SQRT(XTMP**2+ZTMP**2)
-         SHIFT1 = ACOS(ABS(XTMP)/VLEN)
+         IF (VLEN > TWENTY_EPSILON_EB) THEN
+            SHIFT1 = ACOS(MIN(1._EB,ABS(XTMP)/VLEN))
+         ELSE
+            SHIFT1 = 0._EB
+         ENDIF
             SELECT CASE(INT(SIGN(1._EB,ZTMP)))
             CASE (-1)
                IF (XTMP<0) SHIFT1 = PI-SHIFT1
@@ -488,7 +524,11 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
          ! Second rotate about z-axis away from x-axis
 
          VLEN   = SQRT(XTMP**2+YTMP**2)
-         SHIFT1 = ACOS(ABS(XTMP)/VLEN)
+         IF (VLEN > TWENTY_EPSILON_EB) THEN
+            SHIFT1 = ACOS(MIN(1._EB,ABS(XTMP)/VLEN))
+         ELSE
+            SHIFT1 = 0._EB
+         ENDIF
          SELECT CASE(INT(SIGN(1._EB,YTMP)))
             CASE ( 1)
                IF (XTMP<0) SHIFT1 = PI-SHIFT1
@@ -582,6 +622,7 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
       ENDIF
       DO I=1,N_INSERT
          N = LP_INDEX_LOOKUP(I)
+         IF (N<=0) CYCLE
          LAGRANGIAN_PARTICLE(N)%PWT = LAGRANGIAN_PARTICLE(N)%PWT * PWT0
       ENDDO
    ENDIF
@@ -766,7 +807,14 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
 
          IF (NLP+1>MAXIMUM_PARTICLES) THEN
             CALL REMOVE_OLDEST_PARTICLE(NM,LPC_INDEX,NLP,NEW_LP_INDEX)
-            IF (I>1) LP_INDEX_LOOKUP(I-1)=NEW_LP_INDEX
+            IF (NEW_LP_INDEX<=0) EXIT PARTICLE_INSERT_LOOP
+            DO K_LU=1,I-1
+               IF (LP_INDEX_LOOKUP(K_LU)==NEW_LP_INDEX) THEN
+                  LP_INDEX_LOOKUP(K_LU) = 0
+               ELSEIF (LP_INDEX_LOOKUP(K_LU)==NLP) THEN
+                  LP_INDEX_LOOKUP(K_LU) = NEW_LP_INDEX
+               ENDIF
+            ENDDO
          ELSE
             NLP = NLP+1
          ENDIF
@@ -900,7 +948,9 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
                MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F = TMP_PART
                MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_B = TMP_PART
             ELSEIF (LPC%LIQUID_DROPLET) THEN
-               MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F = TMP_PART
+               MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F = &
+                  MIN(SPECIES(LPC%Y_INDEX)%TMP_V,MAX(SPECIES(LPC%Y_INDEX)%TMP_MELT,TMP_PART))
+               MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_B = MESHES(NM)%BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F
             ENDIF
          ENDIF
 
@@ -916,11 +966,13 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
                IF (MASS_SUM > 0._EB) THEN
                   IF (SF%PARTICLE_MASS_FLUX > 0._EB .OR. SF%EMBER_YIELD>0._EB) THEN
                      DO I=1,NPPC
+                        IF (LP_INDEX_LOOKUP(I)<=0) CYCLE
                         LP => LAGRANGIAN_PARTICLE(LP_INDEX_LOOKUP(I))
                         LP%PWT = LP%PWT * FLOW_RATE*B1%AREA_ADJUST*B1%AREA*SF%DT_INSERT/MASS_SUM
                      ENDDO
                   ELSEIF (SF%PARTICLE_SURFACE_DENSITY > 0._EB) THEN
                      DO I=1,NPPC
+                        IF (LP_INDEX_LOOKUP(I)<=0) CYCLE
                         LP => LAGRANGIAN_PARTICLE(LP_INDEX_LOOKUP(I))
                         LP%PWT = LP%PWT * SF%PARTICLE_SURFACE_DENSITY*B1%AREA_ADJUST*B1%AREA/MASS_SUM
                      ENDDO
@@ -930,9 +982,10 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
             CASE (2) ! PART_ID on MATL
                IF (MASS_SUM > 0._EB) THEN
                   DO I=1,NPPC
+                     IF (LP_INDEX_LOOKUP(I)<=0) CYCLE
                      LP => LAGRANGIAN_PARTICLE(LP_INDEX_LOOKUP(I))
                      LP%PWT = LP%PWT * ONE_D%PART_MASS(N_LPC)*B1%AREA_ADJUST*B1%AREA* &
-                              MIN(1._EB,SF%DT_INSERT/B1%T_MATL_PART)/MASS_SUM
+                              MIN(1._EB,SF%DT_INSERT/(B1%T_MATL_PART+TINY_EB))/MASS_SUM
                   ENDDO
                ENDIF
 
@@ -1273,7 +1326,17 @@ TOTAL_OR_PER_CELL: IF (IN%N_PARTICLES > 0) THEN
 
       IF (NLP+1>MAXIMUM_PARTICLES) THEN
          CALL REMOVE_OLDEST_PARTICLE(NM,ILPC,NLP,NEW_LP_INDEX)
-         IF (N_INSERT>1) LP_INDEX_LOOKUP(N_INSERT-1) = NEW_LP_INDEX
+         IF (NEW_LP_INDEX<=0) THEN
+            N_INSERT = N_INSERT - 1
+            EXIT INSERT_PARTICLE_LOOP
+         ENDIF
+         DO K_LU=1,N_INSERT-1
+            IF (LP_INDEX_LOOKUP(K_LU)==NEW_LP_INDEX) THEN
+               LP_INDEX_LOOKUP(K_LU) = 0
+            ELSEIF (LP_INDEX_LOOKUP(K_LU)==NLP) THEN
+               LP_INDEX_LOOKUP(K_LU) = NEW_LP_INDEX
+            ENDIF
+         ENDDO
       ELSE
          NLP = NLP+1
       ENDIF
@@ -1381,7 +1444,17 @@ ELSEIF (IN%N_PARTICLES_PER_CELL > 0) THEN TOTAL_OR_PER_CELL
 
                IF (NLP+1>MAXIMUM_PARTICLES) THEN
                   CALL REMOVE_OLDEST_PARTICLE(NM,ILPC,NLP,NEW_LP_INDEX)
-                  IF (N_INSERT>1) LP_INDEX_LOOKUP(N_INSERT-1) = NEW_LP_INDEX
+                  IF (NEW_LP_INDEX<=0) THEN
+                     N_INSERT = N_INSERT - 1
+                     EXIT INSERT_PARTICLE_LOOP_2
+                  ENDIF
+                  DO K_LU=1,N_INSERT-1
+                     IF (LP_INDEX_LOOKUP(K_LU)==NEW_LP_INDEX) THEN
+                        LP_INDEX_LOOKUP(K_LU) = 0
+                     ELSEIF (LP_INDEX_LOOKUP(K_LU)==NLP) THEN
+                        LP_INDEX_LOOKUP(K_LU) = NEW_LP_INDEX
+                     ENDIF
+                  ENDDO
                ELSE
                   NLP = NLP+1
                ENDIF
@@ -1491,6 +1564,7 @@ IF (N_INSERT>0) THEN
 
    DO IIP=1,MIN(MAXIMUM_PARTICLES,N_INSERT)
       IP = LP_INDEX_LOOKUP(IIP)
+      IF (IP<=0) CYCLE
       LP => LAGRANGIAN_PARTICLE(IP)
       ! Scale particles according to contribution to total FILLED_VOLUME (e.g. stretched grid or cut cells).
       ! N_INSERT/N_PARTICLES_PER_CELL is the number of cells that a full complement of particles would fill.
@@ -1743,11 +1817,11 @@ IF (LPC%SOLID_PARTICLE) THEN
             CASE (SURF_CARTESIAN)
                B1%AREA = 2._EB*LP_SF%LENGTH*LP_SF%WIDTH
             CASE (SURF_CYLINDRICAL)
-               B1%AREA = 2._EB*PI*LP%RADIUS*LP_SF%LENGTH*SCALE_FACTOR
-               SCALE_FACTOR=SCALE_FACTOR**2
+               B1%AREA = 2._EB*PI*LP%RADIUS*LP_SF%LENGTH
+               SCALE_FACTOR = SCALE_FACTOR**2
             CASE (SURF_SPHERICAL)
-               B1%AREA = 4._EB*PI*LP%RADIUS**2*SCALE_FACTOR**2
-               SCALE_FACTOR=SCALE_FACTOR**3
+               B1%AREA = 4._EB*PI*LP%RADIUS**2
+               SCALE_FACTOR = SCALE_FACTOR**3
          END SELECT
 
          IF (LP_SF%THERMAL_BC_INDEX==THERMALLY_THICK) LP%MASS = LPC%INITIAL_MASS*SCALE_FACTOR
@@ -1775,9 +1849,9 @@ IF (LP%OD_INDEX>0) THEN
          DO N=1,LP_SF%N_CELLS_INI
             LP_ONE_D%TMP(N) = EVALUATE_RAMP(LP_ONE_D%X(N),LP_SF%RAMP_T_I_INDEX)
          ENDDO
-         B1%TMP_B = EVALUATE_RAMP(SUM(SF%LAYER_THICKNESS),LP_SF%RAMP_T_I_INDEX)
-         LP_ONE_D%TMP(0) = 2._EB*B1%TMP_F - LP_ONE_D%TMP(0)
-         LP_ONE_D%TMP(LP_SF%N_CELLS_INI+1) = 2._EB*B1%TMP_F - LP_ONE_D%TMP(LP_SF%N_CELLS_INI)
+         B1%TMP_B = EVALUATE_RAMP(SUM(LP_SF%LAYER_THICKNESS),LP_SF%RAMP_T_I_INDEX)
+         LP_ONE_D%TMP(0) = 2._EB*B1%TMP_F - LP_ONE_D%TMP(1)
+         LP_ONE_D%TMP(LP_SF%N_CELLS_INI+1) = 2._EB*B1%TMP_B - LP_ONE_D%TMP(LP_SF%N_CELLS_INI)
       ELSE
          IF(LP_SF%TMP_INNER>0._EB) THEN
             LP_ONE_D%TMP = LP_SF%TMP_INNER
@@ -1853,39 +1927,40 @@ END SUBROUTINE INSERT_ALL_PARTICLES
 SUBROUTINE MOVE_PARTICLES(T,DT,NM)
 
 USE TRAN, ONLY: GET_IJK
-USE COMPLEX_GEOMETRY, ONLY: CC_CGSC,CC_FGSC,CC_IDCF,CC_GASPHASE,CC_SOLID,CC_CUTCFE
+USE COMPLEX_GEOMETRY, ONLY: CC_CGSC,CC_IDCF,CC_GASPHASE,CC_SOLID,CC_CUTCFE
 USE COMPLEX_GEOMETRY_GRID, ONLY: POINT_IN_CFACE
 USE CC_SCALARS, ONLY: CUTFACE_VELOCITIES
 USE MATH_FUNCTIONS, ONLY: CROSS_PRODUCT
-USE PHYSICAL_FUNCTIONS, ONLY: EMBER_IGNITION_MODEL
+USE PHYSICAL_FUNCTIONS, ONLY: EMBER_IGNITION_MODEL, ENSURE_THERMO_TABLES_T
+USE APPLE_GPU, ONLY: APPLE_PART_MOVE_GAS
 INTEGER :: IFACE,ICF_OLD,ICF_NEW,INDCF,ICF_MIN,IND1,IND2
 REAL(EB) :: DIST,DIST_MIN,VEL_VECTOR_1(3),VEL_VECTOR_2(3),P_VECTOR(3),TNOW,&
             DOT_NVECNEW_GVEC,DOT_NVECOLD_GVEC,DOT_NVECOLD_NEW
 REAL(EB), INTENT(IN) :: T,DT
 INTEGER, INTENT(IN) :: NM
 REAL     :: RN
-REAL(EB) :: XI,YJ,ZK,R_D,R_D_0,X_OLD,Y_OLD,Z_OLD,X_TRY,Y_TRY,Z_TRY,THETA,THETA_RN,STEP_FRACTION(-3:3),DT_CFL,DT_P,&
-            STEP_FRACTION_PREVIOUS,DELTA,PVEC_L
-LOGICAL :: HIT_SOLID,CC_CC_GASPHASE,EXTRACT_PARTICLE
-INTEGER :: IP,IC_NEW,IIG_OLD,JJG_OLD,KKG_OLD,IIG_TRY,JJG_TRY,KKG_TRY,IW,IC_OLD,IOR_HIT,&
-           N_ITER,ITER,I_COORD,J_COORD,IC_TRY,IOR_ORIGINAL,ICC
+REAL(EB) :: XI,YJ,ZK,R_D,R_D_0,X_OLD,Y_OLD,Z_OLD,X_CHK,Y_CHK,Z_CHK,X_TRY,Y_TRY,Z_TRY,THETA,THETA_RN,STEP_FRACTION(-3:3),&
+            DT_CFL,DT_P,STEP_FRACTION_PREVIOUS,DELTA,PVEC_L,PART_UVWMAX_LOC,MU_CACHE
+LOGICAL :: HIT_SOLID,CC_CC_GASPHASE,EXTRACT_PARTICLE,SKIP_SPLAT
+INTEGER :: IP,IC_NEW,IIG_OLD,JJG_OLD,KKG_OLD,IIG_MU,JJG_MU,KKG_MU,IIG_TRY,JJG_TRY,KKG_TRY,IW,IC_OLD,IOR_HIT,&
+           N_ITER,ITER,I_COORD,J_COORD,IC_TRY,IOR_ORIGINAL,N_THREADS_PART
 TYPE (LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE (SURFACE_TYPE), POINTER :: SF
 TYPE(CFACE_TYPE), POINTER :: CFA_OLD,CFA_NEW
-TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC,CFA_OLD_BC,CFA_NEW_BC
-REAL(EB), PARAMETER :: ONTHHALF=0.5_EB**ONTH, B_1=1.7321_EB
 LOGICAL :: TEST_POS, BOUNCE_CF, IN_CFACE, SLIDE_CF, EXT_CFACE
-INTEGER :: DIND, MADD(3,3)
+LOGICAL, ALLOCATABLE :: GPU_MOVED(:)
+INTEGER :: DIND, MADD(3,3), II_CC, JJ_CC, KK_CC
 INTEGER, PARAMETER :: EYE3(1:3,1:3)=RESHAPE( (/1,0,0, 0,1,0, 0,0,1 /), (/3,3/) )
+
+TNOW=CURRENT_TIME()
+CALL POINT_TO_MESH(NM)
+CALL ENSURE_THERMO_TABLES_T()
 
 ! Zero out max particle velocity if CFL number is to be bound by particle speed.
 
 PART_UVWMAX = 0._EB
-
-TNOW=CURRENT_TIME()
-CALL POINT_TO_MESH(NM)
 
 IF (PARTICLE_DRAG) THEN
    FVX_D = 0._EB
@@ -1895,11 +1970,39 @@ ENDIF
 
 IF (MESHES(NM)%NLP==0) RETURN
 
+IF (.NOT. PART_SOA_CONFIG_INIT) CALL PART_SOA_INIT_CONFIG()
+IF (PART_SOA_ENABLED .AND. .NOT. CC_IBM) THEN
+   CALL MOVE_PARTICLES_SOA(T,DT,NM)
+   T_USED(8)=T_USED(8)+CURRENT_TIME()-TNOW
+   RETURN
+ENDIF
+
+CALL ENSURE_THERMO_TABLES_T()
 IF (CC_IBM) CALL CUTFACE_VELOCITIES(NM,U,V,W,CUTFACES=.TRUE.)
+
+ALLOCATE(GPU_MOVED(NLP))
+CALL APPLE_PART_MOVE_GAS(NM,T,DT,GPU_MOVED,CC_GASPHASE,CC_CGSC)
+
+PART_UVWMAX_LOC = 0._EB
+
+N_THREADS_PART = 1
+!$ N_THREADS_PART = OMP_GET_MAX_THREADS()
+PART_OMP_ACTIVE = (NLP >= 256 .AND. .NOT. CC_IBM .AND. N_THREADS_PART > 1)
 
 ! Loop through all Lagrangian particles and move them one time step
 
+!$OMP PARALLEL DO SCHEDULE(DYNAMIC,64) IF(PART_OMP_ACTIVE) &
+!$OMP DEFAULT(SHARED) REDUCTION(MAX:PART_UVWMAX_LOC) &
+!$OMP PRIVATE(IP,IFACE,ICF_OLD,ICF_NEW,INDCF,ICF_MIN,IND1,IND2,DIST,DIST_MIN,VEL_VECTOR_1,VEL_VECTOR_2,P_VECTOR, &
+!$OMP         DOT_NVECNEW_GVEC,DOT_NVECOLD_GVEC,DOT_NVECOLD_NEW,RN,XI,YJ,ZK,R_D,R_D_0,X_OLD,Y_OLD,Z_OLD, &
+!$OMP         X_CHK,Y_CHK,Z_CHK,X_TRY,Y_TRY,Z_TRY,THETA,THETA_RN,STEP_FRACTION,DT_CFL,DT_P, &
+!$OMP         STEP_FRACTION_PREVIOUS,DELTA,PVEC_L,MU_CACHE,HIT_SOLID,CC_CC_GASPHASE,EXTRACT_PARTICLE,SKIP_SPLAT, &
+!$OMP         IC_NEW,IIG_OLD,JJG_OLD,KKG_OLD,IIG_MU,JJG_MU,KKG_MU,IIG_TRY,JJG_TRY,KKG_TRY,IW,IC_OLD,IOR_HIT, &
+!$OMP         N_ITER,ITER,I_COORD,J_COORD,IC_TRY,IOR_ORIGINAL,LP,LPC,SF,CFA_OLD,CFA_NEW,BC,CFA_OLD_BC,CFA_NEW_BC, &
+!$OMP         TEST_POS,BOUNCE_CF,IN_CFACE,SLIDE_CF,EXT_CFACE,DIND,MADD,II_CC,JJ_CC,KK_CC)
 PARTICLE_LOOP: DO IP=1,NLP
+
+   IF (GPU_MOVED(IP)) CYCLE PARTICLE_LOOP
 
    ! Assign particle (LP%) and particle class (LPC%) shortcuts
 
@@ -1915,11 +2018,13 @@ PARTICLE_LOOP: DO IP=1,NLP
    N_ITER = CEILING(DT/(0.90_EB*DT_CFL))
    DT_P   = DT/REAL(N_ITER,EB)
 
-   ! Initialize drag terms
+   ! Initialize drag terms and per-particle viscosity cell cache
 
    LP%ACCEL_X = 0._EB
    LP%ACCEL_Y = 0._EB
    LP%ACCEL_Z = 0._EB
+   IIG_MU = -1 ; JJG_MU = -1 ; KKG_MU = -1 ; MU_CACHE = 0._EB
+   SKIP_SPLAT = .FALSE.
 
    ! Save value of IOR to determine if the particle hit any surface during the time step
 
@@ -1940,7 +2045,12 @@ PARTICLE_LOOP: DO IP=1,NLP
       IF (LPC%MASSLESS_TARGET) THEN
          ! If there is a path ramp, move the target
          IF (LP%PATH_PARTICLE) THEN
-            CALL MOVE_IN_GAS
+            CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI,YJ,ZK,IIG_OLD,JJG_OLD,KKG_OLD)
+            IC_OLD = CELL_INDEX(IIG_OLD,JJG_OLD,KKG_OLD)
+            X_OLD = BC%X ; Y_OLD = BC%Y ; Z_OLD = BC%Z
+            R_D = 0._EB ; R_D_0 = 0._EB
+            CALL MOVE_IN_GAS(T,DT,DT_P,NM,IP,LP,LPC,SF,BC,XI,YJ,ZK,X_OLD,Y_OLD,Z_OLD, &
+                             IIG_OLD,JJG_OLD,KKG_OLD,IC_OLD,R_D,R_D_0,IIG_MU,JJG_MU,KKG_MU,MU_CACHE,PART_UVWMAX_LOC)
             CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI,YJ,ZK,BC%IIG,BC%JJG,BC%KKG)
             BC%II = BC%IIG; BC%JJ = BC%JJG; BC%KK = BC%KKG
          ENDIF
@@ -1960,9 +2070,15 @@ PARTICLE_LOOP: DO IP=1,NLP
 
       R_D_0 = R_D
 
-      ! Determine the current coordinates of the particle
+      ! Determine the current coordinates of the particle (reuse prior iteration's GET_IJK when ITER>1)
 
-      CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI,YJ,ZK,IIG_OLD,JJG_OLD,KKG_OLD)
+      IF (ITER==1) THEN
+         CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI,YJ,ZK,IIG_OLD,JJG_OLD,KKG_OLD)
+      ELSE
+         IIG_OLD = BC%IIG
+         JJG_OLD = BC%JJG
+         KKG_OLD = BC%KKG
+      ENDIF
 
       IC_OLD = CELL_INDEX(IIG_OLD,JJG_OLD,KKG_OLD)
 
@@ -1981,11 +2097,14 @@ PARTICLE_LOOP: DO IP=1,NLP
 
       SOLID_GAS_MOVE: IF (BC%IOR/=0 .AND. LPC%ADHERE_TO_SOLID) THEN
 
-         CALL MOVE_ON_SOLID
+         BC%X = X_OLD + LP%U*DT_P
+         BC%Y = Y_OLD + LP%V*DT_P
+         BC%Z = Z_OLD + LP%W*DT_P
 
       ELSE SOLID_GAS_MOVE
 
-         CALL MOVE_IN_GAS
+         CALL MOVE_IN_GAS(T,DT,DT_P,NM,IP,LP,LPC,SF,BC,XI,YJ,ZK,X_OLD,Y_OLD,Z_OLD, &
+                          IIG_OLD,JJG_OLD,KKG_OLD,IC_OLD,R_D,R_D_0,IIG_MU,JJG_MU,KKG_MU,MU_CACHE,PART_UVWMAX_LOC)
 
          ! If the particle is massless or does not move, go on to the next particle
 
@@ -1997,6 +2116,7 @@ PARTICLE_LOOP: DO IP=1,NLP
 
       CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI,YJ,ZK,BC%IIG,BC%JJG,BC%KKG)
       BC%II = BC%IIG; BC%JJ = BC%JJG; BC%KK = BC%KKG
+      X_CHK = BC%X ; Y_CHK = BC%Y ; Z_CHK = BC%Z
 
       ! If the particle is not near a boundary cell, cycle.
 
@@ -2049,10 +2169,16 @@ PARTICLE_LOOP: DO IP=1,NLP
                ELSE
                   ! Search for cut-cell in the direction of -GVEC:
                   DIND = MAXLOC(ABS(GVEC(1:3)),DIM=1); MADD(1:3,1:3) = -INT(SIGN(1._EB,GVEC(DIND)))*EYE3
-                  INDCF = CCVAR(BC%IIG+MADD(1,DIND),BC%JJG+MADD(2,DIND),BC%KKG+MADD(3,DIND),CC_IDCF) ! One cell up
+                  II_CC = MAX(0,MIN(IBP1,BC%IIG+MADD(1,DIND)))
+                  JJ_CC = MAX(0,MIN(JBP1,BC%JJG+MADD(2,DIND)))
+                  KK_CC = MAX(0,MIN(KBP1,BC%KKG+MADD(3,DIND)))
+                  INDCF = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF) ! One cell up
                   IF(INDCF<1) THEN ! Two cells up
                      MADD(1:3,1:3) = -2*INT(SIGN(1._EB,GVEC(DIND)))*EYE3
-                     INDCF = CCVAR(BC%IIG+MADD(1,DIND),BC%JJG+MADD(2,DIND),BC%KKG+MADD(3,DIND),CC_IDCF)
+                     II_CC = MAX(0,MIN(IBP1,BC%IIG+MADD(1,DIND)))
+                     JJ_CC = MAX(0,MIN(JBP1,BC%JJG+MADD(2,DIND)))
+                     KK_CC = MAX(0,MIN(KBP1,BC%KKG+MADD(3,DIND)))
+                     INDCF = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF)
                   ENDIF
                ENDIF
             ELSEIF(CCVAR(BC%IIG,BC%JJG,BC%KKG,CC_CGSC)==CC_CUTCFE .AND. ICF_OLD/=0) THEN PARTICLE_POSITION_IF
@@ -2064,17 +2190,25 @@ PARTICLE_LOOP: DO IP=1,NLP
                IF(DOT_NVECOLD_GVEC<-0.99_EB) THEN ! ICF_OLD looking up, search for side walls in the max GVEC component direction.
                   ! Assume Particle has fallen of a side. Search for cut-cell in the direction of GVEC:
                   DIND = MAXLOC(ABS(GVEC(1:3)),DIM=1); MADD(1:3,1:3) = INT(SIGN(1._EB,GVEC(DIND)))*EYE3
-                  INDCF = CCVAR(BC%IIG+MADD(1,DIND),BC%JJG+MADD(2,DIND),BC%KKG+MADD(3,DIND),CC_IDCF)
+                  II_CC = MAX(0,MIN(IBP1,BC%IIG+MADD(1,DIND)))
+                  JJ_CC = MAX(0,MIN(JBP1,BC%JJG+MADD(2,DIND)))
+                  KK_CC = MAX(0,MIN(KBP1,BC%KKG+MADD(3,DIND)))
+                  INDCF = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF)
                   IF(INDCF<1) THEN
                      MADD(1:3,1:3) = 2*INT(SIGN(1._EB,GVEC(DIND)))*EYE3
-                     INDCF = CCVAR(BC%IIG+MADD(1,DIND),BC%JJG+MADD(2,DIND),BC%KKG+MADD(3,DIND),CC_IDCF)
+                     II_CC = MAX(0,MIN(IBP1,BC%IIG+MADD(1,DIND)))
+                     JJ_CC = MAX(0,MIN(JBP1,BC%JJG+MADD(2,DIND)))
+                     KK_CC = MAX(0,MIN(KBP1,BC%KKG+MADD(3,DIND)))
+                     INDCF = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF)
                   ENDIF
                ELSEIF(ABS(DOT_NVECOLD_GVEC)<0.01_EB) THEN ! ICF_OLD lookinf sideways, search in the X-Y directions for plane walls:
                   ! Search for cut-cell in the direction of max X-Y
                   LOOP_X : DO I_COORD=-1,1
                      DO J_COORD=-1,1
                         MADD(3,3)=ABS(I_COORD)+ABS(J_COORD); IF(ANY(MADD(3,3)==(/0,2/))) CYCLE
-                        INDCF = CCVAR(BC%IIG+I_COORD,BC%JJG+J_COORD,BC%KKG,CC_IDCF)
+                        II_CC = MAX(0,MIN(IBP1,BC%IIG+I_COORD))
+                        JJ_CC = MAX(0,MIN(JBP1,BC%JJG+J_COORD))
+                        INDCF = CCVAR(II_CC,JJ_CC,BC%KKG,CC_IDCF)
                         IF(INDCF>0) THEN
                            DO IFACE=1,CUT_FACE(INDCF)%NFACE  ! Loop through CFACEs and find the one closest to the particle
                               ICF_NEW = CUT_FACE(INDCF)%CFACE_INDEX(IFACE)
@@ -2100,7 +2234,9 @@ PARTICLE_LOOP: DO IP=1,NLP
             SLIDE_CF  = .FALSE.
             ! Drop if cell with boundary cut-faces found is outside mesh, no CFACEs defined.
             IF (CELL(CELL_INDEX(CUT_FACE(INDCF)%IJK(1),CUT_FACE(INDCF)%IJK(2),CUT_FACE(INDCF)%IJK(3)))%EXTERIOR) THEN
-               IF(ICF_OLD>0) LP%CFACE_INDEX = EXTERNAL_CFACE; CYCLE PARTICLE_LOOP
+               IF(ICF_OLD>0) LP%CFACE_INDEX = EXTERNAL_CFACE
+               SKIP_SPLAT = .TRUE.
+               EXIT TIME_STEP_LOOP
             ENDIF
 
             ICF_MIN = 0
@@ -2260,9 +2396,9 @@ PARTICLE_LOOP: DO IP=1,NLP
                               VEL_VECTOR_2 = VEL_VECTOR_2/NORM2(VEL_VECTOR_2)
                               CALL CROSS_PRODUCT(VEL_VECTOR_1,VEL_VECTOR_2,CFA_NEW_BC%NVEC)
                               ! The surface is tilted; particles go down slope:
-                              LP%U = (VEL_VECTOR_1(1)*COS(THETA_RN)+VEL_VECTOR_1(2)*SIN(THETA_RN))*LPC%HORIZONTAL_VELOCITY
-                              LP%V = (VEL_VECTOR_2(1)*COS(THETA_RN)+VEL_VECTOR_2(2)*SIN(THETA_RN))*LPC%HORIZONTAL_VELOCITY
-                              LP%W = (CFA_NEW_BC%NVEC(1)*COS(THETA_RN)+CFA_NEW_BC%NVEC(2)*SIN(THETA_RN))*LPC%VERTICAL_VELOCITY
+                              LP%U = (VEL_VECTOR_1(1)*COS(THETA_RN)+VEL_VECTOR_2(1)*SIN(THETA_RN))*LPC%HORIZONTAL_VELOCITY
+                              LP%V = (VEL_VECTOR_1(2)*COS(THETA_RN)+VEL_VECTOR_2(2)*SIN(THETA_RN))*LPC%HORIZONTAL_VELOCITY
+                              LP%W = (VEL_VECTOR_1(3)*COS(THETA_RN)+VEL_VECTOR_2(3)*SIN(THETA_RN))*LPC%VERTICAL_VELOCITY
                               LP%CFACE_INDEX = ICF_NEW
                               BC%IOR = 1
                               HIT_SOLID = .TRUE.
@@ -2311,7 +2447,7 @@ PARTICLE_LOOP: DO IP=1,NLP
                      CALL CROSS_PRODUCT(VEL_VECTOR_2,VEL_VECTOR_1,CFA_NEW_BC%NVEC)
                      CFACE_SLOPE : IF (NORM2(VEL_VECTOR_2) > TWENTY_EPSILON_EB .AND. ABS(LP%W) > TWENTY_EPSILON_EB) THEN
                         ! The surface is tilted; particles go down slope:
-                        THETA_RN = ACOS(DOT_NVECNEW_GVEC)
+                        THETA_RN = ACOS(MAX(-1._EB,MIN(1._EB,DOT_NVECNEW_GVEC)))
                         DIST_MIN= ABS(LPC%HORIZONTAL_VELOCITY*COS(THETA_RN)**2+LPC%VERTICAL_VELOCITY*SIN(THETA_RN)**2)
                         VEL_VECTOR_1 = VEL_VECTOR_2/NORM2(VEL_VECTOR_2)
                         LP%U = VEL_VECTOR_1(1)*DIST_MIN
@@ -2355,7 +2491,7 @@ PARTICLE_LOOP: DO IP=1,NLP
 
                   PVEC_L = NORM2(P_VECTOR)
                   IF (PVEC_L>TWENTY_EPSILON_EB) THEN
-                     THETA = ACOS(DOT_PRODUCT(CFA_NEW_BC%NVEC,P_VECTOR/PVEC_L))
+                     THETA = ACOS(MAX(-1._EB,MIN(1._EB,DOT_PRODUCT(CFA_NEW_BC%NVEC,P_VECTOR/PVEC_L))))
                      IF (THETA>PIO2) THEN
                         DELTA = PVEC_L*SIN(THETA-0.5_EB*PI)+TWENTY_EPSILON_EB
                         BC%X = BC%X + DELTA*CFA_NEW_BC%NVEC(1)
@@ -2367,7 +2503,7 @@ PARTICLE_LOOP: DO IP=1,NLP
                   BC%IOR = 1
                   HIT_SOLID = .TRUE.
 
-                  CALL VENT_PARTICLE_EXTRACTION(HIT_SOLID,EXTRACT_PARTICLE,CFACE_INDEX=ICF_NEW)
+                  CALL VENT_PARTICLE_EXTRACTION(LP,LPC,BC,R_D,HIT_SOLID,EXTRACT_PARTICLE,CFACE_INDEX=ICF_NEW)
                   IF (EXTRACT_PARTICLE) EXIT TIME_STEP_LOOP
 
                ENDIF CFACE_ATTACH
@@ -2430,7 +2566,7 @@ PARTICLE_LOOP: DO IP=1,NLP
             IF (WALL(IW)%BOUNDARY_TYPE==SOLID_BOUNDARY) THEN
                LP%WALL_INDEX = IW
                HIT_SOLID = .TRUE.
-               CALL VENT_PARTICLE_EXTRACTION(HIT_SOLID,EXTRACT_PARTICLE,WALL_INDEX=IW)
+               CALL VENT_PARTICLE_EXTRACTION(LP,LPC,BC,R_D,HIT_SOLID,EXTRACT_PARTICLE,WALL_INDEX=IW)
                IF (.NOT. HIT_SOLID) EXIT TRIAL_LOOP
                IF (EXTRACT_PARTICLE) EXIT TIME_STEP_LOOP
                BC%IOR  = IOR_HIT
@@ -2480,7 +2616,13 @@ PARTICLE_LOOP: DO IP=1,NLP
                      LP%W = -LPC%VERTICAL_VELOCITY
                      BC%IOR = 0
                   ELSE
-                     CALL RANDOM_NUMBER(RN)
+                     IF (PART_OMP_ACTIVE) THEN
+                        !$OMP CRITICAL(PART_RNG_CRIT)
+                        CALL RANDOM_NUMBER(RN)
+                        !$OMP END CRITICAL(PART_RNG_CRIT)
+                     ELSE
+                        CALL RANDOM_NUMBER(RN)
+                     ENDIF
                      THETA_RN = TWOPI*REAL(RN,EB)
                      LP%U = LPC%HORIZONTAL_VELOCITY*COS(THETA_RN)
                      LP%V = LPC%HORIZONTAL_VELOCITY*SIN(THETA_RN)
@@ -2488,21 +2630,43 @@ PARTICLE_LOOP: DO IP=1,NLP
                   ENDIF
                CASE (3) DIRECTION
                   IF (LPC%ADHERE_TO_SOLID) THEN
-                     CALL RANDOM_NUMBER(RN)
+                     IF (PART_OMP_ACTIVE) THEN
+                        !$OMP CRITICAL(PART_RNG_CRIT)
+                        CALL RANDOM_NUMBER(RN)
+                        !$OMP END CRITICAL(PART_RNG_CRIT)
+                     ELSE
+                        CALL RANDOM_NUMBER(RN)
+                     ENDIF
                      THETA_RN = TWOPI*REAL(RN,EB)
                      LP%U = LPC%HORIZONTAL_VELOCITY*COS(THETA_RN)
                      LP%V = LPC%HORIZONTAL_VELOCITY*SIN(THETA_RN)
                   ELSE
                      LP%U = 0._EB
                      LP%V = 0._EB
-                     IF (LEVEL_SET_MODE>0 .AND. LP%EMBER) CALL EMBER_IGNITION_MODEL(NM,IP)
+                     IF (LEVEL_SET_MODE>0 .AND. LP%EMBER) THEN
+                        IF (PART_OMP_ACTIVE) THEN
+                           !$OMP CRITICAL(EMBER_IGN_CRIT)
+                           CALL EMBER_IGNITION_MODEL(NM,IP)
+                           !$OMP END CRITICAL(EMBER_IGN_CRIT)
+                        ELSE
+                           CALL EMBER_IGNITION_MODEL(NM,IP)
+                        ENDIF
+                     ENDIF
                   ENDIF
                   LP%W = 0._EB
             END SELECT DIRECTION
 
          ELSEIF (HIT_SOLID .AND. ICF_NEW>0) THEN
 
-            IF (LEVEL_SET_MODE>0 .AND. LP%EMBER) CALL EMBER_IGNITION_MODEL(NM,IP)
+            IF (LEVEL_SET_MODE>0 .AND. LP%EMBER) THEN
+               IF (PART_OMP_ACTIVE) THEN
+                  !$OMP CRITICAL(EMBER_IGN_CRIT)
+                  CALL EMBER_IGNITION_MODEL(NM,IP)
+                  !$OMP END CRITICAL(EMBER_IGN_CRIT)
+               ELSE
+                  CALL EMBER_IGNITION_MODEL(NM,IP)
+               ENDIF
+            ENDIF
 
          ENDIF IF_HIT_SOLID
 
@@ -2511,7 +2675,10 @@ PARTICLE_LOOP: DO IP=1,NLP
       ! If the particle has passed outside of its current mesh and it has not
       ! hit anything, schedule it for removal or adoption by another mesh.
 
-      IF (CELL(IC_NEW)%EXTERIOR .AND. .NOT.HIT_SOLID) CYCLE PARTICLE_LOOP
+      IF (CELL(IC_NEW)%EXTERIOR .AND. .NOT.HIT_SOLID) THEN
+         SKIP_SPLAT = .TRUE.
+         EXIT TIME_STEP_LOOP
+      ENDIF
 
       ! Process the particle if it has hit either a WALL or CFACE
 
@@ -2581,18 +2748,26 @@ PARTICLE_LOOP: DO IP=1,NLP
 
       ENDIF
 
-      ! Store containing volume at new location
-      CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI,YJ,ZK,BC%IIG,BC%JJG,BC%KKG)
-      BC%II = BC%IIG; BC%JJ = BC%JJG; BC%KK = BC%KKG
+      ! Store containing volume at new location (only re-run GET_IJK if position was adjusted after move)
+      IF (BC%X/=X_CHK .OR. BC%Y/=Y_CHK .OR. BC%Z/=Z_CHK) THEN
+         CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI,YJ,ZK,BC%IIG,BC%JJG,BC%KKG)
+         BC%II = BC%IIG; BC%JJ = BC%JJG; BC%KK = BC%KKG
+      ENDIF
       CALL GET_RVC(NM,BC%IIG,BC%JJG,BC%KKG,LP%RVC)
 
    ENDDO TIME_STEP_LOOP
 
    ! If the particle is not stuck to a wall, allow it to be counted again.
 
-   IF (BC%IOR==0 .AND. IOR_ORIGINAL==0) LP%SPLAT = .FALSE.
+   IF (.NOT. SKIP_SPLAT .AND. BC%IOR==0 .AND. IOR_ORIGINAL==0) LP%SPLAT = .FALSE.
 
 ENDDO PARTICLE_LOOP
+!$OMP END PARALLEL DO
+PART_OMP_ACTIVE = .FALSE.
+
+IF (ALLOCATED(GPU_MOVED)) DEALLOCATE(GPU_MOVED)
+
+PART_UVWMAX = MAX(PART_UVWMAX, PART_UVWMAX_LOC)
 
 IF (CC_IBM) CALL CUTFACE_VELOCITIES(NM,U,V,W,CUTFACES=.FALSE.)
 
@@ -2604,41 +2779,45 @@ CALL REMOVE_PARTICLES(T,NM)
 
 T_USED(8)=T_USED(8)+CURRENT_TIME()-TNOW
 
-CONTAINS
+END SUBROUTINE MOVE_PARTICLES
 
 
-!> \brief Move particles attached to solid surfaces
+!> \brief Move particles in the gas phase (module-level for OpenMP thread safety)
 
-SUBROUTINE MOVE_ON_SOLID
+SUBROUTINE MOVE_IN_GAS(T,DT,DT_P,NM,IP,LP,LPC,SF,BC,XI,YJ,ZK,X_OLD,Y_OLD,Z_OLD, &
+                       IIG_OLD,JJG_OLD,KKG_OLD,IC_OLD,R_D,R_D_0,IIG_MU,JJG_MU,KKG_MU,MU_CACHE,PART_UVWMAX_LOC, &
+                       OPT_IR,OPT_JR,OPT_KR,OPT_LOC_FVX,OPT_LOC_FVY,OPT_LOC_FVZ,OPT_HAS_DRAG,OPT_TID)
 
-BC%X = X_OLD + LP%U*DT_P
-BC%Y = Y_OLD + LP%V*DT_P
-BC%Z = Z_OLD + LP%W*DT_P
-
-END SUBROUTINE MOVE_ON_SOLID
-
-
-!> \brief Move particles in the gas phase
-
-SUBROUTINE MOVE_IN_GAS
-
-USE PHYSICAL_FUNCTIONS, ONLY : DRAG, GET_VISCOSITY, SURFACE_DENSITY
+USE PHYSICAL_FUNCTIONS, ONLY : DRAG, MU_RSQMW_Z_T
 USE MATH_FUNCTIONS, ONLY : EVALUATE_RAMP, RANDOM_CHOICE, BOX_MULLER, GRAVITY_VECTOR
 USE SOOT_ROUTINES, ONLY: DROPLET_SCRUBBING
-REAL(EB) :: UBAR,VBAR,WBAR,UREL,VREL,WREL,QREL,RHO_G,TMP_G,MU_FILM, &
-            U_OLD,V_OLD,W_OLD,ZZ_GET(1:N_TRACKED_SPECIES),WAKE_VEL,DROP_VOL_FRAC,RE_WAKE,&
+REAL(EB), INTENT(IN)    :: T,DT,DT_P,XI,YJ,ZK,X_OLD,Y_OLD,Z_OLD,R_D_0
+INTEGER,  INTENT(IN)    :: NM,IP,IIG_OLD,JJG_OLD,KKG_OLD,IC_OLD
+TYPE(LAGRANGIAN_PARTICLE_TYPE),       POINTER, INTENT(IN) :: LP
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER, INTENT(IN) :: LPC
+TYPE(SURFACE_TYPE),                   POINTER, INTENT(IN) :: SF
+TYPE(BOUNDARY_COORD_TYPE),            POINTER, INTENT(IN) :: BC
+REAL(EB), INTENT(INOUT) :: R_D,MU_CACHE,PART_UVWMAX_LOC
+INTEGER,  INTENT(INOUT) :: IIG_MU,JJG_MU,KKG_MU
+INTEGER,  INTENT(IN),    OPTIONAL :: OPT_IR,OPT_JR,OPT_KR,OPT_TID
+REAL(EB), INTENT(INOUT), OPTIONAL :: OPT_LOC_FVX(-1:0,-1:1,-1:1),OPT_LOC_FVY(-1:1,-1:0,-1:1),OPT_LOC_FVZ(-1:1,-1:1,-1:0)
+LOGICAL,  INTENT(INOUT), OPTIONAL :: OPT_HAS_DRAG
+REAL(EB) :: UBAR,VBAR,WBAR,UREL,VREL,WREL,QREL,RHO_G,TMP_G,MU_FILM,MU_NUM,MU_DEN,Z_VAL, &
+            U_OLD,V_OLD,W_OLD,WAKE_VEL,DROP_VOL_FRAC,RE_WAKE,DELTA,&
             WE_G,T_BU_BAG,T_BU_STRIP,MPOM,SFAC,BREAKUP_RADIUS(0:NDC),&
             DD,DD_X,DD_Y,DD_Z,DW_X,DW_Y,DW_Z,K_TERM(3),Y_TERM(3),C_DRAG,A_DRAG,&
             G_LOC(3),DRAG_MAX(3),K_SGS,U_P,KN,M_DOT,&
             EMBER_DENSITY,EMBER_VOLUME,ACCEL_X,ACCEL_Y,ACCEL_Z,&
             LP_FORCE,FACE_VOLS(2,2,2),VEL_G_INT(3),VOL_WGT(2,2,2),&
-            EMBER_PACKING_RATIO,LOCAL_PACKING_RATIO,LPC_GEOM_FACTOR
+            EMBER_PACKING_RATIO,LOCAL_PACKING_RATIO,LPC_GEOM_FACTOR,DFV
 REAL(EB) :: WGT(2,2,2,3),VEL_G(2,2,2)
-REAL(EB), POINTER, DIMENSION(:,:,:) :: FV_D
-REAL(EB) :: BETA
-INTEGER :: IIX,JJY,KKZ,IL,JL,KL,AXIS,N_LPC2
-LOGICAL :: STUCK
+REAL(EB) :: BETA,X_DRAG,EXP_DRAG,PHI1_DRAG,PHI2_DRAG
+REAL     :: RN
+REAL(EB), PARAMETER :: ONTHHALF=0.5_EB**ONTH, B_1=1.7321_EB
+INTEGER :: IIX,JJY,KKZ,IL,JL,KL,AXIS,N_LPC2,ICC,ITMP_G,NS,I_F,J_F,K_F,DI0,DJ0,DK0
+LOGICAL :: STUCK,USE_LOC_DRAG
 TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC2
+TYPE(BOUNDARY_PROP1_TYPE),            POINTER :: B1
 
 ! Save current values of particle velocity components
 
@@ -2683,9 +2862,9 @@ DO AXIS=IAXIS,KAXIS
       VEL_G = W(IL:IL+1,JL:JL+1,KL:KL+1)
    ENDIF
    IF (ICC>0) THEN
-      CALL GET_FACE_IDW(AXIS,IL,JL,KL,BC%X,BC%Y,BC%Z,WGT(:,:,:,AXIS))
+      CALL GET_FACE_IDW(AXIS,IL,JL,KL,BC%X,BC%Y,BC%Z,IIG_OLD,JJG_OLD,KKG_OLD,WGT(:,:,:,AXIS))
    ELSE
-      CALL GET_FACE_TLW(AXIS,IL,JL,KL,BC%X,BC%Y,BC%Z,WGT(:,:,:,AXIS),VEL_G)
+      CALL GET_FACE_TLW(AXIS,IL,JL,KL,BC%X,BC%Y,BC%Z,IC_OLD,IIG_OLD,JJG_OLD,KKG_OLD,WGT(:,:,:,AXIS),VEL_G)
    ENDIF
    VEL_G_INT(AXIS) = SUM(VEL_G*WGT(:,:,:,AXIS))
 ENDDO
@@ -2794,7 +2973,13 @@ IF (LPC%EMBER_PARTICLE) THEN
       ENDDO LPC2_LOOP
       LOCAL_PACKING_RATIO = LOCAL_PACKING_RATIO - EMBER_PACKING_RATIO
       LOCAL_PACKING_RATIO = MAX(MIN(1._EB, LOCAL_PACKING_RATIO),0._EB)
-      CALL RANDOM_NUMBER(RN)
+      IF (PART_OMP_ACTIVE) THEN
+         !$OMP CRITICAL(PART_RNG_CRIT)
+         CALL RANDOM_NUMBER(RN)
+         !$OMP END CRITICAL(PART_RNG_CRIT)
+      ELSE
+         CALL RANDOM_NUMBER(RN)
+      ENDIF
       IF (LOCAL_PACKING_RATIO>TWENTY_EPSILON_EB .AND. &
          RN<(LOCAL_PACKING_RATIO*EMBER_PACKING_RATIO)**LPC%EMBER_SNAG_FACTOR) THEN
          STUCK=.TRUE.
@@ -2825,14 +3010,29 @@ DRAG_LAW_SELECT: SELECT CASE (LPC%DRAG_LAW)
 
    CASE DEFAULT
 
-      TMP_G  = MAX(TMPMIN,TMP(IIG_OLD,JJG_OLD,KKG_OLD))
-      ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(IIG_OLD,JJG_OLD,KKG_OLD,1:N_TRACKED_SPECIES)
-      CALL GET_VISCOSITY(ZZ_GET,MU_FILM,TMP_G)
+      IF (IIG_OLD==IIG_MU .AND. JJG_OLD==JJG_MU .AND. KKG_OLD==KKG_MU) THEN
+         MU_FILM = MU_CACHE
+      ELSE
+         TMP_G  = MAX(TMPMIN,TMP(IIG_OLD,JJG_OLD,KKG_OLD))
+         ITMP_G = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_G)))
+         MU_NUM = 0._EB
+         MU_DEN = 0._EB
+         DO NS=1,N_TRACKED_SPECIES
+            Z_VAL  = ZZ(IIG_OLD,JJG_OLD,KKG_OLD,NS)
+            MU_NUM = MU_NUM + MU_RSQMW_Z_T(NS,ITMP_G)*Z_VAL
+            MU_DEN = MU_DEN + RSQ_MW_Z(NS)*Z_VAL
+         ENDDO
+         MU_FILM  = MU_NUM / MU_DEN
+         IIG_MU   = IIG_OLD
+         JJG_MU   = JJG_OLD
+         KKG_MU   = KKG_OLD
+         MU_CACHE = MU_FILM
+      ENDIF
       LP%RE  = RHO_G*QREL*2._EB*R_D/MU_FILM
       KN = 0._EB
       IF (LP%RE<1._EB) KN = MU_FILM*SQRT(0.5_EB*PI/(PBAR(KKG_OLD,PRESSURE_ZONE(IIG_OLD,JJG_OLD,KKG_OLD))*RHO_G))/(2._EB*R_D)
-      ! Reynolds number based on hydraulic diameter for circular or square disk
-      IF (LPC%DRAG_LAW==DISK_DRAG) LP%RE = RHO_G*QREL*SQRT(B1%AREA/2._EB)/MU_FILM
+      ! Reynolds number based on hydraulic diameter for circular or square disk / tumbling firebrand
+      IF (LPC%DRAG_LAW==DISK_DRAG .OR. LPC%DRAG_LAW==FIREBRAND_DRAG) LP%RE = RHO_G*QREL*SQRT(B1%AREA/2._EB)/MU_FILM
       C_DRAG = DRAG(LP%RE,LPC%DRAG_LAW,KN)
 
       ! Primary break-up model
@@ -2870,10 +3070,18 @@ DRAG_LAW_SELECT: SELECT CASE (LPC%DRAG_LAW)
                IF (LPC%MONODISPERSE) THEN
                   R_D = ONTHHALF*R_D
                ELSE
-                  DO WHILE (R_D >= R_D_0)
-                     BREAKUP_RADIUS = LPC%BREAKUP_RATIO*R_D_0*LPC%BREAKUP_R_CNF(:)
-                     CALL RANDOM_CHOICE(LPC%BREAKUP_CNF(:),BREAKUP_RADIUS,NDC,R_D)
-                  END DO
+                  BREAKUP_RADIUS = LPC%BREAKUP_RATIO*R_D_0*LPC%BREAKUP_R_CNF(:)
+                  IF (PART_OMP_ACTIVE) THEN
+                     !$OMP CRITICAL(PART_RNG_CRIT)
+                     DO WHILE (R_D >= R_D_0)
+                        CALL RANDOM_CHOICE(LPC%BREAKUP_CNF(:),BREAKUP_RADIUS,NDC,R_D)
+                     END DO
+                     !$OMP END CRITICAL(PART_RNG_CRIT)
+                  ELSE
+                     DO WHILE (R_D >= R_D_0)
+                        CALL RANDOM_CHOICE(LPC%BREAKUP_CNF(:),BREAKUP_RADIUS,NDC,R_D)
+                     END DO
+                  ENDIF
                   R_D = MAX(R_D,1.1_EB*LPC%MINIMUM_DIAMETER/2._EB)
                ENDIF
                LP%RE    = RHO_G*QREL*2._EB*R_D/MU_FILM
@@ -2913,8 +3121,12 @@ IF (LPC%DRAG_LAW/=SCREEN_DRAG .AND. LPC%DRAG_LAW/=POROUS_DRAG) THEN
          !       and accounts for random orientations of other geometries
          CASE(SURF_CARTESIAN)
             A_DRAG = 2._EB*SF%LENGTH*SF%WIDTH*LPC%SHAPE_FACTOR
-            ! For disk drag, allow for different area for each particle
-            IF (LPC%DRAG_LAW==DISK_DRAG) A_DRAG = B1%AREA/2._EB
+            ! For disk drag, use full broadside area; for tumbling firebrand drag, use Cauchy mean projected area
+            IF (LPC%DRAG_LAW==DISK_DRAG) THEN
+               A_DRAG = B1%AREA/2._EB
+            ELSEIF (LPC%DRAG_LAW==FIREBRAND_DRAG) THEN
+               A_DRAG = B1%AREA*LPC%SHAPE_FACTOR
+            ENDIF
          CASE(SURF_CYLINDRICAL)
             A_DRAG = 2._EB*PI*R_D*SF%LENGTH*LPC%SHAPE_FACTOR
          CASE(SURF_SPHERICAL)
@@ -2946,19 +3158,24 @@ PARTICLE_NON_STATIC_IF: IF (.NOT.LPC%STATIC .OR. (LP%EMBER .AND. .NOT.STUCK)) TH
 
    G_LOC = GRAVITY_VECTOR(T,X_OLD)
 
-   ! Update particle velocity
+   ! Update particle velocity and position via exact exponential integrator (phi1/phi2)
 
    BETA = 0.5_EB*RHO_G*C_DRAG*A_DRAG*QREL/LP%MASS
+   X_DRAG = BETA*DT_P
 
-   IF (BETA>TWENTY_EPSILON_EB) THEN
-      LP%U = UBAR + (UREL-G_LOC(IAXIS)/BETA)*EXP(-BETA*DT_P) + G_LOC(IAXIS)/BETA
-      LP%V = VBAR + (VREL-G_LOC(JAXIS)/BETA)*EXP(-BETA*DT_P) + G_LOC(JAXIS)/BETA
-      LP%W = WBAR + (WREL-G_LOC(KAXIS)/BETA)*EXP(-BETA*DT_P) + G_LOC(KAXIS)/BETA
+   IF (X_DRAG < 1.E-4_EB) THEN
+      EXP_DRAG = 1._EB - X_DRAG*(1._EB - X_DRAG*(0.5_EB - X_DRAG*(ONSI - X_DRAG/24._EB)))
+      PHI1_DRAG = 1._EB - 0.5_EB*X_DRAG*(1._EB - ONTH*X_DRAG*(1._EB - 0.25_EB*X_DRAG))
+      PHI2_DRAG = 0.5_EB - ONSI*X_DRAG*(1._EB - 0.25_EB*X_DRAG*(1._EB - 0.2_EB*X_DRAG))
    ELSE
-      LP%U = U_OLD + DT_P*G_LOC(IAXIS)
-      LP%V = V_OLD + DT_P*G_LOC(JAXIS)
-      LP%W = W_OLD + DT_P*G_LOC(KAXIS)
+      EXP_DRAG = EXP(-X_DRAG)
+      PHI1_DRAG = (1._EB - EXP_DRAG)/X_DRAG
+      PHI2_DRAG = (1._EB - PHI1_DRAG)/X_DRAG
    ENDIF
+
+   LP%U = UBAR + UREL*EXP_DRAG + G_LOC(IAXIS)*DT_P*PHI1_DRAG
+   LP%V = VBAR + VREL*EXP_DRAG + G_LOC(JAXIS)*DT_P*PHI1_DRAG
+   LP%W = WBAR + WREL*EXP_DRAG + G_LOC(KAXIS)*DT_P*PHI1_DRAG
 
    ! Fluid momentum source term
 
@@ -2974,13 +3191,21 @@ PARTICLE_NON_STATIC_IF: IF (.NOT.LPC%STATIC .OR. (LP%EMBER .AND. .NOT.STUCK)) TH
       ACCEL_Z  = 0._EB
    ENDIF
 
-   ! Update particle position
+   ! Update particle position (exact analytical integral of exponential velocity trajectory)
 
-   BC%X = X_OLD + 0.5_EB*DT_P*(LP%U+U_OLD)
-   BC%Y = Y_OLD + 0.5_EB*DT_P*(LP%V+V_OLD)
-   BC%Z = Z_OLD + 0.5_EB*DT_P*(LP%W+W_OLD)
+   BC%X = X_OLD + DT_P*(UBAR + UREL*PHI1_DRAG + G_LOC(IAXIS)*DT_P*PHI2_DRAG)
+   BC%Y = Y_OLD + DT_P*(VBAR + VREL*PHI1_DRAG + G_LOC(JAXIS)*DT_P*PHI2_DRAG)
+   BC%Z = Z_OLD + DT_P*(WBAR + WREL*PHI1_DRAG + G_LOC(KAXIS)*DT_P*PHI2_DRAG)
 
-   IF (AEROSOL_SCRUBBING) CALL DROPLET_SCRUBBING(IP,NM,DT,DT_P)
+   IF (AEROSOL_SCRUBBING) THEN
+      IF (PART_OMP_ACTIVE) THEN
+         !$OMP CRITICAL(PART_SCRUB_CRIT)
+         CALL DROPLET_SCRUBBING(IP,NM,DT,DT_P)
+         !$OMP END CRITICAL(PART_SCRUB_CRIT)
+      ELSE
+         CALL DROPLET_SCRUBBING(IP,NM,DT,DT_P)
+      ENDIF
+   ENDIF
 
    IF (TWO_D) THEN
       BC%Y = Y_OLD
@@ -2988,7 +3213,8 @@ PARTICLE_NON_STATIC_IF: IF (.NOT.LPC%STATIC .OR. (LP%EMBER .AND. .NOT.STUCK)) TH
       ACCEL_Y  = 0._EB
    ENDIF
 
-   IF (PARTICLE_CFL) PART_UVWMAX = MAX(PART_UVWMAX,MAX( ABS(LP%U)*RDX(IIG_OLD),ABS(LP%V)*RDY(JJG_OLD),ABS(LP%W)*RDZ(KKG_OLD)))
+   IF (PARTICLE_CFL) PART_UVWMAX_LOC = MAX(PART_UVWMAX_LOC, &
+      MAX(ABS(LP%U)*RDX(IIG_OLD),ABS(LP%V)*RDY(JJG_OLD),ABS(LP%W)*RDZ(KKG_OLD)))
 
 ELSE PARTICLE_NON_STATIC_IF ! Drag calculation for stationary, airborne particles
 
@@ -3001,9 +3227,20 @@ ELSE PARTICLE_NON_STATIC_IF ! Drag calculation for stationary, airborne particle
          ACCEL_Z = -WBAR*BETA
       CASE (SCREEN_DRAG)
          IF (QREL > 0.015_EB .AND. LPC%FREE_AREA_FRACTION < 1.0_EB ) THEN ! Testing shows below this can have instability
-            TMP_G  = MAX(TMPMIN,TMP(IIG_OLD,JJG_OLD,KKG_OLD))
-            ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(IIG_OLD,JJG_OLD,KKG_OLD,1:N_TRACKED_SPECIES)
-            CALL GET_VISCOSITY(ZZ_GET,MU_FILM,TMP_G)
+            IF (IIG_OLD==IIG_MU .AND. JJG_OLD==JJG_MU .AND. KKG_OLD==KKG_MU) THEN
+               MU_FILM = MU_CACHE
+            ELSE
+               TMP_G  = MAX(TMPMIN,TMP(IIG_OLD,JJG_OLD,KKG_OLD))
+               ITMP_G = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_G)))
+               MU_NUM = 0._EB ; MU_DEN = 0._EB
+               DO NS=1,N_TRACKED_SPECIES
+                  Z_VAL  = ZZ(IIG_OLD,JJG_OLD,KKG_OLD,NS)
+                  MU_NUM = MU_NUM + MU_RSQMW_Z_T(NS,ITMP_G)*Z_VAL
+                  MU_DEN = MU_DEN + RSQ_MW_Z(NS)*Z_VAL
+               ENDDO
+               MU_FILM = MU_NUM / MU_DEN
+               IIG_MU = IIG_OLD ; JJG_MU = JJG_OLD ; KKG_MU = KKG_OLD ; MU_CACHE = MU_FILM
+            ENDIF
             Y_TERM = LPC%DRAG_COEFFICIENT * RHO_G /SQRT(LPC%PERMEABILITY)*QREL*ABS(ORIENTATION_VECTOR(1:3,LPC%ORIENTATION_INDEX))
             K_TERM = MU_FILM/LPC%PERMEABILITY*ABS(ORIENTATION_VECTOR(1:3,LPC%ORIENTATION_INDEX))
             SFAC = 2._EB*LP%RADIUS*LP%RVC/RHO_G
@@ -3016,9 +3253,20 @@ ELSE PARTICLE_NON_STATIC_IF ! Drag calculation for stationary, airborne particle
             ACCEL_Z = 0._EB
          ENDIF
       CASE (POROUS_DRAG)
-         TMP_G  = MAX(TMPMIN,TMP(IIG_OLD,JJG_OLD,KKG_OLD))
-         ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(IIG_OLD,JJG_OLD,KKG_OLD,1:N_TRACKED_SPECIES)
-         CALL GET_VISCOSITY(ZZ_GET,MU_FILM,TMP_G)
+         IF (IIG_OLD==IIG_MU .AND. JJG_OLD==JJG_MU .AND. KKG_OLD==KKG_MU) THEN
+            MU_FILM = MU_CACHE
+         ELSE
+            TMP_G  = MAX(TMPMIN,TMP(IIG_OLD,JJG_OLD,KKG_OLD))
+            ITMP_G = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_G)))
+            MU_NUM = 0._EB ; MU_DEN = 0._EB
+            DO NS=1,N_TRACKED_SPECIES
+               Z_VAL  = ZZ(IIG_OLD,JJG_OLD,KKG_OLD,NS)
+               MU_NUM = MU_NUM + MU_RSQMW_Z_T(NS,ITMP_G)*Z_VAL
+               MU_DEN = MU_DEN + RSQ_MW_Z(NS)*Z_VAL
+            ENDDO
+            MU_FILM = MU_NUM / MU_DEN
+            IIG_MU = IIG_OLD ; JJG_MU = JJG_OLD ; KKG_MU = KKG_OLD ; MU_CACHE = MU_FILM
+         ENDIF
          Y_TERM = LPC%DRAG_COEFFICIENT * RHO_G /SQRT(LPC%PERMEABILITY)*QREL
          K_TERM = MU_FILM/LPC%PERMEABILITY
          SFAC = 1._EB/RHO_G
@@ -3033,11 +3281,11 @@ ELSE PARTICLE_NON_STATIC_IF ! Drag calculation for stationary, airborne particle
       ACCEL_Y  = 0._EB
       DRAG_MAX(2) = 0._EB
    ENDIF
-   IF (ANY(ABS(DRAG_MAX)>PART_UVWMAX)) PART_UVWMAX = MAX(PART_UVWMAX,MAXVAL(DRAG_MAX))
+   IF (ANY(ABS(DRAG_MAX)>PART_UVWMAX_LOC)) PART_UVWMAX_LOC = MAX(PART_UVWMAX_LOC,MAXVAL(DRAG_MAX))
 
 ENDIF PARTICLE_NON_STATIC_IF
 
-! Distribute particle drag onto the mesh
+! Distribute particle drag onto the mesh (atomic updates for OpenMP safety)
 
 LP%ACCEL_X = LP%ACCEL_X + ACCEL_X
 LP%ACCEL_Y = LP%ACCEL_Y + ACCEL_Y
@@ -3048,20 +3296,92 @@ DO AXIS=IAXIS,KAXIS
    IF (AXIS == IAXIS) THEN
       LP_FORCE = ACCEL_X/LP%RVC
       IL       = FLOOR(XI)
-      FV_D     => FVX_D
    ELSEIF (AXIS == JAXIS) THEN
       LP_FORCE = ACCEL_Y/LP%RVC
       JL       = FLOOR(YJ)
-      FV_D     => FVY_D
-   ELSEIF (AXIS == KAXIS) THEN
+   ELSE
       LP_FORCE = ACCEL_Z/LP%RVC
       KL       = FLOOR(ZK)
-      FV_D     => FVZ_D
    ENDIF
+   IF (LP_FORCE == 0._EB) CYCLE
    CALL GET_FACE_VOLUMES(AXIS,IL,JL,KL,FACE_VOLS)
    VOL_WGT = FACE_VOLS*WGT(:,:,:,AXIS)
    IF (ANY(VOL_WGT>TWENTY_EPSILON_EB)) VOL_WGT=WGT(:,:,:,AXIS)/SUM(VOL_WGT)
-   FV_D(IL:IL+1, JL:JL+1, KL:KL+1) = FV_D(IL:IL+1, JL:JL+1, KL:KL+1) - LP_FORCE*VOL_WGT
+   USE_LOC_DRAG = PRESENT(OPT_IR) .AND. PRESENT(OPT_HAS_DRAG)
+   IF (USE_LOC_DRAG) THEN
+      DI0 = IL - OPT_IR ; DJ0 = JL - OPT_JR ; DK0 = KL - OPT_KR
+      SELECT CASE(AXIS)
+         CASE(IAXIS)
+            IF (DI0 == -1 .AND. DJ0 >= -1 .AND. DJ0 <= 0 .AND. DK0 >= -1 .AND. DK0 <= 0) THEN
+               OPT_LOC_FVX(-1:0,DJ0:DJ0+1,DK0:DK0+1) = OPT_LOC_FVX(-1:0,DJ0:DJ0+1,DK0:DK0+1) - LP_FORCE*VOL_WGT
+               OPT_HAS_DRAG = .TRUE.
+            ELSEIF (PART_OMP_ACTIVE) THEN
+               CALL PART_OVF_PUSH(OPT_TID,IAXIS,IL,JL,KL,-LP_FORCE*VOL_WGT)
+            ELSE
+               FVX_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVX_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+            ENDIF
+         CASE(JAXIS)
+            IF (DI0 >= -1 .AND. DI0 <= 0 .AND. DJ0 == -1 .AND. DK0 >= -1 .AND. DK0 <= 0) THEN
+               OPT_LOC_FVY(DI0:DI0+1,-1:0,DK0:DK0+1) = OPT_LOC_FVY(DI0:DI0+1,-1:0,DK0:DK0+1) - LP_FORCE*VOL_WGT
+               OPT_HAS_DRAG = .TRUE.
+            ELSEIF (PART_OMP_ACTIVE) THEN
+               CALL PART_OVF_PUSH(OPT_TID,JAXIS,IL,JL,KL,-LP_FORCE*VOL_WGT)
+            ELSE
+               FVY_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVY_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+            ENDIF
+         CASE(KAXIS)
+            IF (DI0 >= -1 .AND. DI0 <= 0 .AND. DJ0 >= -1 .AND. DJ0 <= 0 .AND. DK0 == -1) THEN
+               OPT_LOC_FVZ(DI0:DI0+1,DJ0:DJ0+1,-1:0) = OPT_LOC_FVZ(DI0:DI0+1,DJ0:DJ0+1,-1:0) - LP_FORCE*VOL_WGT
+               OPT_HAS_DRAG = .TRUE.
+            ELSEIF (PART_OMP_ACTIVE) THEN
+               CALL PART_OVF_PUSH(OPT_TID,KAXIS,IL,JL,KL,-LP_FORCE*VOL_WGT)
+            ELSE
+               FVZ_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVZ_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+            ENDIF
+      END SELECT
+   ELSEIF (PART_OMP_ACTIVE) THEN
+      SELECT CASE(AXIS)
+         CASE(IAXIS)
+            DO K_F=1,2
+               DO J_F=1,2
+                  DO I_F=1,2
+                     DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
+                     !$OMP ATOMIC UPDATE
+                     FVX_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVX_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+                  ENDDO
+               ENDDO
+            ENDDO
+         CASE(JAXIS)
+            DO K_F=1,2
+               DO J_F=1,2
+                  DO I_F=1,2
+                     DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
+                     !$OMP ATOMIC UPDATE
+                     FVY_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVY_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+                  ENDDO
+               ENDDO
+            ENDDO
+         CASE(KAXIS)
+            DO K_F=1,2
+               DO J_F=1,2
+                  DO I_F=1,2
+                     DFV = LP_FORCE*VOL_WGT(I_F,J_F,K_F)
+                     !$OMP ATOMIC UPDATE
+                     FVZ_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) = FVZ_D(IL+I_F-1,JL+J_F-1,KL+K_F-1) - DFV
+                  ENDDO
+               ENDDO
+            ENDDO
+      END SELECT
+   ELSE
+      SELECT CASE(AXIS)
+         CASE(IAXIS)
+            FVX_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVX_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+         CASE(JAXIS)
+            FVY_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVY_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+         CASE(KAXIS)
+            FVZ_D(IL:IL+1,JL:JL+1,KL:KL+1) = FVZ_D(IL:IL+1,JL:JL+1,KL:KL+1) - LP_FORCE*VOL_WGT
+      END SELECT
+   ENDIF
 ENDDO
 
 ! store C_DRAG for output
@@ -3084,14 +3404,19 @@ END SUBROUTINE MOVE_IN_GAS
 !> this velocity is greater than a user-specified minimum (PARTICLE_EXTRACTION_VELOCITY) OR if a droplet has
 !> hit the floor (BC%Z<ZS) and the floor is POROUS, remove it.
 
-SUBROUTINE VENT_PARTICLE_EXTRACTION(HIT_SOLID,EXTRACT,WALL_INDEX,CFACE_INDEX)
+SUBROUTINE VENT_PARTICLE_EXTRACTION(LP,LPC,BC,R_D,HIT_SOLID,EXTRACT,WALL_INDEX,CFACE_INDEX)
 
 USE GEOMETRY_FUNCTIONS, ONLY: SEARCH_OTHER_MESHES
+TYPE(LAGRANGIAN_PARTICLE_TYPE),       POINTER, INTENT(IN) :: LP
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER, INTENT(IN) :: LPC
+TYPE(BOUNDARY_COORD_TYPE),            POINTER, INTENT(IN) :: BC
+REAL(EB), INTENT(IN) :: R_D
 LOGICAL, INTENT(OUT) :: EXTRACT
 LOGICAL, INTENT(INOUT) :: HIT_SOLID
 LOGICAL :: SET_EXTRACT
 INTEGER, INTENT(IN), OPTIONAL :: WALL_INDEX,CFACE_INDEX
 INTEGER :: SURF_INDEX,NOM,IIO,JJO,KKO
+REAL(EB) :: DMPUA
 TYPE (BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE (BOUNDARY_PROP2_TYPE), POINTER :: B2
 TYPE (BOUNDARY_COORD_TYPE), POINTER :: BCX
@@ -3116,7 +3441,13 @@ ELSEIF (PRESENT(CFACE_INDEX)) THEN
 ENDIF
 
 IF (ACCUMULATE_WATER .AND. .NOT.LP%SPLAT .AND. LPC%ADHERE_TO_SOLID) THEN
-   B2%A_LP_MPUA(LPC%ARRAY_INDEX) = B2%A_LP_MPUA(LPC%ARRAY_INDEX) + LP%PWT*LPC%FTPR*R_D**3/B1%AREA
+   DMPUA = LP%PWT*LPC%FTPR*R_D**3/B1%AREA
+   IF (PART_OMP_ACTIVE) THEN
+      !$OMP ATOMIC UPDATE
+      B2%A_LP_MPUA(LPC%ARRAY_INDEX) = B2%A_LP_MPUA(LPC%ARRAY_INDEX) + DMPUA
+   ELSE
+      B2%A_LP_MPUA(LPC%ARRAY_INDEX) = B2%A_LP_MPUA(LPC%ARRAY_INDEX) + DMPUA
+   ENDIF
    LP%SPLAT = .TRUE.
 ENDIF
 
@@ -3265,11 +3596,12 @@ END FUNCTION SHAPE_DEFORMATION
 !> \param P_Z Sample point location in z
 !> \param IWD 2x2x2 matrix of weights for cartesian faces
 
-SUBROUTINE GET_FACE_IDW(AXIS,I,J,K,P_X,P_Y,P_Z,IDW)
+SUBROUTINE GET_FACE_IDW(AXIS,I,J,K,P_X,P_Y,P_Z,IIG_OLD,JJG_OLD,KKG_OLD,IDW)
 
+USE COMPLEX_GEOMETRY, ONLY: CC_FGSC
 REAL(EB), INTENT(IN) :: P_X,P_Y,P_Z
 REAL(EB), INTENT(OUT) :: IDW(2,2,2)
-INTEGER, INTENT(IN) :: AXIS,I,J,K
+INTEGER, INTENT(IN) :: AXIS,I,J,K,IIG_OLD,JJG_OLD,KKG_OLD
 INTEGER :: II,JJ,KK,ICF
 REAL(EB) :: DIST,D_WGT,XYZ_INT(3)
 REAL(EB), POINTER :: X_F(:),Y_F(:),Z_F(:)
@@ -3349,11 +3681,11 @@ END SUBROUTINE GET_FACE_IDW
 !> \param TLW 2x2x2 matrix of weights for cartesian faces
 !> \param V 2x2x2 array of velocity box corner values
 
-SUBROUTINE GET_FACE_TLW(AXIS,I,J,K,P_X,P_Y,P_Z,TLW,V)
+SUBROUTINE GET_FACE_TLW(AXIS,I,J,K,P_X,P_Y,P_Z,IC_OLD,IIG_OLD,JJG_OLD,KKG_OLD,TLW,V)
 
 REAL(EB), INTENT(IN) :: P_X,P_Y,P_Z
 REAL(EB), INTENT(OUT) :: TLW(0:1,0:1,0:1)
-INTEGER, INTENT(IN) :: AXIS,I,J,K
+INTEGER, INTENT(IN) :: AXIS,I,J,K,IC_OLD,IIG_OLD,JJG_OLD,KKG_OLD
 REAL(EB), INTENT(INOUT) :: V(2,2,2)
 REAL(EB) :: P,PP,R,RR,S,SS
 INTEGER :: IWC(-3:3)
@@ -3494,8 +3826,6 @@ ENDDO
 
 END SUBROUTINE GET_FACE_VOLUMES
 
-END SUBROUTINE MOVE_PARTICLES
-
 
 !> \brief Compute mass and energy transfer between gas and liquid PARTICLEs
 !> \param T Current simulation time (s)
@@ -3504,13 +3834,10 @@ END SUBROUTINE MOVE_PARTICLES
 
 SUBROUTINE PARTICLE_MASS_ENERGY_TRANSFER(T,DT,NM)
 
-USE PHYSICAL_FUNCTIONS, ONLY : GET_FILM_PROPERTIES, GET_MASS_FRACTION,GET_AVERAGE_SPECIFIC_HEAT,&
-                               GET_MOLECULAR_WEIGHT,GET_SPECIFIC_HEAT,GET_MASS_FRACTION_ALL,GET_SENSIBLE_ENTHALPY,&
-                               GET_MW_RATIO, GET_EQUIL_DATA,DROPLET_H_MASS_H_HEAT_GAS,GET_ENTHALPY,GET_TEMPERATURE,&
-                               FORCED_CONVECTION_MODEL
-USE MATH_FUNCTIONS, ONLY: INTERPOLATE1D_UNIFORM,F_B
+USE PHYSICAL_FUNCTIONS, ONLY : ENSURE_THERMO_TABLES_T
 USE COMP_FUNCTIONS, ONLY: SHUTDOWN
 USE OUTPUT_DATA, ONLY: M_DOT,Q_DOT
+USE APPLE_GPU, ONLY: APPLE_PART_EVAP_GAS
 
 REAL(EB), INTENT(IN) :: T,DT
 INTEGER, INTENT(IN) :: NM
@@ -3523,123 +3850,18 @@ REAL(EB), POINTER, DIMENSION(:,:,:) :: TMP_INTERIM
 !< Current gas temperature (K)
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZ_INTERIM
 !< Current gas species mass fractions
-REAL(EB) :: C_DROP2 !< Specific heat of particle (J/kg/K)
-REAL(EB) :: CP !< Specific heat (J/kg/K)
-REAL(EB) :: CP_BAR !< Average specific heat (J/kg/K)
-REAL(EB) :: CP_FILM !< Specific heat of the film (J/kg/K) at the film temperature
-REAL(EB) :: D_FILM !< Diffusivity into air of the droplet species (m2/s) at the film temperature
-REAL(EB) :: DELTA_H_G !< H_S_B - H_S (J)
-REAL(EB) :: DH_V_A_DT !< Temperature derivative of H_VA (J/kg/K)
-REAL(EB) :: H1 !< Sensible enthalpy (J/kg/K)
-REAL(EB) :: H2 !< Sensible enthalpy (J/kg/K)
-REAL(EB) :: H_D_OLD !< Particle enthalpy (J) at the start of a sub time step
-REAL(EB) :: H_G_OLD !< Gas enthalpy (J) at the start of a sub time step
-REAL(EB) :: H_HEAT !< Convection heat transfer coefficient between the particle and the gas (W/m2/K)
-REAL(EB) :: H_L !< Enthalpy of the particle (J)
-REAL(EB) :: H_MASS !< Mass transfer coefficient (m/s)
-REAL(EB) :: H_NEW  !< Total gas and particle enthalpy (J) at the end of a sub time step
-REAL(EB) :: H_S !< Sensible enthalpy of the vapor (J) at the gas temperature
-REAL(EB) :: H_S_B !< Sensible enthalpy of the vapor (J) at the particle temperature
-REAL(EB) :: H_S_G_OLD !< Sensible enthalpy of the gas (J) at the start of a sub time step
-REAL(EB) :: H_V !< Heat of vaporization at the particle temperature (J/kg)
-REAL(EB) :: H_V2 !< Heat of vaporization at the particle temperature (J/kg)
-REAL(EB) :: H_V_A !< Effective heat of vaporization for use in the Clasius-Clapeyron relation (J/kg)
-REAL(EB) :: H_V_REF !< Heat of vaporization at the species heat of vaporization reference temperature (J/kg)
-REAL(EB) :: H_WALL !< Convection heat transfer coefficient between the particle and a surface (W/m2/K)
-REAL(EB) :: K_FILM !< Conducitvity of the film (W/m/K) at the film temperature
-REAL(EB) :: M_GAS !< Mass of the gas (kg) in the grid cell
-REAL(EB) :: M_GAS_NEW !< Mass of gas (kg) in the grid cell at the end of a sub time step
-REAL(EB) :: M_GAS_OLD !< Mass of gas (kg) in a grid cell at the start of a sub time step
-REAL(EB) :: MU_FILM !< Viscosity of the film (kg/m/s) at the film temperature
-REAL(EB) :: MW_GAS !< Molecular weight (kg/kmol) of the gas
-REAL(EB) :: MW_RATIO !< Ratio of average gas molecular weigth to particle species molecular weight
-REAL(EB) :: NU_FAC_GAS !< Nusselt number of a particle in the gas
-REAL(EB) :: NUSSELT !< Nusselt number
-REAL(EB) :: NUSSELT_LIQUID !< Nusselt number for liquid/solid convective heat transfer
-REAL(EB) :: VEL_LIQUID !< Droplet/liquid velocity to be used in convective heat transfer coefficient
-REAL(EB) :: RE_LIQUID !< Reynolds number used in convective heat transfer coefficient
-REAL(EB) :: PR_FILM !< Prandtl number of the film
-REAL(EB) :: Q_CON_GAS !< Convective heat transfer between the particle and the gas (J)
-REAL(EB) :: Q_CON_SUM !< Sum of convective heat transfer between the particle and the surface over subtimesteps (J)
-REAL(EB) :: Q_CON_WALL !< Convective heat transfer between the particle and a surface (J)
-REAL(EB) :: Q_DOT_RAD ! Radiant heat transfer rate to particle (J/s)
-REAL(EB) :: Q_FRAC !< Heat transfer adjustment factor when particle reaches boiling temperature during a sub time step
-REAL(EB) :: Q_RAD !< Net radiation heat transfer to the particle (J)
-REAL(EB) :: Q_RAD_SUM !< Sum of radiant heat transfer to the particle over subtimesteps (J)
-REAL(EB) :: Q_TOT !< Total heat transfer from convection and radiation to the particle (J)
-REAL(EB) :: RHO_FILM !< Density of the film (kg/m3) at the film temperature
-REAL(EB) :: RHO_G !< Current gas density (kg/m3)
-REAL(EB) :: LENGTH !< Length scale used in computing SH and NU
-REAL(EB) :: RE_L !< Particle Reynolds number
-REAL(EB) :: SC_FILM !< Schmidt number of the film
-REAL(EB) :: SHERWOOD !< Particle Sherwood number
-REAL(EB) :: SH_FAC_GAS !< Sherwood number of a particle in the gas
-REAL(EB) :: M_VAP !< Mass evaporated (kg) from the particle in the current sub time step
-REAL(EB) :: M_VAP_MAX !< Maximum allowable evaporation (kg)
-REAL(EB) :: Y_ALL(1:N_SPECIES) !< Mass fraction of all primitive species
-REAL(EB) :: X_DROP !< Equilibirum vapor mole fraction at the particle temperature
-REAL(EB) :: Y_DROP !< Equilibrium vapor mass fraction at the particle temperature
-REAL(EB) :: Y_DROP_A(1) !< Equilibrium vapor mass fraction, array needed for GET_FILM_PROPERTIES
-REAL(EB) :: Y_COND !< Fraction of mass associated with any condensed vapor of the particle species
-REAL(EB) :: Y_GAS !< Vapor fraction of the particle species
-REAL(EB) :: Y_GAS_A(1) !< Vapor fraction of the particle species, array needed for GET_FILM_PROPERTIES
-REAL(EB) :: Y_GAS_NEW !< End of sub time step vapor fraction of the particle species
-REAL(EB) :: X_EQUIL !< Equilibrium vapor mole fraction
-REAL(EB) :: Y_EQUIL !< Equilibrium vapor mass fraction
-REAL(EB) :: U2 !< Relative u-velocity (m/s)
-REAL(EB) :: V2 !< Relative v-velocity (m/s)
-REAL(EB) :: W2 !< Relative w-velocity (m/s)
-REAL(EB) :: VEL !< Relative velocity (m/s)
-REAL(EB) :: WGT !< LAGRANGIAN_PARTICLE%PWT
-REAL(EB) :: A_DROP !< Particle surface area (m2)
-REAL(EB) :: C_DROP !< Specific heat of the particle (J/kg/K) at the current temperature
-REAL(EB) :: DHOR !< Heat of vaporization divided by the gas constant (K).
-REAL(EB) :: FTPR !< 4/3 * PI * Particle density
-REAL(EB) :: M_DROP !< Mass of the  particle (kg)
-REAL(EB) :: R_DROP !< Particle radius (m)
-REAL(EB) :: MW_DROP !< Particle molecular weight (kg/kmol)
-REAL(EB) :: T_BOIL_EFF !< Effective boiling temperature (K) of the particle at the current pressuer
-REAL(EB) :: TMP_G_OLD !< Gas temperature (K) at the start of sub time step
-REAL(EB) :: TMP_G !< Current gas temperature (K)
-REAL(EB) :: TMP_G_I !< Gas temperature during search loop (K)
-REAL(EB) :: TMP_G_NEW !< Gas temperature (K) at the end of a sub time step
-REAL(EB) :: TMP_DROP !< Current particle temperature (K)
-REAL(EB) :: TMP_DROP_NEW !< End of sub time step particle temperature (K)
-REAL(EB) :: TMP_FILM !< Film temperature (K)
-REAL(EB) :: TMP_MELT !< Melting temperaturte of the particle species (K)
-REAL(EB) :: TMP_WALL !< Wall surface temperature (K)
-REAL(EB) :: TMP_WALL_NEW !< New surface temperature (K)
-REAL(EB) :: DT_SUBSTEP !< Current sub time step size (s)
-REAL(EB) :: DT_SUM !< Running sum of completed sub time steps (s)
-REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES)
-REAL(EB) :: ZZ_GET2(1:N_TRACKED_SPECIES)
-REAL(EB) :: RHOCBAR ! Density of solid surface times specific heat the solid surface (J/m3/K)
-REAL(EB) :: MCBAR !< Particle mass time particle specific heat (J/K)
-REAL(EB) :: AGHRHO !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTGOG !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTGOP !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTWOW !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTWOP !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTOG !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DTOP !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DAHVHLDY !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DADYHV !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DADYDTHVHL !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DADYDTHV !< Collection of terms used in contstructing A_COL, B_COL, C_COL, and D_COL
-REAL(EB) :: DYDT !< Temperature derivative of the equilbirum vapor fraciton (1/K)
-REAL(EB) :: A_COL(3) !< Gas temperature terms in LHS of solution
-REAL(EB) :: B_COL(3) !< Particle temperatre terms in LHS of solution
-REAL(EB) :: C_COL(3) !< Wall temperature terms in LHS of solution
-REAL(EB) :: D_VEC(3) !< RHS of solution
-INTEGER :: IP,II,JJ,KK,IW,ICF,N_LPC,ITMP,ITMP2,Y_INDEX,Z_INDEX,Z_INDEX_A(1),I_BOIL,I_MELT,NMAT
-INTEGER :: ARRAY_CASE !< Heat transfer conditions 1=gas only, 2=isothermal wall present, 3=1D wall present
+REAL(EB) :: A_DROP,FTPR,M_DROP,MW_DROP,R_DROP,TMP_MELT
+REAL(EB) :: Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC
+INTEGER :: IP,II,JJ,KK,IW,ICF,N_LPC,Y_INDEX,Z_INDEX,Z_INDEX_A(1),I_MELT
+INTEGER :: NCELLS_MESH,N_ACTIVE,IA,CID,N_THREADS_PART,ICHUNK,N_CHUNKS,IA1,IA2,S_IDX,N_RUNS_PMET
+INTEGER, PARAMETER :: PMET_CHUNK_SZ = 32
 INTEGER(1), ALLOCATABLE, DIMENSION(:) :: PART_WARNING !< Tracks WARNING messages
-!< 1 = Particle in gas only, 2 = Particle on constant temperature surface, 3 = Particle on thermally thick surface
 CHARACTER(MESSAGE_LENGTH) :: MESSAGE
-LOGICAL :: SF_FIXED,SURFACE_DROPLETS
+LOGICAL :: SURFACE_DROPLETS,FATAL_HV_ERR,USE_PMET_BUCKETS,USE_SOA_PMET
+LOGICAL, ALLOCATABLE :: GPU_EVAP_DONE(:)
+TYPE (PART_SOA_TYPE), POINTER :: SOA
 TYPE (LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
-TYPE(BOUNDARY_ONE_D_TYPE), POINTER :: ONE_D
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: LP_B1,B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -3653,6 +3875,7 @@ REAL(EB) :: TNOW
 
 TNOW=CURRENT_TIME()
 CALL POINT_TO_MESH(NM)
+CALL ENSURE_THERMO_TABLES_T()
 
 IF (NLP > 0) PARTICLES_EXISTED = .TRUE.
 
@@ -3662,10 +3885,26 @@ IF (.NOT. PARTICLES_EXISTED .OR. ((.NOT. LIQUID_DROPLETS) .AND. (.NOT. SOLID_PAR
    RETURN
 ENDIF
 
+IF (.NOT. PART_SOA_CONFIG_INIT) CALL PART_SOA_INIT_CONFIG()
+N_THREADS_PART = 1
+!$ N_THREADS_PART = OMP_GET_MAX_THREADS()
+USE_SOA_PMET = (PART_SOA_ENABLED .AND. .NOT. CC_IBM .AND. NLP > 0)
+SOA => MESHES(NM)%PART_SOA
+IF (USE_SOA_PMET) THEN
+   CALL PART_SOA_PREPARE(NM, NEED_EXACT_RUNS=(NLP >= 256 .AND. N_THREADS_PART > 1), DO_TICK=.TRUE.)
+   SOA%PMET_DID_TICK = .TRUE.
+ENDIF
+
 IF (LIQUID_DROPLETS) THEN
 
-   ALLOCATE(PART_WARNING(NLP))
-   PART_WARNING=0
+   IF (USE_SOA_PMET) THEN
+      SOA%PART_WARNING(1:NLP) = 0
+      SOA%GPU_FLAG(1:NLP) = .FALSE.
+   ELSE
+      ALLOCATE(PART_WARNING(NLP), GPU_EVAP_DONE(NLP))
+      PART_WARNING=0
+      GPU_EVAP_DONE=.FALSE.
+   ENDIF
 
    ! Working arrays
 
@@ -3742,7 +3981,6 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
    SS => SPECIES(Y_INDEX)
    TMP_MELT = SS%TMP_MELT
    MW_DROP  = SS%MW
-   CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_V,1),SS%H_V,SS%H_V_REFERENCE_TEMPERATURE,H_V_REF)
    I_MELT   = INT(TMP_MELT)
 
    DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
@@ -3762,27 +4000,51 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
    SURFACE_DROPLETS = .FALSE.
 
-   FILM_SUMMING_LOOP: DO IP=1,NLP
-      LP  => LAGRANGIAN_PARTICLE(IP)
-      LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
-      IF (.NOT.LPC%LIQUID_DROPLET) CYCLE FILM_SUMMING_LOOP
-      IF (LPC%Z_INDEX/=Z_INDEX) CYCLE FILM_SUMMING_LOOP
-      IF (LP%RADIUS<=LPC%KILL_RADIUS) CYCLE FILM_SUMMING_LOOP
-      IF (LP%WALL_INDEX>0) THEN
-         WC => WALL(LP%WALL_INDEX)
-         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
-         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
-      ELSEIF (LP%CFACE_INDEX>0) THEN
-         CFA => CFACE(LP%CFACE_INDEX)
-         B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
-         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
-      ELSE
-         CYCLE FILM_SUMMING_LOOP
+   IF (USE_SOA_PMET) THEN
+      IF (SOA%N_SURFACE > 0) THEN
+         DO S_IDX=1,SOA%N
+            IF (SOA%WALL_IDX(S_IDX)<=0 .AND. SOA%CFACE_IDX(S_IDX)<=0) CYCLE
+            LPC => LAGRANGIAN_PARTICLE_CLASS(SOA%CLASS_IDX(S_IDX))
+            IF (.NOT.LPC%LIQUID_DROPLET) CYCLE
+            IF (LPC%Z_INDEX/=Z_INDEX) CYCLE
+            IF (SOA%R(S_IDX)<=LPC%KILL_RADIUS) CYCLE
+            IF (SOA%WALL_IDX(S_IDX)>0) THEN
+               WC => WALL(SOA%WALL_IDX(S_IDX))
+               B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+               B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+            ELSE
+               CFA => CFACE(SOA%CFACE_IDX(S_IDX))
+               B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+               B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+            ENDIF
+            B2%WORK2 = B2%WORK2 + SOA%PWT(S_IDX)*FOTHPI*SOA%R(S_IDX)**3/B1%AREA
+            B2%WORK3 = B2%WORK3 + SOA%PWT(S_IDX)*PI*(CR2*SOA%R(S_IDX))**2
+            SURFACE_DROPLETS = .TRUE.
+         ENDDO
       ENDIF
-      B2%WORK2 = B2%WORK2 + LP%PWT*FOTHPI*LP%RADIUS**3/B1%AREA  ! WORK2 stores the depth of liquid film
-      B2%WORK3 = B2%WORK3 + LP%PWT*PI*(CR2*LP%RADIUS)**2        ! WORK3 stores total droplet/surface contact area
-      SURFACE_DROPLETS = .TRUE.
-   ENDDO FILM_SUMMING_LOOP
+   ELSE
+      FILM_SUMMING_LOOP: DO IP=1,NLP
+         LP  => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF (.NOT.LPC%LIQUID_DROPLET) CYCLE FILM_SUMMING_LOOP
+         IF (LPC%Z_INDEX/=Z_INDEX) CYCLE FILM_SUMMING_LOOP
+         IF (LP%RADIUS<=LPC%KILL_RADIUS) CYCLE FILM_SUMMING_LOOP
+         IF (LP%WALL_INDEX>0) THEN
+            WC => WALL(LP%WALL_INDEX)
+            B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+            B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+         ELSEIF (LP%CFACE_INDEX>0) THEN
+            CFA => CFACE(LP%CFACE_INDEX)
+            B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+            B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+         ELSE
+            CYCLE FILM_SUMMING_LOOP
+         ENDIF
+         B2%WORK2 = B2%WORK2 + LP%PWT*FOTHPI*LP%RADIUS**3/B1%AREA  ! WORK2 stores the depth of liquid film
+         B2%WORK3 = B2%WORK3 + LP%PWT*PI*(CR2*LP%RADIUS)**2        ! WORK3 stores total droplet/surface contact area
+         SURFACE_DROPLETS = .TRUE.
+      ENDDO FILM_SUMMING_LOOP
+   ENDIF
 
    ! If the total droplet/surface contact area is less than the wall cell area, do not assume a film layer.
 
@@ -3803,18 +4065,655 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
       ENDDO
    ENDIF
 
-   ! Loop through all PARTICLEs within the class and determine mass/energy transfer
+   ! Offload airborne liquid droplet evaporation & heat transfer to Metal GPU (cell-bucketed, race-free)
+   IF (USE_SOA_PMET) THEN
+      CALL APPLE_PART_EVAP_GAS(NM, Z_INDEX, DT, RHO_INTERIM, TMP_INTERIM, &
+                               ZZ_INTERIM(0:IBP1,0:JBP1,0:KBP1,1:N_TRACKED_SPECIES), MVAP_TOT, &
+                               Q_DOT(3), Q_DOT(4), Q_DOT(8), M_DOT(Z_INDEX), SOA%GPU_FLAG(1:NLP))
+      IF (ANY(SOA%GPU_FLAG(1:NLP))) SOA%DIRTY = .TRUE.
+   ELSE
+      CALL APPLE_PART_EVAP_GAS(NM, Z_INDEX, DT, RHO_INTERIM, TMP_INTERIM, &
+                               ZZ_INTERIM(0:IBP1,0:JBP1,0:KBP1,1:N_TRACKED_SPECIES), MVAP_TOT, &
+                               Q_DOT(3), Q_DOT(4), Q_DOT(8), M_DOT(Z_INDEX), GPU_EVAP_DONE)
+   ENDIF
 
-   PARTICLE_LOOP: DO IP=1,NLP
+   Q_DOT_3 = 0._EB ; Q_DOT_4 = 0._EB ; Q_DOT_5 = 0._EB ; Q_DOT_8 = 0._EB
+   M_DOT_Z = 0._EB ; PART_UVWMAX_LOC = 0._EB
+   FATAL_HV_ERR = .FALSE.
 
+   USE_PMET_BUCKETS = (NLP >= 256 .AND. .NOT. CC_IBM .AND. N_THREADS_PART > 1)
+   N_ACTIVE = 0
+
+   IF (USE_SOA_PMET) THEN
+      ! Reuse pre-sorted Morton/linear SoA cell runs directly (zero bucket allocation or linked-list building)
+      IF (USE_PMET_BUCKETS .AND. SOA%RUNS_VALID) THEN
+         N_RUNS_PMET = SOA%N_RUNS
+         IF (N_RUNS_PMET >= 32) THEN
+            N_CHUNKS = (N_RUNS_PMET + PMET_CHUNK_SZ - 1) / PMET_CHUNK_SZ
+            !$OMP PARALLEL DO SCHEDULE(DYNAMIC,1) DEFAULT(SHARED) &
+            !$OMP REDUCTION(+:Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z) &
+            !$OMP REDUCTION(MAX:PART_UVWMAX_LOC) PRIVATE(ICHUNK,IA1,IA2)
+            DO ICHUNK=1,N_CHUNKS
+               IA1 = (ICHUNK-1)*PMET_CHUNK_SZ + 1
+               IA2 = MIN(N_RUNS_PMET, ICHUNK*PMET_CHUNK_SZ)
+               CALL PMET_PROCESS_RANGE(NM,IA1,IA2,.FALSE.,.TRUE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                                       IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                                       RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                                       SOA%PART_WARNING(1:NLP),SOA%GPU_FLAG(1:NLP),FATAL_HV_ERR,MESSAGE, &
+                                       Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC,OPT_SOA_MODE=2)
+            ENDDO
+            !$OMP END PARALLEL DO
+         ELSEIF (N_RUNS_PMET > 0) THEN
+            CALL PMET_PROCESS_RANGE(NM,1,N_RUNS_PMET,.FALSE.,.FALSE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                                    IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                                    RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                                    SOA%PART_WARNING(1:NLP),SOA%GPU_FLAG(1:NLP),FATAL_HV_ERR,MESSAGE, &
+                                    Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC,OPT_SOA_MODE=2)
+         ENDIF
+      ELSEIF (SOA%N > 0) THEN
+         ! Single-threaded Morton-ordered contiguous SoA traversal
+         CALL PMET_PROCESS_RANGE(NM,1,SOA%N,.FALSE.,.FALSE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                                 IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                                 RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                                 SOA%PART_WARNING(1:NLP),SOA%GPU_FLAG(1:NLP),FATAL_HV_ERR,MESSAGE, &
+                                 Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC,OPT_SOA_MODE=1)
+      ENDIF
+   ELSEIF (USE_PMET_BUCKETS) THEN
+      ! Bucket active droplets of this species by gas cell (II,JJ,KK) in ascending IP order for
+      ! race-free, per-cell deterministic OpenMP parallelization (B-07).
+
+      NCELLS_MESH = IBAR*JBAR*KBAR
+      IF (.NOT. ALLOCATED(PMET_CELL_HEAD)) THEN
+         ALLOCATE(PMET_CELL_HEAD(0:NCELLS_MESH))
+         PMET_CELL_HEAD = 0
+      ELSEIF (UBOUND(PMET_CELL_HEAD,1) < NCELLS_MESH) THEN
+         DEALLOCATE(PMET_CELL_HEAD)
+         ALLOCATE(PMET_CELL_HEAD(0:NCELLS_MESH))
+         PMET_CELL_HEAD = 0
+      ENDIF
+      IF (.NOT. ALLOCATED(PMET_PART_NEXT)) THEN
+         ALLOCATE(PMET_PART_NEXT(MAX(1,NLP)))
+      ELSEIF (SIZE(PMET_PART_NEXT) < NLP) THEN
+         DEALLOCATE(PMET_PART_NEXT)
+         ALLOCATE(PMET_PART_NEXT(NLP))
+      ENDIF
+      IF (.NOT. ALLOCATED(PMET_ACTIVE_CELLS)) THEN
+         ALLOCATE(PMET_ACTIVE_CELLS(MAX(1,MIN(NLP,NCELLS_MESH+1))))
+      ELSEIF (SIZE(PMET_ACTIVE_CELLS) < MIN(NLP,NCELLS_MESH+1)) THEN
+         DEALLOCATE(PMET_ACTIVE_CELLS)
+         ALLOCATE(PMET_ACTIVE_CELLS(MIN(NLP,NCELLS_MESH+1)))
+      ENDIF
+
+      DO IP=NLP,1,-1
+         IF (GPU_EVAP_DONE(IP)) CYCLE
+         LP  => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF (LPC%Z_INDEX/=Z_INDEX .OR. .NOT.LPC%LIQUID_DROPLET) CYCLE
+         BC => BOUNDARY_COORD(LP%BC_INDEX)
+         II = BC%IIG ; JJ = BC%JJG ; KK = BC%KKG
+         IF (II>=1 .AND. II<=IBAR .AND. JJ>=1 .AND. JJ<=JBAR .AND. KK>=1 .AND. KK<=KBAR) THEN
+            CID = ((KK-1)*JBAR + (JJ-1))*IBAR + II
+         ELSE
+            CID = 0
+         ENDIF
+         IF (PMET_CELL_HEAD(CID)==0) THEN
+            N_ACTIVE = N_ACTIVE + 1
+            PMET_ACTIVE_CELLS(N_ACTIVE) = CID
+         ENDIF
+         PMET_PART_NEXT(IP) = PMET_CELL_HEAD(CID)
+         PMET_CELL_HEAD(CID) = IP
+      ENDDO
+
+      IF (N_ACTIVE >= 32) THEN
+         N_CHUNKS = (N_ACTIVE + PMET_CHUNK_SZ - 1) / PMET_CHUNK_SZ
+         !$OMP PARALLEL DO SCHEDULE(DYNAMIC,1) DEFAULT(SHARED) &
+         !$OMP REDUCTION(+:Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z) &
+         !$OMP REDUCTION(MAX:PART_UVWMAX_LOC) PRIVATE(ICHUNK,IA1,IA2)
+         DO ICHUNK=1,N_CHUNKS
+            IA1 = (ICHUNK-1)*PMET_CHUNK_SZ + 1
+            IA2 = MIN(N_ACTIVE, ICHUNK*PMET_CHUNK_SZ)
+            CALL PMET_PROCESS_RANGE(NM,IA1,IA2,.TRUE.,.TRUE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                                    IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                                    RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                                    PART_WARNING,GPU_EVAP_DONE,FATAL_HV_ERR,MESSAGE, &
+                                    Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC)
+         ENDDO
+         !$OMP END PARALLEL DO
+      ELSEIF (N_ACTIVE > 0) THEN
+         CALL PMET_PROCESS_RANGE(NM,1,N_ACTIVE,.TRUE.,.FALSE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                                 IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                                 RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                                 PART_WARNING,GPU_EVAP_DONE,FATAL_HV_ERR,MESSAGE, &
+                                 Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC)
+      ENDIF
+
+      DO IA=1,N_ACTIVE
+         PMET_CELL_HEAD(PMET_ACTIVE_CELLS(IA)) = 0
+      ENDDO
+   ELSEIF (NLP > 0) THEN
+      ! Single-threaded linear traversal: 1 call, zero bucketing, zero pointer chasing, zero OpenMP outlining
+      CALL PMET_PROCESS_RANGE(NM,1,NLP,.FALSE.,.FALSE.,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                              IBP1,JBP1,KBP1,LBOUND(ZZ_INTERIM,4),UBOUND(ZZ_INTERIM,4), &
+                              RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                              PART_WARNING,GPU_EVAP_DONE,FATAL_HV_ERR,MESSAGE, &
+                              Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC)
+   ENDIF
+
+   IF (FATAL_HV_ERR) THEN
+      CALL SHUTDOWN(MESSAGE,PROCESS_0_ONLY=.FALSE.)
+      IF (.NOT. USE_SOA_PMET) DEALLOCATE(PART_WARNING, GPU_EVAP_DONE)
+      RETURN
+   ENDIF
+
+   Q_DOT(3) = Q_DOT(3) + Q_DOT_3
+   Q_DOT(4) = Q_DOT(4) + Q_DOT_4
+   Q_DOT(5) = Q_DOT(5) + Q_DOT_5
+   Q_DOT(8) = Q_DOT(8) + Q_DOT_8
+   M_DOT(Z_INDEX) = M_DOT(Z_INDEX) + M_DOT_Z
+   IF (PARTICLE_CFL) PART_UVWMAX = MAX(PART_UVWMAX, PART_UVWMAX_LOC)
+
+   ! Subtract off the incoming radiation absorbed by all surface droplets of this type on each wall cell (B2%WORK3).
+
+   IF (SURFACE_DROPLETS) THEN
+      DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+         B1%Q_RAD_IN = MAX(0._EB,(B1%AREA*B1%Q_RAD_IN-B2%WORK3)/(B1%AREA))
+      ENDDO
+      DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
+         CFA => CFACE(ICF)
+         B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+         B1%Q_RAD_IN = MAX(0._EB,(B1%AREA*B1%Q_RAD_IN-B2%WORK3)/(B1%AREA))
+      ENDDO
+   ENDIF
+
+ENDDO SPECIES_LOOP
+
+IF (.NOT. USE_SOA_PMET) DEALLOCATE(PART_WARNING, GPU_EVAP_DONE)
+
+! Sum up various quantities used in running averages
+
+CALL PARTICLE_RUNNING_AVERAGES
+
+! Remove PARTICLEs that have completely evaporated
+
+CALL REMOVE_PARTICLES(T,NM)
+
+T_USED(8)=T_USED(8)+CURRENT_TIME()-TNOW
+
+CONTAINS
+
+
+!> \brief Sum up various quantities used in running averages
+
+SUBROUTINE PARTICLE_RUNNING_AVERAGES
+
+INTEGER :: I,J,K,R_RUN,P_LOC,S_LOC,I_LOC,J_LOC,K_LOC,ARR_IDX,GEOM_LOC
+REAL(EB) :: DEN_ADD,AREA_ADD,R_LOC,A_LOC,RAF_LOC,OMRAF_LOC,TMP_MIN_LOC,SF_LEN,SF_WID,CELL_DEN,CELL_TMP,CELL_RAD,CELL_AREA
+REAL(EB), POINTER, DIMENSION(:,:,:) :: DROP_DEN,DROP_RAD,DROP_TMP,DROP_AREA
+LOGICAL :: DO_SOA_AVG,DO_OMP_AVG,IS_LIQ,IS_SOL
+
+DROP_AREA => WORK1
+DROP_DEN => WORK4
+DROP_RAD => WORK5
+DROP_TMP => WORK6
+
+DO_SOA_AVG = .FALSE.
+DO_OMP_AVG = .FALSE.
+IF (USE_SOA_PMET) THEN
+   DO_SOA_AVG = (SOA%INITIALIZED .AND. .NOT. SOA%DIRTY)
+   DO_OMP_AVG = (DO_SOA_AVG .AND. NLP >= 256 .AND. N_THREADS_PART > 1 .AND. SOA%RUNS_VALID)
+ENDIF
+
+PART_CLASS_SUM_LOOP: DO N_LPC = 1,N_LAGRANGIAN_CLASSES
+
+   LPC => LAGRANGIAN_PARTICLE_CLASS(N_LPC)
+   IF (LPC%MASSLESS_TRACER .OR. LPC%MASSLESS_TARGET) CYCLE PART_CLASS_SUM_LOOP
+
+   DROP_DEN = 0._EB
+   DROP_TMP = 0._EB
+   DROP_RAD = 0._EB
+   DROP_AREA = 0._EB
+
+   IF (DO_SOA_AVG) THEN
+      IS_LIQ = LPC%LIQUID_DROPLET
+      IS_SOL = LPC%SOLID_PARTICLE
+      GEOM_LOC = 0 ; SF_LEN = 0._EB ; SF_WID = 0._EB
+      IF (.NOT. IS_LIQ) THEN
+         SF => SURFACE(LPC%SURF_INDEX)
+         GEOM_LOC = SF%GEOMETRY
+         SF_LEN   = SF%LENGTH
+         SF_WID   = SF%WIDTH
+      ENDIF
+      IF (DO_OMP_AVG) THEN
+         !$OMP PARALLEL DO SCHEDULE(DYNAMIC,MAX(1,MIN(32,SOA%N_RUNS/(4*N_THREADS_PART)))) DEFAULT(SHARED) &
+         !$OMP PRIVATE(R_RUN,I_LOC,J_LOC,K_LOC,CELL_DEN,CELL_TMP,CELL_RAD,CELL_AREA,P_LOC,S_LOC,R_LOC,A_LOC,DEN_ADD,AREA_ADD)
+         DO R_RUN = 1, SOA%N_RUNS
+            I_LOC = SOA%RUN_I(R_RUN) ; J_LOC = SOA%RUN_J(R_RUN) ; K_LOC = SOA%RUN_K(R_RUN)
+            CELL_DEN = 0._EB ; CELL_TMP = 0._EB ; CELL_RAD = 0._EB ; CELL_AREA = 0._EB
+            DO P_LOC = SOA%RUN_START(R_RUN), SOA%RUN_START(R_RUN+1) - 1
+               IF (SOA%RUNS_IDENTITY) THEN
+                  S_LOC = P_LOC
+               ELSE
+                  S_LOC = SOA%ORD(P_LOC)
+               ENDIF
+               IF (SOA%CLASS_IDX(S_LOC) /= N_LPC) CYCLE
+               IF (SOA%IOR(S_LOC) /= 0 .AND. .NOT. IS_SOL) CYCLE
+               R_LOC = SOA%R(S_LOC)
+               IF (IS_LIQ) THEN
+                  A_LOC = PI*R_LOC*R_LOC
+               ELSE
+                  SELECT CASE(GEOM_LOC)
+                     CASE(SURF_CARTESIAN)
+                        A_LOC = 2._EB*SF_LEN*SF_WID
+                     CASE(SURF_CYLINDRICAL)
+                        A_LOC = 2._EB*SF_LEN*R_LOC
+                     CASE(SURF_SPHERICAL)
+                        A_LOC = PI*R_LOC*R_LOC
+                  END SELECT
+               ENDIF
+               DEN_ADD   = SOA%PWT(S_LOC)*SOA%MASS(S_LOC)*SOA%RVC(S_LOC)
+               AREA_ADD  = SOA%PWT(S_LOC)*A_LOC*SOA%RVC(S_LOC)
+               CELL_DEN  = CELL_DEN  + DEN_ADD
+               CELL_TMP  = CELL_TMP  + DEN_ADD*SOA%TMP(S_LOC)
+               CELL_RAD  = CELL_RAD  + AREA_ADD*R_LOC
+               CELL_AREA = CELL_AREA + AREA_ADD
+            ENDDO
+            IF (CELL_DEN /= 0._EB .OR. CELL_AREA /= 0._EB) THEN
+               DROP_DEN(I_LOC,J_LOC,K_LOC)  = DROP_DEN(I_LOC,J_LOC,K_LOC)  + CELL_DEN
+               DROP_TMP(I_LOC,J_LOC,K_LOC)  = DROP_TMP(I_LOC,J_LOC,K_LOC)  + CELL_TMP
+               DROP_RAD(I_LOC,J_LOC,K_LOC)  = DROP_RAD(I_LOC,J_LOC,K_LOC)  + CELL_RAD
+               DROP_AREA(I_LOC,J_LOC,K_LOC) = DROP_AREA(I_LOC,J_LOC,K_LOC) + CELL_AREA
+            ENDIF
+         ENDDO
+         !$OMP END PARALLEL DO
+         IF (SOA%N_SURFACE > 0) THEN
+            DO S_LOC = 1, SOA%N
+               IF (SOA%CLASS_IDX(S_LOC) /= N_LPC) CYCLE
+               IF (SOA%IOR(S_LOC)/=0 .AND. (SOA%WALL_IDX(S_LOC)>0 .OR. SOA%CFACE_IDX(S_LOC)>0)) THEN
+                  IF (SOA%WALL_IDX(S_LOC)>0) THEN
+                     WC => WALL(SOA%WALL_IDX(S_LOC))
+                     B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+                     B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+                  ELSE
+                     CFA => CFACE(SOA%CFACE_IDX(S_LOC))
+                     B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+                     B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+                  ENDIF
+                  IF (IS_LIQ) THEN
+                     R_DROP = SOA%R(S_LOC)
+                     FTPR   = FOTHPI * LPC%DENSITY
+                     M_DROP = FTPR*R_DROP**3
+                  ELSE
+                     M_DROP = SOA%MASS(S_LOC)
+                  ENDIF
+                  B2%LP_MPUA(LPC%ARRAY_INDEX) = B2%LP_MPUA(LPC%ARRAY_INDEX) + &
+                                                (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*SOA%PWT(S_LOC)*M_DROP/B1%AREA
+               ENDIF
+            ENDDO
+         ENDIF
+      ELSE
+         DO S_LOC = 1, SOA%N
+            IF (SOA%CLASS_IDX(S_LOC) /= N_LPC) CYCLE
+            R_LOC = SOA%R(S_LOC)
+            IF (IS_LIQ) THEN
+               A_LOC = PI*R_LOC*R_LOC
+            ELSE
+               SELECT CASE(GEOM_LOC)
+                  CASE(SURF_CARTESIAN)
+                     A_LOC = 2._EB*SF_LEN*SF_WID
+                  CASE(SURF_CYLINDRICAL)
+                     A_LOC = 2._EB*SF_LEN*R_LOC
+                  CASE(SURF_SPHERICAL)
+                     A_LOC = PI*R_LOC*R_LOC
+               END SELECT
+            ENDIF
+            IF (SOA%IOR(S_LOC)==0 .OR. IS_SOL) THEN
+               I_LOC = SOA%I_CELL(S_LOC) ; J_LOC = SOA%J_CELL(S_LOC) ; K_LOC = SOA%K_CELL(S_LOC)
+               DEN_ADD  = SOA%PWT(S_LOC)*SOA%MASS(S_LOC)*SOA%RVC(S_LOC)
+               AREA_ADD = SOA%PWT(S_LOC)*A_LOC*SOA%RVC(S_LOC)
+               DROP_DEN(I_LOC,J_LOC,K_LOC)  = DROP_DEN(I_LOC,J_LOC,K_LOC)  + DEN_ADD
+               DROP_TMP(I_LOC,J_LOC,K_LOC)  = DROP_TMP(I_LOC,J_LOC,K_LOC)  + DEN_ADD*SOA%TMP(S_LOC)
+               DROP_RAD(I_LOC,J_LOC,K_LOC)  = DROP_RAD(I_LOC,J_LOC,K_LOC)  + AREA_ADD*R_LOC
+               DROP_AREA(I_LOC,J_LOC,K_LOC) = DROP_AREA(I_LOC,J_LOC,K_LOC) + AREA_ADD
+            ENDIF
+            IF (SOA%IOR(S_LOC)/=0 .AND. (SOA%WALL_IDX(S_LOC)>0 .OR. SOA%CFACE_IDX(S_LOC)>0)) THEN
+               IF (SOA%WALL_IDX(S_LOC)>0) THEN
+                  WC => WALL(SOA%WALL_IDX(S_LOC))
+                  B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+                  B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+               ELSE
+                  CFA => CFACE(SOA%CFACE_IDX(S_LOC))
+                  B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+                  B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+               ENDIF
+               IF (IS_LIQ) THEN
+                  FTPR   = FOTHPI * LPC%DENSITY
+                  M_DROP = FTPR*R_LOC**3
+               ELSE
+                  M_DROP = SOA%MASS(S_LOC)
+               ENDIF
+               B2%LP_MPUA(LPC%ARRAY_INDEX) = B2%LP_MPUA(LPC%ARRAY_INDEX) + &
+                                             (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*SOA%PWT(S_LOC)*M_DROP/B1%AREA
+            ENDIF
+         ENDDO
+      ENDIF
+   ELSE
+      PARTICLE_LOOP_2: DO IP=1,NLP
+
+         LP => LAGRANGIAN_PARTICLE(IP)
+         IF (LP%CLASS_INDEX /= N_LPC) CYCLE PARTICLE_LOOP_2
+         BC => BOUNDARY_COORD(LP%BC_INDEX)
+
+         ! Determine the mass of the PARTICLE/particle, depending on whether the particle has a distinct SURFace type.
+
+         IF (LPC%LIQUID_DROPLET) THEN
+            R_DROP = LP%RADIUS
+            A_DROP = PI*R_DROP**2
+         ELSE
+            SF => SURFACE(LPC%SURF_INDEX)
+            R_DROP = LP%RADIUS
+            SELECT CASE(SF%GEOMETRY)
+               CASE(SURF_CARTESIAN)
+                  A_DROP = 2._EB*SF%LENGTH*SF%WIDTH
+               CASE(SURF_CYLINDRICAL)
+                  A_DROP = 2._EB*SF%LENGTH*R_DROP
+               CASE(SURF_SPHERICAL)
+                  A_DROP = PI*R_DROP**2
+            END SELECT
+         ENDIF
+
+         ! Assign particle or PARTICLE mass to the grid cell if the particle/PARTICLE not on a surface
+
+         IF (BC%IOR==0 .OR. LPC%SOLID_PARTICLE) THEN
+            LP_B1 => BOUNDARY_PROP1(LP%B1_INDEX)
+            DEN_ADD  =    LP%PWT*LP%MASS*LP%RVC
+            AREA_ADD =    LP%PWT*A_DROP*LP%RVC
+            DROP_DEN(BC%IIG,BC%JJG,BC%KKG)  = DROP_DEN(BC%IIG,BC%JJG,BC%KKG)  + DEN_ADD
+            DROP_TMP(BC%IIG,BC%JJG,BC%KKG)  = DROP_TMP(BC%IIG,BC%JJG,BC%KKG)  + DEN_ADD*LP_B1%TMP_F
+            DROP_RAD(BC%IIG,BC%JJG,BC%KKG)  = DROP_RAD(BC%IIG,BC%JJG,BC%KKG)  + AREA_ADD*R_DROP
+            DROP_AREA(BC%IIG,BC%JJG,BC%KKG) = DROP_AREA(BC%IIG,BC%JJG,BC%KKG) + AREA_ADD
+         ENDIF
+
+         ! Compute Mass Per Unit Area (MPUA) for a liquid droplet stuck to a solid surface
+
+         IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0)) THEN
+            IF (LP%WALL_INDEX>0) THEN
+               WC => WALL(LP%WALL_INDEX)
+               B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+               B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+            ELSE
+               CFA => CFACE(LP%CFACE_INDEX)
+               B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+               B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+            ENDIF
+            IF (LPC%LIQUID_DROPLET) THEN
+               R_DROP = LP%RADIUS
+               FTPR   = FOTHPI * LPC%DENSITY
+               M_DROP = FTPR*R_DROP**3
+            ELSE
+               M_DROP = LP%MASS
+            ENDIF
+            B2%LP_MPUA(LPC%ARRAY_INDEX) = B2%LP_MPUA(LPC%ARRAY_INDEX) + &
+                                          (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*LP%PWT*M_DROP/B1%AREA
+         ENDIF
+
+      ENDDO PARTICLE_LOOP_2
+   ENDIF
+
+  ! Compute cumulative quantities for PARTICLE "clouds"
+
+   IF (DO_OMP_AVG) THEN
+      ARR_IDX = LPC%ARRAY_INDEX
+      RAF_LOC = LPC%RUNNING_AVERAGE_FACTOR
+      OMRAF_LOC = 1._EB - RAF_LOC
+      IF (LPC%Y_INDEX > 0) THEN
+         TMP_MIN_LOC = SPECIES(LPC%Y_INDEX)%TMP_MELT
+      ELSE
+         TMP_MIN_LOC = TMPM
+      ENDIF
+      !$OMP PARALLEL DO SCHEDULE(STATIC) DEFAULT(SHARED) PRIVATE(I,J,K)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               DROP_RAD(I,J,K) = DROP_RAD(I,J,K)/(DROP_AREA(I,J,K)+TWENTY_EPSILON_EB)
+               DROP_TMP(I,J,K) = DROP_TMP(I,J,K)/(DROP_DEN(I,J,K) +TWENTY_EPSILON_EB)
+               AVG_DROP_RAD(I,J,K,ARR_IDX) = DROP_RAD(I,J,K)
+               AVG_DROP_TMP(I,J,K,ARR_IDX) = MAX(TMP_MIN_LOC, RAF_LOC*AVG_DROP_TMP(I,J,K,ARR_IDX) + OMRAF_LOC*DROP_TMP(I,J,K))
+               AVG_DROP_DEN(I,J,K,ARR_IDX) = RAF_LOC*AVG_DROP_DEN(I,J,K,ARR_IDX) + OMRAF_LOC*DROP_DEN(I,J,K)
+               AVG_DROP_AREA(I,J,K,ARR_IDX) = RAF_LOC*AVG_DROP_AREA(I,J,K,ARR_IDX) + OMRAF_LOC*DROP_AREA(I,J,K)
+               IF (AVG_DROP_DEN(I,J,K,ARR_IDX)<0.0001_EB .AND. ABS(DROP_DEN(I,J,K))<TWENTY_EPSILON_EB) &
+                  AVG_DROP_DEN(I,J,K,ARR_IDX) = 0.0_EB
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+   ELSE
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               DROP_RAD(I,J,K) = DROP_RAD(I,J,K)/(DROP_AREA(I,J,K)+TWENTY_EPSILON_EB)
+               DROP_TMP(I,J,K) = DROP_TMP(I,J,K)/(DROP_DEN(I,J,K) +TWENTY_EPSILON_EB)
+               AVG_DROP_RAD(I,J,K,LPC%ARRAY_INDEX ) = DROP_RAD(I,J,K)
+               AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ) = LPC%RUNNING_AVERAGE_FACTOR*AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ) + &
+                  (1._EB-LPC%RUNNING_AVERAGE_FACTOR)*DROP_TMP(I,J,K)
+               IF (LPC%Y_INDEX>0) THEN
+                  AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ) = MAX(SPECIES(LPC%Y_INDEX)%TMP_MELT,AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ))
+               ELSE
+                  AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ) = MAX(TMPM,AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ))
+               ENDIF
+               AVG_DROP_DEN(I,J,K,LPC%ARRAY_INDEX ) = LPC%RUNNING_AVERAGE_FACTOR*AVG_DROP_DEN(I,J,K,LPC%ARRAY_INDEX ) + &
+                  (1._EB-LPC%RUNNING_AVERAGE_FACTOR)*DROP_DEN(I,J,K)
+               AVG_DROP_AREA(I,J,K,LPC%ARRAY_INDEX) = LPC%RUNNING_AVERAGE_FACTOR*AVG_DROP_AREA(I,J,K,LPC%ARRAY_INDEX) + &
+                  (1._EB-LPC%RUNNING_AVERAGE_FACTOR)*DROP_AREA(I,J,K)
+               IF (AVG_DROP_DEN(I,J,K,LPC%ARRAY_INDEX )<0.0001_EB .AND. ABS(DROP_DEN(I,J,K))<TWENTY_EPSILON_EB) &
+                  AVG_DROP_DEN(I,J,K,LPC%ARRAY_INDEX ) = 0.0_EB
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
+
+   ! Compute mean liquid droplet temperature (LP_TEMP) on the walls
+
+   IF (LPC%LIQUID_DROPLET) THEN
+
+      ! Initialize work array for storing droplet total area
+
+      DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+         B2%WORK2 = 0._EB  ! drop area
+      ENDDO
+      DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
+         CFA => CFACE(ICF)
+         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+         B2%WORK2 = 0._EB  ! drop area
+      ENDDO
+
+      IF (DO_SOA_AVG) THEN
+         IF (SOA%N_SURFACE > 0) THEN
+            DO S_LOC = 1, SOA%N
+               IF (SOA%CLASS_IDX(S_LOC) /= N_LPC) CYCLE
+               IF (SOA%IOR(S_LOC)/=0 .AND. (SOA%WALL_IDX(S_LOC)>0 .OR. SOA%CFACE_IDX(S_LOC)>0)) THEN
+                  IF (SOA%WALL_IDX(S_LOC)>0) THEN
+                     WC => WALL(SOA%WALL_IDX(S_LOC))
+                     B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+                  ELSE
+                     CFA => CFACE(SOA%CFACE_IDX(S_LOC))
+                     B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+                  ENDIF
+                  R_DROP = SOA%R(S_LOC)
+                  A_DROP = SOA%PWT(S_LOC)*PI*R_DROP**2
+                  B2%WORK2 = B2%WORK2 + A_DROP
+               ENDIF
+            ENDDO
+         ENDIF
+      ELSE
+         PARTICLE_LOOP_3: DO IP=1,NLP
+
+            LP => LAGRANGIAN_PARTICLE(IP)
+            IF (LP%CLASS_INDEX /= N_LPC) CYCLE PARTICLE_LOOP_3
+            BC => BOUNDARY_COORD(LP%BC_INDEX)
+
+            IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0)) THEN
+               IF (LP%WALL_INDEX>0) THEN
+                  WC => WALL(LP%WALL_INDEX)
+                  B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+               ELSE
+                  CFA => CFACE(LP%CFACE_INDEX)
+                  B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+               ENDIF
+               R_DROP = LP%RADIUS
+               A_DROP = LP%PWT*PI*R_DROP**2
+               B2%WORK2 = B2%WORK2 + A_DROP
+            ENDIF
+
+         ENDDO PARTICLE_LOOP_3
+      ENDIF
+
+      DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+         IF (B2%WORK2 > 0._EB) THEN
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX)/B2%WORK2
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = MAX(SPECIES(LPC%Y_INDEX)%TMP_MELT,B2%LP_TEMP(LPC%ARRAY_INDEX))
+         ELSE
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = TMPA
+         ENDIF
+      ENDDO
+      DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
+         CFA => CFACE(ICF)
+         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
+         IF (B2%WORK2 > 0._EB) THEN
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX)/B2%WORK2
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = MAX(SPECIES(LPC%Y_INDEX)%TMP_MELT,B2%LP_TEMP(LPC%ARRAY_INDEX))
+         ELSE
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = TMPA
+         ENDIF
+      ENDDO
+
+   ENDIF
+
+ENDDO PART_CLASS_SUM_LOOP
+
+END SUBROUTINE PARTICLE_RUNNING_AVERAGES
+
+END SUBROUTINE PARTICLE_MASS_ENERGY_TRANSFER
+
+
+!> \brief Process a chunk of droplets (linear IP range on 1T or bucketed cell range on MT) without OpenMP outlining
+
+SUBROUTINE PMET_PROCESS_RANGE(NM,IA_START,IA_END,USE_BUCKETS,DO_OMP,Z_INDEX,Z_INDEX_A,Y_INDEX,DT,I_MELT,MW_DROP,TMP_MELT,SS, &
+                              IBP1_L,JBP1_L,KBP1_L,LB4_L,UB4_L,RHO_INTERIM,TMP_INTERIM,ZZ_INTERIM,MVAP_TOT, &
+                              PART_WARNING,GPU_EVAP_DONE,FATAL_HV_ERR,MESSAGE, &
+                              Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC,OPT_SOA_MODE)
+
+USE PHYSICAL_FUNCTIONS, ONLY : GET_FILM_PROPERTIES, GET_MASS_FRACTION,GET_AVERAGE_SPECIFIC_HEAT,&
+                               GET_MOLECULAR_WEIGHT,GET_SPECIFIC_HEAT,GET_MASS_FRACTION_ALL,&
+                               GET_MW_RATIO, GET_EQUIL_DATA,DROPLET_H_MASS_H_HEAT_GAS,GET_ENTHALPY,GET_TEMPERATURE,&
+                               FORCED_CONVECTION_MODEL, H_SENS_Z_T
+USE MATH_FUNCTIONS, ONLY: INTERPOLATE1D_UNIFORM,F_B
+
+INTEGER, INTENT(IN) :: NM,IA_START,IA_END,Z_INDEX,Z_INDEX_A(1),Y_INDEX,I_MELT,IBP1_L,JBP1_L,KBP1_L,LB4_L,UB4_L
+INTEGER, INTENT(IN), OPTIONAL :: OPT_SOA_MODE
+LOGICAL, INTENT(IN) :: USE_BUCKETS,DO_OMP
+REAL(EB), INTENT(IN) :: DT,MW_DROP,TMP_MELT
+TYPE(SPECIES_TYPE), POINTER, INTENT(IN) :: SS
+REAL(EB), INTENT(INOUT) :: RHO_INTERIM(0:IBP1_L,0:JBP1_L,0:KBP1_L),TMP_INTERIM(0:IBP1_L,0:JBP1_L,0:KBP1_L), &
+                           MVAP_TOT(0:IBP1_L,0:JBP1_L,0:KBP1_L),ZZ_INTERIM(0:IBP1_L,0:JBP1_L,0:KBP1_L,LB4_L:UB4_L)
+INTEGER(1), INTENT(INOUT) :: PART_WARNING(:)
+LOGICAL, INTENT(IN) :: GPU_EVAP_DONE(:)
+LOGICAL, INTENT(INOUT) :: FATAL_HV_ERR
+CHARACTER(MESSAGE_LENGTH), INTENT(INOUT) :: MESSAGE
+REAL(EB), INTENT(INOUT) :: Q_DOT_3,Q_DOT_4,Q_DOT_5,Q_DOT_8,M_DOT_Z,PART_UVWMAX_LOC
+REAL(EB) :: C_DROP2,CP,CP_BAR,CP_FILM,D_FILM,DELTA_H_G,DH_V_A_DT,H1,H2,H_D_OLD,H_G_OLD,H_HEAT,H_L,H_MASS,H_NEW, &
+            H_S,H_S_B,H_S_G_OLD,H_V,H_V2,H_V_A,H_WALL,K_FILM,M_GAS,M_GAS_NEW,M_GAS_OLD,MU_FILM,MW_GAS,MW_RATIO, &
+            NU_FAC_GAS,NUSSELT,NUSSELT_LIQUID,VEL_LIQUID,RE_LIQUID,PR_FILM,Q_CON_GAS,Q_CON_SUM,Q_CON_WALL, &
+            Q_DOT_RAD,Q_FRAC,Q_RAD,Q_TOT,RHO_FILM,RHO_G,LENGTH,RE_L,SC_FILM,SHERWOOD,SH_FAC_GAS,M_VAP, &
+            Y_ALL(1:N_SPECIES),X_DROP,Y_DROP,Y_DROP_A(1),Y_COND,Y_GAS,Y_GAS_A(1),Y_GAS_NEW,X_EQUIL,Y_EQUIL, &
+            U2,V2,W2,VEL,WGT,A_DROP,C_DROP,DHOR,FTPR,M_DROP,R_DROP,T_BOIL_EFF,TMP_G_OLD,TMP_G,TMP_G_I,TMP_G_NEW, &
+            TMP_DROP,TMP_DROP_NEW,TMP_FILM,TMP_WALL,TMP_WALL_NEW,DT_SUBSTEP,DT_SUM,ZZ_GET(1:N_TRACKED_SPECIES), &
+            ZZ_GET2(1:N_TRACKED_SPECIES),RHOCBAR,MCBAR,AGHRHO,DTGOG,DTGOP,DTWOW,DTWOP,DTOG,DTOP, &
+            DAHVHLDY,DADYHV,DADYDTHVHL,DADYDTHV,DYDT,A_COL(3),B_COL(3),C_COL(3),D_VEC(3),DROP_AREA_SUM, &
+            U2_C,V2_C,W2_C,DROP_AREA_C,QR_W_C,PBAR_C
+INTEGER :: IA,CID,IP,II,JJ,KK,ITMP,ITMP2,I_BOIL,NMAT,ARRAY_CASE,SOA_MODE,S_IDX,P_IDX,P_END,IOR_LOC, &
+           PREV_II,PREV_JJ,PREV_KK
+LOGICAL :: SF_FIXED,SKIP_PART
+TYPE(PART_SOA_TYPE), POINTER :: SOA
+TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
+TYPE(BOUNDARY_ONE_D_TYPE), POINTER :: ONE_D
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: LP_B1,B1
+TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(SURFACE_TYPE), POINTER :: SF
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(CFACE_TYPE), POINTER :: CFA
+
+SOA_MODE = 0
+IF (PRESENT(OPT_SOA_MODE)) SOA_MODE = OPT_SOA_MODE
+SOA => MESHES(NM)%PART_SOA
+PREV_II = -1 ; PREV_JJ = -1 ; PREV_KK = -1
+U2_C = 0._EB ; V2_C = 0._EB ; W2_C = 0._EB ; DROP_AREA_C = 0._EB ; QR_W_C = 0._EB ; PBAR_C = 0._EB
+
+OUTER_LOOP: DO IA=IA_START,IA_END
+   S_IDX = 0 ; P_IDX = 0 ; P_END = -1
+   IF (SOA_MODE == 2) THEN
+      P_IDX = SOA%RUN_START(IA)
+      P_END = SOA%RUN_START(IA+1) - 1
+      IF (P_IDX <= P_END) THEN
+         IF (SOA%RUNS_IDENTITY) THEN
+            S_IDX = P_IDX
+         ELSE
+            S_IDX = SOA%ORD(P_IDX)
+         ENDIF
+         IP = SOA%LP_IDX(S_IDX)
+      ELSE
+         IP = 0
+      ENDIF
+   ELSEIF (SOA_MODE == 1) THEN
+      S_IDX = IA
+      IP    = SOA%LP_IDX(S_IDX)
+   ELSEIF (USE_BUCKETS) THEN
+      CID = PMET_ACTIVE_CELLS(IA)
+      IP  = PMET_CELL_HEAD(CID)
+   ELSE
+      IP  = IA
+   ENDIF
+   PARTICLE_LOOP: DO WHILE (IP > 0)
+      SKIP_PART = .FALSE.
+      IF (SOA_MODE > 0) THEN
+         IF (GPU_EVAP_DONE(IP)) THEN
+            SKIP_PART = .TRUE.
+         ELSE
+            LPC => LAGRANGIAN_PARTICLE_CLASS(SOA%CLASS_IDX(S_IDX))
+            IF (LPC%Z_INDEX/=Z_INDEX .OR. .NOT.LPC%LIQUID_DROPLET) SKIP_PART = .TRUE.
+         ENDIF
+      ELSEIF (.NOT. USE_BUCKETS) THEN
+         IF (GPU_EVAP_DONE(IP)) EXIT PARTICLE_LOOP
+         LP  => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF (LPC%Z_INDEX/=Z_INDEX .OR. .NOT.LPC%LIQUID_DROPLET) EXIT PARTICLE_LOOP
+      ENDIF
+      IF (.NOT. SKIP_PART) THEN
       LP  => LAGRANGIAN_PARTICLE(IP)
-      LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
-      BC  => BOUNDARY_COORD(LP%BC_INDEX)
-
-      IF (LPC%Z_INDEX/=Z_INDEX)     CYCLE PARTICLE_LOOP
-      IF (.NOT.LPC%LIQUID_DROPLET)  CYCLE PARTICLE_LOOP
-
-      LP_B1  => BOUNDARY_PROP1(LP%B1_INDEX)
+      IF (SOA_MODE == 0 .AND. USE_BUCKETS) LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+      IF (SOA_MODE > 0) THEN
+         LP_B1   => BOUNDARY_PROP1(SOA%B1_IDX(S_IDX))
+         II      = SOA%I_CELL(S_IDX)
+         JJ      = SOA%J_CELL(S_IDX)
+         KK      = SOA%K_CELL(S_IDX)
+         IOR_LOC = SOA%IOR(S_IDX)
+      ELSE
+         BC      => BOUNDARY_COORD(LP%BC_INDEX)
+         LP_B1   => BOUNDARY_PROP1(LP%B1_INDEX)
+         II      = BC%IIG
+         JJ      = BC%JJG
+         KK      = BC%KKG
+         IOR_LOC = BC%IOR
+      ENDIF
 
       SF_FIXED = .FALSE.
 
@@ -3834,11 +4733,17 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
          IF (SF%THERMAL_BC_INDEX == CONVECTIVE_FLUX_BC .OR. SF%THERMAL_BC_INDEX == NET_FLUX_BC) SF_FIXED=.TRUE.
       ENDIF
 
-      ! Determine the current coordinates of the particle
-
-      II = BC%IIG
-      JJ = BC%JJG
-      KK = BC%KKG
+      IF (SOA_MODE > 0) THEN
+         IF (II /= PREV_II .OR. JJ /= PREV_JJ .OR. KK /= PREV_KK) THEN
+            U2_C = 0.5_EB*(U(II,JJ,KK)+U(II-1,JJ,KK))
+            V2_C = 0.5_EB*(V(II,JJ,KK)+V(II,JJ-1,KK))
+            W2_C = 0.5_EB*(W(II,JJ,KK)+W(II,JJ,KK-1))
+            DROP_AREA_C = SUM(AVG_DROP_AREA(II,JJ,KK,:))
+            QR_W_C = QR_W(II,JJ,KK)
+            PBAR_C = PBAR(KK,PRESSURE_ZONE(II,JJ,KK))
+            PREV_II = II ; PREV_JJ = JJ ; PREV_KK = KK
+         ENDIF
+      ENDIF
 
       ! Determine how many sub-time step iterations are needed and then iterate over the time step.
 
@@ -3847,7 +4752,8 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
       WGT    = LP%PWT
       LP_B1%M_DOT_G_PP_ACTUAL = 0._EB
       Q_CON_SUM = 0._EB
-      Q_RAD_SUM = 0._EB
+      TMP_DROP = LP_B1%TMP_F
+      TMP_DROP_NEW = LP_B1%TMP_F
 
       Y_COND = 0._EB
 
@@ -3873,21 +4779,36 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
             M_DROP   = FTPR*R_DROP**3
             TMP_DROP = LP_B1%TMP_F
             T_BOIL_EFF = SS%TMP_V
-            CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V,H_V_A,T_BOIL_EFF,X_DROP,SS%H_V)
+            IF (SOA_MODE > 0) THEN
+               CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP,PBAR_C,H_V,H_V_A,T_BOIL_EFF,X_DROP,SS%H_V)
+            ELSE
+               CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V,H_V_A,T_BOIL_EFF,X_DROP,SS%H_V)
+            ENDIF
             I_BOIL   = INT(T_BOIL_EFF)
 
             IF (H_V < 0._EB) THEN
-               WRITE(MESSAGE,'(A,A,A,I0,A,I0,A,I0)') 'Numerical instability in particle energy transport, H_V for ',TRIM(SS%ID), &
-                  '. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
-               CALL SHUTDOWN(MESSAGE,PROCESS_0_ONLY=.FALSE.)
-               DEALLOCATE(PART_WARNING)
-               RETURN
+               IF (DO_OMP) THEN
+                  !$OMP CRITICAL(PART_ERR_CRIT)
+                  IF (.NOT. FATAL_HV_ERR) THEN
+                     FATAL_HV_ERR = .TRUE.
+                     WRITE(MESSAGE,'(A,A,A,I0,A,I0,A,I0)') 'Numerical instability in particle energy transport, H_V for ', &
+                        TRIM(SS%ID),'. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+                  ENDIF
+                  !$OMP END CRITICAL(PART_ERR_CRIT)
+               ELSEIF (.NOT. FATAL_HV_ERR) THEN
+                  FATAL_HV_ERR = .TRUE.
+                  WRITE(MESSAGE,'(A,A,A,I0,A,I0,A,I0)') 'Numerical instability in particle energy transport, H_V for ', &
+                     TRIM(SS%ID),'. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+               ENDIF
+               EXIT TIME_ITERATION_LOOP
             ENDIF
 
+            ITMP = MAX(0,MIN(I_MAX_TEMP-1,INT(TMP_DROP)))
+            ITMP2 = MAX(1,MIN(I_MAX_TEMP,INT(T_BOIL_EFF)))
             IF (INT(TMP_DROP) < INT(T_BOIL_EFF)) THEN
-               DH_V_A_DT = 0.5_EB*(SS%H_V(INT(TMP_DROP)+1) - SS%H_V(INT(TMP_DROP)))
+               DH_V_A_DT = 0.5_EB*(SS%H_V(ITMP+1) - SS%H_V(ITMP))
             ELSE
-               DH_V_A_DT = 0.5_EB*(SS%H_V(INT(T_BOIL_EFF)) - SS%H_V(INT(T_BOIL_EFF)-1))
+               DH_V_A_DT = 0.5_EB*(SS%H_V(ITMP2) - SS%H_V(ITMP2-1))
             ENDIF
 
             M_GAS  = RHO_G/LP%RVC
@@ -3900,13 +4821,16 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
             CP_BAR= H_G_OLD / TMP_G
             H_G_OLD = H_G_OLD * M_GAS
             H_S_G_OLD = CP * TMP_G * M_GAS
-            M_VAP_MAX = (0.33_EB * M_GAS - MVAP_TOT(II,JJ,KK)) / WGT ! limit to avoid diveregence errors
-            U2 = 0.5_EB*(U(II,JJ,KK)+U(II-1,JJ,KK))
-            V2 = 0.5_EB*(V(II,JJ,KK)+V(II,JJ-1,KK))
-            W2 = 0.5_EB*(W(II,JJ,KK)+W(II,JJ,KK-1))
+            IF (SOA_MODE > 0) THEN
+               U2 = U2_C ; V2 = V2_C ; W2 = W2_C
+            ELSE
+               U2 = 0.5_EB*(U(II,JJ,KK)+U(II-1,JJ,KK))
+               V2 = 0.5_EB*(V(II,JJ,KK)+V(II,JJ-1,KK))
+               W2 = 0.5_EB*(W(II,JJ,KK)+W(II,JJ,KK-1))
+            ENDIF
 
-            SOLID_OR_GAS_PHASE_1: IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
-               SELECT CASE(ABS(BC%IOR))
+            SOLID_OR_GAS_PHASE_1: IF (IOR_LOC/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
+               SELECT CASE(ABS(IOR_LOC))
                   CASE(1)
                      VEL = SQRT(V2**2+W2**2)
                   CASE(2)
@@ -3923,12 +4847,23 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                B2%WORK3 = B2%WORK3 + Q_DOT_RAD*WGT
                TMP_WALL = MAX(TMPMIN,B2%WORK1)
             ELSE SOLID_OR_GAS_PHASE_1
-               VEL = SQRT((U2-LP%U)**2+(V2-LP%V)**2+(W2-LP%W)**2)
-               A_DROP   = 4._EB*PI*R_DROP**2
-               IF (SUM(AVG_DROP_AREA(II,JJ,KK,:))>0._EB) THEN
-                  Q_DOT_RAD = (QR_W(II,JJ,KK)/SUM(AVG_DROP_AREA(II,JJ,KK,:)))*(A_DROP/4._EB)
+               IF (SOA_MODE > 0) THEN
+                  VEL = SQRT((U2-SOA%U(S_IDX))**2+(V2-SOA%V(S_IDX))**2+(W2-SOA%W(S_IDX))**2)
+                  A_DROP = 4._EB*PI*R_DROP**2
+                  IF (DROP_AREA_C>0._EB) THEN
+                     Q_DOT_RAD = (QR_W_C/DROP_AREA_C)*(A_DROP/4._EB)
+                  ELSE
+                     Q_DOT_RAD = 0._EB
+                  ENDIF
                ELSE
-                  Q_DOT_RAD = 0._EB
+                  VEL = SQRT((U2-LP%U)**2+(V2-LP%V)**2+(W2-LP%W)**2)
+                  A_DROP   = 4._EB*PI*R_DROP**2
+                  DROP_AREA_SUM = SUM(AVG_DROP_AREA(II,JJ,KK,:))
+                  IF (DROP_AREA_SUM>0._EB) THEN
+                     Q_DOT_RAD = (QR_W(II,JJ,KK)/DROP_AREA_SUM)*(A_DROP/4._EB)
+                  ELSE
+                     Q_DOT_RAD = 0._EB
+                  ENDIF
                ENDIF
             ENDIF SOLID_OR_GAS_PHASE_1
 
@@ -3950,10 +4885,10 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                ! Compute contribution to the divergence
 
-               ZZ_GET = 0._EB
-               ZZ_GET(Z_INDEX) = 1._EB
-               CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S_B,TMP_DROP)
-               CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S,TMP_G)
+               ITMP  = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DROP)))
+               H_S_B = H_SENS_Z_T(Z_INDEX,ITMP) + (TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
+               ITMP  = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_G)))
+               H_S   = H_SENS_Z_T(Z_INDEX,ITMP) + (TMP_G-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
                DELTA_H_G = H_S_B - H_S
                D_SOURCE(II,JJ,KK) = D_SOURCE(II,JJ,KK) + (MW_GAS/MW_DROP*M_VAP/M_GAS + (M_VAP*DELTA_H_G)/H_S_G_OLD) * WGT / DT
                M_DOT_PPP(II,JJ,KK,Z_INDEX) = M_DOT_PPP(II,JJ,KK,Z_INDEX) + M_VAP*LP%RVC*WGT/DT
@@ -3961,15 +4896,28 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                ! Add energy losses and gains to overall energy budget array
 
-               Q_DOT(8) = Q_DOT(8) - Q_RAD*WGT/DT  ! Q_PART
-               Q_DOT(4) = Q_DOT(4) + M_VAP*H_S_B*WGT/DT                       ! Q_CONV
-               Q_DOT(3) = Q_DOT(3) + Q_RAD*WGT/DT                             ! Q_RADI
+               Q_DOT_8 = Q_DOT_8 - Q_RAD*WGT/DT  ! Q_PART
+               Q_DOT_4 = Q_DOT_4 + M_VAP*H_S_B*WGT/DT                       ! Q_CONV
+               Q_DOT_3 = Q_DOT_3 + Q_RAD*WGT/DT                             ! Q_RADI
 
-               IF (LPC%Z_INDEX>0) M_DOT(LPC%Z_INDEX) = M_DOT(LPC%Z_INDEX) + WGT*M_VAP/DT/LPC%ADJUST_EVAPORATION
+               IF (LPC%Z_INDEX>0) M_DOT_Z = M_DOT_Z + WGT*M_VAP/DT/LPC%ADJUST_EVAPORATION
 
                ! Keep track of total mass evaporated in cell
 
                MVAP_TOT(II,JJ,KK) = MVAP_TOT(II,JJ,KK) + WGT*M_VAP
+
+               ! Update interim gas state for subsequent droplets in the same cell
+
+               M_GAS_NEW = M_GAS + WGT*M_VAP
+               ZZ_GET2 = (M_GAS/M_GAS_NEW)*ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES)
+               ZZ_GET2(Z_INDEX) = ZZ_GET2(Z_INDEX) + WGT*M_VAP/M_GAS_NEW
+               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP,H_L)
+               H_NEW = H_G_OLD + (H_L*TMP_DROP*M_VAP + Q_RAD*LPC%ADJUST_EVAPORATION)*WGT
+               TMP_G_NEW = TMP_G
+               CALL GET_TEMPERATURE(TMP_G_NEW,H_NEW/M_GAS_NEW,ZZ_GET2)
+               RHO_INTERIM(II,JJ,KK) = M_GAS_NEW*LP%RVC
+               ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES) = ZZ_GET2(1:N_TRACKED_SPECIES)
+               TMP_INTERIM(II,JJ,KK) = MAX(TMPMIN,TMP_G_NEW)
 
                ! Force removal of droplet
 
@@ -3999,7 +4947,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                Y_GAS_A = Y_GAS
                Y_DROP_A = Y_DROP
 
-               SOLID_OR_GAS_PHASE_2: IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
+               SOLID_OR_GAS_PHASE_2: IF (IOR_LOC/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
 
                   CALL GET_FILM_PROPERTIES(1,PLATE_FILM_FACTOR,Y_DROP_A,Y_GAS_A,Z_INDEX_A,TMP_DROP,TMP_G,ZZ_GET, &
                                            PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),TMP_FILM,MU_FILM,&
@@ -4009,7 +4957,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                   IF (SF%THERMAL_BC_INDEX==THERMALLY_THICK) THEN
                      RHOCBAR = 0._EB
-                     ITMP = MIN(I_MAX_TEMP,NINT(TMP_WALL))
+                     ITMP = MAX(0,MIN(I_MAX_TEMP,NINT(TMP_WALL)))
                      DO NMAT=1,SF%N_MATL
                         IF (ONE_D%MATL_COMP(NMAT)%RHO(1)<=TWENTY_EPSILON_EB) CYCLE
                         RHOCBAR = RHOCBAR + ONE_D%MATL_COMP(NMAT)%RHO(1)*MATERIAL(SF%MATL_INDEX(NMAT))%C_S(ITMP)
@@ -4021,6 +4969,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                         ARRAY_CASE = 2
                      ENDIF
                   ELSEIF (SF%THERMAL_BC_INDEX==CONVECTIVE_FLUX_BC .OR. SF%THERMAL_BC_INDEX==NET_FLUX_BC) THEN
+                     MCBAR = -1._EB
                      ARRAY_CASE = 1
                   ELSE
                      MCBAR = -1._EB
@@ -4031,7 +4980,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                   IF (LPC%HEAT_TRANSFER_COEFFICIENT_SOLID<0._EB .AND. ARRAY_CASE>1) THEN
                      LENGTH = 1._EB
-                     SELECT CASE(ABS(BC%IOR))
+                     SELECT CASE(ABS(IOR_LOC))
                         CASE(0:2) ;  VEL_LIQUID = LPC%VERTICAL_VELOCITY
                         CASE(3)   ;  VEL_LIQUID = LPC%HORIZONTAL_VELOCITY
                      END SELECT
@@ -4085,6 +5034,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                                                  LPC%EVAP_MODEL)
                   H_WALL   = 0._EB
                   TMP_WALL = TMPA
+                  MCBAR    = -1._EB
                   ARRAY_CASE = 1
 
                ENDIF SOLID_OR_GAS_PHASE_2
@@ -4096,10 +5046,10 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                ! Build and solve implicit arrays for updating particle, gas, and wall temperatures
 
-               ITMP = INT(TMP_DROP)
-               H1 = H_SENS_Z(ITMP,Z_INDEX)+(TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z(ITMP+1,Z_INDEX)-H_SENS_Z(ITMP,Z_INDEX))
-               ITMP = INT(TMP_G)
-               H2 = H_SENS_Z(ITMP,Z_INDEX)+(TMP_G-REAL(ITMP,EB))*(H_SENS_Z(ITMP+1,Z_INDEX)-H_SENS_Z(ITMP,Z_INDEX))
+               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_DROP)))
+               H1 = H_SENS_Z_T(Z_INDEX,ITMP)+(TMP_DROP-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
+               ITMP = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_G)))
+               H2 = H_SENS_Z_T(Z_INDEX,ITMP)+(TMP_G-REAL(ITMP,EB))*(H_SENS_Z_T(Z_INDEX,ITMP+1)-H_SENS_Z_T(Z_INDEX,ITMP))
 
                AGHRHO = A_DROP*H_MASS*RHO_FILM/(1._EB+0.5_EB*LP%RVC*DT_SUBSTEP*A_DROP*WGT*H_MASS*RHO_FILM*(1._EB-Y_GAS)/RHO_G)
 
@@ -4175,7 +5125,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                EVAP_ALL: IF (M_VAP < M_DROP) THEN
                   TMP_DROP_NEW = TMP_DROP + (Q_TOT - M_VAP * H_V)/(C_DROP * (M_DROP - M_VAP))
-                  ITMP = NINT(TMP_DROP)
+                  ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
                   ITMP2 = MIN(I_BOIL,MAX(I_MELT,NINT(TMP_DROP_NEW)))
                   IF (ITMP/=ITMP2) THEN
                      C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,ITMP2):MAX(ITMP,ITMP2)))/REAL(ABS(ITMP2-ITMP)+1,EB)
@@ -4187,11 +5137,11 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      TMP_DROP_NEW = TMP_MELT
                   ELSEIF (TMP_DROP_NEW>T_BOIL_EFF) THEN
                      ! If the PARTICLE temperature reaches boiling, use only enough energy from gas to vaporize liquid
-                     ITMP = NINT(TMP_DROP)
+                     ITMP = MIN(I_MAX_TEMP,MAX(0,NINT(TMP_DROP)))
                      C_DROP2 = SUM(SS%C_P_L(MIN(ITMP,I_BOIL):MAX(ITMP,I_BOIL)))/REAL(ABS(I_BOIL-ITMP)+1,EB)
                      M_VAP  = MAX(0._EB,MIN(M_DROP,(Q_TOT-M_DROP*C_DROP2*(T_BOIL_EFF-TMP_DROP))/ &
-                              (H_V-C_DROP2*(T_BOIL_EFF-TMP_DROP))))
-                     IF (M_VAP == M_DROP) THEN
+                              MAX(TWENTY_EPSILON_EB,H_V-C_DROP2*(T_BOIL_EFF-TMP_DROP))))
+                     IF (M_VAP == M_DROP .AND. Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
                         Q_FRAC = M_VAP*H_V/Q_TOT
                         Q_RAD = Q_RAD*Q_FRAC
                         Q_CON_GAS = Q_CON_GAS*Q_FRAC
@@ -4200,15 +5150,18 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      TMP_DROP_NEW = T_BOIL_EFF
                   ENDIF
                ELSE EVAP_ALL
-                  Q_FRAC = M_VAP*H_V/Q_TOT
-                  Q_RAD = Q_RAD*Q_FRAC
-                  Q_CON_GAS = Q_CON_GAS*Q_FRAC
-                  Q_CON_WALL = Q_CON_WALL*Q_FRAC
+                  IF (Q_TOT > M_VAP*H_V .AND. Q_TOT > TWENTY_EPSILON_EB) THEN
+                     Q_FRAC = M_VAP*H_V/Q_TOT
+                     Q_RAD = Q_RAD*Q_FRAC
+                     Q_CON_GAS = Q_CON_GAS*Q_FRAC
+                     Q_CON_WALL = Q_CON_WALL*Q_FRAC
+                  ENDIF
                   TMP_DROP_NEW = T_BOIL_EFF
                ENDIF EVAP_ALL
 
-               IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) &
-                  TMP_WALL_NEW=TMP_WALL-Q_CON_WALL/MCBAR
+               IF (ARRAY_CASE==3) THEN
+                  IF (MCBAR > TWENTY_EPSILON_EB) TMP_WALL_NEW=TMP_WALL-WGT*Q_CON_WALL/MCBAR
+               ENDIF
                M_DROP = M_DROP - M_VAP
 
                ! Add fuel evaporation rate to running counter and adjust mass of evaporated fuel to account for different
@@ -4222,7 +5175,7 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                ZZ_GET2(Z_INDEX) = ZZ_GET2(Z_INDEX) + WGT*M_VAP/M_GAS_NEW
 
                T_BOIL_EFF = SS%TMP_V
-               CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V2,H_V_A,T_BOIL_EFF,X_EQUIL,SS%H_V)
+               CALL GET_EQUIL_DATA(MW_DROP,TMP_DROP_NEW,PBAR(KK,PRESSURE_ZONE(II,JJ,KK)),H_V2,H_V_A,T_BOIL_EFF,X_EQUIL,SS%H_V)
                Y_EQUIL  = X_EQUIL/(MW_RATIO + (1._EB-MW_RATIO)*X_EQUIL)
 
                ! Limit drop temperature decrease
@@ -4233,7 +5186,13 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
                         DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
                         IF (.NOT. BTEST(PART_WARNING(IP),1)) THEN
-                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_EQ < Y_G_N. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+                           IF (DO_OMP) THEN
+                              !$OMP CRITICAL(PART_WARN_CRIT)
+                              WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_EQ < Y_G_N. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+                              !$OMP END CRITICAL(PART_WARN_CRIT)
+                           ELSE
+                              WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_EQ < Y_G_N. Mesh: ',NM,' Particle: ',IP,' Tag: ',LP%TAG
+                           ENDIF
                            PART_WARNING(IP) = IBSET(PART_WARNING(IP),1)
                         ENDIF
                      ELSE
@@ -4250,7 +5209,13 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
                         DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
                         IF (.NOT. BTEST(PART_WARNING(IP),2)) THEN
-                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_G_N > Y_EQ. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           IF (DO_OMP) THEN
+                              !$OMP CRITICAL(PART_WARN_CRIT)
+                              WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_G_N > Y_EQ. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                              !$OMP END CRITICAL(PART_WARN_CRIT)
+                           ELSE
+                              WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Y_G_N > Y_EQ. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           ENDIF
                            PART_WARNING(IP) = IBSET(PART_WARNING(IP),2)
                         ENDIF
                      ELSE
@@ -4272,7 +5237,13 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                      DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
                      TMP_G_NEW = 1._EB
                      IF (.NOT. BTEST(PART_WARNING(IP),3)) THEN
-                        WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < 0. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        IF (DO_OMP) THEN
+                           !$OMP CRITICAL(PART_WARN_CRIT)
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < 0. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           !$OMP END CRITICAL(PART_WARN_CRIT)
+                        ELSE
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < 0. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        ENDIF
                         PART_WARNING(IP) = IBSET(PART_WARNING(IP),3)
                      ENDIF
                   ELSE
@@ -4287,7 +5258,13 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                   IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
                      DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
                      IF (.NOT. BTEST(PART_WARNING(IP),4)) THEN
-                        WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Delta TMP_G. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        IF (DO_OMP) THEN
+                           !$OMP CRITICAL(PART_WARN_CRIT)
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Delta TMP_G. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           !$OMP END CRITICAL(PART_WARN_CRIT)
+                        ELSE
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING Delta TMP_G. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        ENDIF
                         PART_WARNING(IP) = IBSET(PART_WARNING(IP),4)
                      ENDIF
                   ELSE
@@ -4295,15 +5272,18 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                   ENDIF
                ENDIF
 
-               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%C_P_L_BAR,1),SS%C_P_L_BAR,TMP_DROP_NEW,H_L)
-               H_NEW= H_NEW + M_DROP*WGT*TMP_DROP_NEW*H_L
-
                IF (TMP_G_NEW < 0.9999_EB*TMP_G .AND. TMP_G_NEW < TMP_DROP_NEW) THEN
                   DT_SUBSTEP = DT_SUBSTEP * 0.5_EB
                   IF (DT_SUBSTEP <= 0.00001_EB*DT) THEN
                      DT_SUBSTEP = DT_SUBSTEP * 2.0_EB
                      IF (.NOT. BTEST(PART_WARNING(IP),5)) THEN
-                        WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < TMP_D_N. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        IF (DO_OMP) THEN
+                           !$OMP CRITICAL(PART_WARN_CRIT)
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < TMP_D_N. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                           !$OMP END CRITICAL(PART_WARN_CRIT)
+                        ELSE
+                           WRITE(LU_ERR,'(A,I0,A,I0,A,I0)') 'WARNING TMP_G_N < TMP_D_N. Mesh: ',NM,'Particle: ',IP,' Tag: ',LP%TAG
+                        ENDIF
                         PART_WARNING(IP) = IBSET(PART_WARNING(IP),5)
                      ENDIF
                   ELSE
@@ -4316,14 +5296,12 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                RHO_INTERIM(II,JJ,KK) = M_GAS_NEW*LP%RVC
                ZZ_INTERIM(II,JJ,KK,1:N_TRACKED_SPECIES) = ZZ_GET2(1:N_TRACKED_SPECIES)
                TMP_INTERIM(II,JJ,KK) = TMP_G_NEW
-               IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) B2%WORK1 = TMP_WALL_NEW
+               IF (IOR_LOC/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) B2%WORK1 = TMP_WALL_NEW
 
-               ! Compute contribution to the divergence
+               ! Compute contribution to the divergence (reuse H1/H2 exact sensible enthalpy of Z_INDEX)
 
-               ZZ_GET = 0._EB
-               ZZ_GET(Z_INDEX) = 1._EB
-               CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S_B,TMP_DROP)
-               CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S,TMP_G)
+               H_S_B = H1
+               H_S   = H2
                DELTA_H_G = H_S_B - H_S
                D_SOURCE(II,JJ,KK) = D_SOURCE(II,JJ,KK) + &
                                     (MW_GAS/MW_DROP*M_VAP/M_GAS + (M_VAP*DELTA_H_G - Q_CON_GAS)/H_S_G_OLD) * WGT / DT
@@ -4332,16 +5310,16 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                ! Add stability checks
 
-               IF (PARTICLE_CFL) PART_UVWMAX = MAX(PART_UVWMAX,H_MASS,H_HEAT/(RHO_G*CP))
+               IF (PARTICLE_CFL) PART_UVWMAX_LOC = MAX(PART_UVWMAX_LOC,H_MASS,H_HEAT/(RHO_G*CP))
 
                ! Add energy losses and gains to overall energy budget array
 
-               Q_DOT(8) = Q_DOT(8) - (Q_CON_GAS + Q_CON_WALL + Q_RAD)*WGT/DT  ! Q_PART
-               Q_DOT(4) = Q_DOT(4) + M_VAP*H_S_B*WGT/DT                       ! Q_CONV
-               Q_DOT(3) = Q_DOT(3) + Q_RAD*WGT/DT                             ! Q_RADI
-               Q_DOT(5) = Q_DOT(5) + Q_CON_WALL*WGT/DT                        ! Q_COND
+               Q_DOT_8 = Q_DOT_8 - (Q_CON_GAS + Q_CON_WALL + Q_RAD)*WGT/DT  ! Q_PART
+               Q_DOT_4 = Q_DOT_4 + M_VAP*H_S_B*WGT/DT                       ! Q_CONV
+               Q_DOT_3 = Q_DOT_3 + Q_RAD*WGT/DT                             ! Q_RADI
+               Q_DOT_5 = Q_DOT_5 + Q_CON_WALL*WGT/DT                        ! Q_COND
 
-               IF (LPC%Z_INDEX>0) M_DOT(LPC%Z_INDEX) = M_DOT(LPC%Z_INDEX) + WGT*M_VAP/DT/LPC%ADJUST_EVAPORATION
+               IF (LPC%Z_INDEX>0) M_DOT_Z = M_DOT_Z + WGT*M_VAP/DT/LPC%ADJUST_EVAPORATION
 
                ! Keep track of total mass evaporated in cell
 
@@ -4353,19 +5331,18 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                LP_B1%TMP_F  = TMP_DROP_NEW
                LP%MASS      = M_DROP
 
-               ! Sum convection and radiation for surfaces
+               ! Sum convection for surfaces
                IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
                   Q_CON_SUM = Q_CON_SUM + Q_CON_WALL
-                  Q_RAD_SUM = Q_RAD_SUM + Q_DOT_RAD*DT_SUBSTEP
                ENDIF
 
             ENDIF BOIL_ALL
 
          ENDIF KILL_RADIUS_CHECK
 
-         ! Get out of the loop if the PARTICLE has evaporated completely
+         ! Get out of the sub-timestep loop if the PARTICLE has evaporated completely (still deposit Q_CON_SUM to surface)
 
-         IF (LP%RADIUS<=LPC%KILL_RADIUS) CYCLE PARTICLE_LOOP
+         IF (LP%RADIUS<=LPC%KILL_RADIUS) EXIT TIME_ITERATION_LOOP
 
          DT_SUM = DT_SUM + DT_SUBSTEP
          DT_SUBSTEP = MIN(DT-DT_SUM,DT_SUBSTEP * 1.5_EB)
@@ -4375,224 +5352,50 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
       ! Compute surface cooling
 
       IF (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) THEN
-         R_DROP = LP%RADIUS
-         A_DROP = WGT*PI*R_DROP**2
-         B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX) + A_DROP*0.5_EB*(TMP_DROP+TMP_DROP_NEW)
+         IF (LP%RADIUS>LPC%KILL_RADIUS) THEN
+            R_DROP = LP%RADIUS
+            A_DROP = WGT*PI*R_DROP**2
+            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX) + A_DROP*0.5_EB*(TMP_DROP+TMP_DROP_NEW)
+         ENDIF
          B2%LP_CPUA(LPC%ARRAY_INDEX) = B2%LP_CPUA(LPC%ARRAY_INDEX) + &
-                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*WGT*Q_CON_WALL/(B1%AREA*DT)
+                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*WGT*Q_CON_SUM/(B1%AREA*DT)
       ENDIF
 
-   ENDDO PARTICLE_LOOP
+      IF (SOA_MODE > 0) THEN
+         SOA%R(S_IDX)    = LP%RADIUS
+         SOA%MASS(S_IDX) = LP%MASS
+         SOA%TMP(S_IDX)  = LP_B1%TMP_F
+         IF (LP_B1%AREA > 0._EB) THEN
+            SOA%M_DOT_G(S_IDX) = SUM(LP_B1%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES))*LP_B1%AREA
+         ELSE
+            SOA%M_DOT_G(S_IDX) = 0._EB
+         ENDIF
+      ENDIF
+      ENDIF
 
-   ! Subtract off the incoming radiation absorbed by all surface droplets of this type on each wall cell (B2%WORK3).
-
-   IF (SURFACE_DROPLETS) THEN
-      DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-         WC => WALL(IW)
-         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
-         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
-         B1%Q_RAD_IN = MAX(0._EB,(B1%AREA*B1%Q_RAD_IN-B2%WORK3)/(B1%AREA))
-      ENDDO
-      DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
-         CFA => CFACE(ICF)
-         B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
-         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
-         B1%Q_RAD_IN = MAX(0._EB,(B1%AREA*B1%Q_RAD_IN-B2%WORK3)/(B1%AREA))
-      ENDDO
-   ENDIF
-
-ENDDO SPECIES_LOOP
-
-DEALLOCATE(PART_WARNING)
-
-! Sum up various quantities used in running averages
-
-CALL PARTICLE_RUNNING_AVERAGES
-
-! Remove PARTICLEs that have completely evaporated
-
-CALL REMOVE_PARTICLES(T,NM)
-
-T_USED(8)=T_USED(8)+CURRENT_TIME()-TNOW
-
-CONTAINS
-
-
-!> \brief Sum up various quantities used in running averages
-
-SUBROUTINE PARTICLE_RUNNING_AVERAGES
-
-INTEGER :: I,J,K
-REAL(EB) :: DEN_ADD,AREA_ADD
-REAL(EB), POINTER, DIMENSION(:,:,:) :: DROP_DEN,DROP_RAD,DROP_TMP,DROP_AREA
-
-DROP_AREA => WORK1
-DROP_DEN => WORK4
-DROP_RAD => WORK5
-DROP_TMP => WORK6
-
-PART_CLASS_SUM_LOOP: DO N_LPC = 1,N_LAGRANGIAN_CLASSES
-
-   LPC => LAGRANGIAN_PARTICLE_CLASS(N_LPC)
-   IF (LPC%MASSLESS_TRACER .OR. LPC%MASSLESS_TARGET) CYCLE PART_CLASS_SUM_LOOP
-
-   DROP_DEN = 0._EB
-   DROP_TMP = 0._EB
-   DROP_RAD = 0._EB
-   DROP_AREA = 0._EB
-
-   PARTICLE_LOOP_2: DO IP=1,NLP
-
-      LP => LAGRANGIAN_PARTICLE(IP)
-      IF (LP%CLASS_INDEX /= N_LPC) CYCLE PARTICLE_LOOP_2
-      BC => BOUNDARY_COORD(LP%BC_INDEX)
-
-      ! Determine the mass of the PARTICLE/particle, depending on whether the particle has a distinct SURFace type.
-
-      IF (LPC%LIQUID_DROPLET) THEN
-         R_DROP = LP%RADIUS
-         A_DROP = PI*R_DROP**2
+      IF (SOA_MODE == 2) THEN
+         P_IDX = P_IDX + 1
+         IF (P_IDX <= P_END) THEN
+            IF (SOA%RUNS_IDENTITY) THEN
+               S_IDX = P_IDX
+            ELSE
+               S_IDX = SOA%ORD(P_IDX)
+            ENDIF
+            IP = SOA%LP_IDX(S_IDX)
+         ELSE
+            IP = 0
+         ENDIF
+      ELSEIF (SOA_MODE == 1) THEN
+         IP = 0
+      ELSEIF (USE_BUCKETS) THEN
+         IP = PMET_PART_NEXT(IP)
       ELSE
-         SF => SURFACE(LPC%SURF_INDEX)
-         R_DROP = LP%RADIUS
-         SELECT CASE(SF%GEOMETRY)
-            CASE(SURF_CARTESIAN)
-               A_DROP = 2._EB*SF%LENGTH*SF%WIDTH
-            CASE(SURF_CYLINDRICAL)
-               A_DROP = 2._EB*SF%LENGTH*R_DROP
-            CASE(SURF_SPHERICAL)
-               A_DROP = PI*R_DROP**2
-         END SELECT
+         IP = 0
       ENDIF
+   ENDDO PARTICLE_LOOP
+ENDDO OUTER_LOOP
 
-      ! Assign particle or PARTICLE mass to the grid cell if the particle/PARTICLE not on a surface
-
-      IF (BC%IOR==0 .OR. LPC%SOLID_PARTICLE) THEN
-         LP_B1 => BOUNDARY_PROP1(LP%B1_INDEX)
-         DEN_ADD  =    LP%PWT*LP%MASS*LP%RVC
-         AREA_ADD =    LP%PWT*A_DROP*LP%RVC
-         DROP_DEN(BC%IIG,BC%JJG,BC%KKG)  = DROP_DEN(BC%IIG,BC%JJG,BC%KKG)  + DEN_ADD
-         DROP_TMP(BC%IIG,BC%JJG,BC%KKG)  = DROP_TMP(BC%IIG,BC%JJG,BC%KKG)  + DEN_ADD*LP_B1%TMP_F
-         DROP_RAD(BC%IIG,BC%JJG,BC%KKG)  = DROP_RAD(BC%IIG,BC%JJG,BC%KKG)  + AREA_ADD*R_DROP
-         DROP_AREA(BC%IIG,BC%JJG,BC%KKG) = DROP_AREA(BC%IIG,BC%JJG,BC%KKG) + AREA_ADD
-      ENDIF
-
-      ! Compute Mass Per Unit Area (MPUA) for a liquid droplet stuck to a solid surface
-
-      IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0)) THEN
-         IF (LP%WALL_INDEX>0) THEN
-            WC => WALL(LP%WALL_INDEX)
-            B1 => BOUNDARY_PROP1(WC%B1_INDEX)
-            B2 => BOUNDARY_PROP2(WC%B2_INDEX)
-         ELSE
-            CFA => CFACE(LP%CFACE_INDEX)
-            B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
-            B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
-         ENDIF
-         IF (LPC%LIQUID_DROPLET) THEN
-            R_DROP = LP%RADIUS
-            FTPR   = FOTHPI * LPC%DENSITY
-            M_DROP = FTPR*R_DROP**3
-         ELSE
-            M_DROP = LP%MASS
-         ENDIF
-         B2%LP_MPUA(LPC%ARRAY_INDEX) = B2%LP_MPUA(LPC%ARRAY_INDEX) + &
-                                       (1._EB-LPC%RUNNING_AVERAGE_FACTOR_WALL)*LP%PWT*M_DROP/B1%AREA
-      ENDIF
-
-   ENDDO PARTICLE_LOOP_2
-
-  ! Compute cumulative quantities for PARTICLE "clouds"
-
-   DO K=1,KBAR
-      DO J=1,JBAR
-         DO I=1,IBAR
-            DROP_RAD(I,J,K) = DROP_RAD(I,J,K)/(DROP_AREA(I,J,K)+TWENTY_EPSILON_EB)
-            DROP_TMP(I,J,K) = DROP_TMP(I,J,K)/(DROP_DEN(I,J,K) +TWENTY_EPSILON_EB)
-            AVG_DROP_RAD(I,J,K,LPC%ARRAY_INDEX ) = DROP_RAD(I,J,K)
-            AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ) = LPC%RUNNING_AVERAGE_FACTOR*AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ) + &
-               (1._EB-LPC%RUNNING_AVERAGE_FACTOR)*DROP_TMP(I,J,K)
-            IF (LPC%Y_INDEX>0) THEN
-               AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ) = MAX(SPECIES(LPC%Y_INDEX)%TMP_MELT,AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ))
-            ELSE
-               AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ) = MAX(TMPM,AVG_DROP_TMP(I,J,K,LPC%ARRAY_INDEX ))
-            ENDIF
-            AVG_DROP_DEN(I,J,K,LPC%ARRAY_INDEX ) = LPC%RUNNING_AVERAGE_FACTOR*AVG_DROP_DEN(I,J,K,LPC%ARRAY_INDEX ) + &
-               (1._EB-LPC%RUNNING_AVERAGE_FACTOR)*DROP_DEN(I,J,K)
-            AVG_DROP_AREA(I,J,K,LPC%ARRAY_INDEX) = LPC%RUNNING_AVERAGE_FACTOR*AVG_DROP_AREA(I,J,K,LPC%ARRAY_INDEX) + &
-               (1._EB-LPC%RUNNING_AVERAGE_FACTOR)*DROP_AREA(I,J,K)
-            IF (AVG_DROP_DEN(I,J,K,LPC%ARRAY_INDEX )<0.0001_EB .AND. ABS(DROP_DEN(I,J,K))<TWENTY_EPSILON_EB) &
-               AVG_DROP_DEN(I,J,K,LPC%ARRAY_INDEX ) = 0.0_EB
-         ENDDO
-      ENDDO
-   ENDDO
-
-   ! Compute mean liquid droplet temperature (LP_TEMP) on the walls
-
-   IF (LPC%LIQUID_DROPLET) THEN
-
-      ! Initialize work array for storing droplet total area
-
-      DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-         WC => WALL(IW)
-         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
-         B2%WORK2 = 0._EB  ! drop area
-      ENDDO
-      DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
-         CFA => CFACE(ICF)
-         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
-         B2%WORK2 = 0._EB  ! drop area
-      ENDDO
-
-      PARTICLE_LOOP_3: DO IP=1,NLP
-
-         LP => LAGRANGIAN_PARTICLE(IP)
-         IF (LP%CLASS_INDEX /= N_LPC) CYCLE PARTICLE_LOOP_3
-         BC => BOUNDARY_COORD(LP%BC_INDEX)
-
-         IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0)) THEN
-            IF (LP%WALL_INDEX>0) THEN
-               WC => WALL(LP%WALL_INDEX)
-               B2 => BOUNDARY_PROP2(WC%B2_INDEX)
-            ELSE
-               CFA => CFACE(LP%CFACE_INDEX)
-               B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
-            ENDIF
-            R_DROP = LP%RADIUS
-            A_DROP = LP%PWT*PI*R_DROP**2
-            B2%WORK2 = B2%WORK2 + A_DROP
-         ENDIF
-
-      ENDDO PARTICLE_LOOP_3
-
-      DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-         WC => WALL(IW)
-         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
-         IF (B2%WORK2 > 0._EB) THEN
-            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX)/B2%WORK2
-            B2%LP_TEMP(LPC%ARRAY_INDEX) = MAX(SPECIES(LPC%Y_INDEX)%TMP_MELT,B2%LP_TEMP(LPC%ARRAY_INDEX))
-         ELSE
-            B2%LP_TEMP(LPC%ARRAY_INDEX) = TMPA
-         ENDIF
-      ENDDO
-      DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
-         CFA => CFACE(ICF)
-         B2 => BOUNDARY_PROP2(CFA%B2_INDEX)
-         IF (B2%WORK2 > 0._EB) THEN
-            B2%LP_TEMP(LPC%ARRAY_INDEX) = B2%LP_TEMP(LPC%ARRAY_INDEX)/B2%WORK2
-            B2%LP_TEMP(LPC%ARRAY_INDEX) = MAX(SPECIES(LPC%Y_INDEX)%TMP_MELT,B2%LP_TEMP(LPC%ARRAY_INDEX))
-         ELSE
-            B2%LP_TEMP(LPC%ARRAY_INDEX) = TMPA
-         ENDIF
-      ENDDO
-
-   ENDIF
-
-ENDDO PART_CLASS_SUM_LOOP
-
-END SUBROUTINE PARTICLE_RUNNING_AVERAGES
-
-END SUBROUTINE PARTICLE_MASS_ENERGY_TRANSFER
+END SUBROUTINE PMET_PROCESS_RANGE
 
 
 !> \brief Clip particle drag fluxes to plus/minus abs(u)/dt
@@ -4807,9 +5610,23 @@ TYPE (MESH_TYPE), POINTER :: M,M2
 TYPE (BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE (BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE (STORAGE_TYPE), POINTER :: OS
+TYPE (PART_SOA_TYPE), POINTER :: SOA
+LOGICAL :: SYNC_SOA
 
 M => MESHES(NM)
+SOA => M%PART_SOA
 IKILL = 0
+SYNC_SOA = .FALSE.
+IF (PART_SOA_ENABLED) THEN
+   IF (SOA%INITIALIZED .AND. .NOT. SOA%DIRTY) THEN
+      IF (SOA%N < NLP) THEN
+         CALL PART_SOA_APPEND_TAIL(M, PART_SOA_SORT_MODE)
+      ELSEIF (SOA%N > NLP) THEN
+         SOA%DIRTY = .TRUE.
+      ENDIF
+      SYNC_SOA = (.NOT. SOA%DIRTY .AND. SOA%N == NLP)
+   ENDIF
+ENDIF
 
 PARTICLE_LOOP: DO IP=1,NLP
 
@@ -4826,19 +5643,26 @@ PARTICLE_LOOP: DO IP=1,NLP
 
       IF (LPC%DUCT_PARTICLE) CYCLE PARTICLE_LOOP
 
+      ! Remove particles explicitly marked dead/extracted (+/-1e6 sentinel) before periodic wrap or MPI transfer
+
+      IF (ABS(BC%X)>0.5E6_EB .OR. ABS(BC%Y)>0.5E6_EB .OR. ABS(BC%Z)>0.5E6_EB) THEN
+         CALL ADD_TO_PARTICLE_SEND_BUFFER(.TRUE.)
+         CYCLE WEED_LOOP
+      ENDIF
+
       ! Remove particles that are too small
 
       IF (LPC%SOLID_PARTICLE .AND. SF%THERMAL_BC_INDEX==THERMALLY_THICK) THEN
          B1 => M%BOUNDARY_PROP1(LP%B1_INDEX)
          IF (B1%BURNAWAY) THEN
-            CALL ADD_TO_PARTICLE_SEND_BUFFER
+            CALL ADD_TO_PARTICLE_SEND_BUFFER(.TRUE.)
             CYCLE WEED_LOOP
          ENDIF
       ENDIF
 
       IF (LPC%LIQUID_DROPLET) THEN
          IF (LP%RADIUS<=LPC%KILL_RADIUS) THEN
-            CALL ADD_TO_PARTICLE_SEND_BUFFER
+            CALL ADD_TO_PARTICLE_SEND_BUFFER(.TRUE.)
             CYCLE WEED_LOOP
          ENDIF
       ENDIF
@@ -4846,7 +5670,7 @@ PARTICLE_LOOP: DO IP=1,NLP
       ! Remove particles that are too old
 
       IF (T-LP%T_INSERT > LPC%LIFETIME) THEN
-         CALL ADD_TO_PARTICLE_SEND_BUFFER
+         CALL ADD_TO_PARTICLE_SEND_BUFFER(.TRUE.)
          CYCLE WEED_LOOP
       ENDIF
 
@@ -4858,94 +5682,178 @@ PARTICLE_LOOP: DO IP=1,NLP
 
       ! Replace all other particles
 
-      CALL ADD_TO_PARTICLE_SEND_BUFFER
+      CALL ADD_TO_PARTICLE_SEND_BUFFER(.FALSE.)
 
    ENDDO WEED_LOOP
 
 ENDDO PARTICLE_LOOP
 
 NLP = NLP - IKILL
+IF (SYNC_SOA .AND. IKILL > 0) THEN
+   SOA%CELLS_CHANGED = .TRUE.
+   SOA%RUNS_VALID    = .FALSE.
+   SOA%RUNS_IDENTITY = .FALSE.
+ENDIF
 
 CONTAINS
 
 
 !> \brief Determine if the given particle is now in another mesh, and if so, pack it into the SEND_BUFFER
 
-SUBROUTINE ADD_TO_PARTICLE_SEND_BUFFER
+SUBROUTINE ADD_TO_PARTICLE_SEND_BUFFER(DELETE_ONLY)
 
 USE MEMORY_FUNCTIONS, ONLY: REALLOCATE_STORAGE_ARRAYS,NULLIFY_PARTICLE,PACK_PARTICLE
-INTEGER :: MM,NOM
+LOGICAL, INTENT(IN) :: DELETE_ONLY
+INTEGER :: MM,NOM,S_WRAP,S_DEL,S_MOV,S_LAST,LAST_IP,II_W,JJ_W,KK_W
 
-! Check to see if the particle has entered another mesh (NOM)
+! Skip periodic wrapping and MPI transfer for dead/evaporated/expired/extracted particles
 
-NOM = 0
+IF (.NOT. DELETE_ONLY) THEN
 
-SEARCH_LOOP: DO MM=1,N_NEIGHBORING_MESHES
-   M2=>MESHES(NEIGHBORING_MESH(MM))
-   IF (BC%X>=M2%XS .AND. BC%X<=M2%XF .AND.  &
-       BC%Y>=M2%YS .AND. BC%Y<=M2%YF .AND.  &
-       BC%Z>=M2%ZS .AND. BC%Z<=M2%ZF) THEN
-      NOM = NEIGHBORING_MESH(MM)
-      EXIT SEARCH_LOOP
-   ENDIF
-ENDDO SEARCH_LOOP
+   ! Check to see if the particle has entered another mesh (NOM)
 
-! Don't remove particles that just cycle in a periodic domain
+   NOM = 0
 
-IF (PERIODIC_DOMAIN_X) THEN
-   IF (BC%X>=XF_MAX) THEN
-      BC%X = BC%X - (XF_MAX- XS_MIN)
-      RETURN
-   ENDIF
-   IF (BC%X<=XS_MIN) THEN
-      BC%X = BC%X + (XF_MAX- XS_MIN)
-      RETURN
-   ENDIF
-ENDIF
+   SEARCH_LOOP: DO MM=1,N_NEIGHBORING_MESHES
+      M2=>MESHES(NEIGHBORING_MESH(MM))
+      IF (BC%X>=M2%XS .AND. BC%X<=M2%XF .AND.  &
+          BC%Y>=M2%YS .AND. BC%Y<=M2%YF .AND.  &
+          BC%Z>=M2%ZS .AND. BC%Z<=M2%ZF) THEN
+         NOM = NEIGHBORING_MESH(MM)
+         EXIT SEARCH_LOOP
+      ENDIF
+   ENDDO SEARCH_LOOP
 
-IF (PERIODIC_DOMAIN_Y) THEN
-   IF (BC%Y>=YF_MAX) THEN
-      BC%Y = BC%Y - (YF_MAX- YS_MIN)
-      RETURN
-   ENDIF
-   IF (BC%Y<=YS_MIN) THEN
-      BC%Y = BC%Y + (YF_MAX- YS_MIN)
-      RETURN
-   ENDIF
-ENDIF
+   ! Don't remove particles that just cycle in a periodic domain
 
-IF (PERIODIC_DOMAIN_Z) THEN
-   IF (BC%Z>=ZF_MAX) THEN
-      BC%Z = BC%Z - (ZF_MAX- ZS_MIN)
-      RETURN
-   ENDIF
-   IF (BC%Z<=ZS_MIN) THEN
-      BC%Z = BC%Z + (ZF_MAX- ZS_MIN)
-      RETURN
-   ENDIF
-ENDIF
-
-! For particles that have entered another mesh (NOM), add them to the "orphanage"
-
-IF (NOM/=0 .AND. NOM/=NM) THEN
-
-   OS => OMESH(NOM)%PARTICLE_SEND_BUFFER
-   IF (OS%N_REALS+LPC%N_REALS>OS%N_REALS_DIM) THEN
-      CALL REALLOCATE_STORAGE_ARRAYS(OS,N_REALS=OS%N_REALS_DIM,N_REALS_NEW=OS%N_REALS_DIM+10*LPC%N_REALS)
-      OS%N_REALS_DIM = OS%N_REALS_DIM + 10*LPC%N_REALS
-   ENDIF
-   IF (OS%N_INTEGERS+LPC%N_INTEGERS>OS%N_INTEGERS_DIM) THEN
-      CALL REALLOCATE_STORAGE_ARRAYS(OS,N_INTEGERS=OS%N_INTEGERS_DIM,N_INTEGERS_NEW=OS%N_INTEGERS_DIM+10*LPC%N_INTEGERS)
-      OS%N_INTEGERS_DIM = OS%N_INTEGERS_DIM + 10*LPC%N_INTEGERS
-   ENDIF
-   IF (OS%N_LOGICALS+LPC%N_LOGICALS>OS%N_LOGICALS_DIM) THEN
-      CALL REALLOCATE_STORAGE_ARRAYS(OS,N_LOGICALS=OS%N_LOGICALS_DIM,N_LOGICALS_NEW=OS%N_LOGICALS_DIM+10*LPC%N_LOGICALS)
-      OS%N_LOGICALS_DIM = OS%N_LOGICALS_DIM + 10*LPC%N_LOGICALS
+   IF (PERIODIC_DOMAIN_X) THEN
+      IF (BC%X>=XF_MAX) THEN
+         BC%X = BC%X - (XF_MAX- XS_MIN)
+         IF (SYNC_SOA) THEN
+            S_WRAP = SOA%SOA_POS(IP)
+            IF (S_WRAP > 0) THEN
+               SOA%X(S_WRAP) = BC%X
+               II_W = SOA%I_CELL(S_WRAP)
+               CALL LOCATE_AXIS_INCREMENTAL(BC%X, M%X, M%IBAR, II_W)
+               SOA%I_CELL(S_WRAP) = II_W
+               SOA%KEY(S_WRAP) = PART_CELL_KEY(II_W, SOA%J_CELL(S_WRAP), SOA%K_CELL(S_WRAP), &
+                                               M%IBAR, M%JBAR, M%KBAR, PART_SOA_SORT_MODE)
+               SOA%CELLS_CHANGED = .TRUE. ; SOA%RUNS_VALID = .FALSE.
+            ENDIF
+         ENDIF
+         RETURN
+      ENDIF
+      IF (BC%X<=XS_MIN) THEN
+         BC%X = BC%X + (XF_MAX- XS_MIN)
+         IF (SYNC_SOA) THEN
+            S_WRAP = SOA%SOA_POS(IP)
+            IF (S_WRAP > 0) THEN
+               SOA%X(S_WRAP) = BC%X
+               II_W = SOA%I_CELL(S_WRAP)
+               CALL LOCATE_AXIS_INCREMENTAL(BC%X, M%X, M%IBAR, II_W)
+               SOA%I_CELL(S_WRAP) = II_W
+               SOA%KEY(S_WRAP) = PART_CELL_KEY(II_W, SOA%J_CELL(S_WRAP), SOA%K_CELL(S_WRAP), &
+                                               M%IBAR, M%JBAR, M%KBAR, PART_SOA_SORT_MODE)
+               SOA%CELLS_CHANGED = .TRUE. ; SOA%RUNS_VALID = .FALSE.
+            ENDIF
+         ENDIF
+         RETURN
+      ENDIF
    ENDIF
 
-   OS%N_ITEMS = OS%N_ITEMS + 1
-   CALL PACK_PARTICLE(NM,OS,LP,LP%CLASS_INDEX,OS%N_REALS,OS%N_INTEGERS,OS%N_LOGICALS,UNPACK_IT=.FALSE.,COUNT_ONLY=.FALSE.,&
-                      CHECK_BOUNDS=.FALSE.)
+   IF (PERIODIC_DOMAIN_Y) THEN
+      IF (BC%Y>=YF_MAX) THEN
+         BC%Y = BC%Y - (YF_MAX- YS_MIN)
+         IF (SYNC_SOA) THEN
+            S_WRAP = SOA%SOA_POS(IP)
+            IF (S_WRAP > 0) THEN
+               SOA%Y(S_WRAP) = BC%Y
+               JJ_W = SOA%J_CELL(S_WRAP)
+               CALL LOCATE_AXIS_INCREMENTAL(BC%Y, M%Y, M%JBAR, JJ_W)
+               SOA%J_CELL(S_WRAP) = JJ_W
+               SOA%KEY(S_WRAP) = PART_CELL_KEY(SOA%I_CELL(S_WRAP), JJ_W, SOA%K_CELL(S_WRAP), &
+                                               M%IBAR, M%JBAR, M%KBAR, PART_SOA_SORT_MODE)
+               SOA%CELLS_CHANGED = .TRUE. ; SOA%RUNS_VALID = .FALSE.
+            ENDIF
+         ENDIF
+         RETURN
+      ENDIF
+      IF (BC%Y<=YS_MIN) THEN
+         BC%Y = BC%Y + (YF_MAX- YS_MIN)
+         IF (SYNC_SOA) THEN
+            S_WRAP = SOA%SOA_POS(IP)
+            IF (S_WRAP > 0) THEN
+               SOA%Y(S_WRAP) = BC%Y
+               JJ_W = SOA%J_CELL(S_WRAP)
+               CALL LOCATE_AXIS_INCREMENTAL(BC%Y, M%Y, M%JBAR, JJ_W)
+               SOA%J_CELL(S_WRAP) = JJ_W
+               SOA%KEY(S_WRAP) = PART_CELL_KEY(SOA%I_CELL(S_WRAP), JJ_W, SOA%K_CELL(S_WRAP), &
+                                               M%IBAR, M%JBAR, M%KBAR, PART_SOA_SORT_MODE)
+               SOA%CELLS_CHANGED = .TRUE. ; SOA%RUNS_VALID = .FALSE.
+            ENDIF
+         ENDIF
+         RETURN
+      ENDIF
+   ENDIF
+
+   IF (PERIODIC_DOMAIN_Z) THEN
+      IF (BC%Z>=ZF_MAX) THEN
+         BC%Z = BC%Z - (ZF_MAX- ZS_MIN)
+         IF (SYNC_SOA) THEN
+            S_WRAP = SOA%SOA_POS(IP)
+            IF (S_WRAP > 0) THEN
+               SOA%Z(S_WRAP) = BC%Z
+               KK_W = SOA%K_CELL(S_WRAP)
+               CALL LOCATE_AXIS_INCREMENTAL(BC%Z, M%Z, M%KBAR, KK_W)
+               SOA%K_CELL(S_WRAP) = KK_W
+               SOA%KEY(S_WRAP) = PART_CELL_KEY(SOA%I_CELL(S_WRAP), SOA%J_CELL(S_WRAP), KK_W, &
+                                               M%IBAR, M%JBAR, M%KBAR, PART_SOA_SORT_MODE)
+               SOA%CELLS_CHANGED = .TRUE. ; SOA%RUNS_VALID = .FALSE.
+            ENDIF
+         ENDIF
+         RETURN
+      ENDIF
+      IF (BC%Z<=ZS_MIN) THEN
+         BC%Z = BC%Z + (ZF_MAX- ZS_MIN)
+         IF (SYNC_SOA) THEN
+            S_WRAP = SOA%SOA_POS(IP)
+            IF (S_WRAP > 0) THEN
+               SOA%Z(S_WRAP) = BC%Z
+               KK_W = SOA%K_CELL(S_WRAP)
+               CALL LOCATE_AXIS_INCREMENTAL(BC%Z, M%Z, M%KBAR, KK_W)
+               SOA%K_CELL(S_WRAP) = KK_W
+               SOA%KEY(S_WRAP) = PART_CELL_KEY(SOA%I_CELL(S_WRAP), SOA%J_CELL(S_WRAP), KK_W, &
+                                               M%IBAR, M%JBAR, M%KBAR, PART_SOA_SORT_MODE)
+               SOA%CELLS_CHANGED = .TRUE. ; SOA%RUNS_VALID = .FALSE.
+            ENDIF
+         ENDIF
+         RETURN
+      ENDIF
+   ENDIF
+
+   ! For particles that have entered another mesh (NOM), add them to the "orphanage"
+
+   IF (NOM/=0 .AND. NOM/=NM) THEN
+
+      OS => OMESH(NOM)%PARTICLE_SEND_BUFFER
+      IF (OS%N_REALS+LPC%N_REALS>OS%N_REALS_DIM) THEN
+         CALL REALLOCATE_STORAGE_ARRAYS(OS,N_REALS=OS%N_REALS_DIM,N_REALS_NEW=OS%N_REALS_DIM+10*LPC%N_REALS)
+         OS%N_REALS_DIM = OS%N_REALS_DIM + 10*LPC%N_REALS
+      ENDIF
+      IF (OS%N_INTEGERS+LPC%N_INTEGERS>OS%N_INTEGERS_DIM) THEN
+         CALL REALLOCATE_STORAGE_ARRAYS(OS,N_INTEGERS=OS%N_INTEGERS_DIM,N_INTEGERS_NEW=OS%N_INTEGERS_DIM+10*LPC%N_INTEGERS)
+         OS%N_INTEGERS_DIM = OS%N_INTEGERS_DIM + 10*LPC%N_INTEGERS
+      ENDIF
+      IF (OS%N_LOGICALS+LPC%N_LOGICALS>OS%N_LOGICALS_DIM) THEN
+         CALL REALLOCATE_STORAGE_ARRAYS(OS,N_LOGICALS=OS%N_LOGICALS_DIM,N_LOGICALS_NEW=OS%N_LOGICALS_DIM+10*LPC%N_LOGICALS)
+         OS%N_LOGICALS_DIM = OS%N_LOGICALS_DIM + 10*LPC%N_LOGICALS
+      ENDIF
+
+      OS%N_ITEMS = OS%N_ITEMS + 1
+      CALL PACK_PARTICLE(NM,OS,LP,LP%CLASS_INDEX,OS%N_REALS,OS%N_INTEGERS,OS%N_LOGICALS,UNPACK_IT=.FALSE.,COUNT_ONLY=.FALSE.,&
+                         CHECK_BOUNDS=.FALSE.)
+
+   ENDIF
 
 ENDIF
 
@@ -4960,6 +5868,41 @@ LAGRANGIAN_PARTICLE(NLP-IKILL)%OD_INDEX = 0
 LAGRANGIAN_PARTICLE(NLP-IKILL)%B1_INDEX = 0
 LAGRANGIAN_PARTICLE(NLP-IKILL)%B2_INDEX = 0
 LAGRANGIAN_PARTICLE(NLP-IKILL)%BR_INDEX = 0
+
+IF (SYNC_SOA) THEN
+   LAST_IP = NLP - IKILL
+   S_DEL   = SOA%SOA_POS(IP)
+   S_LAST  = SOA%N
+   IF (S_DEL > 0 .AND. S_LAST > 0) THEN
+      IF (SOA%WALL_IDX(S_DEL) > 0 .OR. SOA%CFACE_IDX(S_DEL) > 0) SOA%N_SURFACE = MAX(0, SOA%N_SURFACE - 1)
+      IF (IP == LAST_IP) THEN
+         SOA%SOA_POS(IP) = 0
+         IF (S_DEL /= S_LAST) THEN
+            CALL PART_SOA_COPY_SLOT(SOA, S_DEL, S_LAST)
+            SOA%SOA_POS(SOA%LP_IDX(S_DEL)) = S_DEL
+         ENDIF
+         SOA%N = S_LAST - 1
+      ELSE
+         S_MOV = SOA%SOA_POS(LAST_IP)
+         IF (S_MOV > 0) THEN
+            SOA%LP_IDX(S_MOV)    = IP
+            SOA%SOA_POS(IP)      = S_MOV
+            SOA%SOA_POS(LAST_IP) = 0
+            IF (S_DEL /= S_LAST) THEN
+               CALL PART_SOA_COPY_SLOT(SOA, S_DEL, S_LAST)
+               SOA%SOA_POS(SOA%LP_IDX(S_DEL)) = S_DEL
+            ENDIF
+            SOA%N = S_LAST - 1
+         ELSE
+            SOA%DIRTY = .TRUE.
+            SYNC_SOA  = .FALSE.
+         ENDIF
+      ENDIF
+   ELSE
+      SOA%DIRTY = .TRUE.
+      SYNC_SOA  = .FALSE.
+   ENDIF
+ENDIF
 
 IKILL = IKILL + 1
 
@@ -4979,12 +5922,14 @@ SUBROUTINE REMOVE_OLDEST_PARTICLE(NM,LPC_INDEX,NLP,LP_INDEX)
 USE MEMORY_FUNCTIONS, ONLY: NULLIFY_PARTICLE
 INTEGER, INTENT(IN) :: NM,LPC_INDEX,NLP
 INTEGER, INTENT(OUT) :: LP_INDEX
-INTEGER :: IP,TAG_MIN
+INTEGER :: IP,TAG_MIN,EVICT_CLASS
 TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 
 ! Look for the oldest particle of this class
 
+LP_INDEX = 0
 TAG_MIN = HUGE(NLP)
+EVICT_CLASS = LPC_INDEX
 
 DO IP=1,MESHES(NM)%NLP
    LP => MESHES(NM)%LAGRANGIAN_PARTICLE(IP)
@@ -4996,18 +5941,36 @@ DO IP=1,MESHES(NM)%NLP
    ENDIF
 ENDDO
 
+! Fallback: if no particles of LPC_INDEX exist in this mesh, evict the globally oldest non-duct particle
+
+IF (LP_INDEX==0) THEN
+   TAG_MIN = HUGE(NLP)
+   DO IP=1,MESHES(NM)%NLP
+      LP => MESHES(NM)%LAGRANGIAN_PARTICLE(IP)
+      IF (LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)%DUCT_PARTICLE) CYCLE
+      IF (LP%TAG>0 .AND. LP%TAG<TAG_MIN) THEN
+         TAG_MIN = LP%TAG
+         LP_INDEX = IP
+         EVICT_CLASS = LP%CLASS_INDEX
+      ENDIF
+   ENDDO
+ENDIF
+
+IF (LP_INDEX==0) RETURN
+
 ! Move the last LAGRANGIAN_PARTICLE into the slot left open after removing the oldest LAGRANGIAN_PARTICLE
 
 CALL NULLIFY_PARTICLE(NM,LP_INDEX)
 
-MESHES(NM)%LAGRANGIAN_PARTICLE(LP_INDEX) = MESHES(NM)%LAGRANGIAN_PARTICLE(NLP)
-MESHES(NM)%PARTICLE_LAST(LPC_INDEX) = TAG_MIN + NMESHES
+IF (LP_INDEX/=NLP) MESHES(NM)%LAGRANGIAN_PARTICLE(LP_INDEX) = MESHES(NM)%LAGRANGIAN_PARTICLE(NLP)
+MESHES(NM)%PARTICLE_LAST(EVICT_CLASS) = TAG_MIN + NMESHES
 
 LAGRANGIAN_PARTICLE(NLP)%BC_INDEX = 0
 LAGRANGIAN_PARTICLE(NLP)%OD_INDEX = 0
 LAGRANGIAN_PARTICLE(NLP)%B1_INDEX = 0
 LAGRANGIAN_PARTICLE(NLP)%B2_INDEX = 0
 LAGRANGIAN_PARTICLE(NLP)%BR_INDEX = 0
+IF (PART_SOA_ENABLED) MESHES(NM)%PART_SOA%DIRTY = .TRUE.
 
 END SUBROUTINE REMOVE_OLDEST_PARTICLE
 
@@ -5031,5 +5994,2217 @@ IF (CC_IBM) THEN
 ENDIF
 
 END SUBROUTINE GET_RVC
+
+
+!> \brief Initialize opt-in SoA / Morton cell-sort controls from runtime environment variables
+
+SUBROUTINE PART_SOA_INIT_CONFIG()
+
+CHARACTER(LEN=64) :: ENV_VAL
+INTEGER :: ENV_LEN, ENV_STAT, IVAL, IOS
+CHARACTER(LEN=16) :: MODE_STR
+
+IF (PART_SOA_CONFIG_INIT) RETURN
+
+PART_SOA_ENABLED       = .FALSE.
+PART_SOA_SORT_INTERVAL = 16
+PART_SOA_SORT_MODE     = PART_SORT_MORTON
+
+CALL GET_ENVIRONMENT_VARIABLE('FDS_PART_SOA', ENV_VAL, LENGTH=ENV_LEN, STATUS=ENV_STAT)
+IF (ENV_STAT == 0 .AND. ENV_LEN > 0) THEN
+   MODE_STR = TRIM(ADJUSTL(ENV_VAL(1:MIN(ENV_LEN,16))))
+   IF (MODE_STR == '1' .OR. MODE_STR == 'true' .OR. MODE_STR == 'TRUE' .OR. &
+       MODE_STR == 'on' .OR. MODE_STR == 'ON' .OR. MODE_STR == 'yes' .OR. MODE_STR == 'YES') THEN
+      PART_SOA_ENABLED = .TRUE.
+   ENDIF
+ENDIF
+
+CALL GET_ENVIRONMENT_VARIABLE('FDS_PART_SORT_INTERVAL', ENV_VAL, LENGTH=ENV_LEN, STATUS=ENV_STAT)
+IF (ENV_STAT == 0 .AND. ENV_LEN > 0) THEN
+   READ(ENV_VAL(1:ENV_LEN), *, IOSTAT=IOS) IVAL
+   IF (IOS == 0 .AND. IVAL >= 1) PART_SOA_SORT_INTERVAL = IVAL
+ENDIF
+
+CALL GET_ENVIRONMENT_VARIABLE('FDS_PART_SORT_MODE', ENV_VAL, LENGTH=ENV_LEN, STATUS=ENV_STAT)
+IF (ENV_STAT == 0 .AND. ENV_LEN > 0) THEN
+   MODE_STR = TRIM(ADJUSTL(ENV_VAL(1:MIN(ENV_LEN,16))))
+   IF (MODE_STR == 'linear' .OR. MODE_STR == 'LINEAR') THEN
+      PART_SOA_SORT_MODE = PART_SORT_LINEAR
+   ELSE
+      PART_SOA_SORT_MODE = PART_SORT_MORTON
+   ENDIF
+ENDIF
+
+PART_SOA_CONFIG_INIT = .TRUE.
+
+END SUBROUTINE PART_SOA_INIT_CONFIG
+
+
+!> \brief Spread lowest 10 bits of V into bits 0, 3, 6, ..., 27 for 3D Morton Z-order interleaving
+
+PURE INTEGER FUNCTION PART1BY2_10(V)
+INTEGER, INTENT(IN) :: V
+INTEGER :: X
+X = IAND(V, 1023)
+X = IAND(IOR(X, ISHFT(X, 16)), 50331903)   ! 0x030000FF
+X = IAND(IOR(X, ISHFT(X,  8)), 50393103)   ! 0x0300F00F
+X = IAND(IOR(X, ISHFT(X,  4)), 51130563)   ! 0x030C30C3
+X = IAND(IOR(X, ISHFT(X,  2)), 153391689)  ! 0x09249249
+PART1BY2_10 = X
+END FUNCTION PART1BY2_10
+
+
+!> \brief Portable 30-bit 3D Morton (Z-order) space-filling curve key (10 bits per axis)
+
+PURE INTEGER FUNCTION MORTON3D_KEY(I, J, K)
+INTEGER, INTENT(IN) :: I, J, K
+MORTON3D_KEY = IOR(PART1BY2_10(I), IOR(ISHFT(PART1BY2_10(J), 1), ISHFT(PART1BY2_10(K), 2)))
+END FUNCTION MORTON3D_KEY
+
+
+!> \brief Compute 30-bit Morton or linear cell sorting key for cell (II, JJ, KK)
+
+PURE INTEGER FUNCTION PART_CELL_KEY(II, JJ, KK, IBAR_L, JBAR_L, KBAR_L, SORT_MODE)
+INTEGER, INTENT(IN) :: II, JJ, KK, IBAR_L, JBAR_L, KBAR_L, SORT_MODE
+IF (II < 1 .OR. II > IBAR_L .OR. JJ < 1 .OR. JJ > JBAR_L .OR. KK < 1 .OR. KK > KBAR_L) THEN
+   IF (SORT_MODE == PART_SORT_MORTON .AND. IBAR_L <= 1022 .AND. JBAR_L <= 1022 .AND. KBAR_L <= 1022) THEN
+      IF (IBAR_L <= 64 .AND. JBAR_L <= 64 .AND. KBAR_L <= 64) THEN
+         PART_CELL_KEY = 262144       ! 2^18 (keeps Morton radix sort to 2 passes!)
+      ELSE
+         PART_CELL_KEY = 1073741823   ! 2^30 - 1 (exterior tail)
+      ENDIF
+   ELSE
+      PART_CELL_KEY = IBAR_L * JBAR_L * KBAR_L
+   ENDIF
+   RETURN
+ENDIF
+IF (SORT_MODE == PART_SORT_MORTON .AND. IBAR_L <= 1022 .AND. JBAR_L <= 1022 .AND. KBAR_L <= 1022) THEN
+   PART_CELL_KEY = MORTON3D_KEY(II - 1, JJ - 1, KK - 1)
+ELSE
+   PART_CELL_KEY = ((KK - 1) * JBAR_L + (JJ - 1)) * IBAR_L + (II - 1)
+ENDIF
+END FUNCTION PART_CELL_KEY
+
+
+!> \brief O(1) incremental neighbor-plane cell locator with O(log N) binary search fallback on >1-cell jumps
+
+PURE SUBROUTINE LOCATE_AXIS_INCREMENTAL(POS, X_FACE, NBAR, IDX)
+REAL(EB), INTENT(IN)    :: POS
+INTEGER,  INTENT(IN)    :: NBAR
+REAL(EB), INTENT(IN)    :: X_FACE(0:NBAR)
+INTEGER,  INTENT(INOUT) :: IDX
+INTEGER :: LO, HI, MID
+
+IF (IDX >= 1 .AND. IDX <= NBAR) THEN
+   IF (POS >= X_FACE(IDX-1)) THEN
+      IF (POS < X_FACE(IDX)) RETURN
+      IF (IDX < NBAR) THEN
+         IF (POS < X_FACE(IDX+1)) THEN
+            IDX = IDX + 1
+            RETURN
+         ENDIF
+      ELSE
+         IDX = NBAR + 1
+         RETURN
+      ENDIF
+   ELSE
+      IF (IDX > 1) THEN
+         IF (POS >= X_FACE(IDX-2)) THEN
+            IDX = IDX - 1
+            RETURN
+         ENDIF
+      ELSE
+         IDX = 0
+         RETURN
+      ENDIF
+   ENDIF
+ENDIF
+
+IF (POS < X_FACE(0)) THEN
+   IDX = 0
+   RETURN
+ENDIF
+IF (POS >= X_FACE(NBAR)) THEN
+   IDX = NBAR + 1
+   RETURN
+ENDIF
+
+LO = 1
+HI = NBAR
+DO WHILE (LO < HI)
+   MID = ISHFT(LO + HI, -1)
+   IF (POS < X_FACE(MID)) THEN
+      HI = MID
+   ELSE
+      LO = MID + 1
+   ENDIF
+ENDDO
+IDX = LO
+END SUBROUTINE LOCATE_AXIS_INCREMENTAL
+
+
+!> \brief O(1) incremental 3D cell tracking (replaces CELLSI/J/K table lookup with L1-resident face planes)
+
+PURE SUBROUTINE GET_IJK_INCREMENTAL(XP, YP, ZP, X_FACE, Y_FACE, Z_FACE, XC_ARR, YC_ARR, ZC_ARR, &
+                                    IBAR_L, JBAR_L, KBAR_L, II, JJ, KK, XI, YJ, ZK)
+REAL(EB), INTENT(IN)    :: XP, YP, ZP
+INTEGER,  INTENT(IN)    :: IBAR_L, JBAR_L, KBAR_L
+REAL(EB), INTENT(IN)    :: X_FACE(0:IBAR_L), Y_FACE(0:JBAR_L), Z_FACE(0:KBAR_L)
+REAL(EB), INTENT(IN)    :: XC_ARR(0:IBAR_L+1), YC_ARR(0:JBAR_L+1), ZC_ARR(0:KBAR_L+1)
+INTEGER,  INTENT(INOUT) :: II, JJ, KK
+REAL(EB), INTENT(OUT)   :: XI, YJ, ZK
+
+CALL LOCATE_AXIS_INCREMENTAL(XP, X_FACE, IBAR_L, II)
+CALL LOCATE_AXIS_INCREMENTAL(YP, Y_FACE, JBAR_L, JJ)
+CALL LOCATE_AXIS_INCREMENTAL(ZP, Z_FACE, KBAR_L, KK)
+
+IF (II >= 1 .AND. II <= IBAR_L) THEN
+   IF (XP >= XC_ARR(II)) THEN
+      XI = REAL(II - 1, EB) + 0.75_EB
+   ELSE
+      XI = REAL(II - 1, EB) + 0.25_EB
+   ENDIF
+ELSEIF (II == 0) THEN
+   XI = -0.9_EB
+ELSE
+   XI = REAL(IBAR_L, EB) + 0.9_EB
+ENDIF
+
+IF (JJ >= 1 .AND. JJ <= JBAR_L) THEN
+   IF (YP >= YC_ARR(JJ)) THEN
+      YJ = REAL(JJ - 1, EB) + 0.75_EB
+   ELSE
+      YJ = REAL(JJ - 1, EB) + 0.25_EB
+   ENDIF
+ELSEIF (JJ == 0) THEN
+   YJ = -0.9_EB
+ELSE
+   YJ = REAL(JBAR_L, EB) + 0.9_EB
+ENDIF
+
+IF (KK >= 1 .AND. KK <= KBAR_L) THEN
+   IF (ZP >= ZC_ARR(KK)) THEN
+      ZK = REAL(KK - 1, EB) + 0.75_EB
+   ELSE
+      ZK = REAL(KK - 1, EB) + 0.25_EB
+   ENDIF
+ELSEIF (KK == 0) THEN
+   ZK = -0.9_EB
+ELSE
+   ZK = REAL(KBAR_L, EB) + 0.9_EB
+ENDIF
+END SUBROUTINE GET_IJK_INCREMENTAL
+
+
+!> \brief Geometric resize helpers for persistent SoA arrays (preserving 1:KEEP_N)
+
+SUBROUTINE PART_SOA_GROW_REAL(ARR, NEW_CAP, KEEP_N)
+REAL(EB), ALLOCATABLE, INTENT(INOUT) :: ARR(:)
+INTEGER, INTENT(IN) :: NEW_CAP, KEEP_N
+REAL(EB), ALLOCATABLE :: TMP_A(:)
+ALLOCATE(TMP_A(NEW_CAP))
+IF (KEEP_N > 0 .AND. ALLOCATED(ARR)) TMP_A(1:KEEP_N) = ARR(1:KEEP_N)
+CALL MOVE_ALLOC(TMP_A, ARR)
+END SUBROUTINE PART_SOA_GROW_REAL
+
+SUBROUTINE PART_SOA_GROW_INT(ARR, NEW_CAP, KEEP_N, ZERO_TAIL)
+INTEGER, ALLOCATABLE, INTENT(INOUT) :: ARR(:)
+INTEGER, INTENT(IN) :: NEW_CAP, KEEP_N
+LOGICAL, INTENT(IN), OPTIONAL :: ZERO_TAIL
+INTEGER, ALLOCATABLE :: TMP_A(:)
+ALLOCATE(TMP_A(NEW_CAP))
+IF (KEEP_N > 0 .AND. ALLOCATED(ARR)) TMP_A(1:KEEP_N) = ARR(1:KEEP_N)
+IF (PRESENT(ZERO_TAIL)) THEN
+   IF (ZERO_TAIL .AND. NEW_CAP > KEEP_N) TMP_A(KEEP_N+1:NEW_CAP) = 0
+ENDIF
+CALL MOVE_ALLOC(TMP_A, ARR)
+END SUBROUTINE PART_SOA_GROW_INT
+
+SUBROUTINE PART_SOA_GROW_LOG(ARR, NEW_CAP, KEEP_N)
+LOGICAL, ALLOCATABLE, INTENT(INOUT) :: ARR(:)
+INTEGER, INTENT(IN) :: NEW_CAP, KEEP_N
+LOGICAL, ALLOCATABLE :: TMP_A(:)
+ALLOCATE(TMP_A(NEW_CAP))
+IF (KEEP_N > 0 .AND. ALLOCATED(ARR)) TMP_A(1:KEEP_N) = ARR(1:KEEP_N)
+CALL MOVE_ALLOC(TMP_A, ARR)
+END SUBROUTINE PART_SOA_GROW_LOG
+
+
+!> \brief Ensure persistent SoA buffers hold at least REQ_N particles (geometric 2x growth)
+
+SUBROUTINE PART_SOA_ENSURE_CAP(SOA, REQ_N, REQ_POS)
+TYPE(PART_SOA_TYPE), INTENT(INOUT) :: SOA
+INTEGER, INTENT(IN) :: REQ_N, REQ_POS
+INTEGER :: NEW_CAP, KEEP_N
+
+IF (REQ_N > SOA%CAP) THEN
+   NEW_CAP = MAX(256, SOA%CAP)
+   DO WHILE (NEW_CAP < REQ_N)
+      NEW_CAP = NEW_CAP * 2
+   ENDDO
+   KEEP_N = SOA%N
+   CALL PART_SOA_GROW_REAL(SOA%X,        NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%Y,        NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%Z,        NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%U,        NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%V,        NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%W,        NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%R,        NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%MASS,     NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%TMP,      NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%PWT,      NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%RVC,      NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%M_DOT_G,  NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_REAL(SOA%T_INSERT, NEW_CAP, KEEP_N)
+
+   CALL PART_SOA_GROW_INT(SOA%I_CELL,    NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%J_CELL,    NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%K_CELL,    NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%LP_IDX,    NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%KEY,       NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%CLASS_IDX, NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%BC_IDX,    NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%B1_IDX,    NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%IOR,       NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%WALL_IDX,  NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%CFACE_IDX, NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_INT(SOA%TAG,       NEW_CAP, KEEP_N)
+   CALL PART_SOA_GROW_LOG(SOA%PATH_PART, NEW_CAP, KEEP_N)
+
+   ! Scratch and run-index buffers (do not need preserving across grow)
+   IF (ALLOCATED(SOA%KEY_TMP))      DEALLOCATE(SOA%KEY_TMP)
+   IF (ALLOCATED(SOA%ORD))          DEALLOCATE(SOA%ORD)
+   IF (ALLOCATED(SOA%ORD_TMP))      DEALLOCATE(SOA%ORD_TMP)
+   IF (ALLOCATED(SOA%I_TMP))        DEALLOCATE(SOA%I_TMP)
+   IF (ALLOCATED(SOA%R_TMP))        DEALLOCATE(SOA%R_TMP)
+   IF (ALLOCATED(SOA%L_TMP))        DEALLOCATE(SOA%L_TMP)
+   IF (ALLOCATED(SOA%RUN_START))    DEALLOCATE(SOA%RUN_START)
+   IF (ALLOCATED(SOA%RUN_I))        DEALLOCATE(SOA%RUN_I)
+   IF (ALLOCATED(SOA%RUN_J))        DEALLOCATE(SOA%RUN_J)
+   IF (ALLOCATED(SOA%RUN_K))        DEALLOCATE(SOA%RUN_K)
+   IF (ALLOCATED(SOA%RUN_HAS_DRAG)) DEALLOCATE(SOA%RUN_HAS_DRAG)
+   IF (ALLOCATED(SOA%K_RUN_ORDER))  DEALLOCATE(SOA%K_RUN_ORDER)
+   IF (ALLOCATED(SOA%PART_WARNING)) DEALLOCATE(SOA%PART_WARNING)
+   IF (ALLOCATED(SOA%GPU_FLAG))     DEALLOCATE(SOA%GPU_FLAG)
+
+   ALLOCATE(SOA%KEY_TMP(NEW_CAP), SOA%ORD(NEW_CAP), SOA%ORD_TMP(NEW_CAP), &
+            SOA%I_TMP(NEW_CAP), SOA%R_TMP(NEW_CAP), SOA%L_TMP(NEW_CAP), &
+            SOA%RUN_START(NEW_CAP+1), SOA%RUN_I(NEW_CAP), SOA%RUN_J(NEW_CAP), SOA%RUN_K(NEW_CAP), &
+            SOA%RUN_HAS_DRAG(NEW_CAP), SOA%K_RUN_ORDER(NEW_CAP), &
+            SOA%PART_WARNING(NEW_CAP), SOA%GPU_FLAG(NEW_CAP))
+   SOA%CAP = NEW_CAP
+   SOA%RUNS_VALID = .FALSE.
+ENDIF
+
+IF (REQ_POS > SOA%SOA_POS_CAP) THEN
+   NEW_CAP = MAX(256, SOA%SOA_POS_CAP)
+   DO WHILE (NEW_CAP < REQ_POS)
+      NEW_CAP = NEW_CAP * 2
+   ENDDO
+   CALL PART_SOA_GROW_INT(SOA%SOA_POS, NEW_CAP, SOA%SOA_POS_CAP, ZERO_TAIL=.TRUE.)
+   SOA%SOA_POS_CAP = NEW_CAP
+ENDIF
+END SUBROUTINE PART_SOA_ENSURE_CAP
+
+
+!> \brief Ensure per-run lock-free drag buffers hold at least REQ_RUNS cell runs (MT + PARTICLE_DRAG only)
+
+SUBROUTINE PART_SOA_ENSURE_RUN_DRAG_CAP(SOA, REQ_RUNS)
+TYPE(PART_SOA_TYPE), INTENT(INOUT) :: SOA
+INTEGER, INTENT(IN) :: REQ_RUNS
+INTEGER :: NEW_CAP
+
+IF (REQ_RUNS <= SOA%RUN_CAP) RETURN
+NEW_CAP = MAX(256, SOA%RUN_CAP)
+DO WHILE (NEW_CAP < REQ_RUNS)
+   NEW_CAP = NEW_CAP * 2
+ENDDO
+IF (ALLOCATED(SOA%RUN_FVX)) DEALLOCATE(SOA%RUN_FVX)
+IF (ALLOCATED(SOA%RUN_FVY)) DEALLOCATE(SOA%RUN_FVY)
+IF (ALLOCATED(SOA%RUN_FVZ)) DEALLOCATE(SOA%RUN_FVZ)
+ALLOCATE(SOA%RUN_FVX(-1:0,-1:1,-1:1,NEW_CAP), &
+         SOA%RUN_FVY(-1:1,-1:0,-1:1,NEW_CAP), &
+         SOA%RUN_FVZ(-1:1,-1:1,-1:0,NEW_CAP))
+SOA%RUN_CAP = NEW_CAP
+END SUBROUTINE PART_SOA_ENSURE_RUN_DRAG_CAP
+
+
+!> \brief Populate one SoA slot S from LAGRANGIAN_PARTICLE(IP)
+
+SUBROUTINE PART_SOA_LOAD_SLOT(M, S, IP, SORT_MODE)
+TYPE(MESH_TYPE), TARGET, INTENT(INOUT) :: M
+INTEGER, INTENT(IN) :: S, IP, SORT_MODE
+TYPE(PART_SOA_TYPE), POINTER :: SOA
+TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
+INTEGER :: II, JJ, KK
+
+SOA => M%PART_SOA
+LP  => M%LAGRANGIAN_PARTICLE(IP)
+BC  => M%BOUNDARY_COORD(LP%BC_INDEX)
+
+II = BC%IIG ; JJ = BC%JJG ; KK = BC%KKG
+CALL LOCATE_AXIS_INCREMENTAL(BC%X, M%X, M%IBAR, II)
+CALL LOCATE_AXIS_INCREMENTAL(BC%Y, M%Y, M%JBAR, JJ)
+CALL LOCATE_AXIS_INCREMENTAL(BC%Z, M%Z, M%KBAR, KK)
+
+SOA%X(S)         = BC%X
+SOA%Y(S)         = BC%Y
+SOA%Z(S)         = BC%Z
+SOA%U(S)         = LP%U
+SOA%V(S)         = LP%V
+SOA%W(S)         = LP%W
+SOA%R(S)         = LP%RADIUS
+SOA%MASS(S)      = LP%MASS
+SOA%PWT(S)       = LP%PWT
+SOA%RVC(S)       = LP%RVC
+SOA%T_INSERT(S)  = LP%T_INSERT
+SOA%I_CELL(S)    = II
+SOA%J_CELL(S)    = JJ
+SOA%K_CELL(S)    = KK
+SOA%LP_IDX(S)    = IP
+SOA%KEY(S)       = PART_CELL_KEY(II, JJ, KK, M%IBAR, M%JBAR, M%KBAR, SORT_MODE)
+SOA%CLASS_IDX(S) = LP%CLASS_INDEX
+SOA%BC_IDX(S)    = LP%BC_INDEX
+SOA%B1_IDX(S)    = LP%B1_INDEX
+SOA%IOR(S)       = BC%IOR
+SOA%WALL_IDX(S)  = LP%WALL_INDEX
+SOA%CFACE_IDX(S) = LP%CFACE_INDEX
+SOA%TAG(S)       = LP%TAG
+SOA%PATH_PART(S) = LP%PATH_PARTICLE
+
+IF (LP%B1_INDEX > 0) THEN
+   B1 => M%BOUNDARY_PROP1(LP%B1_INDEX)
+   SOA%TMP(S) = B1%TMP_F
+   IF (ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
+      SOA%M_DOT_G(S) = SUM(B1%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES))*B1%AREA
+   ELSE
+      SOA%M_DOT_G(S) = 0._EB
+   ENDIF
+ELSE
+   SOA%TMP(S)     = TMPA
+   SOA%M_DOT_G(S) = 0._EB
+ENDIF
+
+SOA%SOA_POS(IP) = S
+IF (LP%WALL_INDEX > 0 .OR. LP%CFACE_INDEX > 0) SOA%N_SURFACE = SOA%N_SURFACE + 1
+END SUBROUTINE PART_SOA_LOAD_SLOT
+
+
+!> \brief Copy one SoA slot S_SRC into S_DST (for O(1) swap-removal)
+
+SUBROUTINE PART_SOA_COPY_SLOT(SOA, S_DST, S_SRC)
+TYPE(PART_SOA_TYPE), INTENT(INOUT) :: SOA
+INTEGER, INTENT(IN) :: S_DST, S_SRC
+SOA%X(S_DST)         = SOA%X(S_SRC)
+SOA%Y(S_DST)         = SOA%Y(S_SRC)
+SOA%Z(S_DST)         = SOA%Z(S_SRC)
+SOA%U(S_DST)         = SOA%U(S_SRC)
+SOA%V(S_DST)         = SOA%V(S_SRC)
+SOA%W(S_DST)         = SOA%W(S_SRC)
+SOA%R(S_DST)         = SOA%R(S_SRC)
+SOA%MASS(S_DST)      = SOA%MASS(S_SRC)
+SOA%TMP(S_DST)       = SOA%TMP(S_SRC)
+SOA%PWT(S_DST)       = SOA%PWT(S_SRC)
+SOA%RVC(S_DST)       = SOA%RVC(S_SRC)
+SOA%M_DOT_G(S_DST)   = SOA%M_DOT_G(S_SRC)
+SOA%T_INSERT(S_DST)  = SOA%T_INSERT(S_SRC)
+SOA%I_CELL(S_DST)    = SOA%I_CELL(S_SRC)
+SOA%J_CELL(S_DST)    = SOA%J_CELL(S_SRC)
+SOA%K_CELL(S_DST)    = SOA%K_CELL(S_SRC)
+SOA%LP_IDX(S_DST)    = SOA%LP_IDX(S_SRC)
+SOA%KEY(S_DST)       = SOA%KEY(S_SRC)
+SOA%CLASS_IDX(S_DST) = SOA%CLASS_IDX(S_SRC)
+SOA%BC_IDX(S_DST)    = SOA%BC_IDX(S_SRC)
+SOA%B1_IDX(S_DST)    = SOA%B1_IDX(S_SRC)
+SOA%IOR(S_DST)       = SOA%IOR(S_SRC)
+SOA%WALL_IDX(S_DST)  = SOA%WALL_IDX(S_SRC)
+SOA%CFACE_IDX(S_DST) = SOA%CFACE_IDX(S_SRC)
+SOA%TAG(S_DST)       = SOA%TAG(S_SRC)
+SOA%PATH_PART(S_DST) = SOA%PATH_PART(S_SRC)
+END SUBROUTINE PART_SOA_COPY_SLOT
+
+
+!> \brief Incrementally append newly inserted or MPI-received particles (SOA%N+1 .. M%NLP)
+
+SUBROUTINE PART_SOA_APPEND_TAIL(M, SORT_MODE)
+TYPE(MESH_TYPE), TARGET, INTENT(INOUT) :: M
+INTEGER, INTENT(IN) :: SORT_MODE
+TYPE(PART_SOA_TYPE), POINTER :: SOA
+INTEGER :: OLD_N, IP, S
+
+SOA => M%PART_SOA
+OLD_N = SOA%N
+IF (M%NLP <= OLD_N) RETURN
+
+CALL PART_SOA_ENSURE_CAP(SOA, M%NLP, MAX(M%NLP, M%NLPDIM))
+DO IP = OLD_N + 1, M%NLP
+   S = IP
+   CALL PART_SOA_LOAD_SLOT(M, S, IP, SORT_MODE)
+ENDDO
+SOA%N = M%NLP
+SOA%CELLS_CHANGED = .TRUE.
+SOA%RUNS_VALID    = .FALSE.
+SOA%RUNS_IDENTITY = .FALSE.
+END SUBROUTINE PART_SOA_APPEND_TAIL
+
+
+!> \brief Strict O(N) Morton 3-pass 10-bit LSD radix sort (or linear counting/radix sort) producing ORD(1:N)
+
+SUBROUTINE PART_SOA_SORT_INDEX(SOA, N, SORT_MODE, IS_ALREADY_SORTED)
+TYPE(PART_SOA_TYPE), INTENT(INOUT) :: SOA
+INTEGER, INTENT(IN)  :: N, SORT_MODE
+LOGICAL, INTENT(OUT) :: IS_ALREADY_SORTED
+INTEGER :: S, D, KVAL, MAX_KEY, N_PASSES, SUM_P, CNT, POS, REQ_H
+INTEGER :: HIST(0:1023)
+
+IS_ALREADY_SORTED = .TRUE.
+IF (N <= 1) THEN
+   IF (N == 1) SOA%ORD(1) = 1
+   RETURN
+ENDIF
+
+MAX_KEY = SOA%KEY(1)
+DO S = 2, N
+   KVAL = SOA%KEY(S)
+   IF (KVAL > MAX_KEY) MAX_KEY = KVAL
+   IF (KVAL < SOA%KEY(S-1)) IS_ALREADY_SORTED = .FALSE.
+ENDDO
+
+IF (IS_ALREADY_SORTED) THEN
+   DO S = 1, N
+      SOA%ORD(S) = S
+   ENDDO
+   RETURN
+ENDIF
+
+! Linear mode direct 1-pass counting sort when cell range fits compactly
+IF (SORT_MODE == PART_SORT_LINEAR .AND. MAX_KEY >= 0 .AND. MAX_KEY <= 65536) THEN
+   IF (.NOT. ALLOCATED(SOA%LIN_HIST)) THEN
+      REQ_H = MAX(1024, MAX_KEY)
+      ALLOCATE(SOA%LIN_HIST(0:REQ_H))
+   ELSEIF (UBOUND(SOA%LIN_HIST, 1) < MAX_KEY) THEN
+      REQ_H = MAX_KEY
+      DEALLOCATE(SOA%LIN_HIST)
+      ALLOCATE(SOA%LIN_HIST(0:REQ_H))
+   ENDIF
+   SOA%LIN_HIST(0:MAX_KEY) = 0
+   DO S = 1, N
+      D = SOA%KEY(S)
+      SOA%LIN_HIST(D) = SOA%LIN_HIST(D) + 1
+   ENDDO
+   SUM_P = 1
+   DO D = 0, MAX_KEY
+      CNT = SOA%LIN_HIST(D)
+      SOA%LIN_HIST(D) = SUM_P
+      SUM_P = SUM_P + CNT
+   ENDDO
+   DO S = 1, N
+      D = SOA%KEY(S)
+      POS = SOA%LIN_HIST(D)
+      SOA%ORD(POS) = S
+      SOA%LIN_HIST(D) = POS + 1
+   ENDDO
+   RETURN
+ENDIF
+
+! Morton 3D Z-order (or large-mesh linear) 10-bit LSD radix sort: 1, 2, or 3 passes (strict O(N))
+IF (MAX_KEY < 1024) THEN
+   N_PASSES = 1
+ELSEIF (MAX_KEY < 1048576) THEN
+   N_PASSES = 2
+ELSE
+   N_PASSES = 3
+ENDIF
+
+! Pass 1: bits 0..9
+HIST = 0
+DO S = 1, N
+   D = IAND(SOA%KEY(S), 1023)
+   HIST(D) = HIST(D) + 1
+ENDDO
+SUM_P = 1
+DO D = 0, 1023
+   CNT = HIST(D)
+   HIST(D) = SUM_P
+   SUM_P = SUM_P + CNT
+ENDDO
+
+IF (N_PASSES == 1) THEN
+   DO S = 1, N
+      D = IAND(SOA%KEY(S), 1023)
+      POS = HIST(D)
+      SOA%ORD(POS) = S
+      HIST(D) = POS + 1
+   ENDDO
+   RETURN
+ENDIF
+
+DO S = 1, N
+   KVAL = SOA%KEY(S)
+   D = IAND(KVAL, 1023)
+   POS = HIST(D)
+   SOA%ORD_TMP(POS) = S
+   SOA%KEY_TMP(POS) = KVAL
+   HIST(D) = POS + 1
+ENDDO
+
+! Pass 2: bits 10..19
+HIST = 0
+DO S = 1, N
+   D = IAND(ISHFT(SOA%KEY_TMP(S), -10), 1023)
+   HIST(D) = HIST(D) + 1
+ENDDO
+SUM_P = 1
+DO D = 0, 1023
+   CNT = HIST(D)
+   HIST(D) = SUM_P
+   SUM_P = SUM_P + CNT
+ENDDO
+
+IF (N_PASSES == 2) THEN
+   DO S = 1, N
+      D = IAND(ISHFT(SOA%KEY_TMP(S), -10), 1023)
+      POS = HIST(D)
+      SOA%ORD(POS) = SOA%ORD_TMP(S)
+      HIST(D) = POS + 1
+   ENDDO
+   RETURN
+ENDIF
+
+DO S = 1, N
+   KVAL = SOA%KEY_TMP(S)
+   D = IAND(ISHFT(KVAL, -10), 1023)
+   POS = HIST(D)
+   SOA%ORD(POS)   = SOA%ORD_TMP(S)
+   SOA%I_TMP(POS) = KVAL
+   HIST(D) = POS + 1
+ENDDO
+
+! Pass 3: bits 20..29 (preserve SOA%KEY intact for index-only sorts)
+HIST = 0
+DO S = 1, N
+   D = IAND(ISHFT(SOA%I_TMP(S), -20), 1023)
+   HIST(D) = HIST(D) + 1
+ENDDO
+SUM_P = 1
+DO D = 0, 1023
+   CNT = HIST(D)
+   HIST(D) = SUM_P
+   SUM_P = SUM_P + CNT
+ENDDO
+DO S = 1, N
+   D = IAND(ISHFT(SOA%I_TMP(S), -20), 1023)
+   POS = HIST(D)
+   SOA%ORD_TMP(POS) = SOA%ORD(S)
+   HIST(D) = POS + 1
+ENDDO
+SOA%ORD(1:N) = SOA%ORD_TMP(1:N)
+END SUBROUTINE PART_SOA_SORT_INDEX
+
+
+!> \brief Permute all contiguous SoA arrays into ORD(1:N) order and update SOA_POS reverse map
+
+SUBROUTINE PART_SOA_PERMUTE_BY_ORD(SOA, N)
+TYPE(PART_SOA_TYPE), INTENT(INOUT) :: SOA
+INTEGER, INTENT(IN) :: N
+INTEGER :: S
+
+DO S = 1, N ; SOA%R_TMP(S) = SOA%X(SOA%ORD(S))        ; ENDDO ; SOA%X(1:N)        = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%Y(SOA%ORD(S))        ; ENDDO ; SOA%Y(1:N)        = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%Z(SOA%ORD(S))        ; ENDDO ; SOA%Z(1:N)        = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%U(SOA%ORD(S))        ; ENDDO ; SOA%U(1:N)        = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%V(SOA%ORD(S))        ; ENDDO ; SOA%V(1:N)        = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%W(SOA%ORD(S))        ; ENDDO ; SOA%W(1:N)        = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%R(SOA%ORD(S))        ; ENDDO ; SOA%R(1:N)        = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%MASS(SOA%ORD(S))     ; ENDDO ; SOA%MASS(1:N)     = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%TMP(SOA%ORD(S))      ; ENDDO ; SOA%TMP(1:N)      = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%PWT(SOA%ORD(S))      ; ENDDO ; SOA%PWT(1:N)      = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%RVC(SOA%ORD(S))      ; ENDDO ; SOA%RVC(1:N)      = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%M_DOT_G(SOA%ORD(S))  ; ENDDO ; SOA%M_DOT_G(1:N)  = SOA%R_TMP(1:N)
+DO S = 1, N ; SOA%R_TMP(S) = SOA%T_INSERT(SOA%ORD(S)) ; ENDDO ; SOA%T_INSERT(1:N) = SOA%R_TMP(1:N)
+
+DO S = 1, N ; SOA%I_TMP(S) = SOA%I_CELL(SOA%ORD(S))    ; ENDDO ; SOA%I_CELL(1:N)    = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%J_CELL(SOA%ORD(S))    ; ENDDO ; SOA%J_CELL(1:N)    = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%K_CELL(SOA%ORD(S))    ; ENDDO ; SOA%K_CELL(1:N)    = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%LP_IDX(SOA%ORD(S))    ; ENDDO ; SOA%LP_IDX(1:N)    = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%KEY(SOA%ORD(S))       ; ENDDO ; SOA%KEY(1:N)       = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%CLASS_IDX(SOA%ORD(S)) ; ENDDO ; SOA%CLASS_IDX(1:N) = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%BC_IDX(SOA%ORD(S))    ; ENDDO ; SOA%BC_IDX(1:N)    = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%B1_IDX(SOA%ORD(S))    ; ENDDO ; SOA%B1_IDX(1:N)    = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%IOR(SOA%ORD(S))       ; ENDDO ; SOA%IOR(1:N)       = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%WALL_IDX(SOA%ORD(S))  ; ENDDO ; SOA%WALL_IDX(1:N)  = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%CFACE_IDX(SOA%ORD(S)) ; ENDDO ; SOA%CFACE_IDX(1:N) = SOA%I_TMP(1:N)
+DO S = 1, N ; SOA%I_TMP(S) = SOA%TAG(SOA%ORD(S))       ; ENDDO ; SOA%TAG(1:N)       = SOA%I_TMP(1:N)
+
+DO S = 1, N ; SOA%L_TMP(S) = SOA%PATH_PART(SOA%ORD(S)) ; ENDDO ; SOA%PATH_PART(1:N) = SOA%L_TMP(1:N)
+
+DO S = 1, N
+   SOA%SOA_POS(SOA%LP_IDX(S)) = S
+ENDDO
+END SUBROUTINE PART_SOA_PERMUTE_BY_ORD
+
+
+!> \brief Build exact contiguous same-cell run boundaries RUN_START(1:N_RUNS+1) from sorted order
+
+SUBROUTINE PART_SOA_BUILD_RUNS(SOA, N, IDENTITY)
+TYPE(PART_SOA_TYPE), INTENT(INOUT) :: SOA
+INTEGER, INTENT(IN) :: N
+LOGICAL, INTENT(IN) :: IDENTITY
+INTEGER :: P, S, II, JJ, KK, PREV_I, PREV_J, PREV_K, NR
+
+IF (N <= 0) THEN
+   SOA%N_RUNS = 0
+   SOA%RUN_START(1) = 1
+   SOA%RUNS_VALID = .TRUE.
+   SOA%RUNS_IDENTITY = IDENTITY
+   RETURN
+ENDIF
+
+NR = 0
+PREV_I = -999999 ; PREV_J = -999999 ; PREV_K = -999999
+IF (IDENTITY) THEN
+   DO P = 1, N
+      II = SOA%I_CELL(P) ; JJ = SOA%J_CELL(P) ; KK = SOA%K_CELL(P)
+      IF (II /= PREV_I .OR. JJ /= PREV_J .OR. KK /= PREV_K) THEN
+         NR = NR + 1
+         SOA%RUN_START(NR) = P
+         SOA%RUN_I(NR) = II ; SOA%RUN_J(NR) = JJ ; SOA%RUN_K(NR) = KK
+         PREV_I = II ; PREV_J = JJ ; PREV_K = KK
+      ENDIF
+   ENDDO
+ELSE
+   DO P = 1, N
+      S = SOA%ORD(P)
+      II = SOA%I_CELL(S) ; JJ = SOA%J_CELL(S) ; KK = SOA%K_CELL(S)
+      IF (II /= PREV_I .OR. JJ /= PREV_J .OR. KK /= PREV_K) THEN
+         NR = NR + 1
+         SOA%RUN_START(NR) = P
+         SOA%RUN_I(NR) = II ; SOA%RUN_J(NR) = JJ ; SOA%RUN_K(NR) = KK
+         PREV_I = II ; PREV_J = JJ ; PREV_K = KK
+      ENDIF
+   ENDDO
+ENDIF
+SOA%RUN_START(NR + 1) = N + 1
+SOA%N_RUNS        = NR
+SOA%RUNS_VALID    = .TRUE.
+SOA%RUNS_IDENTITY = IDENTITY
+END SUBROUTINE PART_SOA_BUILD_RUNS
+
+
+!> \brief Synchronize persistent SoA workspace with LAGRANGIAN_PARTICLE(1:NLP) and perform periodic O(N) cell sort
+
+SUBROUTINE PART_SOA_PREPARE(NM, NEED_EXACT_RUNS, DO_TICK)
+INTEGER, INTENT(IN) :: NM
+LOGICAL, INTENT(IN) :: NEED_EXACT_RUNS, DO_TICK
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(PART_SOA_TYPE), POINTER :: SOA
+TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
+INTEGER :: IP, S, N_L, SORT_MODE
+LOGICAL :: DO_FULL_REBUILD, DO_FULL_SORT, IS_ALREADY_SORTED
+
+M => MESHES(NM)
+SOA => M%PART_SOA
+N_L = M%NLP
+SORT_MODE = PART_SOA_SORT_MODE
+
+IF (N_L <= 0) THEN
+   SOA%N = 0 ; SOA%N_RUNS = 0 ; SOA%N_SURFACE = 0
+   SOA%RUNS_VALID = .TRUE. ; SOA%RUNS_IDENTITY = .TRUE.
+   RETURN
+ENDIF
+
+IF (DO_TICK) SOA%STEP_COUNTER = SOA%STEP_COUNTER + 1
+
+! Detect external mutation / first-time / restart / eviction
+DO_FULL_REBUILD = (.NOT. SOA%INITIALIZED .OR. SOA%DIRTY .OR. SOA%N > N_L)
+IF (.NOT. DO_FULL_REBUILD .AND. SOA%N > 0) THEN
+   IF (SOA%LP_IDX(1) < 1 .OR. SOA%LP_IDX(1) > N_L) THEN
+      DO_FULL_REBUILD = .TRUE.
+   ELSEIF (SOA%TAG(1) /= M%LAGRANGIAN_PARTICLE(SOA%LP_IDX(1))%TAG) THEN
+      DO_FULL_REBUILD = .TRUE.
+   ENDIF
+ENDIF
+
+IF (DO_FULL_REBUILD) THEN
+   CALL PART_SOA_ENSURE_CAP(SOA, N_L, MAX(N_L, M%NLPDIM))
+   SOA%SOA_POS(1:SOA%SOA_POS_CAP) = 0
+   SOA%N_SURFACE = 0
+   DO IP = 1, N_L
+      CALL PART_SOA_LOAD_SLOT(M, IP, IP, SORT_MODE)
+   ENDDO
+   SOA%N             = N_L
+   SOA%INITIALIZED   = .TRUE.
+   SOA%DIRTY         = .FALSE.
+   SOA%CELLS_CHANGED = .TRUE.
+   SOA%RUNS_VALID    = .FALSE.
+   SOA%RUNS_IDENTITY = .FALSE.
+ELSE
+   IF (N_L > SOA%N) CALL PART_SOA_APPEND_TAIL(M, SORT_MODE)
+   ! Refresh solid-particle mass/radius/temperature/pyrolysis flux potentially modified by WALL_BC
+   IF (SOLID_PARTICLES) THEN
+      DO S = 1, SOA%N
+         IF (.NOT. LAGRANGIAN_PARTICLE_CLASS(SOA%CLASS_IDX(S))%SOLID_PARTICLE) CYCLE
+         LP => M%LAGRANGIAN_PARTICLE(SOA%LP_IDX(S))
+         SOA%R(S)    = LP%RADIUS
+         SOA%MASS(S) = LP%MASS
+         IF (LP%B1_INDEX > 0) THEN
+            B1 => M%BOUNDARY_PROP1(LP%B1_INDEX)
+            SOA%TMP(S) = B1%TMP_F
+            IF (ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
+               SOA%M_DOT_G(S) = SUM(B1%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES))*B1%AREA
+            ELSE
+               SOA%M_DOT_G(S) = 0._EB
+            ENDIF
+         ENDIF
+      ENDDO
+   ENDIF
+ENDIF
+
+! Trigger full SoA Morton/linear reorder on initial build, periodic interval, or significant NLP growth
+DO_FULL_SORT = DO_FULL_REBUILD .OR. &
+               (SOA%STEP_COUNTER <= 1) .OR. &
+               (MOD(SOA%STEP_COUNTER, PART_SOA_SORT_INTERVAL) == 0 .AND. SOA%CELLS_CHANGED) .OR. &
+               (N_L >= SOA%LAST_SORT_NLP + MAX(256, ISHFT(SOA%LAST_SORT_NLP, -3)))
+
+IF (DO_FULL_SORT) THEN
+   CALL PART_SOA_SORT_INDEX(SOA, N_L, SORT_MODE, IS_ALREADY_SORTED)
+   IF (.NOT. IS_ALREADY_SORTED) CALL PART_SOA_PERMUTE_BY_ORD(SOA, N_L)
+   CALL PART_SOA_BUILD_RUNS(SOA, N_L, .TRUE.)
+   SOA%CELLS_CHANGED = .FALSE.
+   SOA%LAST_SORT_NLP = N_L
+ELSEIF (NEED_EXACT_RUNS) THEN
+   IF (.NOT. SOA%RUNS_VALID .OR. SOA%CELLS_CHANGED) THEN
+      CALL PART_SOA_SORT_INDEX(SOA, N_L, SORT_MODE, IS_ALREADY_SORTED)
+      CALL PART_SOA_BUILD_RUNS(SOA, N_L, IS_ALREADY_SORTED)
+   ENDIF
+ENDIF
+END SUBROUTINE PART_SOA_PREPARE
+
+
+!> \brief Initialize per-thread lock-free overflow buffers for rare cross-cell ITER>=2 drag deposits
+
+SUBROUTINE PART_OVF_INIT(N_THREADS)
+INTEGER, INTENT(IN) :: N_THREADS
+INTEGER :: T_ID
+IF (.NOT. ALLOCATED(PART_OVF_THREADS)) THEN
+   ALLOCATE(PART_OVF_THREADS(0:N_THREADS-1))
+ELSEIF (SIZE(PART_OVF_THREADS) < N_THREADS) THEN
+   DEALLOCATE(PART_OVF_THREADS)
+   ALLOCATE(PART_OVF_THREADS(0:N_THREADS-1))
+ENDIF
+DO T_ID = 0, N_THREADS - 1
+   PART_OVF_THREADS(T_ID)%COUNT = 0
+ENDDO
+END SUBROUTINE PART_OVF_INIT
+
+
+!> \brief Append one 2x2x2 cross-cell drag deposit to calling thread's private overflow buffer
+
+SUBROUTINE PART_OVF_PUSH(TID, AXIS, IL, JL, KL, DFV_BLK)
+INTEGER, INTENT(IN)  :: TID, AXIS, IL, JL, KL
+REAL(EB), INTENT(IN) :: DFV_BLK(2,2,2)
+INTEGER :: NEW_CAP, K_OLD, IDX
+INTEGER,  ALLOCATABLE :: IA_T(:)
+REAL(EB), ALLOCATABLE :: DF_T(:,:,:,:)
+
+ASSOCIATE(OV => PART_OVF_THREADS(TID))
+   IF (OV%COUNT >= OV%CAP) THEN
+      K_OLD = OV%COUNT
+      NEW_CAP = MAX(64, OV%CAP * 2)
+      ALLOCATE(IA_T(NEW_CAP))
+      IF (K_OLD > 0) IA_T(1:K_OLD) = OV%AXIS(1:K_OLD)
+      CALL MOVE_ALLOC(IA_T, OV%AXIS)
+      ALLOCATE(IA_T(NEW_CAP))
+      IF (K_OLD > 0) IA_T(1:K_OLD) = OV%IL(1:K_OLD)
+      CALL MOVE_ALLOC(IA_T, OV%IL)
+      ALLOCATE(IA_T(NEW_CAP))
+      IF (K_OLD > 0) IA_T(1:K_OLD) = OV%JL(1:K_OLD)
+      CALL MOVE_ALLOC(IA_T, OV%JL)
+      ALLOCATE(IA_T(NEW_CAP))
+      IF (K_OLD > 0) IA_T(1:K_OLD) = OV%KL(1:K_OLD)
+      CALL MOVE_ALLOC(IA_T, OV%KL)
+      ALLOCATE(DF_T(2,2,2,NEW_CAP))
+      IF (K_OLD > 0) DF_T(:,:,:,1:K_OLD) = OV%DFV(:,:,:,1:K_OLD)
+      CALL MOVE_ALLOC(DF_T, OV%DFV)
+      OV%CAP = NEW_CAP
+   ENDIF
+   IDX = OV%COUNT + 1
+   OV%COUNT          = IDX
+   OV%AXIS(IDX)      = AXIS
+   OV%IL(IDX)        = IL
+   OV%JL(IDX)        = JL
+   OV%KL(IDX)        = KL
+   OV%DFV(:,:,:,IDX) = DFV_BLK
+END ASSOCIATE
+END SUBROUTINE PART_OVF_PUSH
+
+
+!> \brief Cell-sorted SoA particle advection, SIMD gas-phase drag, and lock-free OpenMP drag scatter
+
+SUBROUTINE MOVE_PARTICLES_SOA(T, DT, NM)
+
+USE COMPLEX_GEOMETRY, ONLY: CC_CGSC, CC_GASPHASE
+USE MATH_FUNCTIONS, ONLY: GRAVITY_VECTOR
+USE APPLE_GPU, ONLY: APPLE_PART_MOVE_GAS
+
+REAL(EB), INTENT(IN) :: T, DT
+INTEGER,  INTENT(IN) :: NM
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(PART_SOA_TYPE), POINTER :: SOA
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
+INTEGER :: N_THREADS_PART, CI, R, P1, P2, IR, JR, KR, K_TGT, DK, K_SRC, IDX, TID, IO, IL_O, JL_O, KL_O
+INTEGER :: SURF_DELTA_ALL, SURF_DELTA_LOC, RUN_CHUNK
+INTEGER :: LPC_FAST_MODE(1:MAX(1,N_LAGRANGIAN_CLASSES))
+LOGICAL :: LPC_NEED_UTANG(1:MAX(1,N_LAGRANGIAN_CLASSES))
+INTEGER :: K_CNT(0:KBAR+1)
+REAL(EB) :: PART_UVWMAX_LOC, G_CONST(3)
+REAL(EB) :: LOC_FVX(-1:0,-1:1,-1:1), LOC_FVY(-1:1,-1:0,-1:1), LOC_FVZ(-1:1,-1:1,-1:0)
+LOGICAL :: CONST_GRAV, HAS_DRAG, CELLS_CHANGED_ALL, CELLS_CHANGED_LOC, HAD_GPU_MOVED
+
+M   => MESHES(NM)
+SOA => M%PART_SOA
+
+N_THREADS_PART = 1
+!$ N_THREADS_PART = OMP_GET_MAX_THREADS()
+PART_OMP_ACTIVE = (NLP >= 256 .AND. N_THREADS_PART > 1)
+
+CALL PART_SOA_PREPARE(NM, NEED_EXACT_RUNS=PART_OMP_ACTIVE, DO_TICK=(.NOT. SOA%PMET_DID_TICK))
+SOA%PMET_DID_TICK = .FALSE.
+
+CALL APPLE_PART_MOVE_GAS(NM, T, DT, SOA%GPU_FLAG(1:NLP), CC_GASPHASE, CC_CGSC)
+HAD_GPU_MOVED = ANY(SOA%GPU_FLAG(1:NLP))
+
+! Classify each Lagrangian class for inline fast-path vs general fallback
+DO CI = 1, N_LAGRANGIAN_CLASSES
+   LPC => LAGRANGIAN_PARTICLE_CLASS(CI)
+   LPC_FAST_MODE(CI) = 0
+   LPC_NEED_UTANG(CI) = (.NOT. LPC%LIQUID_DROPLET) .OR. &
+                        ANY(LPC%QUANTITIES_INDEX(1:LPC%N_QUANTITIES) == 101)
+   IF (LPC%MASSLESS_TRACER .OR. LPC%MASSLESS_TARGET .OR. LPC%DUCT_PARTICLE) CYCLE
+   IF (LPC%TURBULENT_DISPERSION .OR. LPC%BREAKUP .OR. LPC%EMBER_PARTICLE) CYCLE
+   IF (LPC%DRAG_LAW /= SPHERE_DRAG .AND. LPC%DRAG_LAW /= USER_DRAG) CYCLE
+   IF (LPC%STATIC) THEN
+      LPC_FAST_MODE(CI) = 2
+   ELSEIF (LPC%LIQUID_DROPLET .AND. .NOT. AEROSOL_SCRUBBING) THEN
+      LPC_FAST_MODE(CI) = 1
+   ENDIF
+ENDDO
+
+IF (SPATIAL_GRAVITY_VARIATION) THEN
+   CONST_GRAV = .FALSE.
+   G_CONST = GVEC
+ELSE
+   CONST_GRAV = .TRUE.
+   G_CONST = GRAVITY_VECTOR(T, 0._EB)
+ENDIF
+
+PART_UVWMAX_LOC   = 0._EB
+CELLS_CHANGED_ALL = .FALSE.
+SURF_DELTA_ALL    = 0
+
+IF (PART_OMP_ACTIVE) THEN
+   ! Ensure per-run lock-free drag buffers & target-K-plane index
+   IF (PARTICLE_DRAG) CALL PART_SOA_ENSURE_RUN_DRAG_CAP(SOA, SOA%N_RUNS)
+   CALL PART_OVF_INIT(N_THREADS_PART)
+
+   IF (.NOT. ALLOCATED(SOA%K_RUN_START)) THEN
+      ALLOCATE(SOA%K_RUN_START(0:KBAR+2))
+   ELSEIF (UBOUND(SOA%K_RUN_START, 1) < KBAR + 2) THEN
+      DEALLOCATE(SOA%K_RUN_START)
+      ALLOCATE(SOA%K_RUN_START(0:KBAR+2))
+   ENDIF
+
+   ! Bucket active interior runs by KR for lock-free target-K-plane scatter (O(N_RUNS))
+   K_CNT = 0
+   DO R = 1, SOA%N_RUNS
+      IR = SOA%RUN_I(R) ; JR = SOA%RUN_J(R) ; KR = SOA%RUN_K(R)
+      IF (IR >= 1 .AND. IR <= IBAR .AND. JR >= 1 .AND. JR <= JBAR .AND. KR >= 1 .AND. KR <= KBAR) THEN
+         K_CNT(KR) = K_CNT(KR) + 1
+      ENDIF
+   ENDDO
+   SOA%K_RUN_START(0) = 1
+   SOA%K_RUN_START(1) = 1
+   DO KR = 1, KBAR
+      SOA%K_RUN_START(KR + 1) = SOA%K_RUN_START(KR) + K_CNT(KR)
+      K_CNT(KR) = SOA%K_RUN_START(KR)
+   ENDDO
+   SOA%K_RUN_START(KBAR + 2) = SOA%K_RUN_START(KBAR + 1)
+   DO R = 1, SOA%N_RUNS
+      IR = SOA%RUN_I(R) ; JR = SOA%RUN_J(R) ; KR = SOA%RUN_K(R)
+      IF (IR >= 1 .AND. IR <= IBAR .AND. JR >= 1 .AND. JR <= JBAR .AND. KR >= 1 .AND. KR <= KBAR) THEN
+         SOA%K_RUN_ORDER(K_CNT(KR)) = R
+         K_CNT(KR) = K_CNT(KR) + 1
+      ENDIF
+   ENDDO
+
+   RUN_CHUNK = MAX(1, MIN(16, SOA%N_RUNS / (4 * N_THREADS_PART)))
+
+   !$OMP PARALLEL DEFAULT(SHARED) &
+   !$OMP PRIVATE(R,IR,JR,KR,P1,P2,TID,LOC_FVX,LOC_FVY,LOC_FVZ,HAS_DRAG,CELLS_CHANGED_LOC,SURF_DELTA_LOC, &
+   !$OMP         K_TGT,DK,K_SRC,IDX,IO,IL_O,JL_O,KL_O) &
+   !$OMP REDUCTION(MAX:PART_UVWMAX_LOC) REDUCTION(.OR.:CELLS_CHANGED_ALL) REDUCTION(+:SURF_DELTA_ALL)
+
+   TID = 0
+   !$ TID = OMP_GET_THREAD_NUM()
+
+   ! Stage 1: Cell-partitioned particle kinematics & local drag accumulation (ZERO atomics)
+   !$OMP DO SCHEDULE(DYNAMIC,RUN_CHUNK)
+   DO R = 1, SOA%N_RUNS
+      IR = SOA%RUN_I(R) ; JR = SOA%RUN_J(R) ; KR = SOA%RUN_K(R)
+      P1 = SOA%RUN_START(R) ; P2 = SOA%RUN_START(R+1) - 1
+      HAS_DRAG = .FALSE.
+      CELLS_CHANGED_LOC = .FALSE.
+      SURF_DELTA_LOC    = 0
+      CALL MOVE_CELL_RUN_SOA(T, DT, NM, M, SOA, IR, JR, KR, P1, P2, SOA%RUNS_IDENTITY, .TRUE., TID, &
+                             LPC_FAST_MODE, LPC_NEED_UTANG, CONST_GRAV, G_CONST, HAD_GPU_MOVED, &
+                             LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, CELLS_CHANGED_LOC, PART_UVWMAX_LOC, SURF_DELTA_LOC)
+      SOA%RUN_HAS_DRAG(R) = HAS_DRAG
+      IF (HAS_DRAG .AND. PARTICLE_DRAG) THEN
+         SOA%RUN_FVX(:,:,:,R) = LOC_FVX
+         SOA%RUN_FVY(:,:,:,R) = LOC_FVY
+         SOA%RUN_FVZ(:,:,:,R) = LOC_FVZ
+      ENDIF
+      IF (CELLS_CHANGED_LOC) CELLS_CHANGED_ALL = .TRUE.
+      SURF_DELTA_ALL = SURF_DELTA_ALL + SURF_DELTA_LOC
+   ENDDO
+   !$OMP END DO
+
+   ! Stage 2: Lock-free owner-computes target-K-plane drag scatter (ZERO atomics, ZERO false sharing)
+   IF (PARTICLE_DRAG) THEN
+      !$OMP DO SCHEDULE(DYNAMIC,1)
+      DO K_TGT = 0, KBP1
+         DO DK = -1, 1
+            K_SRC = K_TGT - DK
+            IF (K_SRC >= 1 .AND. K_SRC <= KBAR) THEN
+               DO IDX = SOA%K_RUN_START(K_SRC), SOA%K_RUN_START(K_SRC+1) - 1
+                  R = SOA%K_RUN_ORDER(IDX)
+                  IF (.NOT. SOA%RUN_HAS_DRAG(R)) CYCLE
+                  IR = SOA%RUN_I(R) ; JR = SOA%RUN_J(R)
+                  FVX_D(IR-1:IR,   JR-1:JR+1, K_TGT) = FVX_D(IR-1:IR,   JR-1:JR+1, K_TGT) + SOA%RUN_FVX(-1:0, -1:1, DK, R)
+                  FVY_D(IR-1:IR+1, JR-1:JR,   K_TGT) = FVY_D(IR-1:IR+1, JR-1:JR,   K_TGT) + SOA%RUN_FVY(-1:1, -1:0, DK, R)
+               ENDDO
+            ENDIF
+         ENDDO
+         DO DK = -1, 0
+            K_SRC = K_TGT - DK
+            IF (K_SRC >= 1 .AND. K_SRC <= KBAR) THEN
+               DO IDX = SOA%K_RUN_START(K_SRC), SOA%K_RUN_START(K_SRC+1) - 1
+                  R = SOA%K_RUN_ORDER(IDX)
+                  IF (.NOT. SOA%RUN_HAS_DRAG(R)) CYCLE
+                  IR = SOA%RUN_I(R) ; JR = SOA%RUN_J(R)
+                  FVZ_D(IR-1:IR+1, JR-1:JR+1, K_TGT) = FVZ_D(IR-1:IR+1, JR-1:JR+1, K_TGT) + SOA%RUN_FVZ(-1:1, -1:1, DK, R)
+               ENDDO
+            ENDIF
+         ENDDO
+      ENDDO
+      !$OMP END DO
+
+      ! Stage 3: Apply rare cross-cell ITER>=2 overflow deposits deterministically (ZERO atomics)
+      !$OMP SINGLE
+      DO TID = 0, N_THREADS_PART - 1
+         DO IO = 1, PART_OVF_THREADS(TID)%COUNT
+            IL_O = PART_OVF_THREADS(TID)%IL(IO)
+            JL_O = PART_OVF_THREADS(TID)%JL(IO)
+            KL_O = PART_OVF_THREADS(TID)%KL(IO)
+            SELECT CASE (PART_OVF_THREADS(TID)%AXIS(IO))
+               CASE (IAXIS)
+                  FVX_D(IL_O:IL_O+1, JL_O:JL_O+1, KL_O:KL_O+1) = FVX_D(IL_O:IL_O+1, JL_O:JL_O+1, KL_O:KL_O+1) + &
+                                                                  PART_OVF_THREADS(TID)%DFV(:,:,:,IO)
+               CASE (JAXIS)
+                  FVY_D(IL_O:IL_O+1, JL_O:JL_O+1, KL_O:KL_O+1) = FVY_D(IL_O:IL_O+1, JL_O:JL_O+1, KL_O:KL_O+1) + &
+                                                                  PART_OVF_THREADS(TID)%DFV(:,:,:,IO)
+               CASE (KAXIS)
+                  FVZ_D(IL_O:IL_O+1, JL_O:JL_O+1, KL_O:KL_O+1) = FVZ_D(IL_O:IL_O+1, JL_O:JL_O+1, KL_O:KL_O+1) + &
+                                                                  PART_OVF_THREADS(TID)%DFV(:,:,:,IO)
+            END SELECT
+         ENDDO
+         PART_OVF_THREADS(TID)%COUNT = 0
+      ENDDO
+      !$OMP END SINGLE
+   ENDIF
+   !$OMP END PARALLEL
+
+ELSE
+   ! Single-threaded: direct local cell-run accumulation -> immediate flush to FVX_D/FVY_D/FVZ_D (ZERO RUN_FV buffer)
+   IF (SOA%RUNS_VALID .AND. SOA%RUNS_IDENTITY) THEN
+      DO R = 1, SOA%N_RUNS
+         IR = SOA%RUN_I(R) ; JR = SOA%RUN_J(R) ; KR = SOA%RUN_K(R)
+         P1 = SOA%RUN_START(R) ; P2 = SOA%RUN_START(R+1) - 1
+         HAS_DRAG = .FALSE.
+         CELLS_CHANGED_LOC = .FALSE.
+         SURF_DELTA_LOC    = 0
+         CALL MOVE_CELL_RUN_SOA(T, DT, NM, M, SOA, IR, JR, KR, P1, P2, .TRUE., .FALSE., 0, &
+                                LPC_FAST_MODE, LPC_NEED_UTANG, CONST_GRAV, G_CONST, HAD_GPU_MOVED, &
+                                LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, CELLS_CHANGED_LOC, PART_UVWMAX_LOC, SURF_DELTA_LOC)
+         IF (HAS_DRAG .AND. PARTICLE_DRAG) THEN
+            FVX_D(IR-1:IR,   JR-1:JR+1, KR-1:KR+1) = FVX_D(IR-1:IR,   JR-1:JR+1, KR-1:KR+1) + LOC_FVX
+            FVY_D(IR-1:IR+1, JR-1:JR,   KR-1:KR+1) = FVY_D(IR-1:IR+1, JR-1:JR,   KR-1:KR+1) + LOC_FVY
+            FVZ_D(IR-1:IR+1, JR-1:JR+1, KR-1:KR)   = FVZ_D(IR-1:IR+1, JR-1:JR+1, KR-1:KR)   + LOC_FVZ
+         ENDIF
+         IF (CELLS_CHANGED_LOC) CELLS_CHANGED_ALL = .TRUE.
+         SURF_DELTA_ALL = SURF_DELTA_ALL + SURF_DELTA_LOC
+      ENDDO
+   ELSE
+      ! Intermediate step on 1T (between periodic Morton sorts): group contiguous same-cell mini-runs on the fly
+      P1 = 1
+      DO WHILE (P1 <= SOA%N)
+         IR = SOA%I_CELL(P1) ; JR = SOA%J_CELL(P1) ; KR = SOA%K_CELL(P1)
+         P2 = P1
+         DO WHILE (P2 < SOA%N)
+            IF (SOA%I_CELL(P2+1) /= IR .OR. SOA%J_CELL(P2+1) /= JR .OR. SOA%K_CELL(P2+1) /= KR) EXIT
+            P2 = P2 + 1
+         ENDDO
+         HAS_DRAG = .FALSE.
+         CELLS_CHANGED_LOC = .FALSE.
+         SURF_DELTA_LOC    = 0
+         CALL MOVE_CELL_RUN_SOA(T, DT, NM, M, SOA, IR, JR, KR, P1, P2, .TRUE., .FALSE., 0, &
+                                LPC_FAST_MODE, LPC_NEED_UTANG, CONST_GRAV, G_CONST, HAD_GPU_MOVED, &
+                                LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, CELLS_CHANGED_LOC, PART_UVWMAX_LOC, SURF_DELTA_LOC)
+         IF (HAS_DRAG .AND. PARTICLE_DRAG) THEN
+            FVX_D(IR-1:IR,   JR-1:JR+1, KR-1:KR+1) = FVX_D(IR-1:IR,   JR-1:JR+1, KR-1:KR+1) + LOC_FVX
+            FVY_D(IR-1:IR+1, JR-1:JR,   KR-1:KR+1) = FVY_D(IR-1:IR+1, JR-1:JR,   KR-1:KR+1) + LOC_FVY
+            FVZ_D(IR-1:IR+1, JR-1:JR+1, KR-1:KR)   = FVZ_D(IR-1:IR+1, JR-1:JR+1, KR-1:KR)   + LOC_FVZ
+         ENDIF
+         IF (CELLS_CHANGED_LOC) CELLS_CHANGED_ALL = .TRUE.
+         SURF_DELTA_ALL = SURF_DELTA_ALL + SURF_DELTA_LOC
+         P1 = P2 + 1
+      ENDDO
+   ENDIF
+ENDIF
+
+PART_OMP_ACTIVE = .FALSE.
+
+IF (CELLS_CHANGED_ALL) THEN
+   SOA%CELLS_CHANGED = .TRUE.
+   SOA%RUNS_VALID    = .FALSE.
+ENDIF
+SOA%N_SURFACE = MAX(0, SOA%N_SURFACE + SURF_DELTA_ALL)
+IF (HAD_GPU_MOVED) SOA%DIRTY = .TRUE.
+
+PART_UVWMAX = MAX(PART_UVWMAX, PART_UVWMAX_LOC)
+
+IF (PARTICLE_DRAG) CALL CLIP_PARTICLE_DRAG(DT, NM)
+
+CALL REMOVE_PARTICLES(T, NM)
+
+END SUBROUTINE MOVE_PARTICLES_SOA
+
+
+!> \brief Process one contiguous same-cell run (IR, JR, KR) with SIMD gas-phase drag & lock-free local deposit
+
+SUBROUTINE MOVE_CELL_RUN_SOA(T, DT, NM, M, SOA, IR, JR, KR, P_START, P_END, IDENTITY, USE_MT, TID, &
+                             LPC_FAST_MODE, LPC_NEED_UTANG, CONST_GRAV, G_CONST, HAD_GPU_MOVED, &
+                             LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, CELLS_CHANGED_LOC, PART_UVWMAX_LOC, SURF_DELTA)
+
+USE PHYSICAL_FUNCTIONS, ONLY: MU_RSQMW_Z_T
+USE MATH_FUNCTIONS, ONLY: GRAVITY_VECTOR
+
+REAL(EB), INTENT(IN)    :: T, DT, G_CONST(3)
+INTEGER,  INTENT(IN)    :: NM, IR, JR, KR, P_START, P_END, TID
+INTEGER,  INTENT(IN)    :: LPC_FAST_MODE(:)
+LOGICAL,  INTENT(IN)    :: LPC_NEED_UTANG(:)
+LOGICAL,  INTENT(IN)    :: IDENTITY, USE_MT, CONST_GRAV, HAD_GPU_MOVED
+TYPE(MESH_TYPE),     TARGET, INTENT(INOUT) :: M
+TYPE(PART_SOA_TYPE), TARGET, INTENT(INOUT) :: SOA
+REAL(EB), INTENT(OUT)   :: LOC_FVX(-1:0,-1:1,-1:1), LOC_FVY(-1:1,-1:0,-1:1), LOC_FVZ(-1:1,-1:1,-1:0)
+LOGICAL,  INTENT(INOUT) :: HAS_DRAG, CELLS_CHANGED_LOC
+REAL(EB), INTENT(INOUT) :: PART_UVWMAX_LOC
+INTEGER,  INTENT(INOUT) :: SURF_DELTA
+
+INTEGER, PARAMETER :: V_CHUNK = 64
+REAL(EB) :: B_UN(V_CHUNK), B_VN(V_CHUNK), B_WN(V_CHUNK), B_XN(V_CHUNK), B_YN(V_CHUNK), B_ZN(V_CHUNK)
+REAL(EB) :: B_AX(V_CHUNK), B_AY(V_CHUNK), B_AZ(V_CHUNK), B_CD(V_CHUNK), B_RE(V_CHUNK), B_QR(V_CHUNK)
+REAL(EB) :: B_PF(V_CHUNK), B_RF(V_CHUNK), B_SF(V_CHUNK), B_PC(V_CHUNK), B_RC(V_CHUNK), B_SC(V_CHUNK)
+INTEGER  :: B_DI(V_CHUNK), B_DJ(V_CHUNK), B_DK(V_CHUNK)
+
+INTEGER :: IC_OLD, P, S, IP, CI, FM, NS, ITMP_G, DI_X, DJ_Y, DK_Z, IIX, JJY, KKZ
+INTEGER :: I_NEW, J_NEW, K_NEW, N_ITER_P, IIG_MU_C, JJG_MU_C, KKG_MU_C, NB, K_V, S_B1, S_B2, S_CUR
+REAL(EB) :: RHO_G, TMP_G, MU_NUM, MU_DEN, Z_VAL, MU_CELL, PBAR_CELL
+REAL(EB) :: XM, YM, ZM, DX_C, DY_C, DZ_C, RDX_C, RDY_C, RDZ_C
+REAL(EB) :: XC_M, XC_C, YC_M, YC_C, ZC_M, ZC_C
+REAL(EB) :: INV_DXC_L, INV_DXC_R, INV_DYC_L, INV_DYC_R, INV_DZC_L, INV_DZC_R
+REAL(EB) :: DXN_0, DXN_1, DYN_0, DYN_1, DZN_0, DZN_1, DX_M, DX_P, DY_M, DY_P, DZ_M, DZ_P
+REAL(EB) :: XP, YP, ZP, UP, VP, WP, RP, MP, PW, RV, M_DOT_P
+REAL(EB) :: P_F, PP_F, R_F, RR_F, S_F, SS_F, P_C, PP_C, R_C, RR_C, S_C, SS_C
+REAL(EB) :: DX_C0, DX_C1, DY_C0, DY_C1, DZ_C0, DZ_C1
+REAL(EB) :: U00, U10, U01, U11, UBAR, VBAR, WBAR, UREL, VREL, WREL, QREL
+REAL(EB) :: RE_P, KN, CUNN, C_DRAG, A_DRAG, BETA, X_DRAG, EXP_DRAG, PHI1_DRAG, PHI2_DRAG
+REAL(EB) :: U_NEW, V_NEW, W_NEW, X_NEW, Y_NEW, Z_NEW, ACCEL_X, ACCEL_Y, ACCEL_Z, MPOM
+REAL(EB) :: LP_F, V_SUM, SC, W00, W10, W01, W11, G_LOC(3), DT_CFL, DRAG_MAX(3)
+REAL(EB) :: DROP_VOL_FRAC, WAKE_VEL, K_DRAG_KN, KILL_RAD, DENS_VF, PBU_TIME, PBU_FAC, CD_USER, DT_OVER_09
+REAL(EB) :: WGT_TLW(2,2,2,3), VEL_G(2,2,2)
+LOGICAL :: IN_INTERIOR, IS_SOLID_EXT, MU_READY, HAS_ADJ_WALL, IS_USER_DRAG, DO_DENSE_WAKE, HAS_PBU, DIRECT_FLUSH, NEED_UT
+TYPE(LAGRANGIAN_PARTICLE_TYPE),       POINTER :: LP
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
+TYPE(SURFACE_TYPE),                   POINTER :: SF
+TYPE(BOUNDARY_COORD_TYPE),            POINTER :: BC
+TYPE(BOUNDARY_PROP1_TYPE),            POINTER :: B1
+
+DIRECT_FLUSH = (.NOT. USE_MT .AND. P_START == P_END)
+HAS_DRAG = .FALSE.
+IF (.NOT. DIRECT_FLUSH) THEN
+   LOC_FVX = 0._EB
+   LOC_FVY = 0._EB
+   LOC_FVZ = 0._EB
+ENDIF
+
+IN_INTERIOR = (IR >= 1 .AND. IR <= IBAR .AND. JR >= 1 .AND. JR <= JBAR .AND. KR >= 1 .AND. KR <= KBAR)
+
+IF (.NOT. IN_INTERIOR) THEN
+   ! Exterior / out-of-bounds particles: route cleanly through general handler
+   IF (DIRECT_FLUSH) THEN ; LOC_FVX = 0._EB ; LOC_FVY = 0._EB ; LOC_FVZ = 0._EB ; ENDIF
+   IIG_MU_C = -1 ; JJG_MU_C = -1 ; KKG_MU_C = -1 ; MU_CELL = 0._EB
+   DO P = P_START, P_END
+      IF (IDENTITY) THEN
+         S = P
+      ELSE
+         S = SOA%ORD(P)
+      ENDIF
+      IP = SOA%LP_IDX(S)
+      IF (HAD_GPU_MOVED) THEN
+         IF (SOA%GPU_FLAG(IP)) CYCLE
+      ENDIF
+      CALL MOVE_PARTICLE_GENERAL_SOA(T, DT, NM, M, SOA, S, IP, IR, JR, KR, USE_MT, TID, &
+                                     IIG_MU_C, JJG_MU_C, KKG_MU_C, MU_CELL, &
+                                     LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, CELLS_CHANGED_LOC, PART_UVWMAX_LOC, SURF_DELTA)
+   ENDDO
+   RETURN
+ENDIF
+
+IC_OLD = CELL_INDEX(IR, JR, KR)
+IS_SOLID_EXT = (CELL(IC_OLD)%SOLID .OR. CELL(IC_OLD)%EXTERIOR)
+IF (IS_SOLID_EXT) THEN
+   IF (DIRECT_FLUSH) THEN ; LOC_FVX = 0._EB ; LOC_FVY = 0._EB ; LOC_FVZ = 0._EB ; ENDIF
+   IIG_MU_C = -1 ; JJG_MU_C = -1 ; KKG_MU_C = -1 ; MU_CELL = 0._EB
+   DO P = P_START, P_END
+      IF (IDENTITY) THEN
+         S = P
+      ELSE
+         S = SOA%ORD(P)
+      ENDIF
+      IP = SOA%LP_IDX(S)
+      IF (HAD_GPU_MOVED) THEN
+         IF (SOA%GPU_FLAG(IP)) CYCLE
+      ENDIF
+      CALL MOVE_PARTICLE_GENERAL_SOA(T, DT, NM, M, SOA, S, IP, IR, JR, KR, USE_MT, TID, &
+                                     IIG_MU_C, JJG_MU_C, KKG_MU_C, MU_CELL, &
+                                     LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, CELLS_CHANGED_LOC, PART_UVWMAX_LOC, SURF_DELTA)
+   ENDDO
+   RETURN
+ENDIF
+
+! Preload L1-hot cell geometry & gas constants ONCE for all particles in (IR, JR, KR) (ZERO divisions!)
+XM    = X(IR-1) ; YM    = Y(JR-1) ; ZM    = Z(KR-1)
+DX_C  = DX(IR)  ; DY_C  = DY(JR)  ; DZ_C  = DZ(KR)
+RDX_C = RDX(IR) ; RDY_C = RDY(JR) ; RDZ_C = RDZ(KR)
+DX_M  = DX(IR-1); DX_P  = DX(IR+1)
+DY_M  = DY(JR-1); DY_P  = DY(JR+1)
+DZ_M  = DZ(KR-1); DZ_P  = DZ(KR+1)
+DXN_0 = DXN(IR-1); DXN_1 = DXN(IR)
+DYN_0 = DYN(JR-1); DYN_1 = DYN(JR)
+DZN_0 = DZN(KR-1); DZN_1 = DZN(KR)
+XC_M  = XC(IR-1); XC_C  = XC(IR)
+YC_M  = YC(JR-1); YC_C  = YC(JR)
+ZC_M  = ZC(KR-1); ZC_C  = ZC(KR)
+INV_DXC_L = RDXN(IR-1) ; INV_DXC_R = RDXN(IR)
+INV_DYC_L = RDYN(JR-1) ; INV_DYC_R = RDYN(JR)
+INV_DZC_L = RDZN(KR-1) ; INV_DZC_R = RDZN(KR)
+
+RHO_G     = RHO(IR, JR, KR)
+PBAR_CELL = PBAR(KR, PRESSURE_ZONE(IR, JR, KR))
+MU_READY  = .FALSE.
+MU_CELL   = 0._EB
+IIG_MU_C  = -1 ; JJG_MU_C = -1 ; KKG_MU_C = -1
+
+HAS_ADJ_WALL = .FALSE.
+IF (IC_OLD > 0) HAS_ADJ_WALL = ANY(CELL(IC_OLD)%WALL_INDEX(-3:3) > 0)
+
+DT_OVER_09 = DT / 0.90_EB
+
+P = P_START
+RUN_PART_LOOP: DO WHILE (P <= P_END)
+
+   ! Fast SIMD batch path for dense interior runs of identical moving liquid droplets (IDENTITY & IC_OLD==0)
+   IF (IDENTITY .AND. IC_OLD == 0 .AND. CONST_GRAV .AND. .NOT. TWO_D .AND. .NOT. HAD_GPU_MOVED .AND. (P_END - P + 1) >= 4) THEN
+      CI = SOA%CLASS_IDX(P)
+      IF (LPC_FAST_MODE(CI) == 1) THEN
+         LPC => LAGRANGIAN_PARTICLE_CLASS(CI)
+         KILL_RAD     = LPC%KILL_RADIUS
+         IS_USER_DRAG = (LPC%DRAG_LAW == USER_DRAG)
+         CD_USER      = LPC%DRAG_COEFFICIENT(1)
+         PBU_TIME     = LPC%PRIMARY_BREAKUP_TIME
+         PBU_FAC      = LPC%PRIMARY_BREAKUP_DRAG_REDUCTION_FACTOR
+         HAS_PBU      = (PBU_TIME > 0._EB)
+         DENS_VF      = LPC%DENSE_VOLUME_FRACTION
+         DROP_VOL_FRAC = MIN(1._EB, AVG_DROP_DEN(IR, JR, KR, LPC%ARRAY_INDEX) / LPC%DENSITY)
+         DO_DENSE_WAKE = (DROP_VOL_FRAC > DENS_VF)
+
+         ! Find largest contiguous batch <= V_CHUNK of eligible N_ITER==1 droplets in class CI
+         S_B1 = P
+         S_B2 = P - 1
+         NB = 0
+         DO S_CUR = P, MIN(P_END, P + V_CHUNK - 1)
+            IF (SOA%CLASS_IDX(S_CUR) /= CI .OR. SOA%IOR(S_CUR) /= 0 .OR. SOA%PATH_PART(S_CUR)) EXIT
+            IF (SOA%R(S_CUR) < KILL_RAD .OR. SOA%PWT(S_CUR) <= TWENTY_EPSILON_EB) EXIT
+            DT_CFL = MIN(DX_C/(ABS(SOA%U(S_CUR))+TWENTY_EPSILON_EB), &
+                         DY_C/(ABS(SOA%V(S_CUR))+TWENTY_EPSILON_EB), &
+                         DZ_C/(ABS(SOA%W(S_CUR))+TWENTY_EPSILON_EB))
+            IF (CEILING(DT_OVER_09/DT_CFL) /= 1) EXIT
+            S_B2 = S_CUR
+            NB = NB + 1
+         ENDDO
+
+         IF (NB >= 4) THEN
+            IF (.NOT. IS_USER_DRAG .AND. .NOT. MU_READY) THEN
+               TMP_G  = MAX(TMPMIN, TMP(IR, JR, KR))
+               ITMP_G = MIN(I_MAX_TEMP, MAX(0, NINT(TMP_G)))
+               MU_NUM = 0._EB ; MU_DEN = 0._EB
+               DO NS = 1, N_TRACKED_SPECIES
+                  Z_VAL  = ZZ(IR, JR, KR, NS)
+                  MU_NUM = MU_NUM + MU_RSQMW_Z_T(NS, ITMP_G) * Z_VAL
+                  MU_DEN = MU_DEN + RSQ_MW_Z(NS) * Z_VAL
+               ENDDO
+               MU_CELL  = MU_NUM / MU_DEN
+               MU_READY = .TRUE.
+               IIG_MU_C = IR ; JJG_MU_C = JR ; KKG_MU_C = KR
+            ENDIF
+            K_DRAG_KN = MU_CELL * SQRT(0.5_EB * PI / (PBAR_CELL * RHO_G))
+
+            ! Pass 1: Pure contiguous SoA kinematics & drag (NO pointer aliasing, NEON SIMD-friendly)
+            DO K_V = 1, NB
+               S_CUR = S_B1 + K_V - 1
+               XP = SOA%X(S_CUR) ; YP = SOA%Y(S_CUR) ; ZP = SOA%Z(S_CUR)
+               UP = SOA%U(S_CUR) ; VP = SOA%V(S_CUR) ; WP = SOA%W(S_CUR)
+               RP = SOA%R(S_CUR) ; MP = SOA%MASS(S_CUR) ; PW = SOA%PWT(S_CUR) ; RV = SOA%RVC(S_CUR)
+
+               IF (XP >= XC_C) THEN
+                  IIX = IR     ; DI_X = 0  ; P_C = (XP - XC_C) * INV_DXC_R
+               ELSE
+                  IIX = IR - 1 ; DI_X = -1 ; P_C = (XP - XC_M) * INV_DXC_L
+               ENDIF
+               IF (YP >= YC_C) THEN
+                  JJY = JR     ; DJ_Y = 0  ; R_C = (YP - YC_C) * INV_DYC_R
+               ELSE
+                  JJY = JR - 1 ; DJ_Y = -1 ; R_C = (YP - YC_M) * INV_DYC_L
+               ENDIF
+               IF (ZP >= ZC_C) THEN
+                  KKZ = KR     ; DK_Z = 0  ; S_C = (ZP - ZC_C) * INV_DZC_R
+               ELSE
+                  KKZ = KR - 1 ; DK_Z = -1 ; S_C = (ZP - ZC_M) * INV_DZC_L
+               ENDIF
+               P_F = (XP - XM) * RDX_C ; PP_F = 1._EB - P_F ; PP_C = 1._EB - P_C
+               R_F = (YP - YM) * RDY_C ; RR_F = 1._EB - R_F ; RR_C = 1._EB - R_C
+               S_F = (ZP - ZM) * RDZ_C ; SS_F = 1._EB - S_F ; SS_C = 1._EB - S_C
+
+               ! Trilinear U, V, W interpolation
+               U00  = PP_F*U(IR-1,JJY,  KKZ  ) + P_F*U(IR,JJY,  KKZ  )
+               U10  = PP_F*U(IR-1,JJY+1,KKZ  ) + P_F*U(IR,JJY+1,KKZ  )
+               U01  = PP_F*U(IR-1,JJY,  KKZ+1) + P_F*U(IR,JJY,  KKZ+1)
+               U11  = PP_F*U(IR-1,JJY+1,KKZ+1) + P_F*U(IR,JJY+1,KKZ+1)
+               UBAR = SS_C*(RR_C*U00 + R_C*U10) + S_C*(RR_C*U01 + R_C*U11)
+
+               U00  = PP_C*V(IIX,JR-1,KKZ  ) + P_C*V(IIX+1,JR-1,KKZ  )
+               U10  = PP_C*V(IIX,JR,  KKZ  ) + P_C*V(IIX+1,JR,  KKZ  )
+               U01  = PP_C*V(IIX,JR-1,KKZ+1) + P_C*V(IIX+1,JR-1,KKZ+1)
+               U11  = PP_C*V(IIX,JR,  KKZ+1) + P_C*V(IIX+1,JR,  KKZ+1)
+               VBAR = SS_C*(RR_F*U00 + R_F*U10) + S_C*(RR_F*U01 + R_F*U11)
+
+               U00  = PP_C*W(IIX,JJY,  KR-1) + P_C*W(IIX+1,JJY,  KR-1)
+               U10  = PP_C*W(IIX,JJY+1,KR-1) + P_C*W(IIX+1,JJY+1,KR-1)
+               U01  = PP_C*W(IIX,JJY,  KR  ) + P_C*W(IIX+1,JJY,  KR  )
+               U11  = PP_C*W(IIX,JJY+1,KR  ) + P_C*W(IIX+1,JJY+1,KR  )
+               WBAR = SS_F*(RR_C*U00 + R_C*U10) + S_F*(RR_C*U01 + R_C*U11)
+
+               UREL = UP - UBAR ; VREL = VP - VBAR ; WREL = WP - WBAR
+               QREL = SQRT(UREL*UREL + VREL*VREL + WREL*WREL)
+
+               IF (IS_USER_DRAG) THEN
+                  C_DRAG = CD_USER
+                  RE_P   = 0._EB
+               ELSE
+                  RE_P = RHO_G * QREL * 2._EB * RP / MU_CELL
+                  IF (RE_P < TWENTY_EPSILON_EB) THEN
+                     C_DRAG = 0._EB
+                  ELSEIF (RE_P < 1._EB) THEN
+                     KN = K_DRAG_KN / (2._EB * RP)
+                     IF (KN <= TINY_EB) THEN
+                        CUNN = 1._EB
+                     ELSE
+                        CUNN = 1._EB + 1.257_EB*KN + 0.4_EB*KN*EXP(-1.1_EB/KN)
+                     ENDIF
+                     C_DRAG = 24._EB / RE_P / CUNN
+                  ELSEIF (RE_P < 1000._EB) THEN
+                     C_DRAG = 24._EB * (0.85_EB + 0.15_EB * RE_P**0.687_EB) / RE_P
+                  ELSE
+                     C_DRAG = 0.44_EB
+                  ENDIF
+                  IF (HAS_PBU .AND. (T - SOA%T_INSERT(S_CUR)) < PBU_TIME) THEN
+                     C_DRAG = C_DRAG * PBU_FAC
+                  ELSEIF (DO_DENSE_WAKE) THEN
+                     CALL WAKE_REDUCTION(DROP_VOL_FRAC, RE_P, C_DRAG, WAKE_VEL)
+                  ENDIF
+               ENDIF
+
+               A_DRAG = PI * RP * RP
+               BETA   = 0.5_EB * RHO_G * C_DRAG * A_DRAG * QREL / MP
+               X_DRAG = BETA * DT
+               IF (X_DRAG < 1.E-4_EB) THEN
+                  EXP_DRAG  = 1._EB - X_DRAG*(1._EB - X_DRAG*(0.5_EB - X_DRAG*(ONSI - X_DRAG/24._EB)))
+                  PHI1_DRAG = 1._EB - 0.5_EB*X_DRAG*(1._EB - ONTH*X_DRAG*(1._EB - 0.25_EB*X_DRAG))
+                  PHI2_DRAG = 0.5_EB - ONSI*X_DRAG*(1._EB - 0.25_EB*X_DRAG*(1._EB - 0.2_EB*X_DRAG))
+               ELSE
+                  EXP_DRAG  = EXP(-X_DRAG)
+                  PHI1_DRAG = (1._EB - EXP_DRAG) / X_DRAG
+                  PHI2_DRAG = (1._EB - PHI1_DRAG) / X_DRAG
+               ENDIF
+
+               U_NEW = UBAR + UREL*EXP_DRAG + G_CONST(1)*DT*PHI1_DRAG
+               V_NEW = VBAR + VREL*EXP_DRAG + G_CONST(2)*DT*PHI1_DRAG
+               W_NEW = WBAR + WREL*EXP_DRAG + G_CONST(3)*DT*PHI1_DRAG
+               X_NEW = XP + DT*(UBAR + UREL*PHI1_DRAG + G_CONST(1)*DT*PHI2_DRAG)
+               Y_NEW = YP + DT*(VBAR + VREL*PHI1_DRAG + G_CONST(2)*DT*PHI2_DRAG)
+               Z_NEW = ZP + DT*(WBAR + WREL*PHI1_DRAG + G_CONST(3)*DT*PHI2_DRAG)
+
+               IF (BETA > TWENTY_EPSILON_EB) THEN
+                  MPOM = PW * RV / RHO_G
+                  M_DOT_P = SOA%M_DOT_G(S_CUR)
+                  ACCEL_X = MPOM*(MP*((UP - U_NEW)/DT + G_CONST(1)) + M_DOT_P*UREL)
+                  ACCEL_Y = MPOM*(MP*((VP - V_NEW)/DT + G_CONST(2)) + M_DOT_P*VREL)
+                  ACCEL_Z = MPOM*(MP*((WP - W_NEW)/DT + G_CONST(3)) + M_DOT_P*WREL)
+               ELSE
+                  ACCEL_X = 0._EB ; ACCEL_Y = 0._EB ; ACCEL_Z = 0._EB
+               ENDIF
+
+               B_UN(K_V) = U_NEW   ; B_VN(K_V) = V_NEW   ; B_WN(K_V) = W_NEW
+               B_XN(K_V) = X_NEW   ; B_YN(K_V) = Y_NEW   ; B_ZN(K_V) = Z_NEW
+               B_AX(K_V) = ACCEL_X ; B_AY(K_V) = ACCEL_Y ; B_AZ(K_V) = ACCEL_Z
+               B_CD(K_V) = C_DRAG  ; B_RE(K_V) = RE_P    ; B_QR(K_V) = QREL
+               B_PF(K_V) = P_F     ; B_RF(K_V) = R_F     ; B_SF(K_V) = S_F
+               B_PC(K_V) = P_C     ; B_RC(K_V) = R_C     ; B_SC(K_V) = S_C
+               B_DI(K_V) = DI_X    ; B_DJ(K_V) = DJ_Y    ; B_DK(K_V) = DK_Z
+            ENDDO
+
+            ! Pass 2: Local L1 drag accumulation, O(1) incremental cell tracking, and SoA/LP/BC/B1 sync
+            DO K_V = 1, NB
+               S_CUR = S_B1 + K_V - 1
+               IF (PARTICLE_DRAG) THEN
+                  RV   = SOA%RVC(S_CUR)
+                  DI_X = B_DI(K_V) ; DJ_Y = B_DJ(K_V) ; DK_Z = B_DK(K_V)
+                  P_F  = B_PF(K_V) ; PP_F = 1._EB - P_F
+                  R_F  = B_RF(K_V) ; RR_F = 1._EB - R_F
+                  S_F  = B_SF(K_V) ; SS_F = 1._EB - S_F
+                  P_C  = B_PC(K_V) ; PP_C = 1._EB - P_C
+                  R_C  = B_RC(K_V) ; RR_C = 1._EB - R_C
+                  S_C  = B_SC(K_V) ; SS_C = 1._EB - S_C
+                  IF (DI_X == 0) THEN ; DX_C0 = DX_C ; DX_C1 = DX_P ; ELSE ; DX_C0 = DX_M ; DX_C1 = DX_C ; ENDIF
+                  IF (DJ_Y == 0) THEN ; DY_C0 = DY_C ; DY_C1 = DY_P ; ELSE ; DY_C0 = DY_M ; DY_C1 = DY_C ; ENDIF
+                  IF (DK_Z == 0) THEN ; DZ_C0 = DZ_C ; DZ_C1 = DZ_P ; ELSE ; DZ_C0 = DZ_M ; DZ_C1 = DZ_C ; ENDIF
+
+                  LP_F = B_AX(K_V) / RV
+                  IF (LP_F /= 0._EB) THEN
+                     V_SUM = (PP_F*DXN_0 + P_F*DXN_1) * (RR_C*DY_C0 + R_C*DY_C1) * (SS_C*DZ_C0 + S_C*DZ_C1)
+                     IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                        SC = LP_F / V_SUM
+                        W00 = SC*RR_C*SS_C ; W10 = SC*R_C*SS_C ; W01 = SC*RR_C*S_C ; W11 = SC*R_C*S_C
+                        LOC_FVX(-1, DJ_Y,   DK_Z  ) = LOC_FVX(-1, DJ_Y,   DK_Z  ) - PP_F*W00
+                        LOC_FVX( 0, DJ_Y,   DK_Z  ) = LOC_FVX( 0, DJ_Y,   DK_Z  ) -  P_F*W00
+                        LOC_FVX(-1, DJ_Y+1, DK_Z  ) = LOC_FVX(-1, DJ_Y+1, DK_Z  ) - PP_F*W10
+                        LOC_FVX( 0, DJ_Y+1, DK_Z  ) = LOC_FVX( 0, DJ_Y+1, DK_Z  ) -  P_F*W10
+                        LOC_FVX(-1, DJ_Y,   DK_Z+1) = LOC_FVX(-1, DJ_Y,   DK_Z+1) - PP_F*W01
+                        LOC_FVX( 0, DJ_Y,   DK_Z+1) = LOC_FVX( 0, DJ_Y,   DK_Z+1) -  P_F*W01
+                        LOC_FVX(-1, DJ_Y+1, DK_Z+1) = LOC_FVX(-1, DJ_Y+1, DK_Z+1) - PP_F*W11
+                        LOC_FVX( 0, DJ_Y+1, DK_Z+1) = LOC_FVX( 0, DJ_Y+1, DK_Z+1) -  P_F*W11
+                        HAS_DRAG = .TRUE.
+                     ENDIF
+                  ENDIF
+
+                  LP_F = B_AY(K_V) / RV
+                  IF (LP_F /= 0._EB) THEN
+                     V_SUM = (PP_C*DX_C0 + P_C*DX_C1) * (RR_F*DYN_0 + R_F*DYN_1) * (SS_C*DZ_C0 + S_C*DZ_C1)
+                     IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                        SC = LP_F / V_SUM
+                        W00 = SC*RR_F*SS_C ; W10 = SC*R_F*SS_C ; W01 = SC*RR_F*S_C ; W11 = SC*R_F*S_C
+                        LOC_FVY(DI_X,   -1, DK_Z  ) = LOC_FVY(DI_X,   -1, DK_Z  ) - PP_C*W00
+                        LOC_FVY(DI_X+1, -1, DK_Z  ) = LOC_FVY(DI_X+1, -1, DK_Z  ) -  P_C*W00
+                        LOC_FVY(DI_X,    0, DK_Z  ) = LOC_FVY(DI_X,    0, DK_Z  ) - PP_C*W10
+                        LOC_FVY(DI_X+1,  0, DK_Z  ) = LOC_FVY(DI_X+1,  0, DK_Z  ) -  P_C*W10
+                        LOC_FVY(DI_X,   -1, DK_Z+1) = LOC_FVY(DI_X,   -1, DK_Z+1) - PP_C*W01
+                        LOC_FVY(DI_X+1, -1, DK_Z+1) = LOC_FVY(DI_X+1, -1, DK_Z+1) -  P_C*W01
+                        LOC_FVY(DI_X,    0, DK_Z+1) = LOC_FVY(DI_X,    0, DK_Z+1) - PP_C*W11
+                        LOC_FVY(DI_X+1,  0, DK_Z+1) = LOC_FVY(DI_X+1,  0, DK_Z+1) -  P_C*W11
+                        HAS_DRAG = .TRUE.
+                     ENDIF
+                  ENDIF
+
+                  LP_F = B_AZ(K_V) / RV
+                  IF (LP_F /= 0._EB) THEN
+                     V_SUM = (PP_C*DX_C0 + P_C*DX_C1) * (RR_C*DY_C0 + R_C*DY_C1) * (SS_F*DZN_0 + S_F*DZN_1)
+                     IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                        SC = LP_F / V_SUM
+                        W00 = SC*RR_C*SS_F ; W10 = SC*R_C*SS_F ; W01 = SC*RR_C*S_F ; W11 = SC*R_C*S_F
+                        LOC_FVZ(DI_X,   DJ_Y,   -1) = LOC_FVZ(DI_X,   DJ_Y,   -1) - PP_C*W00
+                        LOC_FVZ(DI_X+1, DJ_Y,   -1) = LOC_FVZ(DI_X+1, DJ_Y,   -1) -  P_C*W00
+                        LOC_FVZ(DI_X,   DJ_Y+1, -1) = LOC_FVZ(DI_X,   DJ_Y+1, -1) - PP_C*W10
+                        LOC_FVZ(DI_X+1, DJ_Y+1, -1) = LOC_FVZ(DI_X+1, DJ_Y+1, -1) -  P_C*W10
+                        LOC_FVZ(DI_X,   DJ_Y,    0) = LOC_FVZ(DI_X,   DJ_Y,    0) - PP_C*W01
+                        LOC_FVZ(DI_X+1, DJ_Y,    0) = LOC_FVZ(DI_X+1, DJ_Y,    0) -  P_C*W01
+                        LOC_FVZ(DI_X,   DJ_Y+1,  0) = LOC_FVZ(DI_X,   DJ_Y+1,  0) - PP_C*W11
+                        LOC_FVZ(DI_X+1, DJ_Y+1,  0) = LOC_FVZ(DI_X+1, DJ_Y+1,  0) -  P_C*W11
+                        HAS_DRAG = .TRUE.
+                     ENDIF
+                  ENDIF
+               ENDIF
+
+               X_NEW = B_XN(K_V) ; Y_NEW = B_YN(K_V) ; Z_NEW = B_ZN(K_V)
+               U_NEW = B_UN(K_V) ; V_NEW = B_VN(K_V) ; W_NEW = B_WN(K_V)
+               I_NEW = IR ; J_NEW = JR ; K_NEW = KR
+               CALL LOCATE_AXIS_INCREMENTAL(X_NEW, X, IBAR, I_NEW)
+               CALL LOCATE_AXIS_INCREMENTAL(Y_NEW, Y, JBAR, J_NEW)
+               CALL LOCATE_AXIS_INCREMENTAL(Z_NEW, Z, KBAR, K_NEW)
+               IF (I_NEW /= IR .OR. J_NEW /= JR .OR. K_NEW /= KR) CELLS_CHANGED_LOC = .TRUE.
+
+               SOA%X(S_CUR) = X_NEW ; SOA%Y(S_CUR) = Y_NEW ; SOA%Z(S_CUR) = Z_NEW
+               SOA%U(S_CUR) = U_NEW ; SOA%V(S_CUR) = V_NEW ; SOA%W(S_CUR) = W_NEW
+               SOA%I_CELL(S_CUR) = I_NEW ; SOA%J_CELL(S_CUR) = J_NEW ; SOA%K_CELL(S_CUR) = K_NEW
+               SOA%KEY(S_CUR) = PART_CELL_KEY(I_NEW, J_NEW, K_NEW, IBAR, JBAR, KBAR, PART_SOA_SORT_MODE)
+
+               IF (PARTICLE_CFL) PART_UVWMAX_LOC = MAX(PART_UVWMAX_LOC, &
+                  MAX(ABS(U_NEW)*RDX_C, ABS(V_NEW)*RDY_C, ABS(W_NEW)*RDZ_C))
+
+               IP = SOA%LP_IDX(S_CUR)
+               LP => LAGRANGIAN_PARTICLE(IP)
+               BC => BOUNDARY_COORD(SOA%BC_IDX(S_CUR))
+               LP%U = U_NEW ; LP%V = V_NEW ; LP%W = W_NEW
+               LP%ACCEL_X = B_AX(K_V) ; LP%ACCEL_Y = B_AY(K_V) ; LP%ACCEL_Z = B_AZ(K_V)
+               LP%C_DRAG = B_CD(K_V)
+               IF (.NOT. IS_USER_DRAG) LP%RE = B_RE(K_V)
+               LP%CFACE_INDEX = 0 ; LP%SPLAT = .FALSE.
+               BC%X = X_NEW ; BC%Y = Y_NEW ; BC%Z = Z_NEW
+               BC%IIG = I_NEW ; BC%JJG = J_NEW ; BC%KKG = K_NEW
+               BC%II  = I_NEW ; BC%JJ  = J_NEW ; BC%KK  = K_NEW
+               BC%IOR = 0
+               IF (LPC_NEED_UTANG(CI)) THEN
+                  B1 => BOUNDARY_PROP1(SOA%B1_IDX(S_CUR))
+                  B1%U_TANG = B_QR(K_V)
+               ENDIF
+            ENDDO
+
+            P = S_B2 + 1
+            CYCLE RUN_PART_LOOP
+         ENDIF
+      ENDIF
+   ENDIF
+
+   ! Scalar fast-path or general fallback for single particle at P
+   IF (IDENTITY) THEN
+      S = P
+   ELSE
+      S = SOA%ORD(P)
+   ENDIF
+   IP = SOA%LP_IDX(S)
+   IF (HAD_GPU_MOVED) THEN
+      IF (SOA%GPU_FLAG(IP)) THEN
+         P = P + 1
+         CYCLE RUN_PART_LOOP
+      ENDIF
+   ENDIF
+
+   CI = SOA%CLASS_IDX(S)
+   FM = LPC_FAST_MODE(CI)
+
+   ! Inline fast path for moving airborne liquid droplets (FM==1, IC_OLD==0) and static drag particles (FM==2)
+   IF (((FM == 1 .AND. IC_OLD == 0) .OR. FM == 2) .AND. SOA%IOR(S) == 0 .AND. .NOT. SOA%PATH_PART(S)) THEN
+      LPC => LAGRANGIAN_PARTICLE_CLASS(CI)
+      RP  = SOA%R(S)
+      PW  = SOA%PWT(S)
+      IF (RP >= LPC%KILL_RADIUS .AND. PW > TWENTY_EPSILON_EB) THEN
+         XP = SOA%X(S) ; YP = SOA%Y(S) ; ZP = SOA%Z(S)
+         UP = SOA%U(S) ; VP = SOA%V(S) ; WP = SOA%W(S)
+         IF (FM == 1) THEN
+            DT_CFL = MIN(DX_C/(ABS(UP)+TWENTY_EPSILON_EB), DY_C/(ABS(VP)+TWENTY_EPSILON_EB), DZ_C/(ABS(WP)+TWENTY_EPSILON_EB))
+            N_ITER_P = CEILING(DT_OVER_09/DT_CFL)
+         ELSE
+            N_ITER_P = 1
+         ENDIF
+         IF (N_ITER_P == 1) THEN
+            MP = SOA%MASS(S) ; RV = SOA%RVC(S)
+            IS_USER_DRAG = (LPC%DRAG_LAW == USER_DRAG)
+            IF (.NOT. IS_USER_DRAG .AND. .NOT. MU_READY) THEN
+               TMP_G  = MAX(TMPMIN, TMP(IR, JR, KR))
+               ITMP_G = MIN(I_MAX_TEMP, MAX(0, NINT(TMP_G)))
+               MU_NUM = 0._EB ; MU_DEN = 0._EB
+               DO NS = 1, N_TRACKED_SPECIES
+                  Z_VAL  = ZZ(IR, JR, KR, NS)
+                  MU_NUM = MU_NUM + MU_RSQMW_Z_T(NS, ITMP_G) * Z_VAL
+                  MU_DEN = MU_DEN + RSQ_MW_Z(NS) * Z_VAL
+               ENDDO
+               MU_CELL  = MU_NUM / MU_DEN
+               MU_READY = .TRUE.
+               IIG_MU_C = IR ; JJG_MU_C = JR ; KKG_MU_C = KR
+            ENDIF
+
+            IF (XP >= XC_C) THEN
+               IIX = IR     ; DI_X = 0  ; P_C = (XP - XC_C) * INV_DXC_R ; DX_C0 = DX_C ; DX_C1 = DX_P
+            ELSE
+               IIX = IR - 1 ; DI_X = -1 ; P_C = (XP - XC_M) * INV_DXC_L ; DX_C0 = DX_M ; DX_C1 = DX_C
+            ENDIF
+            IF (YP >= YC_C) THEN
+               JJY = JR     ; DJ_Y = 0  ; R_C = (YP - YC_C) * INV_DYC_R ; DY_C0 = DY_C ; DY_C1 = DY_P
+            ELSE
+               JJY = JR - 1 ; DJ_Y = -1 ; R_C = (YP - YC_M) * INV_DYC_L ; DY_C0 = DY_M ; DY_C1 = DY_C
+            ENDIF
+            IF (ZP >= ZC_C) THEN
+               KKZ = KR     ; DK_Z = 0  ; S_C = (ZP - ZC_C) * INV_DZC_R ; DZ_C0 = DZ_C ; DZ_C1 = DZ_P
+            ELSE
+               KKZ = KR - 1 ; DK_Z = -1 ; S_C = (ZP - ZC_M) * INV_DZC_L ; DZ_C0 = DZ_M ; DZ_C1 = DZ_C
+            ENDIF
+            P_F = (XP - XM) * RDX_C ; PP_F = 1._EB - P_F ; PP_C = 1._EB - P_C
+            R_F = (YP - YM) * RDY_C ; RR_F = 1._EB - R_F ; RR_C = 1._EB - R_C
+            S_F = (ZP - ZM) * RDZ_C ; SS_F = 1._EB - S_F ; SS_C = 1._EB - S_C
+
+            IF (.NOT. HAS_ADJ_WALL) THEN
+               U00  = PP_F*U(IR-1,JJY,  KKZ  ) + P_F*U(IR,JJY,  KKZ  )
+               U10  = PP_F*U(IR-1,JJY+1,KKZ  ) + P_F*U(IR,JJY+1,KKZ  )
+               U01  = PP_F*U(IR-1,JJY,  KKZ+1) + P_F*U(IR,JJY,  KKZ+1)
+               U11  = PP_F*U(IR-1,JJY+1,KKZ+1) + P_F*U(IR,JJY+1,KKZ+1)
+               UBAR = SS_C*(RR_C*U00 + R_C*U10) + S_C*(RR_C*U01 + R_C*U11)
+
+               U00  = PP_C*V(IIX,JR-1,KKZ  ) + P_C*V(IIX+1,JR-1,KKZ  )
+               U10  = PP_C*V(IIX,JR,  KKZ  ) + P_C*V(IIX+1,JR,  KKZ  )
+               U01  = PP_C*V(IIX,JR-1,KKZ+1) + P_C*V(IIX+1,JR-1,KKZ+1)
+               U11  = PP_C*V(IIX,JR,  KKZ+1) + P_C*V(IIX+1,JR,  KKZ+1)
+               VBAR = SS_C*(RR_F*U00 + R_F*U10) + S_C*(RR_F*U01 + R_F*U11)
+
+               U00  = PP_C*W(IIX,JJY,  KR-1) + P_C*W(IIX+1,JJY,  KR-1)
+               U10  = PP_C*W(IIX,JJY+1,KR-1) + P_C*W(IIX+1,JJY+1,KR-1)
+               U01  = PP_C*W(IIX,JJY,  KR  ) + P_C*W(IIX+1,JJY,  KR  )
+               U11  = PP_C*W(IIX,JJY+1,KR  ) + P_C*W(IIX+1,JJY+1,KR  )
+               WBAR = SS_F*(RR_C*U00 + R_C*U10) + S_F*(RR_C*U01 + R_C*U11)
+            ELSE
+               VEL_G = U(IR-1:IR,   JJY:JJY+1, KKZ:KKZ+1)
+               CALL GET_FACE_TLW(IAXIS, IR-1, JJY, KKZ, XP, YP, ZP, IC_OLD, IR, JR, KR, WGT_TLW(:,:,:,1), VEL_G)
+               UBAR = SUM(VEL_G * WGT_TLW(:,:,:,1))
+               VEL_G = V(IIX:IIX+1, JR-1:JR,   KKZ:KKZ+1)
+               CALL GET_FACE_TLW(JAXIS, IIX, JR-1, KKZ, XP, YP, ZP, IC_OLD, IR, JR, KR, WGT_TLW(:,:,:,2), VEL_G)
+               VBAR = SUM(VEL_G * WGT_TLW(:,:,:,2))
+               VEL_G = W(IIX:IIX+1, JJY:JJY+1, KR-1:KR)
+               CALL GET_FACE_TLW(KAXIS, IIX, JJY, KR-1, XP, YP, ZP, IC_OLD, IR, JR, KR, WGT_TLW(:,:,:,3), VEL_G)
+               WBAR = SUM(VEL_G * WGT_TLW(:,:,:,3))
+            ENDIF
+
+            UREL = UP - UBAR ; VREL = VP - VBAR ; WREL = WP - WBAR
+            IF (TWO_D) VREL = 0._EB
+            QREL = SQRT(UREL*UREL + VREL*VREL + WREL*WREL)
+
+            IF (IS_USER_DRAG) THEN
+               C_DRAG = LPC%DRAG_COEFFICIENT(1)
+               RE_P   = 0._EB
+            ELSE
+               RE_P = RHO_G * QREL * 2._EB * RP / MU_CELL
+               IF (RE_P < TWENTY_EPSILON_EB) THEN
+                  C_DRAG = 0._EB
+               ELSEIF (RE_P < 1._EB) THEN
+                  KN = MU_CELL * SQRT(0.5_EB * PI / (PBAR_CELL * RHO_G)) / (2._EB * RP)
+                  IF (KN <= TINY_EB) THEN
+                     CUNN = 1._EB
+                  ELSE
+                     CUNN = 1._EB + 1.257_EB*KN + 0.4_EB*KN*EXP(-1.1_EB/KN)
+                  ENDIF
+                  C_DRAG = 24._EB / RE_P / CUNN
+               ELSEIF (RE_P < 1000._EB) THEN
+                  C_DRAG = 24._EB * (0.85_EB + 0.15_EB * RE_P**0.687_EB) / RE_P
+               ELSE
+                  C_DRAG = 0.44_EB
+               ENDIF
+               IF ((T - SOA%T_INSERT(S)) < LPC%PRIMARY_BREAKUP_TIME) THEN
+                  C_DRAG = C_DRAG * LPC%PRIMARY_BREAKUP_DRAG_REDUCTION_FACTOR
+               ELSEIF (LPC%LIQUID_DROPLET) THEN
+                  DROP_VOL_FRAC = MIN(1._EB, AVG_DROP_DEN(IR, JR, KR, LPC%ARRAY_INDEX) / LPC%DENSITY)
+                  IF (DROP_VOL_FRAC > LPC%DENSE_VOLUME_FRACTION) CALL WAKE_REDUCTION(DROP_VOL_FRAC, RE_P, C_DRAG, WAKE_VEL)
+               ENDIF
+            ENDIF
+
+            IF (LPC%LIQUID_DROPLET) THEN
+               A_DRAG = PI * RP * RP
+            ELSE
+               SF => SURFACE(LPC%SURF_INDEX)
+               SELECT CASE(SF%GEOMETRY)
+                  CASE(SURF_CARTESIAN)
+                     A_DRAG = 2._EB * SF%LENGTH * SF%WIDTH * LPC%SHAPE_FACTOR
+                  CASE(SURF_CYLINDRICAL)
+                     A_DRAG = 2._EB * PI * RP * SF%LENGTH * LPC%SHAPE_FACTOR
+                  CASE(SURF_SPHERICAL)
+                     A_DRAG = 4._EB * PI * RP * RP * LPC%SHAPE_FACTOR
+               END SELECT
+            ENDIF
+
+            IF (FM == 1) THEN
+               IF (CONST_GRAV) THEN
+                  G_LOC = G_CONST
+               ELSE
+                  G_LOC = GRAVITY_VECTOR(T, XP)
+               ENDIF
+               BETA   = 0.5_EB * RHO_G * C_DRAG * A_DRAG * QREL / MP
+               X_DRAG = BETA * DT
+               IF (X_DRAG < 1.E-4_EB) THEN
+                  EXP_DRAG  = 1._EB - X_DRAG*(1._EB - X_DRAG*(0.5_EB - X_DRAG*(ONSI - X_DRAG/24._EB)))
+                  PHI1_DRAG = 1._EB - 0.5_EB*X_DRAG*(1._EB - ONTH*X_DRAG*(1._EB - 0.25_EB*X_DRAG))
+                  PHI2_DRAG = 0.5_EB - ONSI*X_DRAG*(1._EB - 0.25_EB*X_DRAG*(1._EB - 0.2_EB*X_DRAG))
+               ELSE
+                  EXP_DRAG  = EXP(-X_DRAG)
+                  PHI1_DRAG = (1._EB - EXP_DRAG) / X_DRAG
+                  PHI2_DRAG = (1._EB - PHI1_DRAG) / X_DRAG
+               ENDIF
+               U_NEW = UBAR + UREL*EXP_DRAG + G_LOC(1)*DT*PHI1_DRAG
+               V_NEW = VBAR + VREL*EXP_DRAG + G_LOC(2)*DT*PHI1_DRAG
+               W_NEW = WBAR + WREL*EXP_DRAG + G_LOC(3)*DT*PHI1_DRAG
+               X_NEW = XP + DT*(UBAR + UREL*PHI1_DRAG + G_LOC(1)*DT*PHI2_DRAG)
+               Y_NEW = YP + DT*(VBAR + VREL*PHI1_DRAG + G_LOC(2)*DT*PHI2_DRAG)
+               Z_NEW = ZP + DT*(WBAR + WREL*PHI1_DRAG + G_LOC(3)*DT*PHI2_DRAG)
+               IF (BETA > TWENTY_EPSILON_EB) THEN
+                  MPOM = PW * RV / RHO_G
+                  M_DOT_P = SOA%M_DOT_G(S)
+                  ACCEL_X = MPOM*(MP*((UP - U_NEW)/DT + G_LOC(1)) + M_DOT_P*UREL)
+                  ACCEL_Y = MPOM*(MP*((VP - V_NEW)/DT + G_LOC(2)) + M_DOT_P*VREL)
+                  ACCEL_Z = MPOM*(MP*((WP - W_NEW)/DT + G_LOC(3)) + M_DOT_P*WREL)
+               ELSE
+                  ACCEL_X = 0._EB ; ACCEL_Y = 0._EB ; ACCEL_Z = 0._EB
+               ENDIF
+               IF (TWO_D) THEN
+                  Y_NEW = YP ; V_NEW = 0._EB ; ACCEL_Y = 0._EB
+               ENDIF
+               IF (PARTICLE_CFL) PART_UVWMAX_LOC = MAX(PART_UVWMAX_LOC, &
+                  MAX(ABS(U_NEW)*RDX_C, ABS(V_NEW)*RDY_C, ABS(W_NEW)*RDZ_C))
+            ELSE
+               ! Static airborne drag particle (FM == 2)
+               BETA    = PW * RV * (0.5_EB * C_DRAG * A_DRAG * QREL + SOA%M_DOT_G(S) / RHO_G)
+               ACCEL_X = -UBAR * BETA
+               ACCEL_Y = -VBAR * BETA
+               ACCEL_Z = -WBAR * BETA
+               DRAG_MAX(1) = ACCEL_X / (-UBAR - SIGN(1._EB, UBAR)*TWENTY_EPSILON_EB)
+               DRAG_MAX(2) = ACCEL_Y / (-VBAR - SIGN(1._EB, VBAR)*TWENTY_EPSILON_EB)
+               DRAG_MAX(3) = ACCEL_Z / (-WBAR - SIGN(1._EB, WBAR)*TWENTY_EPSILON_EB)
+               IF (TWO_D) THEN
+                  ACCEL_Y = 0._EB ; DRAG_MAX(2) = 0._EB
+               ENDIF
+               IF (ANY(ABS(DRAG_MAX) > PART_UVWMAX_LOC)) PART_UVWMAX_LOC = MAX(PART_UVWMAX_LOC, MAXVAL(DRAG_MAX))
+            ENDIF
+
+            ! Lock-free local drag accumulation (or direct 8-point deposit for 1-particle 1T runs)
+            IF (PARTICLE_DRAG) THEN
+               IF (.NOT. HAS_ADJ_WALL) THEN
+                  IF (DIRECT_FLUSH) THEN
+                     LP_F = ACCEL_X / RV
+                     IF (LP_F /= 0._EB) THEN
+                        V_SUM = (PP_F*DXN_0 + P_F*DXN_1) * (RR_C*DY_C0 + R_C*DY_C1) * (SS_C*DZ_C0 + S_C*DZ_C1)
+                        IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                           SC = LP_F / V_SUM
+                           W00 = SC*RR_C*SS_C ; W10 = SC*R_C*SS_C ; W01 = SC*RR_C*S_C ; W11 = SC*R_C*S_C
+                           FVX_D(IR-1, JJY,   KKZ  ) = FVX_D(IR-1, JJY,   KKZ  ) - PP_F*W00
+                           FVX_D(IR,   JJY,   KKZ  ) = FVX_D(IR,   JJY,   KKZ  ) -  P_F*W00
+                           FVX_D(IR-1, JJY+1, KKZ  ) = FVX_D(IR-1, JJY+1, KKZ  ) - PP_F*W10
+                           FVX_D(IR,   JJY+1, KKZ  ) = FVX_D(IR,   JJY+1, KKZ  ) -  P_F*W10
+                           FVX_D(IR-1, JJY,   KKZ+1) = FVX_D(IR-1, JJY,   KKZ+1) - PP_F*W01
+                           FVX_D(IR,   JJY,   KKZ+1) = FVX_D(IR,   JJY,   KKZ+1) -  P_F*W01
+                           FVX_D(IR-1, JJY+1, KKZ+1) = FVX_D(IR-1, JJY+1, KKZ+1) - PP_F*W11
+                           FVX_D(IR,   JJY+1, KKZ+1) = FVX_D(IR,   JJY+1, KKZ+1) -  P_F*W11
+                        ENDIF
+                     ENDIF
+                     LP_F = ACCEL_Y / RV
+                     IF (LP_F /= 0._EB) THEN
+                        V_SUM = (PP_C*DX_C0 + P_C*DX_C1) * (RR_F*DYN_0 + R_F*DYN_1) * (SS_C*DZ_C0 + S_C*DZ_C1)
+                        IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                           SC = LP_F / V_SUM
+                           W00 = SC*RR_F*SS_C ; W10 = SC*R_F*SS_C ; W01 = SC*RR_F*S_C ; W11 = SC*R_F*S_C
+                           FVY_D(IIX,   JR-1, KKZ  ) = FVY_D(IIX,   JR-1, KKZ  ) - PP_C*W00
+                           FVY_D(IIX+1, JR-1, KKZ  ) = FVY_D(IIX+1, JR-1, KKZ  ) -  P_C*W00
+                           FVY_D(IIX,   JR,   KKZ  ) = FVY_D(IIX,   JR,   KKZ  ) - PP_C*W10
+                           FVY_D(IIX+1, JR,   KKZ  ) = FVY_D(IIX+1, JR,   KKZ  ) -  P_C*W10
+                           FVY_D(IIX,   JR-1, KKZ+1) = FVY_D(IIX,   JR-1, KKZ+1) - PP_C*W01
+                           FVY_D(IIX+1, JR-1, KKZ+1) = FVY_D(IIX+1, JR-1, KKZ+1) -  P_C*W01
+                           FVY_D(IIX,   JR,   KKZ+1) = FVY_D(IIX,   JR,   KKZ+1) - PP_C*W11
+                           FVY_D(IIX+1, JR,   KKZ+1) = FVY_D(IIX+1, JR,   KKZ+1) -  P_C*W11
+                        ENDIF
+                     ENDIF
+                     LP_F = ACCEL_Z / RV
+                     IF (LP_F /= 0._EB) THEN
+                        V_SUM = (PP_C*DX_C0 + P_C*DX_C1) * (RR_C*DY_C0 + R_C*DY_C1) * (SS_F*DZN_0 + S_F*DZN_1)
+                        IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                           SC = LP_F / V_SUM
+                           W00 = SC*RR_C*SS_F ; W10 = SC*R_C*SS_F ; W01 = SC*RR_C*S_F ; W11 = SC*R_C*S_F
+                           FVZ_D(IIX,   JJY,   KR-1) = FVZ_D(IIX,   JJY,   KR-1) - PP_C*W00
+                           FVZ_D(IIX+1, JJY,   KR-1) = FVZ_D(IIX+1, JJY,   KR-1) -  P_C*W00
+                           FVZ_D(IIX,   JJY+1, KR-1) = FVZ_D(IIX,   JJY+1, KR-1) - PP_C*W10
+                           FVZ_D(IIX+1, JJY+1, KR-1) = FVZ_D(IIX+1, JJY+1, KR-1) -  P_C*W10
+                           FVZ_D(IIX,   JJY,   KR  ) = FVZ_D(IIX,   JJY,   KR  ) - PP_C*W01
+                           FVZ_D(IIX+1, JJY,   KR  ) = FVZ_D(IIX+1, JJY,   KR  ) -  P_C*W01
+                           FVZ_D(IIX,   JJY+1, KR  ) = FVZ_D(IIX,   JJY+1, KR  ) - PP_C*W11
+                           FVZ_D(IIX+1, JJY+1, KR  ) = FVZ_D(IIX+1, JJY+1, KR  ) -  P_C*W11
+                        ENDIF
+                     ENDIF
+                  ELSE
+                     LP_F = ACCEL_X / RV
+                     IF (LP_F /= 0._EB) THEN
+                        V_SUM = (PP_F*DXN_0 + P_F*DXN_1) * (RR_C*DY_C0 + R_C*DY_C1) * (SS_C*DZ_C0 + S_C*DZ_C1)
+                        IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                           SC = LP_F / V_SUM
+                           W00 = SC*RR_C*SS_C ; W10 = SC*R_C*SS_C ; W01 = SC*RR_C*S_C ; W11 = SC*R_C*S_C
+                           LOC_FVX(-1, DJ_Y,   DK_Z  ) = LOC_FVX(-1, DJ_Y,   DK_Z  ) - PP_F*W00
+                           LOC_FVX( 0, DJ_Y,   DK_Z  ) = LOC_FVX( 0, DJ_Y,   DK_Z  ) -  P_F*W00
+                           LOC_FVX(-1, DJ_Y+1, DK_Z  ) = LOC_FVX(-1, DJ_Y+1, DK_Z  ) - PP_F*W10
+                           LOC_FVX( 0, DJ_Y+1, DK_Z  ) = LOC_FVX( 0, DJ_Y+1, DK_Z  ) -  P_F*W10
+                           LOC_FVX(-1, DJ_Y,   DK_Z+1) = LOC_FVX(-1, DJ_Y,   DK_Z+1) - PP_F*W01
+                           LOC_FVX( 0, DJ_Y,   DK_Z+1) = LOC_FVX( 0, DJ_Y,   DK_Z+1) -  P_F*W01
+                           LOC_FVX(-1, DJ_Y+1, DK_Z+1) = LOC_FVX(-1, DJ_Y+1, DK_Z+1) - PP_F*W11
+                           LOC_FVX( 0, DJ_Y+1, DK_Z+1) = LOC_FVX( 0, DJ_Y+1, DK_Z+1) -  P_F*W11
+                           HAS_DRAG = .TRUE.
+                        ENDIF
+                     ENDIF
+                     LP_F = ACCEL_Y / RV
+                     IF (LP_F /= 0._EB) THEN
+                        V_SUM = (PP_C*DX_C0 + P_C*DX_C1) * (RR_F*DYN_0 + R_F*DYN_1) * (SS_C*DZ_C0 + S_C*DZ_C1)
+                        IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                           SC = LP_F / V_SUM
+                           W00 = SC*RR_F*SS_C ; W10 = SC*R_F*SS_C ; W01 = SC*RR_F*S_C ; W11 = SC*R_F*S_C
+                           LOC_FVY(DI_X,   -1, DK_Z  ) = LOC_FVY(DI_X,   -1, DK_Z  ) - PP_C*W00
+                           LOC_FVY(DI_X+1, -1, DK_Z  ) = LOC_FVY(DI_X+1, -1, DK_Z  ) -  P_C*W00
+                           LOC_FVY(DI_X,    0, DK_Z  ) = LOC_FVY(DI_X,    0, DK_Z  ) - PP_C*W10
+                           LOC_FVY(DI_X+1,  0, DK_Z  ) = LOC_FVY(DI_X+1,  0, DK_Z  ) -  P_C*W10
+                           LOC_FVY(DI_X,   -1, DK_Z+1) = LOC_FVY(DI_X,   -1, DK_Z+1) - PP_C*W01
+                           LOC_FVY(DI_X+1, -1, DK_Z+1) = LOC_FVY(DI_X+1, -1, DK_Z+1) -  P_C*W01
+                           LOC_FVY(DI_X,    0, DK_Z+1) = LOC_FVY(DI_X,    0, DK_Z+1) - PP_C*W11
+                           LOC_FVY(DI_X+1,  0, DK_Z+1) = LOC_FVY(DI_X+1,  0, DK_Z+1) -  P_C*W11
+                           HAS_DRAG = .TRUE.
+                        ENDIF
+                     ENDIF
+                     LP_F = ACCEL_Z / RV
+                     IF (LP_F /= 0._EB) THEN
+                        V_SUM = (PP_C*DX_C0 + P_C*DX_C1) * (RR_C*DY_C0 + R_C*DY_C1) * (SS_F*DZN_0 + S_F*DZN_1)
+                        IF (V_SUM > TWENTY_EPSILON_EB) THEN
+                           SC = LP_F / V_SUM
+                           W00 = SC*RR_C*SS_F ; W10 = SC*R_C*SS_F ; W01 = SC*RR_C*S_F ; W11 = SC*R_C*S_F
+                           LOC_FVZ(DI_X,   DJ_Y,   -1) = LOC_FVZ(DI_X,   DJ_Y,   -1) - PP_C*W00
+                           LOC_FVZ(DI_X+1, DJ_Y,   -1) = LOC_FVZ(DI_X+1, DJ_Y,   -1) -  P_C*W00
+                           LOC_FVZ(DI_X,   DJ_Y+1, -1) = LOC_FVZ(DI_X,   DJ_Y+1, -1) - PP_C*W10
+                           LOC_FVZ(DI_X+1, DJ_Y+1, -1) = LOC_FVZ(DI_X+1, DJ_Y+1, -1) -  P_C*W10
+                           LOC_FVZ(DI_X,   DJ_Y,    0) = LOC_FVZ(DI_X,   DJ_Y,    0) - PP_C*W01
+                           LOC_FVZ(DI_X+1, DJ_Y,    0) = LOC_FVZ(DI_X+1, DJ_Y,    0) -  P_C*W01
+                           LOC_FVZ(DI_X,   DJ_Y+1,  0) = LOC_FVZ(DI_X,   DJ_Y+1,  0) - PP_C*W11
+                           LOC_FVZ(DI_X+1, DJ_Y+1,  0) = LOC_FVZ(DI_X+1, DJ_Y+1,  0) -  P_C*W11
+                           HAS_DRAG = .TRUE.
+                        ENDIF
+                     ENDIF
+                  ENDIF
+               ELSE
+                  ! Wall-adjacent static particle using exact GET_FACE_TLW weights
+                  LP_F = ACCEL_X / RV
+                  IF (LP_F /= 0._EB) THEN
+                     CALL GET_FACE_VOLUMES(IAXIS, IR-1, JJY, KKZ, VEL_G)
+                     VEL_G = VEL_G * WGT_TLW(:,:,:,1)
+                     IF (ANY(VEL_G > TWENTY_EPSILON_EB)) VEL_G = WGT_TLW(:,:,:,1) / SUM(VEL_G)
+                     IF (DIRECT_FLUSH) THEN
+                        FVX_D(IR-1:IR, JJY:JJY+1, KKZ:KKZ+1) = FVX_D(IR-1:IR, JJY:JJY+1, KKZ:KKZ+1) - LP_F*VEL_G
+                     ELSE
+                        LOC_FVX(-1:0, DJ_Y:DJ_Y+1, DK_Z:DK_Z+1) = LOC_FVX(-1:0, DJ_Y:DJ_Y+1, DK_Z:DK_Z+1) - LP_F*VEL_G
+                        HAS_DRAG = .TRUE.
+                     ENDIF
+                  ENDIF
+                  LP_F = ACCEL_Y / RV
+                  IF (LP_F /= 0._EB) THEN
+                     CALL GET_FACE_VOLUMES(JAXIS, IIX, JR-1, KKZ, VEL_G)
+                     VEL_G = VEL_G * WGT_TLW(:,:,:,2)
+                     IF (ANY(VEL_G > TWENTY_EPSILON_EB)) VEL_G = WGT_TLW(:,:,:,2) / SUM(VEL_G)
+                     IF (DIRECT_FLUSH) THEN
+                        FVY_D(IIX:IIX+1, JR-1:JR, KKZ:KKZ+1) = FVY_D(IIX:IIX+1, JR-1:JR, KKZ:KKZ+1) - LP_F*VEL_G
+                     ELSE
+                        LOC_FVY(DI_X:DI_X+1, -1:0, DK_Z:DK_Z+1) = LOC_FVY(DI_X:DI_X+1, -1:0, DK_Z:DK_Z+1) - LP_F*VEL_G
+                        HAS_DRAG = .TRUE.
+                     ENDIF
+                  ENDIF
+                  LP_F = ACCEL_Z / RV
+                  IF (LP_F /= 0._EB) THEN
+                     CALL GET_FACE_VOLUMES(KAXIS, IIX, JJY, KR-1, VEL_G)
+                     VEL_G = VEL_G * WGT_TLW(:,:,:,3)
+                     IF (ANY(VEL_G > TWENTY_EPSILON_EB)) VEL_G = WGT_TLW(:,:,:,3) / SUM(VEL_G)
+                     IF (DIRECT_FLUSH) THEN
+                        FVZ_D(IIX:IIX+1, JJY:JJY+1, KR-1:KR) = FVZ_D(IIX:IIX+1, JJY:JJY+1, KR-1:KR) - LP_F*VEL_G
+                     ELSE
+                        LOC_FVZ(DI_X:DI_X+1, DJ_Y:DJ_Y+1, -1:0) = LOC_FVZ(DI_X:DI_X+1, DJ_Y:DJ_Y+1, -1:0) - LP_F*VEL_G
+                        HAS_DRAG = .TRUE.
+                     ENDIF
+                  ENDIF
+               ENDIF
+            ENDIF
+
+            LP => LAGRANGIAN_PARTICLE(IP)
+            LP%ACCEL_X = ACCEL_X ; LP%ACCEL_Y = ACCEL_Y ; LP%ACCEL_Z = ACCEL_Z
+            LP%C_DRAG  = C_DRAG
+            IF (.NOT. IS_USER_DRAG) LP%RE = RE_P
+            LP%SPLAT   = .FALSE.
+            NEED_UT = LPC_NEED_UTANG(CI)
+            IF (NEED_UT) THEN
+               B1 => BOUNDARY_PROP1(SOA%B1_IDX(S))
+               B1%U_TANG = QREL
+            ENDIF
+
+            IF (FM == 1) THEN
+               I_NEW = IR ; J_NEW = JR ; K_NEW = KR
+               CALL LOCATE_AXIS_INCREMENTAL(X_NEW, X, IBAR, I_NEW)
+               CALL LOCATE_AXIS_INCREMENTAL(Y_NEW, Y, JBAR, J_NEW)
+               CALL LOCATE_AXIS_INCREMENTAL(Z_NEW, Z, KBAR, K_NEW)
+               IF (I_NEW /= IR .OR. J_NEW /= JR .OR. K_NEW /= KR) CELLS_CHANGED_LOC = .TRUE.
+               SOA%X(S) = X_NEW ; SOA%Y(S) = Y_NEW ; SOA%Z(S) = Z_NEW
+               SOA%U(S) = U_NEW ; SOA%V(S) = V_NEW ; SOA%W(S) = W_NEW
+               SOA%I_CELL(S) = I_NEW ; SOA%J_CELL(S) = J_NEW ; SOA%K_CELL(S) = K_NEW
+               SOA%KEY(S) = PART_CELL_KEY(I_NEW, J_NEW, K_NEW, IBAR, JBAR, KBAR, PART_SOA_SORT_MODE)
+               BC => BOUNDARY_COORD(SOA%BC_IDX(S))
+               LP%U = U_NEW ; LP%V = V_NEW ; LP%W = W_NEW
+               LP%CFACE_INDEX = 0
+               BC%X = X_NEW ; BC%Y = Y_NEW ; BC%Z = Z_NEW
+               BC%IIG = I_NEW ; BC%JJG = J_NEW ; BC%KKG = K_NEW
+               BC%II  = I_NEW ; BC%JJ  = J_NEW ; BC%KK  = K_NEW
+               BC%IOR = 0
+            ENDIF
+
+            P = P + 1
+            CYCLE RUN_PART_LOOP
+         ENDIF
+      ENDIF
+   ENDIF
+
+   ! General fallback (wall-adjacent moving, N_ITER>1, wall-adhered, tracer, breakup, ember, porous/screen drag, etc.)
+   IF (DIRECT_FLUSH .AND. .NOT. HAS_DRAG) THEN ; LOC_FVX = 0._EB ; LOC_FVY = 0._EB ; LOC_FVZ = 0._EB ; ENDIF
+   CALL MOVE_PARTICLE_GENERAL_SOA(T, DT, NM, M, SOA, S, IP, IR, JR, KR, USE_MT, TID, &
+                                  IIG_MU_C, JJG_MU_C, KKG_MU_C, MU_CELL, &
+                                  LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, CELLS_CHANGED_LOC, PART_UVWMAX_LOC, SURF_DELTA)
+   P = P + 1
+ENDDO RUN_PART_LOOP
+
+END SUBROUTINE MOVE_CELL_RUN_SOA
+
+
+!> \brief General non-CC_IBM particle advection fallback using O(1) GET_IJK_INCREMENTAL and lock-free drag deposit
+
+SUBROUTINE MOVE_PARTICLE_GENERAL_SOA(T, DT, NM, M, SOA, S, IP, IR_RUN, JR_RUN, KR_RUN, USE_MT, TID, &
+                                     IIG_MU, JJG_MU, KKG_MU, MU_CACHE, &
+                                     LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, CELLS_CHANGED_LOC, PART_UVWMAX_LOC, SURF_DELTA)
+
+USE PHYSICAL_FUNCTIONS, ONLY: EMBER_IGNITION_MODEL
+
+REAL(EB), INTENT(IN)    :: T, DT
+INTEGER,  INTENT(IN)    :: NM, S, IP, IR_RUN, JR_RUN, KR_RUN, TID
+LOGICAL,  INTENT(IN)    :: USE_MT
+TYPE(MESH_TYPE),     TARGET, INTENT(INOUT) :: M
+TYPE(PART_SOA_TYPE), TARGET, INTENT(INOUT) :: SOA
+INTEGER,  INTENT(INOUT) :: IIG_MU, JJG_MU, KKG_MU, SURF_DELTA
+REAL(EB), INTENT(INOUT) :: MU_CACHE, PART_UVWMAX_LOC
+REAL(EB), INTENT(INOUT) :: LOC_FVX(-1:0,-1:1,-1:1), LOC_FVY(-1:1,-1:0,-1:1), LOC_FVZ(-1:1,-1:1,-1:0)
+LOGICAL,  INTENT(INOUT) :: HAS_DRAG, CELLS_CHANGED_LOC
+
+REAL     :: RN
+REAL(EB) :: XI, YJ, ZK, R_D, R_D_0, X_OLD, Y_OLD, Z_OLD, X_CHK, Y_CHK, Z_CHK, X_TRY, Y_TRY, Z_TRY
+REAL(EB) :: THETA_RN, STEP_FRACTION(-3:3), DT_CFL, DT_P, STEP_FRACTION_PREVIOUS
+INTEGER  :: IC_NEW, IIG_OLD, JJG_OLD, KKG_OLD, IIG_TRY, JJG_TRY, KKG_TRY, IW, IC_OLD, IOR_HIT
+INTEGER  :: N_ITER, ITER, I_COORD, IC_TRY, IOR_ORIGINAL, I_CUR, J_CUR, K_CUR
+LOGICAL  :: HIT_SOLID, EXTRACT_PARTICLE, SKIP_SPLAT, WAS_SURF, IS_SURF
+TYPE(LAGRANGIAN_PARTICLE_TYPE),       POINTER :: LP
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
+TYPE(SURFACE_TYPE),                   POINTER :: SF
+TYPE(BOUNDARY_COORD_TYPE),            POINTER :: BC
+
+LP  => M%LAGRANGIAN_PARTICLE(IP)
+LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+SF  => SURFACE(LPC%SURF_INDEX)
+BC  => M%BOUNDARY_COORD(LP%BC_INDEX)
+
+WAS_SURF = (SOA%WALL_IDX(S) > 0 .OR. SOA%CFACE_IDX(S) > 0)
+
+DT_CFL = MIN(DX(BC%IIG)/(ABS(LP%U)+TWENTY_EPSILON_EB), DY(BC%JJG)/(ABS(LP%V)+TWENTY_EPSILON_EB), &
+             DZ(BC%KKG)/(ABS(LP%W)+TWENTY_EPSILON_EB))
+N_ITER = CEILING(DT/(0.90_EB*DT_CFL))
+DT_P   = DT/REAL(N_ITER, EB)
+
+LP%ACCEL_X = 0._EB
+LP%ACCEL_Y = 0._EB
+LP%ACCEL_Z = 0._EB
+SKIP_SPLAT = .FALSE.
+IOR_ORIGINAL = BC%IOR
+
+I_CUR = SOA%I_CELL(S)
+J_CUR = SOA%J_CELL(S)
+K_CUR = SOA%K_CELL(S)
+
+TIME_STEP_LOOP: DO ITER = 1, N_ITER
+
+   IF (LPC%MASSLESS_TARGET) THEN
+      IF (LP%PATH_PARTICLE) THEN
+         CALL GET_IJK_INCREMENTAL(BC%X, BC%Y, BC%Z, X, Y, Z, XC, YC, ZC, IBAR, JBAR, KBAR, I_CUR, J_CUR, K_CUR, XI, YJ, ZK)
+         IIG_OLD = I_CUR ; JJG_OLD = J_CUR ; KKG_OLD = K_CUR
+         IC_OLD = CELL_INDEX(IIG_OLD, JJG_OLD, KKG_OLD)
+         X_OLD = BC%X ; Y_OLD = BC%Y ; Z_OLD = BC%Z
+         R_D = 0._EB ; R_D_0 = 0._EB
+         CALL MOVE_IN_GAS(T, DT, DT_P, NM, IP, LP, LPC, SF, BC, XI, YJ, ZK, X_OLD, Y_OLD, Z_OLD, &
+                          IIG_OLD, JJG_OLD, KKG_OLD, IC_OLD, R_D, R_D_0, IIG_MU, JJG_MU, KKG_MU, MU_CACHE, PART_UVWMAX_LOC, &
+                          IR_RUN, JR_RUN, KR_RUN, LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, TID)
+         CALL GET_IJK_INCREMENTAL(BC%X, BC%Y, BC%Z, X, Y, Z, XC, YC, ZC, IBAR, JBAR, KBAR, I_CUR, J_CUR, K_CUR, XI, YJ, ZK)
+         BC%IIG = I_CUR ; BC%JJG = J_CUR ; BC%KKG = K_CUR
+         BC%II  = I_CUR ; BC%JJ  = J_CUR ; BC%KK  = K_CUR
+      ENDIF
+      EXIT TIME_STEP_LOOP
+   ENDIF
+
+   IF (LPC%LIQUID_DROPLET .OR. LPC%SOLID_PARTICLE) THEN
+      R_D = LP%RADIUS
+   ELSEIF (LPC%MASSLESS_TRACER) THEN
+      R_D = 0._EB
+   ENDIF
+
+   IF (.NOT. LPC%MASSLESS_TRACER .AND. R_D < LPC%KILL_RADIUS) EXIT TIME_STEP_LOOP
+
+   R_D_0 = R_D
+
+   IF (ITER == 1) THEN
+      CALL GET_IJK_INCREMENTAL(BC%X, BC%Y, BC%Z, X, Y, Z, XC, YC, ZC, IBAR, JBAR, KBAR, I_CUR, J_CUR, K_CUR, XI, YJ, ZK)
+      IIG_OLD = I_CUR ; JJG_OLD = J_CUR ; KKG_OLD = K_CUR
+   ELSE
+      IIG_OLD = BC%IIG ; JJG_OLD = BC%JJG ; KKG_OLD = BC%KKG
+      I_CUR   = IIG_OLD ; J_CUR  = JJG_OLD ; K_CUR  = KKG_OLD
+   ENDIF
+
+   IC_OLD = CELL_INDEX(IIG_OLD, JJG_OLD, KKG_OLD)
+   X_OLD = BC%X ; Y_OLD = BC%Y ; Z_OLD = BC%Z
+
+   IF ((CELL(IC_OLD)%SOLID .OR. CELL(IC_OLD)%EXTERIOR) .AND. .NOT. LP%PATH_PARTICLE) THEN
+      BC%X = 1.E6_EB
+      I_CUR = IBP1
+      EXIT TIME_STEP_LOOP
+   ENDIF
+
+   IF (BC%IOR /= 0 .AND. LPC%ADHERE_TO_SOLID) THEN
+      BC%X = X_OLD + LP%U*DT_P
+      BC%Y = Y_OLD + LP%V*DT_P
+      BC%Z = Z_OLD + LP%W*DT_P
+   ELSE
+      CALL MOVE_IN_GAS(T, DT, DT_P, NM, IP, LP, LPC, SF, BC, XI, YJ, ZK, X_OLD, Y_OLD, Z_OLD, &
+                       IIG_OLD, JJG_OLD, KKG_OLD, IC_OLD, R_D, R_D_0, IIG_MU, JJG_MU, KKG_MU, MU_CACHE, PART_UVWMAX_LOC, &
+                       IR_RUN, JR_RUN, KR_RUN, LOC_FVX, LOC_FVY, LOC_FVZ, HAS_DRAG, TID)
+      IF (LPC%MASSLESS_TRACER .OR. LP%PWT <= TWENTY_EPSILON_EB .OR. (LPC%STATIC .AND. .NOT. LP%EMBER)) EXIT TIME_STEP_LOOP
+   ENDIF
+
+   CALL GET_IJK_INCREMENTAL(BC%X, BC%Y, BC%Z, X, Y, Z, XC, YC, ZC, IBAR, JBAR, KBAR, I_CUR, J_CUR, K_CUR, XI, YJ, ZK)
+   BC%IIG = I_CUR ; BC%JJG = J_CUR ; BC%KKG = K_CUR
+   BC%II  = I_CUR ; BC%JJ  = J_CUR ; BC%KK  = K_CUR
+   X_CHK = BC%X ; Y_CHK = BC%Y ; Z_CHK = BC%Z
+
+   IC_NEW = CELL_INDEX(BC%IIG, BC%JJG, BC%KKG)
+
+   IF (IC_OLD == 0 .OR. IC_NEW == 0) THEN
+      BC%IOR = 0
+      LP%CFACE_INDEX = 0
+      CYCLE TIME_STEP_LOOP
+   ENDIF
+
+   HIT_SOLID = .FALSE.
+   IW = 0
+
+   WALL_SEARCH: IF (IIG_OLD /= BC%IIG .OR. JJG_OLD /= BC%JJG .OR. KKG_OLD /= BC%KKG) THEN
+
+      STEP_FRACTION = 1.1_EB
+      IF (BC%IIG > IIG_OLD) STEP_FRACTION(-1) = (X(IIG_OLD)   - X_OLD)/(BC%X - X_OLD)
+      IF (BC%IIG < IIG_OLD) STEP_FRACTION( 1) = (X(IIG_OLD-1) - X_OLD)/(BC%X - X_OLD)
+      IF (BC%JJG > JJG_OLD) STEP_FRACTION(-2) = (Y(JJG_OLD)   - Y_OLD)/(BC%Y - Y_OLD)
+      IF (BC%JJG < JJG_OLD) STEP_FRACTION( 2) = (Y(JJG_OLD-1) - Y_OLD)/(BC%Y - Y_OLD)
+      IF (BC%KKG > KKG_OLD) STEP_FRACTION(-3) = (Z(KKG_OLD)   - Z_OLD)/(BC%Z - Z_OLD)
+      IF (BC%KKG < KKG_OLD) STEP_FRACTION( 3) = (Z(KKG_OLD-1) - Z_OLD)/(BC%Z - Z_OLD)
+
+      STEP_FRACTION_PREVIOUS = -1000000._EB
+      IIG_TRY = IIG_OLD ; JJG_TRY = JJG_OLD ; KKG_TRY = KKG_OLD
+      IW = 0
+
+      TRIAL_LOOP: DO I_COORD = 1, 3
+         IOR_HIT = MINLOC(STEP_FRACTION, DIM=1, MASK=STEP_FRACTION > STEP_FRACTION_PREVIOUS) - 4
+         IF (STEP_FRACTION(IOR_HIT) > 1._EB) EXIT TRIAL_LOOP
+         X_TRY = X_OLD + STEP_FRACTION(IOR_HIT)*(BC%X - X_OLD)
+         Y_TRY = Y_OLD + STEP_FRACTION(IOR_HIT)*(BC%Y - Y_OLD)
+         Z_TRY = Z_OLD + STEP_FRACTION(IOR_HIT)*(BC%Z - Z_OLD)
+         IC_TRY = CELL_INDEX(IIG_TRY, JJG_TRY, KKG_TRY)
+         IW = CELL(IC_TRY)%WALL_INDEX(-IOR_HIT)
+         IF (WALL(IW)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
+            LP%WALL_INDEX = IW
+            HIT_SOLID = .TRUE.
+            CALL VENT_PARTICLE_EXTRACTION(LP, LPC, BC, R_D, HIT_SOLID, EXTRACT_PARTICLE, WALL_INDEX=IW)
+            IF (.NOT. HIT_SOLID) EXIT TRIAL_LOOP
+            IF (EXTRACT_PARTICLE) EXIT TIME_STEP_LOOP
+            BC%IOR = IOR_HIT
+            BC%X = X_TRY ; BC%Y = Y_TRY ; BC%Z = Z_TRY
+            SELECT CASE(IOR_HIT)
+               CASE(-3) ; BC%Z = BC%Z - 0.01*DZ(KKG_TRY)
+               CASE(-2) ; BC%Y = BC%Y - 0.01*DY(JJG_TRY)
+               CASE(-1) ; BC%X = BC%X - 0.01*DX(IIG_TRY)
+               CASE( 1) ; BC%X = BC%X + 0.01*DX(IIG_TRY)
+               CASE( 2) ; BC%Y = BC%Y + 0.01*DY(JJG_TRY)
+               CASE( 3) ; BC%Z = BC%Z + 0.01*DZ(KKG_TRY)
+            END SELECT
+            BC%IIG = IIG_TRY ; BC%JJG = JJG_TRY ; BC%KKG = KKG_TRY
+            I_CUR  = IIG_TRY ; J_CUR  = JJG_TRY ; K_CUR  = KKG_TRY
+            IC_NEW = IC_TRY
+            EXIT TRIAL_LOOP
+         ENDIF
+         STEP_FRACTION_PREVIOUS = STEP_FRACTION(IOR_HIT)
+         SELECT CASE(IOR_HIT)
+            CASE(-3) ; KKG_TRY = KKG_TRY + 1
+            CASE(-2) ; JJG_TRY = JJG_TRY + 1
+            CASE(-1) ; IIG_TRY = IIG_TRY + 1
+            CASE( 1) ; IIG_TRY = IIG_TRY - 1
+            CASE( 2) ; JJG_TRY = JJG_TRY - 1
+            CASE( 3) ; KKG_TRY = KKG_TRY - 1
+         END SELECT
+      ENDDO TRIAL_LOOP
+
+      IF (HIT_SOLID .AND. IW > 0) THEN
+         SELECT CASE(BC%IOR)
+            CASE (-2:-1,1:2)
+               LP%U = 0._EB ; LP%V = 0._EB
+               IF (LPC%ADHERE_TO_SOLID) LP%W = -LPC%VERTICAL_VELOCITY
+            CASE (-3)
+               IF (LPC%SOLID_PARTICLE) THEN
+                  BC%IOR = 0
+               ELSEIF (.NOT. SURFACE(WALL(IW)%SURF_INDEX)%ALLOW_UNDERSIDE_PARTICLES) THEN
+                  LP%U = 0._EB ; LP%V = 0._EB ; LP%W = -LPC%VERTICAL_VELOCITY ; BC%IOR = 0
+               ELSE
+                  IF (USE_MT) THEN
+                     !$OMP CRITICAL(PART_RNG_CRIT)
+                     CALL RANDOM_NUMBER(RN)
+                     !$OMP END CRITICAL(PART_RNG_CRIT)
+                  ELSE
+                     CALL RANDOM_NUMBER(RN)
+                  ENDIF
+                  THETA_RN = TWOPI*REAL(RN, EB)
+                  LP%U = LPC%HORIZONTAL_VELOCITY*COS(THETA_RN)
+                  LP%V = LPC%HORIZONTAL_VELOCITY*SIN(THETA_RN)
+                  LP%W = 0._EB
+               ENDIF
+            CASE (3)
+               IF (LPC%ADHERE_TO_SOLID) THEN
+                  IF (USE_MT) THEN
+                     !$OMP CRITICAL(PART_RNG_CRIT)
+                     CALL RANDOM_NUMBER(RN)
+                     !$OMP END CRITICAL(PART_RNG_CRIT)
+                  ELSE
+                     CALL RANDOM_NUMBER(RN)
+                  ENDIF
+                  THETA_RN = TWOPI*REAL(RN, EB)
+                  LP%U = LPC%HORIZONTAL_VELOCITY*COS(THETA_RN)
+                  LP%V = LPC%HORIZONTAL_VELOCITY*SIN(THETA_RN)
+               ELSE
+                  LP%U = 0._EB ; LP%V = 0._EB
+                  IF (LEVEL_SET_MODE > 0 .AND. LP%EMBER) THEN
+                     IF (USE_MT) THEN
+                        !$OMP CRITICAL(EMBER_IGN_CRIT)
+                        CALL EMBER_IGNITION_MODEL(NM, IP)
+                        !$OMP END CRITICAL(EMBER_IGN_CRIT)
+                     ELSE
+                        CALL EMBER_IGNITION_MODEL(NM, IP)
+                     ENDIF
+                  ENDIF
+               ENDIF
+               LP%W = 0._EB
+         END SELECT
+      ENDIF
+
+   ENDIF WALL_SEARCH
+
+   IF (CELL(IC_NEW)%EXTERIOR .AND. .NOT. HIT_SOLID) THEN
+      SKIP_SPLAT = .TRUE.
+      EXIT TIME_STEP_LOOP
+   ENDIF
+
+   IF (HIT_SOLID) THEN
+      IF (IW > 0 .AND. .NOT. SURFACE(WALL(IW)%SURF_INDEX)%ALLOW_SURFACE_PARTICLES) THEN
+         LP%RADIUS = 0.9_EB*LPC%KILL_RADIUS
+         EXIT TIME_STEP_LOOP
+      ENDIF
+      IF (LPC%LIQUID_DROPLET .AND. LPC%SURFACE_DIAMETER > 0._EB) THEN
+         R_D = MIN(0.5_EB*LPC%SURFACE_DIAMETER, LP%PWT**ONTH*R_D)
+         LP%PWT = LP%PWT*(R_D_0/R_D)**3
+         LP%RADIUS = R_D
+         LP%MASS = FOTHPI*LPC%DENSITY*R_D**3
+      ENDIF
+   ENDIF
+
+   IF (BC%IOR /= 0) THEN
+      LP%WALL_INDEX = CELL(IC_NEW)%WALL_INDEX(-BC%IOR)
+      IF (WALL(LP%WALL_INDEX)%BOUNDARY_TYPE /= SOLID_BOUNDARY) THEN
+         IF (LPC%ADHERE_TO_SOLID) THEN
+            SELECT CASE(BC%IOR)
+               CASE( 1) ; BC%X = BC%X - 0.2_EB*DX(BC%IIG) ; LP%W = SQRT(2._EB*GRAV*DZ(BC%KKG))
+               CASE(-1) ; BC%X = BC%X + 0.2_EB*DX(BC%IIG) ; LP%W = SQRT(2._EB*GRAV*DZ(BC%KKG))
+               CASE( 2) ; BC%Y = BC%Y - 0.2_EB*DY(BC%JJG) ; LP%W = SQRT(2._EB*GRAV*DZ(BC%KKG))
+               CASE(-2) ; BC%Y = BC%Y + 0.2_EB*DY(BC%JJG) ; LP%W = SQRT(2._EB*GRAV*DZ(BC%KKG))
+               CASE(-3,3)
+                  LP%U = -2._EB*LP%U ; LP%V = -2._EB*LP%V ; BC%Z = BC%Z - 0.2_EB*DZ(BC%KKG)
+            END SELECT
+         ENDIF
+         IF (LPC%LIQUID_DROPLET .AND. LPC%DRIP_DIAMETER > 0._EB) THEN
+            LP%PWT    = LP%PWT*(LP%RADIUS/(0.5_EB*LPC%DRIP_DIAMETER))**3
+            LP%RADIUS = 0.5_EB*LPC%DRIP_DIAMETER
+            LP%MASS   = FOTHPI*LPC%DENSITY*LP%RADIUS**3
+         ENDIF
+         BC%IOR = 0
+         LP%WALL_INDEX = 0
+      ENDIF
+   ELSE
+      LP%WALL_INDEX = 0
+   ENDIF
+
+   IF (BC%X /= X_CHK .OR. BC%Y /= Y_CHK .OR. BC%Z /= Z_CHK) THEN
+      CALL GET_IJK_INCREMENTAL(BC%X, BC%Y, BC%Z, X, Y, Z, XC, YC, ZC, IBAR, JBAR, KBAR, I_CUR, J_CUR, K_CUR, XI, YJ, ZK)
+      BC%IIG = I_CUR ; BC%JJG = J_CUR ; BC%KKG = K_CUR
+      BC%II  = I_CUR ; BC%JJ  = J_CUR ; BC%KK  = K_CUR
+   ENDIF
+   CALL GET_RVC(NM, BC%IIG, BC%JJG, BC%KKG, LP%RVC)
+
+ENDDO TIME_STEP_LOOP
+
+IF (.NOT. SKIP_SPLAT .AND. BC%IOR == 0 .AND. IOR_ORIGINAL == 0) LP%SPLAT = .FALSE.
+
+! Synchronize updated particle state back into contiguous SoA arrays
+CALL LOCATE_AXIS_INCREMENTAL(BC%X, X, IBAR, I_CUR)
+CALL LOCATE_AXIS_INCREMENTAL(BC%Y, Y, JBAR, J_CUR)
+CALL LOCATE_AXIS_INCREMENTAL(BC%Z, Z, KBAR, K_CUR)
+IF (I_CUR /= IR_RUN .OR. J_CUR /= JR_RUN .OR. K_CUR /= KR_RUN) CELLS_CHANGED_LOC = .TRUE.
+
+SOA%X(S)         = BC%X
+SOA%Y(S)         = BC%Y
+SOA%Z(S)         = BC%Z
+SOA%U(S)         = LP%U
+SOA%V(S)         = LP%V
+SOA%W(S)         = LP%W
+SOA%R(S)         = LP%RADIUS
+SOA%MASS(S)      = LP%MASS
+SOA%PWT(S)       = LP%PWT
+SOA%RVC(S)       = LP%RVC
+SOA%T_INSERT(S)  = LP%T_INSERT
+SOA%I_CELL(S)    = I_CUR
+SOA%J_CELL(S)    = J_CUR
+SOA%K_CELL(S)    = K_CUR
+SOA%KEY(S)       = PART_CELL_KEY(I_CUR, J_CUR, K_CUR, IBAR, JBAR, KBAR, PART_SOA_SORT_MODE)
+SOA%IOR(S)       = BC%IOR
+SOA%WALL_IDX(S)  = LP%WALL_INDEX
+SOA%CFACE_IDX(S) = LP%CFACE_INDEX
+
+IS_SURF = (LP%WALL_INDEX > 0 .OR. LP%CFACE_INDEX > 0)
+IF (IS_SURF .NEQV. WAS_SURF) THEN
+   IF (IS_SURF) THEN
+      SURF_DELTA = SURF_DELTA + 1
+   ELSE
+      SURF_DELTA = SURF_DELTA - 1
+   ENDIF
+ENDIF
+
+END SUBROUTINE MOVE_PARTICLE_GENERAL_SOA
 
 END MODULE PART

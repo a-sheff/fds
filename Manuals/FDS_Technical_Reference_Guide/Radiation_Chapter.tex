@@ -51,6 +51,25 @@ Even with a reasonably small number of bands, solving multiple RTEs is very time
 \ee
 This is the default mode of FDS. For optically thin flames, however, where the yield of soot is small compared to the yields of $\rm CO_2$ and water vapor, the gray gas assumption can lead to an over-prediction of the emitted radiation. From a series of numerical experiments using methane as the fuel, it has been found that six bands ($N=6$) provide an accurate representation of the most important radiation bands of the fuel, $\rm CO_2$, and water vapor~\cite{Hostikka:3}. Table~\ref{banditos} through Table~\ref{band_MMA} list the band limits for various fuel species. The location of the bands have been adjusted to accommodate most of the features of the fuels spectra. If the absorption of the fuel is known to be important, separate bands can be reserved for fuel, increasing the total number of bands, $N$. The number of additional bands depends on the fuel, as discussed in Appendix~\ref{absorption_coefficients}.
 
+\subsubsection{Multi-Scale and Per-Mesh Mean Beam Path Lengths (Beta)}
+
+As detailed in Appendix~\ref{absorption_coefficients}, the RadCal narrow-band model evaluates the path-mean absorption coefficient $\kappa_{n,i,{\rm e}}(Y_i,T,L)$ as a function of an assumed mean beam length $L$ (\ct{PATH_LENGTH} on \ct{RADI}, default 0.1~m). Because molecular absorption bands saturate with increasing optical path, a single global value of $L$ cannot simultaneously match flame-scale optical paths and long-range far-field atmospheric or smoke paths in large multi-scale domains.
+
+As an opt-in beta extension for RadCal-based gray-gas and wide-band models, FDS supports two-scale flame/far-field and per-mesh mean beam lengths:
+\begin{enumerate}
+\item When a non-negative per-mesh \ct{RADIATION_PATH_LENGTH}, $L_m \ge 0$, is specified on a \ct{MESH} line (with $L_m = 0$ selecting the optically-thin Planck-mean limit), all gas cells in mesh $m$ evaluate $\kappa_n(Y, T, L_m)$ from a RadCal table built at $L_m$. Per-mesh lookup tables are deduplicated across meshes on each MPI rank whenever non-negative values of $L_m$ match $L$, $L_{\rm far}$, or another mesh's path length.
+\item Otherwise, when a non-negative \ct{PATH_LENGTH_FARFIELD}, $L_{\rm far} \ge 0$, is specified on \ct{RADI} (with $L_{\rm far} = 0$ selecting the Planck-mean limit), FDS precomputes a secondary RadCal lookup table at $L_{\rm far}$ and selects the absorption coefficient per cell according to the flaming criterion:
+\be
+   \kappa_{n,ijk} =
+   \begin{cases}
+      \kappa_n(Y_{ijk}, T_{ijk}, L), & \chi_{\rm r} \, \dq_{ijk}''' > \dq_{\rm clip}''' \\[4pt]
+      \kappa_n(Y_{ijk}, T_{ijk}, L_{\rm far}), & \chi_{\rm r} \, \dq_{ijk}''' \le \dq_{\rm clip}'''
+   \end{cases}
+\ee
+so that active flaming cells retain the short flame-scale beam length $L$ while non-flaming far-field gases use $L_{\rm far}$.
+\item When both parameters are negative (default $-1.0$), all cells use the single global table at $L$.
+\end{enumerate}
+
 \begin{table}[p]
 \caption[Limits of the spectral bands for methane (CH$_4$)]{Limits of the spectral bands for methane (CH$_4$).}
 \label{banditos}
@@ -414,6 +433,35 @@ the total number of angles is $N_{\Omega} = N_{\theta} \times
 N_{\phi}$. In addition, the angle of the vertical slice of the cylinder is
 chosen to be the same as $\delta\phi$.
 
+\subsubsection{Non-Uniform Equatorial Angular Weighting (Beta)}
+
+For three-dimensional Cartesian domains with large horizontal-to-vertical aspect ratios, solid angles can optionally be concentrated near the horizontal plane ($\theta = \pi/2$) using an ellipsoid-projected polar weighting function (activated via \ct{ANGULAR_WEIGHTING} on \ct{RADI}):
+\be
+   w(\theta) = \frac{1}{\sin^2\theta + \alpha^2 \cos^2\theta}
+\ee
+where $\alpha \ge 1$ is the equatorial concentration factor, set to $\alpha = 2.5$ for \ct{'EQUATORIAL'} and $\alpha = \min\!\left(4, \, \max\!\left(1, \, \max(L_x,L_y)/L_z\right)\right)$ for \ct{'ASPECT_RATIO'}, with $(L_x,L_y,L_z)$ denoting the global domain dimensions. For $\alpha = 1$ (\ct{'UNIFORM'}), or in two-dimensional and cylindrical geometries, the standard uniform discretization is recovered.
+
+Defining $\beta = \sqrt{\alpha^2 - 1}$ and the total polar weight integral
+\be
+   W_{\rm tot} = \int_0^\pi w(\theta)\sin\theta \, \d\theta = \frac{2}{\beta}\arctan(\beta)
+\ee
+the polar band edges $0 = \theta_0 < \theta_1 < \dots < \theta_{N_\theta} = \pi$ are placed by partitioning the polar metric integral $F(\theta) = \int_0^\theta \sqrt{w(\theta')} \, \d\theta'$ into $N_\theta/2$ equal intervals over $[0,\pi/2]$ (evaluated numerically with composite Simpson quadrature and Newton refinement) and enforcing equatorial reflection symmetry $\theta_{N_\theta - i} = \pi - \theta_i$ with $\theta_{N_\theta/2} = \pi/2$. The number of polar bands is scaled from the uniform empirical rule as $N_\theta = 2\,\mathrm{nint}\!\left(\frac{1}{2} \cdot 1.17 N_\Omega^{1/2.26} \cdot [2 F(\pi/2)/\pi]/\sqrt{W_{\rm tot}/2}\right) \ge 2$. In each northern-hemisphere band $i = 1, \dots, N_\theta/2$, the azimuthal count $N_\phi(\theta_i)$ is allocated proportional to the band's weighted solid-angle fraction
+\be
+   W_i = \frac{1}{W_{\rm tot}} \int_{\theta_{i-1}}^{\theta_i} w(\theta)\sin\theta \, \d\theta
+       = \frac{\arctan(\beta\cos\theta_{i-1}) - \arctan(\beta\cos\theta_i)}{\beta \, W_{\rm tot}}
+\ee
+rounded to a positive multiple of 4, adjusted to match the requested hemisphere total, and mirrored to the southern hemisphere via $N_\phi(\theta_{N_\theta - i + 1}) = N_\phi(\theta_i)$. Because $N_\theta$ remains even with an exact band edge at $\theta = \pi/2$ and every $N_\phi(\theta_i)$ is divisible by 4, the weighted angular grid preserves exact symmetry across $x=0$, $y=0$, and $z=0$, avoids control-angle overhangs, keeps the mirror reflection mapping unchanged, and satisfies exact analytical directional weights Eqs.~(\ref{eq:directional_weights1})--(\ref{eq:directional_weights3}) and normalization $\sum_{l=1}^{N_\Omega} \delta\Omega^l = 4\pi$. Because non-uniform weighting concentrates solid angles around the horizontal plane, \ct{RANDOM_ROTATION} is automatically disabled when a non-uniform weighting mode is active.
+
+\subsubsection{Critical Angular Resolution Diagnostic (Beta)}
+
+To diagnose potential ray effects at distant targets, FDS implements an opt-in evaluation of the critical number of radiation control angles derived by Kim and Trouv\'{e}~\cite{KimYJ_Trouve:FSJ2023} (enabled via \ct{CHECK_NRA_CRITICAL=T} on \ct{RADI}):
+\be
+   N_{\rm crit} = \frac{4\pi R^2 N_\Omega}{S_{\rm flame}}
+\ee
+where $R$ is the source-to-target separation distance, $S_{\rm flame}$ is the characteristic emitting area of the fire source, and $N_\Omega \in [5,10]$ denotes the target number of discrete control angles subtending the flame source as viewed from the target (distinct from the total discrete angle count on the sphere).
+
+Prior to time stepping, a pre-run estimate is computed from prescribed burner surfaces with area $A_{\rm fire}$, equivalent diameter $D = \sqrt{4 A_{\rm fire}/\pi}$, and peak heat release rate $\dQ$ (in kW), using the Heskestad mean flame height $L_{\rm f} = \max(0.1\,\mathrm{m}, \, 0.235\,\dQ^{2/5} - 1.02\,D)$~\cite{Heskestad:FSJ1983} and $S_{\rm flame} = \max(A_{\rm fire}, \, L_{\rm f} D)$. During the simulation, volume and vertical spatial moments of active flaming cells ($\chi_{\rm r} \, \dq''' > \dq_{\rm clip}'''$) are accumulated over radiation updates to obtain a runtime effective flame height $H_{\rm act} = \max(\dx_{\rm char}, \, \sqrt{12\,\mathrm{Var}(z)})$, mean cross-sectional area $A_{\rm cross} = V_{\rm act}/H_{\rm act}$, effective diameter $D_{\rm act} = \sqrt{4 A_{\rm cross}/\pi}$, and active emitting area $S_{\rm act} = \max(A_{\rm cross}, \, H_{\rm act} D_{\rm act})$. Both pre-run and end-of-run $N_{\rm crit}$ ranges (along with the effective equatorial resolution $4\pi/\delta\Omega_{\rm eq}$ when non-uniform weighting is enabled) are reported in the diagnostic output file.
+
 
 
 \subsection{Spatial Discretization}
@@ -540,6 +588,49 @@ or scattering are important, or if the scenario is optically very thick. Current
 
 \textbf{Random rotation of angular directions:}
 To mitigate ray effects in the predicted wall radiative heat flux, the local meridional ($x'$), azimuthal ($y'$), and axial ($z'$) coordinate system may be randomly rotated at selected time steps. The angular coordinates, $\theta$ and $\phi$, are then evaluated with respect to the rotated coordinate system. Figure~\ref{fig:FVMAngularRotation} illustrates the angular discretization for several orientations of the local coordinate system. In this example, the azimuthal ($y'$) and axial ($z'$) axes are rotated in the $YZ$ plane, while the meridional ($x'$) axis remains unchanged. When random rotation is enabled, a new random orientation of the local coordinate system is assigned at each selected time step. Consequently, rays originating from a source intersect distant target surfaces along different discrete directions over time. This variation improves the effective angular coverage and substantially reduces ray effects in the time-averaged wall radiative heat flux. Figure~\ref{fig:rad_rand_rot_cube_hit} demonstrates this effect for an angular discretization containing 24 discrete directions. After 100 random rotations, the ray-intersection locations provide nearly uniform coverage of the enclosure surfaces. Increasing the number of rotations to 500 produces still more uniform surface coverage.
+
+\subsubsection{Quasi-Random Rotation of Angular Directions}
+
+To mitigate ray effects associated with a fixed discrete angular quadrature in three-dimensional Cartesian simulations, FDS provides an opt-in quasi-random rotation option activated by setting \ct{QUASI_RANDOM_ROTATION=T} on the \ct{RADI} line (inactive for two-dimensional and cylindrical geometries). After each complete sweep over all $N_{\Omega}$ discrete control angles, the local meridional, azimuthal, and axial reference frame $(\mathbf{v}_{\rm mer}, \mathbf{v}_{\rm azi}, \mathbf{v}_{\rm axi})$ orienting the solid-angle discretization of Section~\ref{radiation-discre} is rotated deterministically using the three-dimensional low-discrepancy $R_3$ Kronecker sequence:
+\be
+  u_k^{(m)} = \left(\frac{1}{2} + m\,\alpha_k\right) \bmod 1, \qquad \alpha_k = \phi_3^{-k}, \qquad k = 1, 2, 3
+\ee
+where $m = 1, 2, \dots$ is the rotation counter and $\phi_3 \approx 1.2207440846$ is the unique real root of $x^4 = x + 1$, giving $(\alpha_1, \alpha_2, \alpha_3) \approx (0.81917, 0.67104, 0.54970)$. Each triple $(u_1^{(m)}, u_2^{(m)}, u_3^{(m)})$ generates a uniform rotation of the local frame via the polar and azimuthal Euler angles of the rotated axial unit vector $\mathbf{v}_{\rm axi}$,
+\be
+  \theta_{\rm ax} = \arccos\!\left(1 - 2 u_1^{(m)}\right), \qquad \phi_{\rm ax} = 2\pi u_2^{(m)}
+\ee
+together with a roll angle $\psi = 2\pi u_3^{(m)}$ rotating the orthogonal axes $(\mathbf{v}_{\rm mer}, \mathbf{v}_{\rm azi})$ about $\mathbf{v}_{\rm axi}$. The local direction integrals from Eqs.~(\ref{eq:directional_weights1})--(\ref{eq:directional_weights3}) are projected into the global Cartesian frame and renormalized along each coordinate axis so that $\frac{1}{2}\sum_{l=1}^{N_{\Omega}}|D_{\alpha}^l| = \pi$ for $\alpha \in \{x, y, z\}$. Because the $R_3$ sequence is deterministic and identical across all MPI processes without random-number broadcasts, consecutive rotations fill the unit sphere more uniformly and reproducibly than pseudo-random rotations.
+
+Following each rotation from prior directions $\bs_{\rm old}^{l'}$ to updated directions $\bs_{\rm new}^l$, stored directional intensities on solid walls, cut faces, oriented Lagrangian particles, and neighboring mesh interfaces are remapped via inverse-distance-squared interpolation over the $N_{\rm intp} = 4$ nearest prior directions:
+\be
+  I_{\rm new}^l = \sum_{p=1}^{N_{\rm intp}} w_{l,p}\, I_{\rm old}^{l'_p}, \qquad
+  w_{l,p} = \frac{d_{l,p}^{-2}}{\sum_{q=1}^{N_{\rm intp}} d_{l,q}^{-2}}, \qquad
+  d_{l,p} = \max\!\left(1 - \bs_{\rm new}^l \cdot \bs_{\rm old}^{l'_p},\; \varepsilon_{\rm ang}\right)
+\ee
+Because the remapping is a direct convex combination of intensities ($\sum_{p=1}^{N_{\rm intp}} w_{l,p} = 1$) without rescaling by unequal control solid angles $\delta\Omega^l$, it is solid-angle-consistent and preserves any uniform isothermal intensity field identically ($I_{\rm new}^l = I_{\rm old}$).
+\subsubsection{Far-Field Coarsened RTE Sweep (Beta)}
+
+For three-dimensional, obstacle-free Cartesian meshes without cut cells, active combustion or volumetric heat sources ($\max(\chi_{\rm r} \, \dq''', \dq''') \le \dq_{\rm clip}'''$), dense particle extinction ($\kappa_{\rm part} \le 0.1~\unit{m^{-1}}$), large boundary-emission contrasts, or odd/small cell counts (even cell counts of at least 8 in each direction), the discrete RTE sweep can optionally be solved on a $2 \times 2 \times 2$ coarsened mesh of size $(\bar{I}/2) \times (\bar{J}/2) \times (\bar{K}/2)$ (activated via \ct{FARFIELD_RADIATION_COARSEN=T} on \ct{RADI}). Ineligible meshes fall back automatically to the native fine-grid sweep.
+
+Each coarse cell $(I,J,K)$ spans the $2 \times 2 \times 2$ block of fine cells $B_{IJK} = \{2I-1,2I\} \times \{2J-1,2J\} \times \{2K-1,2K\}$ with combined grid spacings $\dx_I^{\rm c} = \dx_{2I-1} + \dx_{2I}$, $\dy_J^{\rm c} = \dy_{2J-1} + \dy_{2J}$, and $\dz_K^{\rm c} = \dz_{2K-1} + \dz_{2K}$. The effective extinction coefficient $\kappa_{{\rm ext},ijk}$ and total volumetric emission and in-scattering source $S_{ijk}$ (where $S_{ijk} = 4\pi \kappa_{ijk} I_{{\rm b},ijk}$ for a non-scattering gas) are restricted conservatively by volume integration over each $2 \times 2 \times 2$ block:
+\be
+   (\kappa V)_{IJK}^{\rm c} = \sum_{(i,j,k) \in B_{IJK}} \kappa_{{\rm ext},ijk} \, V_{ijk}
+   \quad ; \quad
+   (B V)_{IJK}^{\rm c} = \frac{1}{4\pi} \sum_{(i,j,k) \in B_{IJK}} S_{ijk} \, V_{ijk}
+\ee
+For each swept control angle $l$, incoming intensities on the three upwind external boundary faces are restricted by area-weighted $2 \times 2$ averaging over the constituent fine face areas; for example, on an upwind $x$-face,
+\be
+   I_{{\rm in},JK}^{{\rm c},l} = \frac{1}{\dy_J^{\rm c} \dz_K^{\rm c}} \sum_{k=2K-1}^{2K} \sum_{j=2J-1}^{2J} \dy_j \dz_k \, I_{{\rm in},jk}^l
+\ee
+with analogous averages on the upwind $y$- and $z$-faces. The upwind marching equation~(\ref{RTEdiscrete5}) is then solved directly on the coarse grid:
+\be
+   \left( A_x^{\rm c} |D_x^l| + A_y^{\rm c} |D_y^l| + A_z^{\rm c} |D_z^l| + (\kappa V)_{IJK}^{\rm c} \delta\Omega^l \right) I_{IJK}^{{\rm c},l}
+   = A_x^{\rm c} |D_x^l| I_{xu}^{{\rm c},l} + A_y^{\rm c} |D_y^l| I_{yu}^{{\rm c},l} + A_z^{\rm c} |D_z^l| I_{zu}^{{\rm c},l} + (B V)_{IJK}^{\rm c} \delta\Omega^l
+\ee
+where $A_x^{\rm c} = \dy_J^{\rm c} \dz_K^{\rm c}$, $A_y^{\rm c} = \dx_I^{\rm c} \dz_K^{\rm c}$, and $A_z^{\rm c} = \dx_I^{\rm c} \dy_J^{\rm c}$, while accumulating the coarse angle-integrated intensity $U_{IJK}^{\rm c} = \sum_l I_{IJK}^{{\rm c},l} \delta\Omega^l$.
+
+After each coarse-angle sweep, intensities are prolongated back to the fine grid using bounded geometry-aware trilinear interpolation between the parent coarse cell center and the nearest adjacent coarse cell center along each axis (reducing to weights $3/4$ and $1/4$ on uniform grids, and clamped at mesh boundaries so no extrapolation occurs). When neither oriented particles nor angle-resolved radiation output files are active, per-angle prolongation is restricted to the three outgoing boundary faces (using the corresponding bounded bilinear weights) and point-wise mesh-interface transfer points, avoiding full 3D per-angle prolongation. After the angle sweep completes, $U^{\rm c}$ is prolongated in 3D to the fine grid so that the radiative energy source term $-\nabla \cdot \dbq_{\rm r}''$ is evaluated at full fine-grid resolution.
+
 
 With this rotation, the angular coordinates $\theta$ and $\phi$ are defined with respect to the rotated coordinate system $(x',y',z')$. Let the unit vectors of the rotated meridional, azimuthal, and axial axes be denoted by $\mathbf{v}_{\mathrm{mer}}$, $\mathbf{v}_{\mathrm{azi}}$, and $\mathbf{v}_{\mathrm{axi}}$, respectively. Then, for the $l$th discrete direction with local direction cosines $(\mu_{\mathrm{mer},l},\mu_{\mathrm{azi},l},\mu_{\mathrm{axi},l})$, the corresponding direction vector in the global Cartesian coordinate system is given by
 
@@ -817,6 +908,81 @@ predefined connection matrix:
 Computationally intensive integration over all the incoming directions
 is avoided by keeping the solid angle discretization symmetric on the $x$, $y$ and $z$ planes.
 The connection matrix associates one incoming direction $l'$ to each mirrored direction on each wall cell.
+
+\subsection{Adaptive Radiation Stepping and Fast Emission Refresh}
+
+In standard three-dimensional gray-gas simulations, discrete-angle RTE sweeps are executed uniformly across all meshes every \ct{TIME_STEP_INCREMENT} hydrodynamic time steps. As an opt-in formulation for three-dimensional Cartesian gray-gas calculations (\ct{ADAPTIVE_RADIATION_STEPPING=T} on the \ct{RADI} line), FDS decouples the angular transport sweeps from the local gas-phase emission update and adapts the sweep cadence independently on each mesh.
+
+On every base radiation step, each mesh evaluates local state indicators: the mesh-maximum and mean gas temperatures $T_{\max}$ and $\overline{T}$, the maximum solid wall and particle surface temperature $T_{{\rm w},\max}$, the mesh-maximum local radiative heat release rate $(\chi_{\rm r}\dq''')_{\max}$, the sum of wall and solid-particle boundary emission and external fluxes $Q_{\rm bc}$, and the sum of incoming neighbor-mesh interface intensities $I_{\rm halo}$. A discrete-angle RTE sweep is performed immediately, and the mesh cadence multiplier $s$ is reset to~1, whenever any of the following conditions holds:
+\begin{itemize}
+  \item Active combustion or a prescribed volumetric heat source is present on the mesh, i.e., $(\chi_{\rm r}\dq''')_{\max}$ exceeds \ct{QR_CLIP} on the current or previous sweep.
+  \item The mesh-maximum gas temperature, mean gas temperature, or maximum wall/solid-particle surface temperature has changed since the last sweep by more than the tolerance $\Delta T_{\rm tol}$ set by \ct{RADIATION_TEMP_TOL} (default 10.0~K):
+    \be
+      \left| T_{\max} - T_{\max}^{\rm last} \right| > \Delta T_{\rm tol}
+    \ee
+  \item The incoming neighbor-mesh halo intensity sum $I_{\rm halo}$ or boundary flux sum $Q_{\rm bc}$ has changed by more than 1~\% relative to its previous value (or become nonzero from zero).
+  \item A restart file write, initialization step, or forced full-angle update requires angular synchronization across meshes.
+\end{itemize}
+When none of these triggers fires on a mesh, its effective sweep stride doubles after each calm sweep up to the maximum multiplier $M_{\max}$ specified by \ct{RADIATION_DT_MAX_MULT} (default~4, clamped to the range 1 to 16):
+\be
+  s \leftarrow \min\!\left(M_{\max},\; \max(2,\, 2s)\right)
+\ee
+yielding an effective sweep interval of $s$ times \ct{TIME_STEP_INCREMENT} on calm or far-field meshes while preserving global synchronization of inter-mesh radiation halo exchanges on the base \ct{TIME_STEP_INCREMENT} schedule.
+
+On intermediate time steps when a mesh skips the discrete-angle RTE sweep (and no radiative Lagrangian particles or evaporating droplets are active), FDS performs a lightweight fast emission refresh of the gas-phase radiative loss term in Eq.~(\ref{net_emission}) using the cached incident radiation $U_{ijk}$ and absorption coefficient $\kappa_{ijk}$:
+\be
+  -\nabla\!\cdot \dbq_{{\rm r},ijk}'' = \kappa_{ijk}\, U_{ijk} - 4\pi\,\kappa_{ijk}\, I_{{\rm b},ijk} = \kappa_{ijk}\, U_{ijk} - 4\kappa_{ijk}\,\sigma T_{ijk}^4
+\ee
+where the emission term $4\pi\kappa_{ijk} I_{{\rm b},ijk}$ is scaled by the global RTE source correction factor $C$ from Eq.~(\ref{corrected_emission_source_term}) in cells whose $\chi_{\rm r}\dq'''_{ijk}$ exceeds \ct{QR_CLIP}, and $\kappa_{ijk}$ is refreshed locally in reacting cells or cells whose temperature departs from ambient by more than $\Delta T_{\rm tol}$. This keeps local thermal emission responsive to gas temperature changes at every time step without repeating the angular sweeps. The adaptive stepping option is automatically disabled for two-dimensional, cylindrical, multi-band spectral, and \ct{RANDOM_ROTATION=T} calculations.
+
+
+\subsection{Source-Isolated Two-Component Radiation Split (Beta)}
+
+For three-dimensional, gray-gas Cartesian meshes without cut cells or angle-resolved radiation output files, the discrete RTE~(\ref{RTEdiscrete5}) can optionally be partitioned by linear superposition into a smooth background field and a localized bright flame-source field (activated via \ct{RADIATION_SOURCE_SPLIT=T} on \ct{RADI}). Because the discrete RTE with a fixed extinction coefficient $\kappa_{\rm ext}(\bx)$ is linear in the volumetric source $S(\bx) = 4\pi B(\bx)$ and boundary intensities, the intensity in direction $l$ is decomposed as
+\be
+   I^l(\bx) = I_{\rm bg}^l(\bx) + I_{\rm flame}^l(\bx)
+   \quad ; \quad
+   S(\bx) = S_{\rm bg}(\bx) + S_{\rm flame}(\bx)
+\ee
+Gas cells are classified as localized bright flame or hot-source cells whenever $\chi_{\rm r} \, \dq''' > \dq_{\rm clip}'''$ or $S(\bx) > \max(1,\kappa_{\rm ext})\,10\,(4\sigma T_\infty^4)$. Within these cells, the background source is capped at the ambient emission floor $S_{\rm bg} = \min(S, \, \kappa_{\rm ext} \, 4\sigma T_\infty^4)$ and the excess emission $S_{\rm flame} = S - S_{\rm bg}$ is isolated inside the tight axis-aligned bounding box $[i_{\min},i_{\max}] \times [j_{\min},j_{\max}] \times [k_{\min},k_{\max}]$ enclosing all active source cells; outside this box, $S_{\rm flame} = 0$ and $S_{\rm bg} = S$.
+
+The flame component $I_{\rm flame}^l$ is solved across all $N_\Omega$ discrete control angles at every radiation update with zero incoming boundary intensity on solid, open, and mirror boundaries; on interpolated multi-mesh interfaces, any excess incoming halo intensity above the ambient background floor is also partitioned into the flame component so that flame radiation propagates continuously across mesh boundaries across all $N_\Omega$ angles. When no bright incoming mesh halo is present, $I_{\rm flame}^l$ vanishes identically in every cell upstream of the flame bounding box. For each control angle $l$, the sweep is therefore restricted to the downwind sub-box originating at the flame bounding box---for example, $i \in [i_{\min},\bar{I}]$ when $D_x^l > 0$ or $i \in [1,i_{\max}]$ when $D_x^l < 0$, with analogous bounds along $y$ and $z$---skipping cold upstream cells.
+
+The residual background component $I_{\rm bg}^l$ is swept with $S_{\rm bg}$ and the full wall, open, mirror, and interpolated boundary conditions on a coarser angular update schedule whose stride \ct{ANGLE_INCREMENT} is set to \ct{RADIATION_BG_ANGLE_INCREMENT} (default 5, clamped to $[1,50]$ and bounded by $N_\Omega$). The two components are coupled and recombined by superposition: the total integrated intensity is $U = U_{\rm bg} + U_{\rm flame}$, incoming wall fluxes sum as $\dq_{\rm inc,w}'' = \dq_{\rm inc,bg,w}'' + \dq_{\rm inc,flame,w}''$ and feed into the gray diffuse reflection boundary condition~(\ref{RTEbc}) during the background pass, incoming flame intensities on mirror boundaries are reflected into the background pass, and multi-mesh boundary send buffers and oriented particle targets superpose both components. Meshes outside the 3D gray-gas Cartesian scope or without active bright flame cells fall back automatically to the standard single-pass RTE sweep.
+
+\subsubsection{Target-Only Quasi-Monte Carlo Backward Ray-Tracing (Beta)}
+
+At distant heat-flux measurement devices, finite-volume angular discretization can introduce ray effects without significantly affecting the global gas-phase energy balance. As an opt-in beta diagnostic for Cartesian meshes without immersed-boundary cut cells (activated per device via \ct{RAY_TRACE=T} on \ct{DEVC}, with ray count $N_{\rm rays}$ set by \ct{RAY_TRACE_RAYS} on \ct{RADI}, default 512, minimum 16), FDS can compute the incident radiative heat flux $\dq_{\rm inc}''$ directly by backward quasi-Monte Carlo (QMC) ray-tracing over the device's inward hemisphere.
+
+Cosine-weighted hemisphere directions are precomputed deterministically from the two-dimensional Roberts $R_2$ low-discrepancy sequence:
+\be
+   u_{1,m} = \left(\frac{1}{2} + m \alpha_1\right) \bmod 1
+   \quad ; \quad
+   u_{2,m} = \left(\frac{1}{2} + m \alpha_2\right) \bmod 1
+   \quad ; \quad
+   m = 1, \dots, N_{\rm rays}
+\ee
+where $\alpha_1 = 1/\phi_2 \approx 0.754878$, $\alpha_2 = 1/\phi_2^2 \approx 0.569840$, and $\phi_2 \approx 1.324718$ is the real root of $\phi_2^3 = \phi_2 + 1$. Each sample $(u_{1,m}, u_{2,m}) \in [0,1)^2$ is transformed to $(a,b) = (2u_{1,m}-1, \, 2u_{2,m}-1) \in [-1,1)^2$, mapped onto the unit disk via the Shirley--Chiu concentric square-to-disk mapping
+\be
+   (r, \varphi) =
+   \begin{cases}
+      \left(a, \, \dfrac{\pi}{4}\dfrac{b}{a}\right), & |a| > |b| \\[6pt]
+      \left(b, \, \dfrac{\pi}{2} - \dfrac{\pi}{4}\dfrac{a}{b}\right), & |b| \ge |a|,\; |b| > 0 \\[6pt]
+      (0, 0), & a = b = 0
+   \end{cases}
+\ee
+and projected onto the unit hemisphere (Malley's method) to form cosine-weighted local direction components $(d_1, d_2, d_n) = \left(r\cos\varphi, \, r\sin\varphi, \, \sqrt{\max(0, 1 - d_1^2 - d_2^2)}\right)$, which are rotated into the target's inward normal coordinate frame. For oriented gas-phase targets with a narrow view angle $\theta_{\rm view} < 180^\circ$, $(d_1, d_2)$ are scaled by $\sin(\theta_{\rm view}/2)$ prior to evaluating $d_n$.
+
+Each backward ray $m$ is marched from the target origin through the three-dimensional Cartesian mesh using an exact Amanatides--Woo Digital Differential Analyzer (DDA) generalized to stretched grids. Along the path segment $\Delta s$ across each traversed gas cell $(i,j,k)$, the radiative intensity and transmittance in spectral band $n$ are integrated analytically by the Beer--Lambert law using the cached cell extinction coefficient $\kappa_{n,ijk}$ and volumetric emission plus in-scattering source $S_{n,ijk}$:
+\be
+   I_{n,m} \leftarrow I_{n,m} + \tau_{n,m} \frac{S_{n,ijk}}{4\pi \kappa_{n,ijk}} \left(1 - {\rm e}^{-\kappa_{n,ijk} \Delta s}\right)
+   \quad ; \quad
+   \tau_{n,m} \leftarrow \tau_{n,m} \, {\rm e}^{-\kappa_{n,ijk} \Delta s}
+\ee
+with a second-order Taylor series used when $\kappa_{n,ijk} \Delta s \le 10^{-5}$, early termination once $\tau_{n,m} < 10^{-5}$ across all bands, and subtraction of the target particle's own single-particle extinction and emission in its origin cell for oriented solid-particle devices. Rays terminate at solid obstructions (adding the attenuated emitted and diffuse reflected FVM wall intensity) or open boundaries (adding the attenuated ambient or exterior blackbody intensity), reflect specularly at mirror boundaries (up to 64 bounces), and cross seamlessly into adjacent meshes on the same MPI rank (up to 32 crossings); at MPI rank boundaries or crossing limits, the ray terminates by sampling the nearest incoming-angle interpolated FVM boundary intensity. Because the ray directions follow a cosine-weighted probability density $\cos\theta/\pi$, the incident radiative heat flux is estimated as
+\be
+   \dq_{\rm inc}'' = \frac{\pi}{N_{\rm rays}} \sum_{m=1}^{N_{\rm rays}} \sum_{n=1}^{N} I_{n,m}
+\ee
 
 
 \clearpage

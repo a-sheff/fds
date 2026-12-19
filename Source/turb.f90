@@ -16,7 +16,8 @@ PUBLIC :: INIT_TURB_ARRAYS, VARDEN_DYNSMAG, &
           SYNTHETIC_TURBULENCE, SYNTHETIC_EDDY_SETUP, DFSEM_SET_PRINCIPAL_FRAME, TEST_FILTER, &
           TWOD_VORTEX_CERFACS, TWOD_VORTEX_UMD, TWOD_SOBOROT_UMD, &
           NS_ANALYTICAL_SOLUTION, NS_U_EXACT, NS_V_EXACT, NS_H_EXACT, SANDIA_DAT, SPECTRAL_OUTPUT, SANDIA_OUT, &
-          FILL_EDGES, WALE_VISCOSITY, TAU_WALL_IJ, TEST_FILTER_LOCAL, K_SGS_POPE
+          FILL_EDGES, WALE_VISCOSITY, TAU_WALL_IJ, TEST_FILTER_LOCAL, K_SGS_POPE, &
+          CEILING_JET_EDDY_VISCOSITY
 
 
 CONTAINS
@@ -99,7 +100,7 @@ INTEGER, INTENT(IN) :: NM,RK_STAGE
 REAL(EB), INTENT(IN) :: T
 INTEGER :: I,J,K
 REAL(EB) :: U2,W2
-REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,WW,RHOP
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: UU,WW,RHOP
 REAL(EB), PARAMETER :: AA=2._EB
 
 CALL POINT_TO_MESH(NM)
@@ -435,18 +436,19 @@ END SUBROUTINE TWOD_SOBOROT_UMD
 
 SUBROUTINE VARDEN_DYNSMAG(NM)
 
+USE APPLE_GPU, ONLY: APPLE_VARDEN_DYNSMAG_3D
 INTEGER, INTENT(IN) :: NM
 
 REAL(EB) :: TEMP_TERM,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY,ONTHDIV
 INTEGER :: I,J,K
 
-REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW,UP,VP,WP,RHOP,RHOPHAT,RHOPTMP
-REAL(EB), POINTER, DIMENSION(:,:,:) :: S11,S22,S33,S12,S13,S23,SS
-REAL(EB), POINTER, DIMENSION(:,:,:) :: SHAT11,SHAT22,SHAT33,SHAT12,SHAT13,SHAT23,SSHAT
-REAL(EB), POINTER, DIMENSION(:,:,:) :: BETA11,BETA22,BETA33,BETA12,BETA13,BETA23
-REAL(EB), POINTER, DIMENSION(:,:,:) :: BETAHAT11,BETAHAT22,BETAHAT33,BETAHAT12,BETAHAT13,BETAHAT23
-REAL(EB), POINTER, DIMENSION(:,:,:) :: M11,M22,M33,M12,M13,M23,MM,MMHAT
-REAL(EB), POINTER, DIMENSION(:,:,:) :: L11,L22,L33,L12,L13,L23,ML,MLHAT
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: UU,VV,WW,UP,VP,WP,RHOP,RHOPHAT,RHOPTMP
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: S11,S22,S33,S12,S13,S23,SS
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: SHAT11,SHAT22,SHAT33,SHAT12,SHAT13,SHAT23,SSHAT
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: BETA11,BETA22,BETA33,BETA12,BETA13,BETA23
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: BETAHAT11,BETAHAT22,BETAHAT33,BETAHAT12,BETAHAT13,BETAHAT23
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: M11,M22,M33,M12,M13,M23,MM,MMHAT
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: L11,L22,L33,L12,L13,L23,ML,MLHAT
 
 REAL(EB), PARAMETER :: ALPHA = 6.0_EB ! See Lund, 1997 CTR briefs.
 
@@ -474,6 +476,8 @@ REAL(EB), PARAMETER :: ALPHA = 6.0_EB ! See Lund, 1997 CTR briefs.
 
 CALL POINT_TO_MESH(NM)
 
+IF (APPLE_VARDEN_DYNSMAG_3D(NM, PREDICTOR)) RETURN
+
 IF (PREDICTOR) THEN
    UU=>U
    VV=>V
@@ -498,6 +502,7 @@ S13 => WORK5
 S23 => WORK6
 SS  => WORK7
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,ONTHDIV,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY) IF(IBAR*JBAR*KBAR>=16384)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -532,6 +537,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! second-order extrapolation to ghost cells
 
@@ -567,6 +573,7 @@ CALL TEST_FILTER(SHAT23,S23)
 
 ! calculate magnitude of test filtered strain rate
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -579,6 +586,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! calculate the grid filtered stress tensor, beta
 
@@ -589,12 +597,20 @@ BETA12 => WORK4
 BETA13 => WORK5
 BETA23 => WORK6
 
-BETA11 = SS*S11
-BETA22 = SS*S22
-BETA33 = SS*S33
-BETA12 = SS*S12
-BETA13 = SS*S13
-BETA23 = SS*S23
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+DO K = 0,KBP1
+   DO J = 0,JBP1
+      DO I = 0,IBP1
+         BETA11(I,J,K) = SS(I,J,K)*S11(I,J,K)
+         BETA22(I,J,K) = SS(I,J,K)*S22(I,J,K)
+         BETA33(I,J,K) = SS(I,J,K)*S33(I,J,K)
+         BETA12(I,J,K) = SS(I,J,K)*S12(I,J,K)
+         BETA13(I,J,K) = SS(I,J,K)*S13(I,J,K)
+         BETA23(I,J,K) = SS(I,J,K)*S23(I,J,K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 
 ! ghost values for beta_ij should be filled already
 
@@ -630,6 +646,7 @@ M12 => WORK4
 M13 => WORK5
 M23 => WORK6
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,TEMP_TERM) IF(IBAR*JBAR*KBAR>=16384)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -643,6 +660,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! calculate the Leonard term, Lij
 
@@ -663,6 +681,7 @@ MMHAT => TURB_WORK1
 ML    => TURB_WORK2
 MLHAT => TURB_WORK2
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -676,6 +695,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost
 
@@ -687,6 +707,7 @@ CALL EX2G3D(MM,0._EB,1.E10_EB)
 WORK9=ML; CALL TEST_FILTER(MLHAT,WORK9)
 WORK9=MM; CALL TEST_FILTER(MMHAT,WORK9)
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -708,19 +729,20 @@ DO K = 1,KBAR
       END DO
    END DO
 END DO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE VARDEN_DYNSMAG
 
 
 SUBROUTINE CALC_VARDEN_LEONARD_TERM
 
-REAL(EB), POINTER, DIMENSION(:,:,:) :: L11,L22,L33,L12,L13,L23
-REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP,RHOPHAT
-REAL(EB), POINTER, DIMENSION(:,:,:) :: UP,VP,WP
-REAL(EB), POINTER, DIMENSION(:,:,:) :: RUU,RVV,RWW,RUV,RUW,RVW
-REAL(EB), POINTER, DIMENSION(:,:,:) :: RU,RV,RW
-REAL(EB), POINTER, DIMENSION(:,:,:) :: RUU_HAT,RVV_HAT,RWW_HAT,RUV_HAT,RUW_HAT,RVW_HAT
-REAL(EB), POINTER, DIMENSION(:,:,:) :: RU_HAT,RV_HAT,RW_HAT
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: L11,L22,L33,L12,L13,L23
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: RHOP,RHOPHAT
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: UP,VP,WP
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: RUU,RVV,RWW,RUV,RUW,RVW
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: RU,RV,RW
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: RUU_HAT,RVV_HAT,RWW_HAT,RUV_HAT,RUW_HAT,RVW_HAT
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: RU_HAT,RV_HAT,RW_HAT
 REAL(EB) :: INV_RHOPHAT
 INTEGER :: I,J,K
 
@@ -749,12 +771,20 @@ RUV => TURB_WORK7
 RUW => TURB_WORK8
 RVW => TURB_WORK9
 
-RUU(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)
-RVV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RWW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
-RUV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RUW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
-RVW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+DO K = 0,KBP1
+   DO J = 0,JBP1
+      DO I = 0,IBP1
+         RUU(I,J,K) = RHOP(I,J,K)*UP(I,J,K)*UP(I,J,K)
+         RVV(I,J,K) = RHOP(I,J,K)*VP(I,J,K)*VP(I,J,K)
+         RWW(I,J,K) = RHOP(I,J,K)*WP(I,J,K)*WP(I,J,K)
+         RUV(I,J,K) = RHOP(I,J,K)*UP(I,J,K)*VP(I,J,K)
+         RUW(I,J,K) = RHOP(I,J,K)*UP(I,J,K)*WP(I,J,K)
+         RVW(I,J,K) = RHOP(I,J,K)*VP(I,J,K)*WP(I,J,K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost cells
 
@@ -787,9 +817,17 @@ RU => TURB_WORK1 ! will be overwritten by RU_HAT
 RV => TURB_WORK2
 RW => TURB_WORK3
 
-RU(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)
-RV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(IBAR*JBAR*KBAR>=16384)
+DO K = 0,KBP1
+   DO J = 0,JBP1
+      DO I = 0,IBP1
+         RU(I,J,K) = RHOP(I,J,K)*UP(I,J,K)
+         RV(I,J,K) = RHOP(I,J,K)*VP(I,J,K)
+         RW(I,J,K) = RHOP(I,J,K)*WP(I,J,K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost cells
 
@@ -816,6 +854,7 @@ L12 => TURB_WORK7
 L13 => TURB_WORK8
 L23 => TURB_WORK9
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,INV_RHOPHAT) IF(IBAR*JBAR*KBAR>=16384)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -829,6 +868,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE CALC_VARDEN_LEONARD_TERM
 
@@ -956,100 +996,143 @@ A(IBP1,JBP1,KBP1) = 2._EB*A(IBP1-1,JBP1-1,KBP1-1) - A(IBP1-2,JBP1-2,KBP1-2)
 END SUBROUTINE FILL_EDGES
 
 
-SUBROUTINE TEST_FILTER(HAT,ORIG)
+SUBROUTINE TEST_FILTER(HAT,ORIG,EXTRAPOLATE_GHOSTS)
+
+! L1-resident separable 3-pass tensor-product test filter (Z -> X -> Y) with
+! 2nd-order linear-preserving nonuniform grid weights:
+!   w_m = (1 - w0) * h_p / (h_m + h_p),  w0,  w_p = (1 - w0) * h_m / (h_m + h_p)
+! Reduces identically to uniform (1/4,1/2,1/4), (1/6,4/6,1/6), (1/3,1/3,1/3)
+! on uniform grids while eliminating O(dx) skewness on stretched (&TRNX/Y/Z) grids.
 
 REAL(EB), INTENT(IN) :: ORIG(0:IBP1,0:JBP1,0:KBP1)
 REAL(EB), INTENT(OUT) :: HAT(0:IBP1,0:JBP1,0:KBP1)
-INTEGER :: I, J, K, L, M, N
-REAL(EB), PARAMETER :: K1DM(3)=(/1.0_EB,1.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DM(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DM(I)*K1DM(J)*K1DM(K)/27._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DT(3)=(/1.0_EB,2.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DT(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DT(I)*K1DT(J)*K1DT(K)/64._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DS(3)=(/1.0_EB,4.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DS(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DS(I)*K1DS(J)*K1DS(K)/216._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
+LOGICAL, INTENT(IN), OPTIONAL :: EXTRAPOLATE_GHOSTS
+INTEGER, PARAMETER :: N_STK = 512
+INTEGER :: I, J, K, IM, IC, IP, ITMP
+LOGICAL :: DO_EXTRAP, USE_HEAP
+REAL(EB) :: W0, WSIDE, HM, HP, WZM, WZP, WYM, WYP
+REAL(EB) :: WX_M(1:IBAR), WX_P(1:IBAR)
+REAL(EB) :: WY_M(1:JBAR), WY_P(1:JBAR)
+REAL(EB) :: WZ_M(1:KBAR), WZ_P(1:KBAR)
+REAL(EB) :: FZ_STK(0:N_STK), RX_STK(1:N_STK,0:2)
+REAL(EB), ALLOCATABLE :: FZ_HEAP(:), RX_HEAP(:,:)
 
-! Traverse bulk of mesh
+DO_EXTRAP = .TRUE.
+IF (PRESENT(EXTRAPOLATE_GHOSTS)) DO_EXTRAP = EXTRAPOLATE_GHOSTS
 
-QUADRATURE_SELECT: SELECT CASE(TEST_FILTER_QUADRATURE)
-
-   CASE(TRAPEZOID_QUADRATURE) ! default
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DT(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
+SELECT CASE(TEST_FILTER_QUADRATURE)
+   CASE(TRAPEZOID_QUADRATURE)
+      W0 = 0.5_EB
    CASE(SIMPSON_QUADRATURE)
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DS(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
+      W0 = 4._EB/6._EB
    CASE(MIDPOINT_QUADRATURE)
+      W0 = 1._EB/3._EB
+   CASE DEFAULT
+      W0 = 0.5_EB
+END SELECT
+WSIDE = 1._EB - W0
 
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
+DO I=1,IBAR
+   HM = DXN(I-1); HP = DXN(I)
+   WX_M(I) = WSIDE*HP/(HM + HP)
+   WX_P(I) = WSIDE*HM/(HM + HP)
+ENDDO
+DO J=1,JBAR
+   HM = DYN(J-1); HP = DYN(J)
+   WY_M(J) = WSIDE*HP/(HM + HP)
+   WY_P(J) = WSIDE*HM/(HM + HP)
+ENDDO
+DO K=1,KBAR
+   HM = DZN(K-1); HP = DZN(K)
+   WZ_M(K) = WSIDE*HP/(HM + HP)
+   WZ_P(K) = WSIDE*HM/(HM + HP)
+ENDDO
 
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DM(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
+USE_HEAP = (IBP1 > N_STK)
 
-            ENDDO
-         ENDDO
+! Traverse bulk of mesh via L1-resident rolling 3-row separable filter (Z -> X -> Y)
+
+!$OMP PARALLEL DEFAULT(SHARED) PRIVATE(I,J,K,IM,IC,IP,ITMP,WZM,WZP,WYM,WYP,FZ_STK,RX_STK,FZ_HEAP,RX_HEAP) &
+!$OMP&         IF(IBAR*JBAR*KBAR>=16384)
+IF (USE_HEAP) THEN
+   ALLOCATE(FZ_HEAP(0:IBP1), RX_HEAP(1:IBAR,0:2))
+ENDIF
+
+IF (.NOT.USE_HEAP) THEN
+   !$OMP DO SCHEDULE(STATIC)
+   DO K = 1,KBAR
+      WZM = WZ_M(K); WZP = WZ_P(K)
+      IM = 0; IC = 1; IP = 2
+      ! Precompute Z->X filtered rows J=0 and J=1
+      DO I = 0,IBP1
+         FZ_STK(I) = WZM*ORIG(I,0,K-1) + W0*ORIG(I,0,K) + WZP*ORIG(I,0,K+1)
       ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
+      DO I = 1,IBAR
+         RX_STK(I,IM) = WX_M(I)*FZ_STK(I-1) + W0*FZ_STK(I) + WX_P(I)*FZ_STK(I+1)
+      ENDDO
+      DO I = 0,IBP1
+         FZ_STK(I) = WZM*ORIG(I,1,K-1) + W0*ORIG(I,1,K) + WZP*ORIG(I,1,K+1)
+      ENDDO
+      DO I = 1,IBAR
+         RX_STK(I,IC) = WX_M(I)*FZ_STK(I-1) + W0*FZ_STK(I) + WX_P(I)*FZ_STK(I+1)
+      ENDDO
+      DO J = 1,JBAR
+         DO I = 0,IBP1
+            FZ_STK(I) = WZM*ORIG(I,J+1,K-1) + W0*ORIG(I,J+1,K) + WZP*ORIG(I,J+1,K+1)
+         ENDDO
+         DO I = 1,IBAR
+            RX_STK(I,IP) = WX_M(I)*FZ_STK(I-1) + W0*FZ_STK(I) + WX_P(I)*FZ_STK(I+1)
+         ENDDO
+         WYM = WY_M(J); WYP = WY_P(J)
+         DO I = 1,IBAR
+            HAT(I,J,K) = WYM*RX_STK(I,IM) + W0*RX_STK(I,IC) + WYP*RX_STK(I,IP)
+         ENDDO
+         ITMP = IM; IM = IC; IC = IP; IP = ITMP
+      ENDDO
+   ENDDO
+   !$OMP END DO
+ELSE
+   !$OMP DO SCHEDULE(STATIC)
+   DO K = 1,KBAR
+      WZM = WZ_M(K); WZP = WZ_P(K)
+      IM = 0; IC = 1; IP = 2
+      DO I = 0,IBP1
+         FZ_HEAP(I) = WZM*ORIG(I,0,K-1) + W0*ORIG(I,0,K) + WZP*ORIG(I,0,K+1)
+      ENDDO
+      DO I = 1,IBAR
+         RX_HEAP(I,IM) = WX_M(I)*FZ_HEAP(I-1) + W0*FZ_HEAP(I) + WX_P(I)*FZ_HEAP(I+1)
+      ENDDO
+      DO I = 0,IBP1
+         FZ_HEAP(I) = WZM*ORIG(I,1,K-1) + W0*ORIG(I,1,K) + WZP*ORIG(I,1,K+1)
+      ENDDO
+      DO I = 1,IBAR
+         RX_HEAP(I,IC) = WX_M(I)*FZ_HEAP(I-1) + W0*FZ_HEAP(I) + WX_P(I)*FZ_HEAP(I+1)
+      ENDDO
+      DO J = 1,JBAR
+         DO I = 0,IBP1
+            FZ_HEAP(I) = WZM*ORIG(I,J+1,K-1) + W0*ORIG(I,J+1,K) + WZP*ORIG(I,J+1,K+1)
+         ENDDO
+         DO I = 1,IBAR
+            RX_HEAP(I,IP) = WX_M(I)*FZ_HEAP(I-1) + W0*FZ_HEAP(I) + WX_P(I)*FZ_HEAP(I+1)
+         ENDDO
+         WYM = WY_M(J); WYP = WY_P(J)
+         DO I = 1,IBAR
+            HAT(I,J,K) = WYM*RX_HEAP(I,IM) + W0*RX_HEAP(I,IC) + WYP*RX_HEAP(I,IP)
+         ENDDO
+         ITMP = IM; IM = IC; IC = IP; IP = ITMP
+      ENDDO
+   ENDDO
+   !$OMP END DO
+   DEALLOCATE(FZ_HEAP, RX_HEAP)
+ENDIF
+!$OMP END PARALLEL
 
-END SELECT QUADRATURE_SELECT
+IF (.NOT.DO_EXTRAP) RETURN
 
 ! Traverse shell of mesh rather crudely.
 ! Edges and corners are calculated several times.
 
-!$OMP PARALLEL
+!$OMP PARALLEL IF((IBP1+1)*(JBP1+1)*(KBP1+1)>=16384)
 !$OMP DO SCHEDULE(static)
 DO K = 0,KBP1
    DO J = 0,JBP1
@@ -1110,10 +1193,15 @@ SUBROUTINE WALE_VISCOSITY(NU_T,G_IJ,DELTA)
 
 ! F. Nicoud, F. Ducros. Subgrid-scale stress modelling based on the square of the velocity gradient tensor.
 ! Flow, Turbulence, and Combustion, Vol. 62, pp. 183-200, 1999.
+!
+! Exact axial-vector reduction (valid for compressible and incompressible flows):
+!   With O_ij = -eps_ijk w_k (w = (O_32, O_13, O_21)), O^2_ji = w_j w_i - (1/2) O2 delta_ji,
+!   so IV_SO = tr(S^2 O^2) = |S w|^2 - (1/2) S2 O2, and
+!   SD2 = (1/6)(S2^2 + O2^2) + (2/3) S2 O2 + 2 IV_SO = (1/6)(S2 - O2)^2 + 2 |S w|^2 >= 0.
 
 REAL(EB), INTENT(OUT) :: NU_T
 REAL(EB), INTENT(IN) :: G_IJ(3,3),DELTA
-REAL(EB) :: S_IJ(3,3),G2_IJ(3,3),SD_IJ(3,3),S2,SD2,TRACE_G2,DENOM
+REAL(EB) :: S_IJ(3,3),G2_IJ(3,3),SD_IJ(3,3),S2,SD2,SD_R,TRACE_G2,DENOM
 INTEGER :: I,J,K
 
 ! Compute strain and the square of the velocity gradient tensor.
@@ -1142,14 +1230,58 @@ DO J=1,3
    ENDDO
 ENDDO
 
-DENOM = S2**2.5_EB + SD2**1.25_EB
+SD_R = SQRT(SD2)
+DENOM = S2*S2*SQRT(S2) + SD2*SQRT(SD_R)
 IF (DENOM>TWENTY_EPSILON_EB) THEN
-   NU_T = (C_WALE*DELTA)**2 * SD2**1.5_EB / DENOM
+   NU_T = (C_WALE*DELTA)**2 * (SD2*SD_R) / DENOM
 ELSE
    NU_T = 0._EB
 ENDIF
 
 END SUBROUTINE WALE_VISCOSITY
+
+
+!> \brief P6: Grid-convergent Richardson-number buoyancy-stratification eddy viscosity for ceiling jets
+!> \param NU_CJ Computed ceiling-jet stratified shear-layer eddy viscosity (m2/s)
+!> \param W_C Local vertical velocity w (m/s)
+!> \param DWDZ Local vertical velocity gradient dw/dz (1/s)
+!> \param S_V Vertical shear rate of horizontal velocity sqrt((du/dz)^2 + (dv/dz)^2) (1/s)
+!> \param N2 Stable Brunt-Vaisala buoyancy frequency squared max(0, -(g/rho)*drho/dz) (1/s2)
+!> \param DELTA Local LES filter width (m)
+!> \param RI_CRIT Critical gradient Richardson number (default 0.25)
+
+SUBROUTINE CEILING_JET_EDDY_VISCOSITY(NU_CJ,W_C,DWDZ,S_V,N2,DELTA,RI_CRIT)
+
+REAL(EB), INTENT(OUT) :: NU_CJ
+REAL(EB), INTENT(IN)  :: W_C,DWDZ,S_V,N2,DELTA,RI_CRIT
+
+REAL(EB), PARAMETER :: L_MIX_CJ=0.18_EB, EPS_S=1.E-6_EB
+REAL(EB) :: W_SHEAR,W_STRAT,RI_G,F_RI,W_VERT_RATE
+
+IF (N2 <= TWENTY_EPSILON_EB .OR. S_V <= TWENTY_EPSILON_EB) THEN
+   NU_CJ = 0._EB
+   RETURN
+ENDIF
+
+! Smoothly restrict activation to stably-stratified horizontal shear layers (including the
+! counter-flow shear interface where horizontal velocity u changes sign and S_v peaks),
+! while suppressing activation inside rising vertical fire plumes where |w|/delta or |dw/dz| dominates.
+
+W_VERT_RATE = ABS(DWDZ) + ABS(W_C)/MAX(0.05_EB, DELTA)
+W_SHEAR = (S_V*S_V) / (S_V*S_V + W_VERT_RATE*W_VERT_RATE + EPS_S)
+W_STRAT = N2 / (N2 + 0.1_EB)
+
+! Gradient Richardson number Ri_g = N^2 / S_v^2 and Ellison-Turner/Louis momentum stability function
+! (equals Ozmidov buoyancy-length blending l_eff^2 = l_0^2 / (1 + Ri_g / Ri_c))
+
+RI_G = N2 / (S_V*S_V + EPS_S)
+F_RI = 1._EB / (1._EB + RI_G / MAX(0.05_EB, RI_CRIT))
+
+! Grid-independent physical ceiling-jet shear-layer mixing length (invariant under mesh refinement)
+
+NU_CJ = W_SHEAR * W_STRAT * (L_MIX_CJ*L_MIX_CJ) * S_V * F_RI
+
+END SUBROUTINE CEILING_JET_EDDY_VISCOSITY
 
 
 SUBROUTINE WALL_MODEL(SLIP_FACTOR,U_TAU,Y_PLUS,NU,S,Y_EXTERNAL_POINT,U_EXTERNAL_POINT,&
@@ -1298,8 +1430,8 @@ INTEGER, INTENT(IN) :: NM
 INTEGER, INTENT(IN), OPTIONAL :: OPT_N
 INTEGER :: I,J,K,N
 REAL(EB) :: DZDX,DZDY,DZDZ,DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,DTDX,DTDY,DTDZ,RHOBAR,CPBAR,DX2,DY2,DZ2,KX,KY,KZ
-REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP,RHO_D_DZDX,RHO_D_DZDY,RHO_D_DZDZ
-REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP,UU,VV,WW,KDTDX,KDTDY,KDTDZ,CP
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:,:) :: ZZP,RHO_D_DZDX,RHO_D_DZDY,RHO_D_DZDZ
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: RHOP,UU,VV,WW,KDTDX,KDTDY,KDTDZ,CP
 REAL(EB), PARAMETER :: C_NL=0.083_EB ! C_NL=1/12, See Pope Exercise 13.28
 
 CALL POINT_TO_MESH(NM)
@@ -1329,8 +1461,14 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
       ZZP=>ZZ
    ENDIF
 
+   !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(I,J,K,RHOBAR,DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ, &
+   !$OMP& DZDX,DZDY,DZDZ,DX2,DY2,DZ2,KX,KY,KZ) IF(IBAR*JBAR*KBAR>=16384)
+
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
+      DZ2 = DZ(K)**2
       DO J=1,JBAR
+         DY2 = DY(J)**2
          DO I=0,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I+1,J,K))
 
@@ -1343,18 +1481,22 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
             DZDZ = 0.25_EB*RDZ(K)*( ZZP(I,J,K+1,N) + ZZP(I+1,J,K+1,N) - ZZP(I,J,K-1,N) - ZZP(I+1,J,K-1,N) )
 
             DX2 = DXN(I)**2
-            DY2 = DY(J)**2
-            DZ2 = DZ(K)**2
 
             RHO_D_DZDX(I,J,K,N) = RHO_D_DZDX(I,J,K,N) + RHOBAR*C_NL*( DX2*DZDX*DUDX + DY2*DZDY*DUDY + DZ2*DZDZ*DUDZ )
-            KX = C_NL * ( ABS(DX2*DUDX) + ABS(DY2*DUDY) + ABS(DZ2*DUDZ) ) ! stability strength for this x-face (m2/s)
-            IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KX)
+            IF (CHECK_VN) THEN
+               KX = C_NL * ( ABS(DX2*DUDX) + ABS(DY2*DUDY) + ABS(DZ2*DUDZ) ) ! stability strength for this x-face (m2/s)
+               D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KX)
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
 
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
+      DZ2 = DZ(K)**2
       DO J=0,JBAR
+         DY2 = DYN(J)**2
          DO I=1,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J+1,K))
 
@@ -1367,18 +1509,22 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
             DZDZ = 0.25_EB*RDZ(K)*( ZZP(I,J,K+1,N) + ZZP(I,J+1,K+1,N) - ZZP(I,J,K-1,N) - ZZP(I,J+1,K-1,N) )
 
             DX2 = DX(I)**2
-            DY2 = DYN(J)**2
-            DZ2 = DZ(K)**2
 
             RHO_D_DZDY(I,J,K,N) = RHO_D_DZDY(I,J,K,N) + RHOBAR*C_NL*( DX2*DZDX*DVDX + DY2*DZDY*DVDY + DZ2*DZDZ*DVDZ )
-            KY = C_NL * ( ABS(DX2*DVDX) + ABS(DY2*DVDY) + ABS(DZ2*DVDZ) )
-            IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KY)
+            IF (CHECK_VN) THEN
+               KY = C_NL * ( ABS(DX2*DVDX) + ABS(DY2*DVDY) + ABS(DZ2*DVDZ) )
+               D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KY)
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
 
+   !$OMP DO SCHEDULE(STATIC)
    DO K=0,KBAR
+      DZ2 = DZN(K)**2
       DO J=1,JBAR
+         DY2 = DY(J)**2
          DO I=1,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J,K+1))
 
@@ -1391,15 +1537,17 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
             DZDZ = RDZN(K)*(ZZP(I,J,K+1,N)-ZZP(I,J,K,N))
 
             DX2 = DX(I)**2
-            DY2 = DY(J)**2
-            DZ2 = DZN(K)**2
 
             RHO_D_DZDZ(I,J,K,N) = RHO_D_DZDZ(I,J,K,N) + RHOBAR*C_NL*( DX2*DZDX*DWDX + DY2*DZDY*DWDY + DZ2*DZDZ*DWDZ )
-            KZ = C_NL * ( ABS(DX2*DWDX) + ABS(DY2*DWDY) + ABS(DZ2*DWDZ) )
-            IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KZ)
+            IF (CHECK_VN) THEN
+               KZ = C_NL * ( ABS(DX2*DWDX) + ABS(DY2*DWDY) + ABS(DZ2*DWDZ) )
+               D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KZ)
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
+   !$OMP END PARALLEL
 
 ELSE SCALAR_FLUX_IF
 
@@ -1423,8 +1571,14 @@ ELSE SCALAR_FLUX_IF
       RHOP=>RHO
    ENDIF
 
+   !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(I,J,K,RHOBAR,CPBAR,DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ, &
+   !$OMP& DTDX,DTDY,DTDZ,DX2,DY2,DZ2,KX,KY,KZ) IF(IBAR*JBAR*KBAR>=16384)
+
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
+      DZ2 = DZ(K)**2
       DO J=1,JBAR
+         DY2 = DY(J)**2
          DO I=0,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I+1,J,K))
             IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
@@ -1442,18 +1596,22 @@ ELSE SCALAR_FLUX_IF
             DTDZ = 0.25_EB*RDZ(K)*( TMP(I,J,K+1) + TMP(I+1,J,K+1) - TMP(I,J,K-1) - TMP(I+1,J,K-1) )
 
             DX2 = DXN(I)**2
-            DY2 = DY(J)**2
-            DZ2 = DZ(K)**2
 
             KDTDX(I,J,K) = KDTDX(I,J,K) + RHOBAR*CPBAR*C_NL*(DX2*DUDX*DTDX + DY2*DUDY*DTDY + DZ2*DUDZ*DTDZ)
-            KX = C_NL * ( ABS(DX2*DUDX) + ABS(DY2*DUDY) + ABS(DZ2*DUDZ) ) ! stability strength for this x-face (m2/s)
-            IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KX)
+            IF (CHECK_VN) THEN
+               KX = C_NL * ( ABS(DX2*DUDX) + ABS(DY2*DUDY) + ABS(DZ2*DUDZ) ) ! stability strength for this x-face (m2/s)
+               D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KX)
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
 
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
+      DZ2 = DZ(K)**2
       DO J=0,JBAR
+         DY2 = DYN(J)**2
          DO I=1,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J+1,K))
             IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
@@ -1471,18 +1629,22 @@ ELSE SCALAR_FLUX_IF
             DTDZ = 0.25_EB*RDZ(K)*( TMP(I,J,K+1) + TMP(I,J+1,K+1) - TMP(I,J,K-1) - TMP(I,J+1,K-1) )
 
             DX2 = DX(I)**2
-            DY2 = DYN(J)**2
-            DZ2 = DZ(K)**2
 
             KDTDY(I,J,K) = KDTDY(I,J,K) + RHOBAR*CPBAR*C_NL*(DX2*DVDX*DTDX + DY2*DVDY*DTDY + DZ2*DVDZ*DTDZ)
-            KY = C_NL * ( ABS(DX2*DVDX) + ABS(DY2*DVDY) + ABS(DZ2*DVDZ) )
-            IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KY)
+            IF (CHECK_VN) THEN
+               KY = C_NL * ( ABS(DX2*DVDX) + ABS(DY2*DVDY) + ABS(DZ2*DVDZ) )
+               D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KY)
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
 
+   !$OMP DO SCHEDULE(STATIC)
    DO K=0,KBAR
+      DZ2 = DZN(K)**2
       DO J=1,JBAR
+         DY2 = DY(J)**2
          DO I=1,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J,K+1))
             IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
@@ -1500,15 +1662,17 @@ ELSE SCALAR_FLUX_IF
             DTDZ = RDZN(K)*(TMP(I,J,K+1)-TMP(I,J,K))
 
             DX2 = DX(I)**2
-            DY2 = DY(J)**2
-            DZ2 = DZN(K)**2
 
             KDTDZ(I,J,K) = KDTDZ(I,J,K) + RHOBAR*CPBAR*C_NL*(DX2*DWDX*DTDX + DY2*DWDY*DTDY + DZ2*DWDZ*DTDZ)
-            KZ = C_NL * ( ABS(DX2*DWDX) + ABS(DY2*DWDY) + ABS(DZ2*DWDZ) )
-            IF (CHECK_VN) D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KZ)
+            IF (CHECK_VN) THEN
+               KZ = C_NL * ( ABS(DX2*DWDX) + ABS(DY2*DWDY) + ABS(DZ2*DWDZ) )
+               D_Z_MAX(I,J,K) = MAX(D_Z_MAX(I,J,K),KZ)
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
+   !$OMP END PARALLEL
 
 ENDIF SCALAR_FLUX_IF
 
@@ -1711,11 +1875,11 @@ USE PHYSICAL_FUNCTIONS, ONLY: GET_WIND_AT_HEIGHT
 USE MPI_F08
 
 REAL(EB), INTENT(IN) :: DT,T
-INTEGER :: NE,NV,NT,II,JJ,KK,NM
+INTEGER :: NE,NV,NT,II,JJ,KK,NM,I_LO,I_HI,J_LO,J_HI,K_LO,K_HI
 INTEGER :: IN,IA,IC,IERR
 TYPE(VENTS_TYPE), POINTER :: VT
 TYPE(SURFACE_TYPE), POINTER :: SF
-REAL(EB) :: RAMP_T,TSI,SIGMA_MAX,ADV_VEL(3),SGN,UW,VW,WW,U1,V1,W1
+REAL(EB) :: RAMP_T,TSI,SIGMA_MAX,SIGMA_PAD,ADV_VEL(3),SGN,UW,VW,WW,U1,V1,W1
 REAL(EB) :: U_ADD,V_ADD,W_ADD,U_MEAN
 REAL(EB), ALLOCATABLE :: VENT_VEL(:,:),VENT_MEAN_SUM(:),VENT_MEAN_CNT(:)
 LOGICAL, ALLOCATABLE :: VENT_VEL_SET(:)
@@ -1814,6 +1978,7 @@ MESH_APPLY_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       IF (VT%N_EDDY==0) CYCLE VENT_APPLY_LOOP
 
       SIGMA_MAX = MAXVAL(VT%L_EDDY)
+      SIGMA_PAD = SIGMA_MAX*(1._EB + 1.E-12_EB)
 
       IOR_APPLY_SELECT: SELECT CASE(ABS(VT%IOR))
          CASE(1)
@@ -1821,8 +1986,10 @@ MESH_APPLY_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                IF (.NOT.(ABS(VT%X_EDDY(NE)-VT%X1)<=SIGMA_MAX .AND. &
                         VT%Y_EDDY(NE)>=YC(VT%J1)-SIGMA_MAX .AND. VT%Y_EDDY(NE)<=YC(VT%J2+1)+SIGMA_MAX .AND. &
                         VT%Z_EDDY(NE)>=ZC(VT%K1)-SIGMA_MAX .AND. VT%Z_EDDY(NE)<=ZC(VT%K2+1)+SIGMA_MAX)) CYCLE
-               DO KK=VT%K1,VT%K2+1
-                  DO JJ=VT%J1,VT%J2+1
+               CALL CLAMP_COORD_RANGE(YC,VT%J1,VT%J2+1,VT%Y_EDDY(NE)-SIGMA_PAD,VT%Y_EDDY(NE)+SIGMA_PAD,J_LO,J_HI)
+               CALL CLAMP_COORD_RANGE(ZC,VT%K1,VT%K2+1,VT%Z_EDDY(NE)-SIGMA_PAD,VT%Z_EDDY(NE)+SIGMA_PAD,K_LO,K_HI)
+               DO KK=K_LO,K_HI
+                  DO JJ=J_LO,J_HI
                      CALL EDDY_VELOCITY_CONTRIB(VT,NE,VT%X1,YC(JJ),ZC(KK),U_ADD,V_ADD,W_ADD)
                      VT%U_EDDY(JJ,KK) = VT%U_EDDY(JJ,KK) + U_ADD
                      VT%V_EDDY(JJ,KK) = VT%V_EDDY(JJ,KK) + V_ADD
@@ -1835,8 +2002,10 @@ MESH_APPLY_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                IF (.NOT.(VT%X_EDDY(NE)>=XC(VT%I1)-SIGMA_MAX .AND. VT%X_EDDY(NE)<=XC(VT%I2+1)+SIGMA_MAX .AND. &
                         ABS(VT%Y_EDDY(NE)-VT%Y1)<=SIGMA_MAX .AND. &
                         VT%Z_EDDY(NE)>=ZC(VT%K1)-SIGMA_MAX .AND. VT%Z_EDDY(NE)<=ZC(VT%K2+1)+SIGMA_MAX)) CYCLE
-               DO KK=VT%K1,VT%K2+1
-                  DO II=VT%I1,VT%I2+1
+               CALL CLAMP_COORD_RANGE(XC,VT%I1,VT%I2+1,VT%X_EDDY(NE)-SIGMA_PAD,VT%X_EDDY(NE)+SIGMA_PAD,I_LO,I_HI)
+               CALL CLAMP_COORD_RANGE(ZC,VT%K1,VT%K2+1,VT%Z_EDDY(NE)-SIGMA_PAD,VT%Z_EDDY(NE)+SIGMA_PAD,K_LO,K_HI)
+               DO KK=K_LO,K_HI
+                  DO II=I_LO,I_HI
                      CALL EDDY_VELOCITY_CONTRIB(VT,NE,XC(II),VT%Y1,ZC(KK),U_ADD,V_ADD,W_ADD)
                      VT%U_EDDY(II,KK) = VT%U_EDDY(II,KK) + U_ADD
                      VT%V_EDDY(II,KK) = VT%V_EDDY(II,KK) + V_ADD
@@ -1849,8 +2018,10 @@ MESH_APPLY_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                IF (.NOT.(VT%X_EDDY(NE)>=XC(VT%I1)-SIGMA_MAX .AND. VT%X_EDDY(NE)<=XC(VT%I2+1)+SIGMA_MAX .AND. &
                         VT%Y_EDDY(NE)>=YC(VT%J1)-SIGMA_MAX .AND. VT%Y_EDDY(NE)<=YC(VT%J2+1)+SIGMA_MAX .AND. &
                         ABS(VT%Z_EDDY(NE)-VT%Z1)<=SIGMA_MAX)) CYCLE
-               DO JJ=VT%J1,VT%J2+1
-                  DO II=VT%I1,VT%I2+1
+               CALL CLAMP_COORD_RANGE(XC,VT%I1,VT%I2+1,VT%X_EDDY(NE)-SIGMA_PAD,VT%X_EDDY(NE)+SIGMA_PAD,I_LO,I_HI)
+               CALL CLAMP_COORD_RANGE(YC,VT%J1,VT%J2+1,VT%Y_EDDY(NE)-SIGMA_PAD,VT%Y_EDDY(NE)+SIGMA_PAD,J_LO,J_HI)
+               DO JJ=J_LO,J_HI
+                  DO II=I_LO,I_HI
                      CALL EDDY_VELOCITY_CONTRIB(VT,NE,XC(II),YC(JJ),VT%Z1,U_ADD,V_ADD,W_ADD)
                      VT%U_EDDY(II,JJ) = VT%U_EDDY(II,JJ) + U_ADD
                      VT%V_EDDY(II,JJ) = VT%V_EDDY(II,JJ) + V_ADD
@@ -1910,6 +2081,48 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
 ENDDO
 DEALLOCATE(VENT_MEAN_SUM,VENT_MEAN_CNT)
+
+CONTAINS
+
+SUBROUTINE CLAMP_COORD_RANGE(COORD,LO,HI,VAL_LO,VAL_HI,IDX_LO,IDX_HI)
+! Binary-search strictly ascending COORD(0:*) restricted to [LO, HI]
+! for the subrange [IDX_LO, IDX_HI] with VAL_LO <= COORD(I) <= VAL_HI.
+REAL(EB), INTENT(IN) :: COORD(0:),VAL_LO,VAL_HI
+INTEGER, INTENT(IN) :: LO,HI
+INTEGER, INTENT(OUT) :: IDX_LO,IDX_HI
+INTEGER :: L,R,MID
+
+IF (LO>HI) THEN
+   IDX_LO = 1; IDX_HI = 0
+   RETURN
+ENDIF
+IF (COORD(HI)<VAL_LO .OR. COORD(LO)>VAL_HI) THEN
+   IDX_LO = 1; IDX_HI = 0
+   RETURN
+ENDIF
+
+L = LO; R = HI
+DO WHILE (L<R)
+   MID = (L + R)/2
+   IF (COORD(MID)<VAL_LO) THEN
+      L = MID + 1
+   ELSE
+      R = MID
+   ENDIF
+ENDDO
+IDX_LO = L
+
+L = IDX_LO; R = HI
+DO WHILE (L<R)
+   MID = (L + R + 1)/2
+   IF (COORD(MID)>VAL_HI) THEN
+      R = MID - 1
+   ELSE
+      L = MID
+   ENDIF
+ENDDO
+IDX_HI = L
+END SUBROUTINE CLAMP_COORD_RANGE
 
 END SUBROUTINE SYNTHETIC_TURBULENCE
 
@@ -2390,8 +2603,8 @@ SUBROUTINE spectral_output(NM,FN_SPEC)
 INTEGER, INTENT(IN) :: NM
 CHARACTER(80), INTENT(IN) :: FN_SPEC
 INTEGER :: NN(3),I,J,K,IM,II,JJ,KK
-REAL(EB),    POINTER, DIMENSION(:,:,:) :: UU,VV,WW
-COMPLEX(EB), POINTER, DIMENSION(:,:,:) :: UUHT,VVHT,WWHT,KKHT
+REAL(EB),    POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: UU,VV,WW
+COMPLEX(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: UUHT,VVHT,WWHT,KKHT
 TYPE (MESH_TYPE), POINTER :: MM,M
 
 IF (NM>1) RETURN
@@ -2450,7 +2663,7 @@ SUBROUTINE sandia_out(NM)
 
 INTEGER, INTENT(IN) :: NM
 INTEGER :: NN(3),I,J,K,IM,II,JJ,KK,file_num
-REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: UU,VV,WW
 TYPE (MESH_TYPE), POINTER :: MM,M
 
 ! This subroutine writes out the velocity, relative pressure, and

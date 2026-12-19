@@ -226,7 +226,10 @@ TYPE BOUNDARY_ONE_D_TYPE
    INTEGER :: BACK_INDEX=0      !< WALL index of back side of obstruction or exterior wall cell
    INTEGER :: BACK_MESH=0       !< Mesh number on back side of obstruction or exterior wall cell
    INTEGER :: BACK_SURF=0       !< SURF_INDEX on back side of obstruction or exterior wall cell
-   INTEGER :: PYROLYSIS_MODEL=0 !< Indicator of a pyrolysis model used in depth
+   INTEGER :: PYROLYSIS_MODEL=0     !< Indicator of a pyrolysis model used in depth
+   INTEGER :: ADAPTIVE_STEP_COUNT=0 !< Counter of solid heat transfer calls for r-adaptive remeshing
+   INTEGER :: STEP_COUNT=0          !< Consecutive skipped CALL_HT_1D steps since last solve
+   INTEGER :: STEP_STRIDE=1         !< Adaptive CALL_HT_1D step stride for inert thermally-thick walls
 
    INTEGER, ALLOCATABLE, DIMENSION(:) :: N_LAYER_CELLS        !< (1:N_LAYERS) Number of cells in the layer
    INTEGER, ALLOCATABLE, DIMENSION(:) :: REMESH_NWP           !< (1:N_LAYERS) Stored target NWP value
@@ -235,6 +238,11 @@ TYPE BOUNDARY_ONE_D_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: MATL_INDEX           !< (1:N_MATL) Number of materials
 
    REAL(EB) :: LAYER_DIVIDE_DEPTH=0._EB !< Distance from surface that divides the direction of evolved pyrolyzates (m)
+   REAL(EB) :: Q_RAD_IN_ACCUM=0._EB     !< Time-integrated incident radiative flux over skipped steps (J/m2)
+   REAL(EB) :: HTC_ACCUM=0._EB          !< Time-integrated convective heat transfer coefficient over skipped steps (J/m2/K)
+   REAL(EB) :: TMP_G_ACCUM=0._EB        !< Time-integrated HTC*TMP_G over skipped steps (J/m2)
+   REAL(EB) :: DT_ACCUM=0._EB           !< Accumulated skipped time interval since last solve (s)
+   REAL(EB) :: Q_NET_LAST=0._EB         !< Net surface heat flux at last solid conduction solve (W/m2)
 
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: M_DOT_S_PP          !< (1:N_MATL) Mass production rate of solid species
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: X                   !< (0:NWP) Depth (m), \f$ x_{{\rm s},i} \f$
@@ -335,6 +343,7 @@ TYPE BOUNDARY_PROP1_TYPE
    REAL(EB) :: Q_CONDENSE=0._EB      !< Heat release rate per unit area (W/m2) due to gas condensation
    REAL(EB) :: BURN_DURATION=0._EB   !< Duration of a specified fire (s)
    REAL(EB) :: Q_IN_SMOOTH=0._EB     !< Smoothed incident flux for the S_Pyro method (kJ)
+   REAL(EB) :: SPYRO_HOC_FAC=1._EB   !< Effective heat of combustion scaling factor for S-Pyro
    REAL(EB) :: T_MATL_PART=0._EB     !< Time interval for current value in PART_MASS and PART_ENTHALPY arrays (s)
    REAL(EB) :: B_NUMBER=0._EB        !< B number for droplet or wall
    REAL(EB) :: M_DOT_PART_ACTUAL     !< Mass flux of all particles (kg/m2/s)
@@ -370,11 +379,22 @@ TYPE BOUNDARY_PROP2_TYPE
    REAL(EB) :: V_DEP=0._EB           !< Deposition velocity (m/s)
    REAL(EB) :: Y_O2_F=0._EB          !< Oxygen mass fraction at the surface
    REAL(EB) :: BLOWING_CORRECTION=0._EB !< Ackermann blowing correction to heat transfer coefficient
+   REAL(EB) :: SPILL_FILM_THICKNESS=0._EB !< Liquid spill film thickness on horizontal floor cell (m)
+   REAL(EB) :: Q_WATER_FILM=0._EB    !< Evaporative/sensible water-film surface cooling flux (W/m2)
+   REAL(EB) :: NOTIONAL_THRUST=0._EB !< Sub-grid notional-nozzle momentum-conserving thrust per wall cell (N)
 
    INTEGER :: SURF_INDEX=-1          !< Surface index
    INTEGER :: HEAT_TRANSFER_REGIME=0 !< 1=Forced convection, 2=Natural convection, 3=Impact convection, 4=Resolved
    INTEGER :: Y_O2_ITER=0            !< Number of iterations for surface O2 solve
    INTEGER :: I_ASH_DEPTH=1          !< Index of solid cell where char formation starts
+
+   ! P4: Edge-Shaded Glazing Thermo-Mechanical Fracture & Fallout state
+
+   REAL(EB) :: GLASS_STRESS=0._EB    !< Edge thermal tensile stress (Pa)
+   REAL(EB) :: GLASS_TMP_0=0._EB     !< Initial pane reference temperature (K)
+   REAL(EB) :: GLASS_TMP_EDGE=0._EB  !< Shaded edge temperature (K)
+   REAL(EB) :: GLASS_T_CRACK=-1._EB  !< Time of crack initiation (s)
+   INTEGER  :: GLASS_STATE=0         !< 0=intact, 1=cracked, 2=fallen out
 
 END TYPE BOUNDARY_PROP2_TYPE
 
@@ -383,6 +403,7 @@ END TYPE BOUNDARY_PROP2_TYPE
 
 TYPE BOUNDARY_RADIA_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: IL              !< (1:NSB) Radiance (W/m2/sr); output only
+   REAL(EB) :: IL_BG=0._EB                                !< Background radiance for source-isolated split (W/m2/sr)
    TYPE(BAND_TYPE), ALLOCATABLE, DIMENSION(:) :: BAND     !< (1:NSB) Radiation wavelength band
 END TYPE BOUNDARY_RADIA_TYPE
 
@@ -430,6 +451,62 @@ TYPE LAGRANGIAN_PARTICLE_TYPE
    REAL(EB) :: RVC=-1._EB           !< Reciprocal of cell volume containing particle (1/m3)
 
 END TYPE LAGRANGIAN_PARTICLE_TYPE
+
+
+!> \brief Persistent opt-in Structure-of-Arrays (SoA) active-particle workspace for cell-sorted drag & evaporation
+
+TYPE PART_SOA_TYPE
+
+   INTEGER :: N = 0                     !< Current number of particles mirrored in SoA
+   INTEGER :: CAP = 0                   !< Allocated capacity of particle SoA arrays (geometric 2x growth)
+   INTEGER :: SOA_POS_CAP = 0           !< Allocated capacity of reverse map SOA_POS(:)
+   INTEGER :: RUN_CAP = 0               !< Allocated capacity of cell-run arrays
+   INTEGER :: N_RUNS = 0                !< Number of contiguous same-cell runs
+   INTEGER :: N_SURFACE = 0             !< Number of particles currently attached to a WALL or CFACE
+   INTEGER :: STEP_COUNTER = 0          !< Step counter for periodic Morton/linear re-sorting
+   INTEGER :: LAST_SORT_NLP = 0         !< Particle count at last full SoA reorder
+   LOGICAL :: INITIALIZED = .FALSE.     !< True once SoA arrays have been populated from LAGRANGIAN_PARTICLE
+   LOGICAL :: DIRTY = .TRUE.            !< True when full sync from LAGRANGIAN_PARTICLE is required
+   LOGICAL :: CELLS_CHANGED = .TRUE.    !< True when any particle changed cell since last exact cell-run build
+   LOGICAL :: RUNS_VALID = .FALSE.      !< True when RUN_START/RUN_I/RUN_J/RUN_K accurately partition 1:N
+   LOGICAL :: RUNS_IDENTITY = .FALSE.   !< True when SoA arrays themselves are strictly ordered by cell run
+   LOGICAL :: PMET_DID_TICK = .FALSE.   !< True when PMET already ticked STEP_COUNTER for this time step
+
+   ! Contiguous 1-D Structure-of-Arrays active particle fields (1:CAP)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: X, Y, Z
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: U, V, W
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: R, MASS, TMP, PWT, RVC, M_DOT_G, T_INSERT
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: I_CELL, J_CELL, K_CELL
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: LP_IDX, KEY
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: CLASS_IDX, BC_IDX, B1_IDX
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: IOR, WALL_IDX, CFACE_IDX, TAG
+   LOGICAL,  ALLOCATABLE, DIMENSION(:) :: PATH_PART
+
+   ! Reverse lookup from LAGRANGIAN_PARTICLE index IP -> SoA slot S (1:SOA_POS_CAP)
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: SOA_POS
+
+   ! O(N) radix / counting sort reusable scratch buffers (zero hot-path allocations)
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: KEY_TMP, ORD, ORD_TMP, I_TMP, LIN_HIST
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: R_TMP
+   LOGICAL,  ALLOCATABLE, DIMENSION(:) :: L_TMP
+
+   ! Contiguous same-cell run descriptors (1:RUN_CAP)
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: RUN_START
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: RUN_I, RUN_J, RUN_K
+   LOGICAL,  ALLOCATABLE, DIMENSION(:) :: RUN_HAS_DRAG
+
+   ! Lock-free target-K-plane OpenMP drag scatter buffers
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: K_RUN_START
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: K_RUN_ORDER
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RUN_FVX
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RUN_FVY
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RUN_FVZ
+
+   ! Reusable per-step flag scratch (1:CAP)
+   INTEGER(1), ALLOCATABLE, DIMENSION(:) :: PART_WARNING
+   LOGICAL,    ALLOCATABLE, DIMENSION(:) :: GPU_FLAG
+
+END TYPE PART_SOA_TYPE
 
 
 !> \brief Variables associated with a WALL cell
@@ -545,6 +622,8 @@ TYPE SPECIES_TYPE
    REAL(EB) :: K_LIQUID                           !< Conductivity of the liquid (W/m/K)
    REAL(EB) :: PR_LIQUID                          !< Prandtl number of the liquid
    REAL(EB) :: THERMOPHORETIC_DIAMETER=0.03E-6_EB !< For use in aerosol deposition (m)
+   REAL(EB) :: FRACTAL_DIMENSION=-1._EB           !< Aerosol aggregate fractal dimension Df (1.8 for soot, 3.0 compact sphere)
+   REAL(EB) :: FRACTAL_PREFACTOR=1.3_EB           !< Aerosol aggregate fractal prefactor kf (Sorensen 2011)
    REAL(EB) :: ODE_ABS_ERROR                      !< Absolute error for finite rate chemistry
    REAL(EB) :: ODE_REL_ERROR                      !< Relative error for finite rate chemistry
    REAL(EB) :: POLYNOMIAL_TEMP(4)                 !< Temperature bands for user polynomial
@@ -611,6 +690,8 @@ TYPE SPECIES_MIXTURE_TYPE
    REAL(EB) :: SPECIFIC_HEAT=-1._EB                !< Specific heat (J/kg/K)
    REAL(EB) :: REFERENCE_ENTHALPY=-1.E30_EB        !< Enthalpy at REFERENCE_TEMPERATURE (J/kg)
    REAL(EB) :: THERMOPHORETIC_DIAMETER             !< Diameter (m) to use in thermophoretic calculation
+   REAL(EB) :: FRACTAL_DIMENSION=3._EB             !< Aerosol aggregate fractal dimension Df
+   REAL(EB) :: FRACTAL_PREFACTOR=1.3_EB            !< Aerosol aggregate fractal prefactor kf
    REAL(EB) :: REFERENCE_TEMPERATURE               !< Reference temperature of mixture (K)
    REAL(EB) :: MU_USER=-1._EB                      !< User-specified viscosity (kg/m/s)
    REAL(EB) :: K_USER=-1._EB                       !< User-specified thermal conductivity (W/m/K)
@@ -911,6 +992,7 @@ TYPE SURFACE_TYPE
    REAL(EB) :: REFERENCE_HEAT_FLUX_TIME_INTERVAL=1._EB !< Averaging time interval for computed flux for flux scaling model (s)
    REAL(EB) :: MINIMUM_SCALING_HEAT_FLUX=0._EB         !< Minimum computed flux for input into scaling model (kW/m2)
    REAL(EB) :: MAXIMUM_SCALING_HEAT_FLUX=HUGE(1._EB)   !< Maximum computed flux for input into scaling model (kW/m2)
+   REAL(EB) :: EXTINCTION_HEAT_FLUX=-1._EB             !< Critical incident heat flux for S-Pyro local extinction (W/m2)
    REAL(EB) :: PARTICLE_EXTRACTION_VELOCITY=1.E6_EB
    REAL(EB) :: INIT_PER_AREA=0._EB
    REAL(EB) :: NUSSELT_C0=-1._EB                       !< Constant term for user defined HTC correlation
@@ -924,6 +1006,7 @@ TYPE SURFACE_TYPE
    REAL(EB) :: M_DOT_G_PP_ACTUAL_FAC=1._EB             !< For HRRPUA, scales the solid mass loss if gas H_o_C /= solid H_o_C
    REAL(EB) :: M_DOT_G_PP_ADJUST_FAC=1._EB             !< For MLRPUA, scales the gas production if gas H_o_C /= solid H_o_C
    REAL(EB) :: HOC_EFF                                 !< Effective heat of combustion for S_pyro
+   REAL(EB) :: HOC_BASE=0._EB                          !< Base gas-phase heat of combustion for S-Pyro RAMP_HOC (J/kg)
    REAL(EB) :: Y_S_EFF                                 !< Effective soot yield for S_pyro
    REAL(EB) :: CHI_R_EFF                               !< Effective radiative fraction for S_pyro
    REAL(EB) :: TIME_STEP_FACTOR=10._EB                 !< Maximum amount to reduce solid phase conduction time step
@@ -948,7 +1031,8 @@ TYPE SURFACE_TYPE
    REAL(EB), DIMENSION(2) :: VEL_T,EMBER_GENERATION_HEIGHT=-1._EB
    INTEGER, DIMENSION(2) :: LEAK_PATH,DUCT_PATH
    INTEGER :: THERMAL_BC_INDEX,NPPC,SPECIES_BC_INDEX,VELOCITY_BC_INDEX,SURF_TYPE,N_CELLS_INI,N_CELLS_MAX=0, &
-              PART_INDEX,PROP_INDEX=-1,RAMP_T_I_INDEX=-1,RAMP_H_FIXED_INDEX=-1,RAMP_H_FIXED_B_INDEX=-1
+              PART_INDEX,PROP_INDEX=-1,RAMP_T_I_INDEX=-1,RAMP_H_FIXED_INDEX=-1,RAMP_H_FIXED_B_INDEX=-1, &
+              RAMP_HOC_INDEX=-1
    INTEGER, DIMENSION(10) :: INIT_INDICES=0
    INTEGER :: PYROLYSIS_MODEL
    INTEGER :: N_LAYERS        !< Number of layers in the surface
@@ -984,6 +1068,7 @@ TYPE SURFACE_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_SIZE_FACTOR
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_SIZE           !< Specified constant cell size (m)
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: STRETCH_FACTOR
+   LOGICAL, ALLOCATABLE, DIMENSION(:) :: STRETCH_FACTOR_SPECIFIED !< Indicates if user specified STRETCH_FACTOR per layer
    REAL(EB), DIMENSION(MAX_LAYERS) :: LAYER_DENSITY,&
         MOISTURE_CONTENT,SURFACE_VOLUME_RATIO,PACKING_RATIO,KAPPA_S=-1._EB,RENODE_DELTA_T
    REAL(EB), DIMENSION(MAX_LAYERS) :: DELAMINATION_TMP,DELAMINATION_DENSITY !< Temp. and density criteria for layer delam.
@@ -995,7 +1080,8 @@ TYPE SURFACE_TYPE
    LOGICAL :: BURN_AWAY,ADIABATIC,USER_DEFINED=.TRUE., &
               FREE_SLIP=.FALSE.,NO_SLIP=.FALSE.,SPECIFIED_NORMAL_VELOCITY=.FALSE.,SPECIFIED_TANGENTIAL_VELOCITY=.FALSE., &
               SPECIFIED_NORMAL_GRADIENT=.FALSE.,CONVERT_VOLUME_TO_MASS=.FALSE.,&
-              BOUNDARY_FUEL_MODEL=.FALSE.,SET_H=.FALSE.,DIRICHLET_FRONT=.FALSE.,DIRICHLET_BACK=.FALSE.,BLOWING=.FALSE.
+              BOUNDARY_FUEL_MODEL=.FALSE.,SET_H=.FALSE.,DIRICHLET_FRONT=.FALSE.,DIRICHLET_BACK=.FALSE.,BLOWING=.FALSE.,&
+              MIXED_CONVECTION=.FALSE.,LOCAL_IMPINGING_JET=.FALSE.,BLOWING_CORRECTION=.FALSE.
    INTEGER :: HT_DIM=1                               !< Heat Transfer Dimension
    LOGICAL :: VARIABLE_THICKNESS=.FALSE.             !< Allow the surface to have varying thickness
    LOGICAL :: LINING=.FALSE.                         !< Indicator that the properties refer to a wall lining, not entire wall
@@ -1008,10 +1094,28 @@ TYPE SURFACE_TYPE
    LOGICAL :: HORIZONTAL=.FALSE.                     !< Indicates if a cylinder is horizontally oriented
    LOGICAL :: EMISSIVITY_SPECIFIED=.FALSE.           !< Indicates if user has specified a surface emissivity
    LOGICAL :: EMISSIVITY_BACK_SPECIFIED=.FALSE.      !< Indicates if user has specified a back surface emissivity
+   LOGICAL :: BACKING_SPECIFIED=.FALSE.              !< Indicates if user explicitly specified BACKING
+   INTEGER :: N_EXPOSED_DOWNGRADED=0                 !< Count of wall cells where explicit EXPOSED backing downgraded to VOID
    LOGICAL :: INERT_Q_REF                            !< Treat REFERENCE_HEAT_FLUX as an inert atmosphere test
    LOGICAL :: ALLOW_UNDERSIDE_PARTICLES=.FALSE.      !< Allow droplets to move along downward facing surfaces
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
    LOGICAL :: SKIP_INRAD = .FALSE.                   !< Only apply external flux to a surface
+   LOGICAL :: THIN_FILM_TRANSMISSION=.FALSE.         !< Exact Beer-Lambert multi-layer radiative transmission
+   REAL(EB) :: THIN_FILM_SURFACE_BAND=0.18_EB        !< Optically-thick C-H IR surface-absorption band fraction in [0,1]
+   LOGICAL :: SPILL_SPREADING=.FALSE.                !< 2D gravity-viscous thin liquid spill film model
+   REAL(EB) :: SPILL_MIN_THICKNESS=0.5E-3_EB         !< Capillary arrest minimum spill film thickness (m)
+   REAL(EB) :: SPILL_VISCOSITY=5.E-7_EB              !< Liquid spill kinematic viscosity (m2/s)
+   REAL(EB) :: SPILL_INITIAL_THICKNESS=-1._EB        !< Initial liquid spill film thickness (m); <0 uses THICKNESS(1)
+   REAL(EB) :: SPILL_MASS_FLOW_RATE=0._EB            !< Continuous liquid spill source mass flow rate (kg/s)
+   REAL(EB) :: SPILL_DURATION=1.E9_EB                !< Duration of continuous spill mass supply (s)
+   LOGICAL :: WATER_FILM_COOLING=.FALSE.             !< Physics-based water-film surface cooling/pyrolysis coupling
+   REAL(EB) :: WETTING_EFFICIENCY=1.0_EB             !< Surface wetting efficiency for water-film cooling in [0,1]
+   REAL(EB) :: MAX_WATER_FILM_THICKNESS=1.E-3_EB     !< Maximum retained water-film thickness before runoff (m)
+   REAL(EB) :: SHIELDED_PYROLYSIS_FRACTION=0._EB     !< Geometric shielded residual pyrolysis fraction in [0,1)
+   REAL(EB) :: E_COEFFICIENT_RUNDOWN=0._EB           !< Top-to-vertical-flue E_COEFFICIENT water rundown factor in [0,1]
+   REAL(EB) :: E_COEFFICIENT_RESIDUAL=0._EB          !< Shielded residual burning asymptote for E_COEFFICIENT in [0,1)
+   REAL(EB) :: E_COEFFICIENT_DECAY_TAU=-1._EB        !< Optional dry-out recovery time constant for K_SUPPRESSION (s)
+   REAL(EB) :: E_COEFFICIENT_MPUA_CRIT=0._EB         !< Critical minimum water MPUA before K_SUPPRESSION accumulates (kg/m2)
    INTEGER :: GEOMETRY,BACKING,PROFILE,HEAT_TRANSFER_MODEL=0,NEAR_WALL_TURB_MODEL=5
    CHARACTER(LABEL_LENGTH) :: PART_ID
    CHARACTER(LABEL_LENGTH) :: ID,TEXTURE_MAP,LEAK_PATH_ID(2)
@@ -1032,6 +1136,38 @@ TYPE SURFACE_TYPE
                B_ROTH,C_ROTH,BETA_ROTH
    INTEGER :: VEG_LSET_FUEL_INDEX,I_RAMP_LS_WIND=-1
 
+   ! P2: Sub-Sonic Notional-Nozzle Choked Blowdown Boundary
+
+   LOGICAL :: NOTIONAL_NOZZLE=.FALSE.                  !< Enable choked notional-nozzle pseudo-source boundary
+   LOGICAL :: NOTIONAL_MOMENTUM_CONSERVATION=.TRUE.    !< Inject sub-grid jet thrust when A_vent > A_eff
+   INTEGER :: NOTIONAL_MODEL_INDEX=1                   !< 1=BIRCH87, 2=MOLKOV, 3=YUCEIL
+   INTEGER :: RAMP_P_STAG_INDEX=0                      !< Optional time ramp index multiplying STAGNATION_PRESSURE
+   REAL(EB) :: STAGNATION_PRESSURE=-1._EB              !< Reservoir stagnation pressure (Pa)
+   REAL(EB) :: STAGNATION_TEMPERATURE=-1._EB           !< Reservoir stagnation temperature (K)
+   REAL(EB) :: ORIFICE_DIAMETER=-1._EB                 !< Physical orifice diameter (m)
+   REAL(EB) :: DISCHARGE_COEFFICIENT=0.85_EB           !< Orifice discharge coefficient (-)
+   REAL(EB) :: COVOLUME=-1._EB                         !< Abel-Noble real-gas covolume b (m3/kg)
+   REAL(EB) :: NOTIONAL_MDOT_0=0._EB                   !< Initial choked/subsonic mass flow rate (kg/s)
+   REAL(EB) :: NOTIONAL_RHOEFF_0=0._EB                 !< Initial notional exit density (kg/m3)
+   REAL(EB) :: NOTIONAL_TEFF_0=0._EB                   !< Initial notional exit temperature (K)
+   REAL(EB) :: NOTIONAL_UEFF_0=0._EB                   !< Initial notional exit velocity (m/s)
+   REAL(EB) :: NOTIONAL_DEFF_0=0._EB                   !< Initial notional exit diameter (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: NOTIONAL_SPEC_FRAC !< Injected species mass fractions for notional nozzle
+
+   ! P4: Edge-Shaded Glazing Thermo-Mechanical Fracture & Fallout
+
+   LOGICAL  :: GLASS_FRACTURE=.FALSE.                  !< Enable edge-shaded thermal glass fracture model
+   LOGICAL  :: GLASS_TEMPERED=.FALSE.                  !< Tempered glass (80 MPa default, instant fallout)
+   REAL(EB) :: GLASS_MODULUS=7.0E10_EB                 !< Young's modulus E (Pa)
+   REAL(EB) :: GLASS_EXPANSION=8.5E-6_EB               !< Linear thermal expansion coefficient alpha (1/K)
+   REAL(EB) :: GLASS_POISSON=0.22_EB                   !< Poisson's ratio nu (-)
+   REAL(EB) :: GLASS_FRACTURE_STRESS=3.3E7_EB          !< Critical edge tensile fracture stress (Pa)
+   REAL(EB) :: GLASS_EDGE_SHADING_FACTOR=0.20_EB       !< Ratio of shaded-edge dT to exposed pane-center dT (-)
+   REAL(EB) :: GLASS_EDGE_TAU=-1._EB                   !< Optional first-order thermal lag time constant for edge (s)
+   REAL(EB) :: GLASS_FALLOUT_DELAY=1.0_EB              !< Fallout delay after cracking for tempered glass (s)
+   REAL(EB) :: GLASS_FALLOUT_TMP=720.15_EB             !< Float glass fallout pane temperature (K, default 447 C)
+   REAL(EB) :: GLASS_BENDING_WEIGHT=0.5_EB             !< Pagni through-thickness bending stress coupling weight (-)
+
 END TYPE SURFACE_TYPE
 
 TYPE (SURFACE_TYPE), DIMENSION(:), ALLOCATABLE, TARGET :: SURFACE
@@ -1039,6 +1175,7 @@ TYPE (SURFACE_TYPE), DIMENSION(:), ALLOCATABLE, TARGET :: SURFACE
 TYPE OMESH_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) ::&
          MU,RHO,RHOS,TMP,U,V,W,US,VS,WS,H,HS,FVX,FVY,FVZ,FVX_D,FVY_D,FVZ_D,D,DS,KRES,IL_S,IL_R,IL_R_OLD,Q
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: IL_BG_S
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: ZZ,ZZS
    INTEGER, ALLOCATABLE, DIMENSION(:) :: IIO_R,JJO_R,KKO_R,IOR_R,IIO_S,JJO_S,KKO_S,IOR_S
    INTEGER :: I_MIN_R=-10,I_MAX_R=-10,J_MIN_R=-10,J_MAX_R=-10,K_MIN_R=-10,K_MAX_R=-10,NIC_R=0, &
@@ -1106,6 +1243,8 @@ TYPE OBSTRUCTION_TYPE
    REAL(EB) :: TRANSPARENCY=1._EB             !< Transparency index for Smokeview, 0=invisible, 1=solid
    REAL(EB) :: VOLUME_ADJUST=1._EB            !< Effective volume divided by user specified volume
    REAL(EB) :: BULK_DENSITY=-1._EB            !< Mass per unit volume (kg/m3) of specified OBST
+   REAL(EB) :: TOP_WATER_MPUA=0._EB           !< Average water MPUA on top (IOR=3) faces for E_COEFFICIENT rundown (kg/m2)
+   REAL(EB) :: TOP_WATER_AREA=0._EB           !< Accumulated top (IOR=3) surface area for E_COEFFICIENT rundown (m2)
    REAL(EB) :: X1=0._EB                       !< Lower specified \f$ x \f$ boundary (m)
    REAL(EB) :: X2=1._EB                       !< Upper specified \f$ x \f$ boundary (m)
    REAL(EB) :: Y1=0._EB                       !< Lower specified \f$ y \f$ boundary (m)
@@ -1706,6 +1845,16 @@ END TYPE RAD_FILE_TYPE
 TYPE PATCH_TYPE
    INTEGER :: I1,I2,J1,J2,K1,K2,IG1,IG2,JG1,JG2,KG1,KG2,IOR=0,OBST_INDEX=0,VENT_INDEX=0,MESH_INDEX=0
 END TYPE PATCH_TYPE
+
+TYPE SUPERWALL_TILE_TYPE
+   INTEGER :: IW_CHILD(4)=0          !< Wall indices of the 4 child cells (1=leader, 2..4=followers)
+   INTEGER :: SURF_INDEX=0           !< Common SURFACE index of the 2x2 tile
+   INTEGER :: NWP=0                  !< Number of 1-D solid heat transfer nodes
+   LOGICAL :: ACTIVE=.FALSE.         !< .TRUE. while merged as 2x2 super-wall; permanently .FALSE. after splitting
+   REAL(EB) :: SAVE_Q_RAD_IN=0._EB   !< Saved leader Q_RAD_IN during merged solve
+   REAL(EB) :: SAVE_HTC=0._EB        !< Saved leader HEAT_TRANS_COEF during merged solve
+   REAL(EB) :: SAVE_TMP_G=0._EB      !< Saved leader TMP_G during merged solve
+END TYPE SUPERWALL_TILE_TYPE
 
 TYPE BOUNDARY_FILE_TYPE
    INTEGER :: DEBUG=0,INDEX,PROP_INDEX,Z_INDEX=-999,Y_INDEX=-999,PART_INDEX=0,TIME_INTEGRAL_INDEX=0,MATL_INDEX=0

@@ -2103,4 +2103,26 @@ Label        &  Duration (h)     &  Location         &  Configuration           
 \label{Summary_Species_Concentration}
 \end{figure}
 
+\clearpage
+
+\section{Validation Expansion: Railcar Tenability and Water-Mist CO/CFT Extinction}
+\label{Expansion_Species_Section}
+
+Two newly onboarded campaigns expand gas-species validation into lithium-ion e-mobility cabin tenability (UL FSRI Passenger Railcar, Sec.~\ref{UL_FSRI_Railcar_EMobility_Description}) and coupled water-mist extinction chemistry (VTT Technology~54 VINNOVA, Sec.~\ref{VTT_T54_VINNOVA_Mist_Description}).
+
+In the UL FSRI passenger railcar dataset~\cite{UL_FSRI:Railcar_EMobility}, six aisle gas ports at 0.91~m and 1.51~m document oxygen depletion down to 17.54~\% (Experiment~1) and 1.03~\% (Experiment~4 flashover) with peak CO volume fractions reaching 5.24~\% ($\pm 12~\%$ environmental sampling uncertainty; $\pm 1~\%$ analyzer accuracy), providing multi-port tenability time series linked via \ct{FDS_validation_dataplot_inputs.csv}. In the VTT Technology~54 VINNOVA enclosed heptane pool mist benchmark~\cite{Vaari:2012} (preliminary local coarse-mesh comparison in Table~\ref{Expansion_Species_Table} and Fig.~\ref{Expansion_Suppression_Fig}), all three FDS builds closely track post-mist oxygen depletion at 60~s (0.1544~mol/mol in \ct{master}/\ct{proto-physics} and 0.1554~mol/mol in \ct{tier012} versus 0.1665~mol/mol measured), while directly confirming Ref.~\cite{Vaari:2012}'s finding that two-step CO production chemistry coupled with CFT~$= 1500$~\unit{\degreeCelsius} is essential to sustain the experimental 0.0664~kg/s post-mist burning surge (predicted 0.0645~kg/s with CO vs.~premature quenching to 0.0384~kg/s without CO).
+
+\begin{table}[!ht]
+\centering
+\caption[Three-way species and water-mist CO/CFT benchmark summary]{Three-way species and water-mist CO-coupling benchmark summary (preliminary local coarse-mesh) for VTT Technology~54 VINNOVA and UL FSRI Railcar campaigns.}
+\label{Expansion_Species_Table}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+Campaign / Metric (Fidelity)                             & Exp.   & \ct{master} & \ct{tier012} & \ct{proto-physics} & Notes \\ \hline \hline
+VTT T54 VINNOVA 60~s O$_2$ (Prelim, mol/mol)             & 0.1665 & 0.1544 & 0.1554 & 0.1544 & CFT~$= 1500$~\unit{\degreeCelsius} \\ \hline
+VTT T54 VINNOVA 60~s MLR (2-Step CO, Prelim, kg/s)       & 0.0664 & 0.0645 & 0.0364 & 0.0645 & $-2.9~\%$ (\ct{master}/P) \\ \hline
+VTT T54 VINNOVA 60~s MLR (No-CO, Prelim, kg/s)           & 0.0664 & 0.0384 & ---    & 0.0384 & Premature quench \\ \hline
+\end{tabular}
+\end{table}
+
 

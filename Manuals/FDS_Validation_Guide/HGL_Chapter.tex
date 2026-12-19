@@ -1568,5 +1568,31 @@ The HGL temperature and height for the WTC experiments were calculated from two 
 \label{HGL_Summary_2}
 \end{figure}
 
+\clearpage
+
+\section{Validation Expansion: Passenger Railcar, Timber Compartments, and Tunnel Ceiling-Jet Convergence}
+\label{Expansion_HGL_Section}
+
+Table~\ref{Expansion_HGL_Table} summarizes three-way compartment gas-temperature comparisons across five newly onboarded enclosure campaigns---UL FSRI E-Mobility Passenger Railcar (Sec.~\ref{UL_FSRI_Railcar_EMobility_Description}), UL FSRI Combustible Over-Pressure Cuboids (Sec.~\ref{UL_FSRI_Combustible_Overpressure_Description}), VTT Technology~54 VINNOVA Water-Mist Enclosure (Sec.~\ref{VTT_T54_VINNOVA_Mist_Description}), NIST CLT Compartments (Sec.~\ref{NIST_CLT_Compartments_Description}), and RISE Visible Mass Timber Report 2021:40 (Sec.~\ref{RISE_CLT_2021_40_Description})---together with the full two-grid tunnel backlayering thermal-front convergence study for opt-in P6 (\ct{CEILING_JET_TURB_MODEL=.TRUE.}, Sec.~\ref{Runehamar_2013_Deluge_Description}). Following v2.2 boundary-condition alignment (physical 24-stick 60~kW plywood ignition crib in UL Overpressure SmallVent and uninsulated 5~mm steel hall exterior cooling \ct{BACKING='VOID', TMP_BACK=21.4} in VTT~T54), all five preliminary coarse-mesh compartment benchmarks agree within $1~\%$ to $9.6~\%$ of experimental temperatures (Fig.~\ref{Expansion_3Way_Bias_Fig}), while P6 reduces two-grid tunnel backlayering thermal drift from $+18.0~\%$ (\ct{master}) and $+30.4~\%$ (\ct{tier012}) to $+4.1~\%$ ($5.40 \to 5.62$~m; Fig.~\ref{Expansion_Physics_6Panel_Fig}).
+
+\begin{table}[!ht]
+\centering
+\caption[Three-way HGL temperature and tunnel backlayering convergence summary]{Three-way enclosure gas temperature (preliminary local coarse-mesh, v2.2) and full two-grid tunnel backlayering thermal length ($L_{\rm bl}$ at $T > 50~\unit{\degreeCelsius}$) comparison across \ct{master}, \ct{tier012}, and \ct{proto-physics}.}
+\label{Expansion_HGL_Table}
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+Campaign / Metric (Fidelity)                          & Exp.  & \ct{master} & \ct{tier012} & \ct{proto-physics} & Notes \\ \hline \hline
+UL Railcar Exp~1 \ct{1TC1} (Prelim, \unit{\degreeCelsius}) & 650.0 & 601.1 & 599.8 & 601.1 & $\pm 15~\%$ Exp \\ \hline
+UL Railcar Exp~1 \ct{2TC1} (Prelim, \unit{\degreeCelsius}) & 510.0 & 491.2 & 481.9 & 491.2 & Mid-aisle \\ \hline
+UL Overpressure SmallVent (Prelim, \unit{\degreeCelsius})  & 380.0 & 416.3 & 434.6 & 416.3 & 60~kW crib (+9.6~\%) \\ \hline
+UL Overpressure LargeVent (Prelim, \unit{\degreeCelsius})  & 165.0 & 149.8 & 140.3 & 149.8 & Well-vent. \\ \hline
+VTT T54 VINNOVA 72~s $T_{\rm avg}$ (Prelim, \unit{\degreeCelsius}) & 80.1 & 80.3 & 64.9 & 83.0 & Unins. steel hall \\ \hline
+NIST CLT 1-1 Rear TC (Prelim, \unit{\degreeCelsius})       & 580.0 & 628.8 & 666.3 & 628.8 & Early ramp \\ \hline
+RISE CLT T1 Center TC (Prelim, \unit{\degreeCelsius})      & 550.0 & 542.3 & 465.6 & 542.3 & Early ramp \\ \hline \hline
+Tunnel $L_{\rm bl}$, $\dx = 0.4$~m (Full, m)               & ---   & 8.405 & 8.637 & 5.400 & P6 on \\ \hline
+Tunnel $L_{\rm bl}$, $\dx = 0.2$~m (Full, m)               & ---   & 9.922 & 11.264 & 5.621 & Drift $+4.1~\%$ \\ \hline
+\end{tabular}
+\end{table}
+
 
 
