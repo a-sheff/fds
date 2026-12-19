@@ -2829,6 +2829,9 @@ INTEGER, PARAMETER :: N_EXP_WEIGHT=40000                    !< Number of interva
 REAL(EB), PARAMETER :: TAU_EXP_WEIGHT=40._EB                !< Optical depth covered by the EXPONENTIAL weight table
 REAL(EB) :: EXP_WEIGHT(0:N_EXP_WEIGHT)                      !< w(tau)=1/(1-exp(-tau))-1/tau at tau=I*TAU_EXP_WEIGHT/N_EXP_WEIGHT
 REAL(EB) :: RDTAU_EXP_WEIGHT                                !< 1/(table spacing)
+INTEGER, PARAMETER :: N_ORIENT_INTP=4                       !< Number of nearest angles for narrow-FOV fallback interpolation
+INTEGER, ALLOCATABLE, DIMENSION(:,:) :: ORIENT_INTP_IDX     !< (IO,1:N_INTP) Nearest incoming angle indices per orientation
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: ORIENT_INTP_WGT    !< (IO,1:N_INTP) Inverse-distance-squared weights per orientation
 
 CONTAINS
 
@@ -3538,10 +3541,11 @@ END SUBROUTINE CHECK_FOR_MIRROR_BOUNDARY
 SUBROUTINE CALCULATE_DIRECTION_COEFFICIENTS()
 USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
 
-INTEGER  :: NRA,N,NN,NI,K,IO,I,IERR
+INTEGER  :: NRA,N,NN,NI,K,IO,I,IERR,N_INTP,I_INTP,IDX_N
 REAL(EB) :: TNOW,AXIS(3),MERIDIAN(3), AZIMUTH(3),E1(3),E2(3),REF(3),PSI,DLO,MAGTMP,RNDNUM(3)
 REAL(EB) :: PROJ_SUM_X, PROJ_SUM_Y, PROJ_SUM_Z
 REAL(EB) :: REFLECTED_DIRECTION(3), DOT_MAX, DOT_TMP
+REAL(EB) :: DUMMY_COS(NUMBER_RADIATION_ANGLES),DIST,WSUM
 
 TNOW=CURRENT_TIME()
 
@@ -3682,8 +3686,11 @@ ENDIF
 ! DLO is the integral of the orientation vector dotted with the directional solid angle of the radiation directions.
 ! VIEW_ANGLE_FACTOR is the reduction of the radiation due to a view angle less than 180, like a narrow field of view radiometer.
 IF (SOLID_PARTICLES) THEN
+   N_INTP = MIN(N_ORIENT_INTP,NRA)
    IF (.NOT. ALLOCATED(NEAREST_RADIATION_ANGLE)) ALLOCATE(NEAREST_RADIATION_ANGLE(N_ORIENTATION_VECTOR))
    IF (.NOT. ALLOCATED(VIEW_ANGLE_FACTOR)) ALLOCATE(VIEW_ANGLE_FACTOR(N_ORIENTATION_VECTOR))
+   IF (.NOT. ALLOCATED(ORIENT_INTP_IDX)) ALLOCATE(ORIENT_INTP_IDX(N_ORIENTATION_VECTOR,N_INTP))
+   IF (.NOT. ALLOCATED(ORIENT_INTP_WGT)) ALLOCATE(ORIENT_INTP_WGT(N_ORIENTATION_VECTOR,N_INTP))
    VIEW_ANGLE_FACTOR = 0._EB
    DO IO=1,N_ORIENTATION_VECTOR
       DLO = 0._EB
@@ -3695,7 +3702,22 @@ IF (SOLID_PARTICLES) THEN
             DLO = DLO - (ORIENTATION_VECTOR(1,IO)*DLX(N) + ORIENTATION_VECTOR(2,IO)*DLY(N) + ORIENTATION_VECTOR(3,IO)*DLZ(N))
       ENDDO
       NEAREST_RADIATION_ANGLE(IO) = MINLOC(DLO_ORIENTATION(IO,1:NRA),DIM=1)
-      VIEW_ANGLE_FACTOR(IO) = PI/DLO
+      IF (DLO > TWO_EPSILON_EB) THEN
+         VIEW_ANGLE_FACTOR(IO) = PI/DLO
+      ELSE
+         VIEW_ANGLE_FACTOR(IO) = 0._EB
+         DUMMY_COS(1:NRA) = -DLO_ORIENTATION(IO,1:NRA)
+         WSUM = 0._EB
+         DO I_INTP=1,N_INTP
+            IDX_N = MAXLOC(DUMMY_COS(1:NRA),DIM=1)
+            ORIENT_INTP_IDX(IO,I_INTP) = IDX_N
+            DIST = MAX(1._EB - DUMMY_COS(IDX_N), TWO_EPSILON_EB)
+            ORIENT_INTP_WGT(IO,I_INTP) = 1._EB/(DIST*DIST)
+            WSUM = WSUM + ORIENT_INTP_WGT(IO,I_INTP)
+            DUMMY_COS(IDX_N) = -HUGE(1._EB)
+         ENDDO
+         ORIENT_INTP_WGT(IO,1:N_INTP) = ORIENT_INTP_WGT(IO,1:N_INTP)/WSUM
+      ENDIF
    ENDDO
 ENDIF
 T_USED(9)=T_USED(9)+CURRENT_TIME()-TNOW
@@ -4347,8 +4369,9 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 REAL(EB) :: RDLANG(3)                                ! 1/|direction cosine| of the current angle (EXPONENTIAL)
 REAL(EB) :: DT_AVG                                   ! Averaging interval of the running average on this mesh (s)
 LOGICAL :: DLANG_OK(3)                               ! |direction cosine| > TWO_EPSILON_EB
-INTEGER :: IID,JJD,KKD,IP
-LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP
+INTEGER :: IID,JJD,KKD,IP,N_INTP_ORIENT,I_INTP,IDX_N,RAMP_IDX(N_ORIENT_INTP)
+REAL(EB) :: DUMMY_COS(NUMBER_RADIATION_ANGLES),RAMP_WGT(N_ORIENT_INTP),DIST,WSUM
+LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP, USE_FOV_FALLBACK
 TYPE (OMESH_TYPE), POINTER :: M2
 TYPE(SURFACE_TYPE), POINTER :: SF
 TYPE(VENTS_TYPE), POINTER :: VT
@@ -5415,22 +5438,38 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      ENDIF
                   ENDIF
 
-                  IF(IS_PARTICLE_ORIENTATION_RAMP) THEN
+                  IO = LP%ORIENTATION_INDEX
+                  IF (IS_PARTICLE_ORIENTATION_RAMP) THEN
                      COS_DLO = -DOT_PRODUCT(TEMP_ORIENTATION(1:3),DLANG(1:3,N))
+                     USE_FOV_FALLBACK = VIEW_ANGLE_FACTOR(IO) <= TWO_EPSILON_EB .OR. &
+                                        .NOT. ANY(-(TEMP_ORIENTATION(1)*DLANG(1,1:NRA) + &
+                                                    TEMP_ORIENTATION(2)*DLANG(2,1:NRA) + &
+                                                    TEMP_ORIENTATION(3)*DLANG(3,1:NRA)) > COS_HALF_VIEW_ANGLE(IO))
                   ELSE
-                     COS_DLO = -DLO_ORIENTATION(LP%ORIENTATION_INDEX,N)
+                     COS_DLO = -DLO_ORIENTATION(IO,N)
+                     USE_FOV_FALLBACK = VIEW_ANGLE_FACTOR(IO) <= TWO_EPSILON_EB
                   ENDIF
 
-                  IF (COS_DLO > COS_HALF_VIEW_ANGLE(LP%ORIENTATION_INDEX)) THEN
-                     DLO = -(TEMP_ORIENTATION(1)*DLX(N) + TEMP_ORIENTATION(2)*DLY(N) + TEMP_ORIENTATION(3)*DLZ(N))
+                  IF (USE_FOV_FALLBACK) THEN
                      BR => BOUNDARY_RADIA(LP%BR_INDEX)
                      IF (LPC%MASSLESS_TARGET) THEN
-                        BR%BAND(IBND)%ILW(N) = DLO * IL(BC%IIG,BC%JJG,BC%KKG) * VIEW_ANGLE_FACTOR(LP%ORIENTATION_INDEX)
-                        IF (N==NEAREST_RADIATION_ANGLE(LP%ORIENTATION_INDEX)) &
+                        BR%BAND(IBND)%ILW(N) = IL(BC%IIG,BC%JJG,BC%KKG)
+                        IF (.NOT.IS_PARTICLE_ORIENTATION_RAMP .AND. N==NEAREST_RADIATION_ANGLE(IO)) &
                            BR%IL(IBND) = IL(BC%IIG,BC%JJG,BC%KKG)
                      ELSE
                         ! IL_UP does not account for the absorption of radiation within the cell occupied by the particle
-                        BR%BAND(IBND)%ILW(N) = DLO * IL_UP(BC%IIG,BC%JJG,BC%KKG) * VIEW_ANGLE_FACTOR(LP%ORIENTATION_INDEX)
+                        BR%BAND(IBND)%ILW(N) = IL_UP(BC%IIG,BC%JJG,BC%KKG)
+                     ENDIF
+                  ELSEIF (COS_DLO > COS_HALF_VIEW_ANGLE(IO)) THEN
+                     DLO = -(TEMP_ORIENTATION(1)*DLX(N) + TEMP_ORIENTATION(2)*DLY(N) + TEMP_ORIENTATION(3)*DLZ(N))
+                     BR => BOUNDARY_RADIA(LP%BR_INDEX)
+                     IF (LPC%MASSLESS_TARGET) THEN
+                        BR%BAND(IBND)%ILW(N) = DLO * IL(BC%IIG,BC%JJG,BC%KKG) * VIEW_ANGLE_FACTOR(IO)
+                        IF (N==NEAREST_RADIATION_ANGLE(IO)) &
+                           BR%IL(IBND) = IL(BC%IIG,BC%JJG,BC%KKG)
+                     ELSE
+                        ! IL_UP does not account for the absorption of radiation within the cell occupied by the particle
+                        BR%BAND(IBND)%ILW(N) = DLO * IL_UP(BC%IIG,BC%JJG,BC%KKG) * VIEW_ANGLE_FACTOR(IO)
                      ENDIF
                   ENDIF
                ENDDO PARTICLE_RADIATION_LOOP
@@ -5626,8 +5665,35 @@ FINISH_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
                      ENDDO
                   ENDIF
                ENDIF
+               N_INTP_ORIENT = MIN(N_ORIENT_INTP,NRA)
+               IF (IS_PARTICLE_ORIENTATION_RAMP) THEN
+                  USE_FOV_FALLBACK = VIEW_ANGLE_FACTOR(IO) <= TWO_EPSILON_EB .OR. &
+                                     .NOT. ANY(-COS_DLO_ARR(1:NRA) > COS_HALF_VIEW_ANGLE(IO))
+                  IF (USE_FOV_FALLBACK) THEN
+                     DUMMY_COS(1:NRA) = -COS_DLO_ARR(1:NRA)
+                     WSUM = 0._EB
+                     DO I_INTP=1,N_INTP_ORIENT
+                        IDX_N = MAXLOC(DUMMY_COS(1:NRA),DIM=1)
+                        RAMP_IDX(I_INTP) = IDX_N
+                        DIST = MAX(1._EB - DUMMY_COS(IDX_N), TWO_EPSILON_EB)
+                        RAMP_WGT(I_INTP) = 1._EB/(DIST*DIST)
+                        WSUM = WSUM + RAMP_WGT(I_INTP)
+                        DUMMY_COS(IDX_N) = -HUGE(1._EB)
+                     ENDDO
+                     RAMP_WGT(1:N_INTP_ORIENT) = RAMP_WGT(1:N_INTP_ORIENT)/WSUM
+                  ENDIF
+               ELSE
+                  USE_FOV_FALLBACK = VIEW_ANGLE_FACTOR(IO) <= TWO_EPSILON_EB
+               ENDIF
                DO IBND=1,NUMBER_SPECTRAL_BANDS
-                  IF (IS_PARTICLE_ORIENTATION_RAMP) THEN
+                  IF (USE_FOV_FALLBACK) THEN
+                     IF (IS_PARTICLE_ORIENTATION_RAMP) THEN
+                        SUMILW = (PI/WEIGH_CYL)*SUM(RAMP_WGT(1:N_INTP_ORIENT)*BR%BAND(IBND)%ILW(RAMP_IDX(1:N_INTP_ORIENT)))
+                     ELSE
+                        SUMILW = (PI/WEIGH_CYL)*SUM(ORIENT_INTP_WGT(IO,1:N_INTP_ORIENT)* &
+                                                    BR%BAND(IBND)%ILW(ORIENT_INTP_IDX(IO,1:N_INTP_ORIENT)))
+                     ENDIF
+                  ELSEIF (IS_PARTICLE_ORIENTATION_RAMP) THEN
                      SUMILW = SUM(BR%BAND(IBND)%ILW,MASK = -COS_DLO_ARR(:) > COS_HALF_VIEW_ANGLE(IO))
                   ELSE
                      SUMILW = SUM(BR%BAND(IBND)%ILW,MASK = -DLO_ORIENTATION(IO,:) > COS_HALF_VIEW_ANGLE(IO))
