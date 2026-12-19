@@ -1,0 +1,32 @@
+fuel_id,chemical_formula,category,configuration,diameter_m,hrr_kw,x_o2_vol,chi_r_measured,chi_r_uncertainty,soot_yield_g_g,source_reference,fds_validation_dataset
+METHANOL,CH3OH,Alcohol,Open pool,0.07,0.58,0.209,0.170,0.020,0.001,"Tewarson SFPE Handbook 5th Ed. (benchtop)",Pool_Fires
+METHANOL,CH3OH,Alcohol,Open pool,0.305,19.2,0.209,0.220,0.020,0.001,"Hamins et al. (1994); Kim et al. (2019); Paul et al. (2024)",NIST_Pool_Fires
+METHANOL,CH3OH,Alcohol,Open pool,1.00,267.0,0.209,0.195,0.025,0.001,"Klassen & Gore (1992) NIST 1 m Methanol Pool",NIST_Pool_Fires
+METHANOL,CH3OH,Alcohol,Open pool,2.00,1150.0,0.209,0.165,0.025,0.001,"Koseki (1989) Medium-Scale Alcohol Pool Fires",Pool_Fires
+ETHANOL,C2H5OH,Alcohol,Open pool,0.305,27.5,0.209,0.200,0.020,0.008,"Kim, Lee & Hamins (2019) Fire Safety J. 107:44-53",NIST_Pool_Fires
+ACETONE,C3H6O,Ketone,Open pool,0.305,40.8,0.209,0.270,0.025,0.014,"Kim, Lee & Hamins (2019) Fire Safety J. 107:44-53",NIST_Pool_Fires
+METHANE,CH4,Alkane gas,Open sand burner,0.30,25.0,0.209,0.160,0.020,0.001,"Hamins, Konishi, Bundy, Johnsson (2008)",Hamins_Gas_Burners
+METHANE,CH4,Alkane gas,Open sand burner,0.37,50.0,0.209,0.200,0.020,0.002,"McCaffrey (1979) / NIST Calibration Burners",McCaffrey_Plume
+METHANE,CH4,Alkane gas,Open burner,1.00,1000.0,0.209,0.230,0.030,0.004,"Tieszen et al. Sandia 1 m Methane Plume",Sandia_Methane_Burner
+METHANE_LNG,CH4,Cryogenic LNG,Large open pool,35.0,1450000.0,0.209,0.120,0.035,0.010,"Nedelka et al. (1989) Montoir 35 m LNG Pool (smoke blockage)",Montoir_LNG_Fires
+PROPANE,C3H8,Alkane gas,Open burner,0.30,20.0,0.209,0.260,0.025,0.024,"Hamins et al. (2008) / NIST 30 cm Propane",NIST_Pool_Fires
+PROPANE,C3H8,Alkane gas,Open burner,0.30,50.0,0.209,0.300,0.025,0.024,"Hamins et al. (2008) / NIST 30 cm Propane",NIST_Pool_Fires
+PROPANE,C3H8,Alkane gas,Under-ventilated enclosure,0.38,150.0,0.150,0.210,0.030,0.032,"UMD Line Burner O2-Depleted Propane",UMD_Line_Burner
+ETHYLENE,C2H4,Alkene gas,Enclosed burner (21% O2),0.152,15.0,0.209,0.340,0.020,0.043,"Zeng, Chatterjee & Wang (2019); Paul et al. (2024)",FM_Burner
+ETHYLENE,C2H4,Alkene gas,Enclosed burner (19% O2),0.152,15.0,0.190,0.307,0.020,0.040,"Zeng, Chatterjee & Wang (2019) MaCFP-4 Radiation",FM_Burner
+ETHYLENE,C2H4,Alkene gas,Enclosed burner (17% O2),0.152,15.0,0.171,0.263,0.020,0.035,"Zeng, Chatterjee & Wang (2019) MaCFP-4 Radiation",FM_Burner
+ETHYLENE,C2H4,Alkene gas,Enclosed burner (15% O2),0.152,15.0,0.151,0.205,0.020,0.026,"Zeng, Chatterjee & Wang (2019) MaCFP-4 Radiation",FM_Burner
+ETHYLENE,C2H4,Alkene gas,Enclosed burner (13% O2),0.152,15.0,0.131,0.142,0.020,0.014,"Zeng, Chatterjee & Wang (2019) MaCFP-4 Radiation",FM_Burner
+PROPYLENE,C3H6,Alkene gas,Open burner,0.152,15.0,0.209,0.380,0.025,0.060,"FM 15 cm Burner Propylene",FM_Burner
+HEPTANE,C7H16,Alkane liquid,Open pool (small),0.10,4.2,0.209,0.310,0.025,0.037,"Tewarson SFPE Handbook / Koseki & Yumoto (1988)",Pool_Fires
+HEPTANE,C7H16,Alkane liquid,Open pool (medium),0.30,45.0,0.209,0.350,0.025,0.037,"Hamins et al. (1994) 30 cm Heptane Pool",NIST_Pool_Fires
+HEPTANE,C7H16,Alkane liquid,Open pool (1 m),1.00,1900.0,0.209,0.340,0.030,0.037,"Koseki & Yumoto (1988) 1 m Heptane Pool",Pool_Fires
+HEPTANE,C7H16,Alkane liquid,Open pool (2.7 m),2.70,18500.0,0.209,0.260,0.035,0.037,"Koseki & Yumoto (1988) Smoke-Obscured Pool Regime",Pool_Fires
+HEPTANE,C7H16,Alkane liquid,Open pool (6 m),6.00,98000.0,0.209,0.150,0.040,0.040,"Koseki & Yumoto (1988) Large Soot-Blocked Pool",Pool_Fires
+HEPTANE,C7H16,Alkane liquid,ISO 9705 compartment (under-vent),0.50,1500.0,0.120,0.240,0.040,0.065,"NIST FSE 2008 Under-Ventilated ISO 9705 Heptane",NIST_FSE_2008
+TOLUENE,C7H8,Aromatic liquid,Open pool (medium),0.30,42.0,0.209,0.390,0.030,0.178,"Hamins et al. (1994); Koseki (1989)",Pool_Fires
+TOLUENE,C7H8,Aromatic liquid,Open pool (2 m),2.00,4800.0,0.209,0.170,0.040,0.185,"Koseki (1989) Heavy Soot Shielding Regime",Pool_Fires
+JP8_KEROSENE,C12H23,Aviation fuel,Large open pool,5.00,52000.0,0.209,0.140,0.040,0.070,"Gritzo et al. Sandia Large Pool Fire",Sandia_Pool_Fires
+PMMA,C5H8O2,Polymer solid,Open horizontal slab,0.30,28.0,0.209,0.330,0.025,0.022,"UL FSRI Surface Radiation / Tewarson",UL_FSRI_Surface_Radiation
+WOOD_CRIB_SPRUCE,CH1.7O0.74,Cellulosic solid,Open burn,0.60,180.0,0.209,0.290,0.030,0.015,"MaCFP-4 Wood / Ingason & De Ris",MaCFP_4_Wood
+POLYURETHANE_FOAM,CH1.8O0.3N0.06,Flexible foam,Open furniture slab,0.50,220.0,0.209,0.370,0.035,0.130,"UL FSRI Surface Radiation Series",UL_FSRI_Surface_Radiation

@@ -916,6 +916,15 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: SWG_MODEL=.FALSE.      !< Step-Wise Gray (Paul et al. 5- or 10-band) spectral model
+LOGICAL :: FSK_MODEL=.FALSE.      !< Full-Spectrum Correlated-k (8- or 16-quadrature) spectral model
+LOGICAL :: PREDICTIVE_CHI_R=.FALSE. !< First-principles 4*sigma*kappa*T^4 emission without fixed CHI_R clamping
+LOGICAL :: WRITE_RAD_BUDGET=.FALSE. !< Write domain-integrated radiation budget CSV (Paul et al. Tables 2-3)
+
+INTEGER :: NUMBER_SWG_BANDS=10    !< Number of Step-Wise Gray bands (5 or 10)
+INTEGER :: NUMBER_FSK_QUADS=16    !< Number of FSK Gauss-Legendre quadrature points (8 or 16)
+INTEGER :: BAND_INCREMENT=1       !< Number of radiation calls to cycle across spectral bands
+INTEGER :: BAND_INC_COUNTER=0     !< Running counter for band-interleaved RTE sweeps
 
 END MODULE RADCONS
 
