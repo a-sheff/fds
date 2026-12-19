@@ -1010,6 +1010,9 @@ TYPE SURFACE_TYPE
    LOGICAL :: ALLOW_UNDERSIDE_PARTICLES=.FALSE.      !< Allow droplets to move along downward facing surfaces
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
    LOGICAL :: SKIP_INRAD = .FALSE.                   !< Only apply external flux to a surface
+   LOGICAL :: SGS_FLAME_SPREAD = .FALSE.             !< Enable subgrid-scale flame-sheet heat flux model
+   REAL(EB) :: SGS_FLAME_FLUX_MAX = 30._EB           !< Peak unresolved near-wall flame-sheet heat flux (kW/m2)
+   REAL(EB) :: SGS_PREHEAT_LENGTH = 0.005_EB         !< Characteristic laminar flame preheat zone length (m)
    INTEGER :: GEOMETRY,BACKING,PROFILE,HEAT_TRANSFER_MODEL=0,NEAR_WALL_TURB_MODEL=5
    CHARACTER(LABEL_LENGTH) :: PART_ID
    CHARACTER(LABEL_LENGTH) :: ID,TEXTURE_MAP,LEAK_PATH_ID(2)
