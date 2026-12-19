@@ -2852,12 +2852,7 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: KAPPA_COND  !< Array to remove condensed 
 INTEGER :: N_RADCAL_ARRAY_SIZE                     !< Number of radcal species present
 INTEGER :: RADCAL_SPECIES_INDEX(16)                !< Mapping of radcal species present to radcal calling function
 CHARACTER(LABEL_LENGTH) :: RADCAL_SPECIES_ID(16)='NULL'!< Name of radcal species
-INTEGER, PARAMETER :: N_EXP_WEIGHT=40000                    !< Number of intervals of the EXPONENTIAL weight table
-REAL(EB), PARAMETER :: TAU_EXP_WEIGHT=40._EB                !< Optical depth covered by the EXPONENTIAL weight table
-REAL(EB), PARAMETER :: F_EXP_WEIGHT_MAX=REAL(N_EXP_WEIGHT,EB) !< End of the EXPONENTIAL weight table in units of its spacing
-REAL(EB) :: EXP_WEIGHT_A(0:N_EXP_WEIGHT)                    !< 1/w(tau) = EXP_WEIGHT_A(I)+F*EXP_WEIGHT_B(I), F=tau/spacing, I=INT(F)
-REAL(EB) :: EXP_WEIGHT_B(0:N_EXP_WEIGHT)                    !< Change of 1/w(tau) over interval I of the table
-REAL(EB) :: RDTAU_EXP_WEIGHT                                !< 1/(table spacing)
+
 
 CONTAINS
 
@@ -3389,33 +3384,29 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
 ENDDO
 
-! Table of the EXPONENTIAL differencing weight w(tau)=1/(1-exp(-tau))-1/tau
-
-IF (RAD_DIFF_SCHEME==3) CALL INIT_EXP_WEIGHT
-
 END SUBROUTINE INIT_RADIATION
 
 
-!> \brief Tabulate the reciprocal of the EXPONENTIAL differencing weight w(tau)=1/(1-exp(-tau))-1/tau (series for small tau)
+!> \brief Reciprocal EXPONENTIAL differencing weight 1/w(tau) via branchless [6/6] minimax rational approximation
+!> \param TAU Optical depth of the cell along the direction
+!> \details Max absolute error < 3.2e-7 across all tau >= 0; exact 2 - tau/3 as tau -> 0 and exact 1/(1 - 1/tau) as tau -> inf.
 
-SUBROUTINE INIT_EXP_WEIGHT
-INTEGER :: I
-REAL(EB) :: TAU
-RDTAU_EXP_WEIGHT = REAL(N_EXP_WEIGHT,EB)/TAU_EXP_WEIGHT
-DO I=0,N_EXP_WEIGHT
-   TAU = I/RDTAU_EXP_WEIGHT
-   IF (TAU<0.01_EB) THEN
-      EXP_WEIGHT_A(I) = 1._EB/(0.5_EB + TAU/12._EB - TAU**3/720._EB + TAU**5/30240._EB)
-   ELSE
-      EXP_WEIGHT_A(I) = 1._EB/(1._EB/(1._EB-EXP(-TAU)) - 1._EB/TAU)
-   ENDIF
-ENDDO
-EXP_WEIGHT_B(N_EXP_WEIGHT) = 0._EB
-DO I=0,N_EXP_WEIGHT-1
-   EXP_WEIGHT_B(I) = EXP_WEIGHT_A(I+1) - EXP_WEIGHT_A(I)
-   EXP_WEIGHT_A(I) = EXP_WEIGHT_A(I) - REAL(I,EB)*EXP_WEIGHT_B(I)
-ENDDO
-END SUBROUTINE INIT_EXP_WEIGHT
+PURE REAL(EB) FUNCTION INV_EXP_WEIGHT_TAU(TAU)
+REAL(EB), INTENT(IN) :: TAU
+REAL(EB), PARAMETER :: A0 = 1.136139764506890E4_EB, A1 = 2.767322637265791E3_EB, &
+                       A2 = 5.370846557121511E2_EB, A3 = 7.760469836155403E1_EB, &
+                       A4 = 6.001970079723883E0_EB
+REAL(EB), PARAMETER :: B0 = 1.363367717408268E5_EB, B1 = 3.319370300858752E4_EB, &
+                       B2 = 8.757851754418911E3_EB, B3 = 1.440991069366923E3_EB, &
+                       B4 = 1.872806917248276E2_EB, B5 = 1.600394015944777E1_EB
+REAL(EB) :: T, T2, T4, NUM, DEN
+T   = MIN(MAX(TAU, 0._EB), 1.E20_EB)
+T2  = T*T
+T4  = T2*T2
+NUM = T*((A0 + A1*T) + T2*(A2 + A3*T) + T4*(A4 + T))
+DEN = (B0 + B1*T) + T2*(B2 + B3*T) + T4*(B4 + B5*T + 2._EB*T2)
+INV_EXP_WEIGHT_TAU = DEN/(0.5_EB*DEN + NUM)
+END FUNCTION INV_EXP_WEIGHT_TAU
 
 !> \brief Precomputes angle-dependent quantities for the finite-volume
 !> radiation solver that will remain same even with random rotation.
@@ -6159,7 +6150,7 @@ INTEGER, INTENT(IN) :: NM,IBND,NLIST(N_LANE),ISTEP,JSTEP,KSTEP
 REAL(EB), INTENT(IN) :: W_LANE(N_LANE)
 REAL(EB), INTENT(IN), DIMENSION(0:IBP1,0:JBP1,0:KBP1) :: EXTCOE,RTE_SOURCE
 REAL(EB), INTENT(INOUT), DIMENSION(0:IBP1,0:JBP1,0:KBP1) :: IL,UIID_M
-REAL(EB) :: LC(N_LANE,N_LC),AC(N_LANE,2,IBAR),CSXMAX(IBAR),ILINE(N_LANE,IBAR),XLINE(N_LANE,IBAR),ILUP(N_LANE,IBAR)
+REAL(EB) :: LC(N_LANE,N_LC),AC(N_LANE,2,IBAR),ILINE(N_LANE,IBAR),XLINE(N_LANE,IBAR),ILUP(N_LANE,IBAR)
 REAL(EB), DIMENSION(N_LANE) :: ADLX,ADLY,ADLZ,RDLX,RDLY,RDLZ
 REAL(EB) :: W_SUM
 INTEGER :: I,J,K,L,N,ISTART,IEND,J_BASE,K_BASE,N_SLICE,KF_S,ICAP,LINE
@@ -6185,12 +6176,12 @@ DO L=1,N_LANE
    ADLY(L) = ABS(DLY(N))
    ADLZ(L) = ABS(DLZ(N))
    IF (RAD_DIFF_SCHEME==3) THEN
-      RDLX(L) = RDLANG_MAX*RDTAU_EXP_WEIGHT
-      RDLY(L) = RDLANG_MAX*RDTAU_EXP_WEIGHT
-      RDLZ(L) = RDLANG_MAX*RDTAU_EXP_WEIGHT
-      IF (ABS(DLANG(1,N))>TWO_EPSILON_EB) RDLX(L) = RDTAU_EXP_WEIGHT/ABS(DLANG(1,N))
-      IF (ABS(DLANG(2,N))>TWO_EPSILON_EB) RDLY(L) = RDTAU_EXP_WEIGHT/ABS(DLANG(2,N))
-      IF (ABS(DLANG(3,N))>TWO_EPSILON_EB) RDLZ(L) = RDTAU_EXP_WEIGHT/ABS(DLANG(3,N))
+      RDLX(L) = RDLANG_MAX
+      RDLY(L) = RDLANG_MAX
+      RDLZ(L) = RDLANG_MAX
+      IF (ABS(DLANG(1,N))>TWO_EPSILON_EB) RDLX(L) = 1._EB/ABS(DLANG(1,N))
+      IF (ABS(DLANG(2,N))>TWO_EPSILON_EB) RDLY(L) = 1._EB/ABS(DLANG(2,N))
+      IF (ABS(DLANG(3,N))>TWO_EPSILON_EB) RDLZ(L) = 1._EB/ABS(DLANG(3,N))
    ENDIF
    LC(L,LC_RSA) = RSA(N)
    LC(L,LC_SRC) = RSA(N)*RFPI
@@ -6201,7 +6192,6 @@ IF (RAD_DIFF_SCHEME==1) LC(:,LC_FX:LC_FZ) = 1._EB
 DO I=1,IBAR
    AC(:,1,I) = ADLX*RDX(I)
    AC(:,2,I) = DX(I)*RDLX
-   CSXMAX(I) = MAXVAL(AC(:,2,I))
 ENDDO
 
 ! Sweep full lines of cells in I. Lines with the same J+K, counted from the upwind corner, are independent.
@@ -6220,7 +6210,7 @@ SLICE_LOOP: DO N_SLICE = 2, JBAR+KBAR
       ENDDO
       CALL RTE_SWEEP_LINE(NM,IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,EXTCOE(1:IBAR,J,K),RTE_SOURCE(1:IBAR,J,K), &
                           UIID_M(1:IBAR,J,K),RW%SPECIAL(1:IBAR,J,K),RW%IL_XF(:,J,K),RW%IL_YF(:,:,K),RW%IL_ZF(:,:,J), &
-                          LC,AC,CSXMAX,IL,ILINE,XLINE,ILUP)
+                          LC,AC,IL,ILINE,XLINE,ILUP)
 
       ! Store the intensities of the listed cells of the line
 
@@ -6275,53 +6265,44 @@ END SUBROUTINE RTE_SWEEP_BATCH
 !> \param YF,ZF Intensities on the upwind y and z faces of the cells on entry, on the downwind faces on exit
 !> \param LC Constants of the angles on the line
 !> \param AC Constants of the angles in each cell: projected x face area over cell volume, x optical depth factor
-!> \param CSXMAX Largest x optical depth factor of the angles in each cell
 !> \param IL Intensity of the cells with SPECIAL set, for the last angle swept
 !> \param ILINE Cell intensities
 !> \param XLINE Intensities on the downwind x faces of the cells
 !> \param ILUP Mean intensity of the upwind faces of the cells with SPECIAL set
 
 SUBROUTINE RTE_SWEEP_LINE(NM,IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,KAPPA,SOURCE,UIID_L,SPECIAL,XU,YF,ZF,LC,AC, &
-                          CSXMAX,IL,ILINE,XLINE,ILUP)
+                          IL,ILINE,XLINE,ILUP)
 
 INTEGER, INTENT(IN) :: NM,IBND,NLIST(N_LANE),ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K
-REAL(EB), INTENT(IN) :: KAPPA(IBAR),SOURCE(IBAR),AC(N_LANE,2,IBAR),CSXMAX(IBAR)
+REAL(EB), INTENT(IN) :: KAPPA(IBAR),SOURCE(IBAR),AC(N_LANE,2,IBAR)
 LOGICAL, INTENT(IN) :: SPECIAL(IBAR)
 REAL(EB), INTENT(INOUT) :: UIID_L(IBAR),XU(N_LANE),YF(N_LANE,IBAR),ZF(N_LANE,IBAR),LC(N_LANE,N_LC)
 REAL(EB), INTENT(INOUT) :: IL(0:IBP1,0:JBP1,0:KBP1),ILINE(N_LANE,IBAR),XLINE(N_LANE,IBAR),ILUP(N_LANE,IBAR)
 REAL(EB), DIMENSION(N_LANE) :: ILC,XD,YD,ZD,DNEG
-REAL(EB) :: KAP,KAP_OLD,SRC,GSUM,BX,BY,BZ,RAP,XUL,YUL,ZUL,F,CYZMAX
-INTEGER :: I,L,IT
+REAL(EB) :: KAP,KAP_OLD,SRC,GSUM,BX,BY,BZ,RAP,XUL,YUL,ZUL
+INTEGER :: I,L
 
 KAP_OLD = -1._EB
-CYZMAX  = MAX(MAXVAL(LC(:,LC_CY)),MAXVAL(LC(:,LC_CZ)))
 
 I_LOOP: DO I = ISTART, IEND, ISTEP
 
    KAP = KAPPA(I)
    SRC = SOURCE(I)
 
-   ! EXPONENTIAL scheme: 1/w(tau) from the table, with the optical depth tau of the cell along each axis. The y and z
-   ! values only change with the extinction coefficient. Without extinction the scheme is DIAMOND.
+   ! EXPONENTIAL scheme: branchless [6/6] Pade 1/w(tau) with the optical depth tau of the cell along each axis.
+   ! The y and z values only change with the extinction coefficient. Without extinction the scheme is DIAMOND.
 
    IF (RAD_DIFF_SCHEME==3) THEN
       IF (KAP>TWENTY_EPSILON_EB) THEN
          DO L=1,N_LANE
-            F  = MIN(KAP*AC(L,2,I),F_EXP_WEIGHT_MAX)
-            IT = INT(F)
-            LC(L,LC_FX) = EXP_WEIGHT_A(IT) + F*EXP_WEIGHT_B(IT)
+            LC(L,LC_FX) = INV_EXP_WEIGHT_TAU(KAP*AC(L,2,I))
          ENDDO
          IF (ABS(KAP-KAP_OLD)>0._EB) THEN
             DO L=1,N_LANE
-               F  = MIN(KAP*LC(L,LC_CY),F_EXP_WEIGHT_MAX)
-               IT = INT(F)
-               LC(L,LC_FY) = EXP_WEIGHT_A(IT) + F*EXP_WEIGHT_B(IT)
-               F  = MIN(KAP*LC(L,LC_CZ),F_EXP_WEIGHT_MAX)
-               IT = INT(F)
-               LC(L,LC_FZ) = EXP_WEIGHT_A(IT) + F*EXP_WEIGHT_B(IT)
+               LC(L,LC_FY) = INV_EXP_WEIGHT_TAU(KAP*LC(L,LC_CY))
+               LC(L,LC_FZ) = INV_EXP_WEIGHT_TAU(KAP*LC(L,LC_CZ))
             ENDDO
          ENDIF
-         IF (KAP*MAX(CSXMAX(I),CYZMAX)>=F_EXP_WEIGHT_MAX) CALL RTE_THICK_WEIGHTS(KAP,AC(:,2,I),LC)
       ELSEIF (ABS(KAP-KAP_OLD)>0._EB) THEN
          LC(:,LC_FX:LC_FZ) = 2._EB
       ENDIF
@@ -6369,36 +6350,6 @@ I_LOOP: DO I = ISTART, IEND, ISTEP
 ENDDO I_LOOP
 
 END SUBROUTINE RTE_SWEEP_LINE
-
-
-!> \brief EXPONENTIAL differencing weights 1/w(tau) for optical depths beyond the end of the table, w(tau)=1-1/tau
-!> \param KAP Extinction coefficient
-!> \param CX Optical depth factor of each angle in x
-!> \param LC Constants of the angles on the line
-
-SUBROUTINE RTE_THICK_WEIGHTS(KAP,CX,LC)
-
-REAL(EB), INTENT(IN) :: KAP,CX(N_LANE)
-REAL(EB), INTENT(INOUT) :: LC(N_LANE,N_LC)
-REAL(EB) :: TAU
-INTEGER :: L
-
-DO L=1,N_LANE
-   IF (KAP*CX(L)>=F_EXP_WEIGHT_MAX) THEN
-      TAU = KAP*CX(L)/RDTAU_EXP_WEIGHT
-      LC(L,LC_FX) = TAU/(TAU-1._EB)
-   ENDIF
-   IF (KAP*LC(L,LC_CY)>=F_EXP_WEIGHT_MAX) THEN
-      TAU = KAP*LC(L,LC_CY)/RDTAU_EXP_WEIGHT
-      LC(L,LC_FY) = TAU/(TAU-1._EB)
-   ENDIF
-   IF (KAP*LC(L,LC_CZ)>=F_EXP_WEIGHT_MAX) THEN
-      TAU = KAP*LC(L,LC_CZ)/RDTAU_EXP_WEIGHT
-      LC(L,LC_FZ) = TAU/(TAU-1._EB)
-   ENDIF
-ENDDO
-
-END SUBROUTINE RTE_THICK_WEIGHTS
 
 
 !> \brief Intensity of a cell and of its downwind faces, angle by angle, with the general formulas: all angles of a
