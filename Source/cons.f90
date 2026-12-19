@@ -282,6 +282,8 @@ LOGICAL :: TEST_NEW_CHAR_MODEL=.FALSE.              !< Flag to envoke new char m
 LOGICAL :: FLUX_LIMITER_MW_CORRECTION=.TRUE.        !< Flag for MW correction ensure consistent equation of state at face
 LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kinetic energy model from Pope model spectrum
 LOGICAL :: STOP_FILE_READ=.FALSE.                    !< Flag indicating a stop file has been read in
+LOGICAL :: STRAIN_EXTINCTION=.FALSE.                !< Enable strain / scalar dissipation rate flame extinction
+LOGICAL :: GPU_ACCELERATION=.FALSE.                 !< Enable Metal GPU acceleration bridge
 
 INTEGER, ALLOCATABLE, DIMENSION(:) :: CHANGE_TIME_STEP_INDEX      !< Flag to indicate if a mesh needs to change time step
 INTEGER, ALLOCATABLE, DIMENSION(:) :: SETUP_PRESSURE_ZONES_INDEX  !< Flag to indicate if a mesh needs to keep searching for ZONEs
@@ -367,6 +369,7 @@ REAL(EB) :: GEOSTROPHIC_WIND(2)=0._EB          !< Wind vector (m/s)
 REAL(EB) :: DY_MIN_BLOWING=1.E-8_EB            !< Parameter in liquid evaporation algorithm (m)
 REAL(EB) :: SOOT_DENSITY=1800._EB              !< Density of solid soot (kg/m3)
 REAL(EB) :: HVAC_MASS_TRANSPORT_CELL_L=-1._EB  !< Global cell size for HVAC mass transport (m)
+REAL(EB) :: CRIT_SCALAR_DISSIPATION=15._EB     !< Critical scalar dissipation rate for strain extinction (1/s)
 
 REAL(EB), PARAMETER :: TMPM=273.15_EB                       !< Melting temperature of water, conversion factor (K)
 REAL(EB), PARAMETER :: P_STP=101325._EB                     !< Standard pressure (Pa)
@@ -916,6 +919,17 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: SWG_MODEL=.FALSE.      !< Step-Wise Gray (Paul et al. 5- or 10-band) spectral model
+LOGICAL :: FSK_MODEL=.FALSE.      !< Full-Spectrum Correlated-k (8- or 16-quadrature) spectral model
+LOGICAL :: PREDICTIVE_CHI_R=.FALSE. !< First-principles 4*sigma*kappa*T^4 emission without fixed CHI_R clamping
+LOGICAL :: WRITE_RAD_BUDGET=.FALSE. !< Write domain-integrated radiation budget CSV (Paul et al. Tables 2-3)
+
+INTEGER :: NUMBER_SWG_BANDS=10    !< Number of Step-Wise Gray bands (5 or 10)
+INTEGER :: NUMBER_FSK_QUADS=16    !< Number of FSK Gauss-Legendre quadrature points (8 or 16)
+INTEGER :: BAND_INCREMENT=1       !< Number of radiation calls to cycle across spectral bands
+INTEGER :: BAND_INC_COUNTER=0     !< Running counter for band-interleaved RTE sweeps
+INTEGER :: TARGET_PMC_RAYS=128    !< Number of backward QMC rays per target wall cell
+LOGICAL :: AUTO_TARGET_PMC=.FALSE. !< Enable reverse PMC automatically on solid target wall cells
 
 END MODULE RADCONS
 

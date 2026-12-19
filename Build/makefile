@@ -180,12 +180,14 @@ setup:
 setup_win:
 %.obj : %.mod
 
-.SUFFIXES: .f90 .o .obj
+.SUFFIXES: .f90 .mm .o .obj
 
 .f90.o:
 	$(FCOMPL) -c $(FFLAGS) $<
 .f90.obj:
 	$(FCOMPL) -c $(FFLAGS) $<
+.mm.o:
+	clang++ -std=c++17 -O3 -Wall -Wextra -fobjc-arc -c $< -o $@
 
 # Files which have OpenMP compiler directives are compiled using the FOPENMPFLAG and can be enabled/disabled on a per-file basis.
 
@@ -202,6 +204,7 @@ rcal.o: FFLAGS += $(FOPENMPFLAGS)
 radi.o: FFLAGS += $(FOPENMPFLAGS)
 wall.o: FFLAGS += $(FOPENMPFLAGS)
 main.o: FFLAGS += $(FOPENMPFLAGS)
+gpu_bridge.o: FFLAGS += $(FOPENMPFLAGS)
 
 ccib.obj: FFLAGS += $(FOPENMPFLAGS)
 divg.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -451,6 +454,15 @@ ompi_gnu_osx_dv : obj = fds_ompi_gnu_osx_dv
 ompi_gnu_osx_dv : setup $(obj_mpi)
 	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL) $(LFLAGS)
 
+ompi_gnu_osx_gpu : FFLAGS = -O3 -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_gnu_osx_gpu : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_osx_gpu : LFLAGS = -static-libgfortran $(QUADMATH_OSX) -Wl,-framework,Metal -Wl,-framework,Foundation -lc++
+ompi_gnu_osx_gpu : FCOMPL = $(COMP_FC)
+ompi_gnu_osx_gpu : FOPENMPFLAGS = -fopenmp
+ompi_gnu_osx_gpu : obj = fds_ompi_gnu_osx_gpu
+ompi_gnu_osx_gpu : setup metal_rad_wall.o $(obj_mpi) gpu_bridge.o
+	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) gpu_bridge.o metal_rad_wall.o $(LFLAGSMKL) $(LFLAGS)
+
 
 
 # *** Object Dependencies ***
@@ -459,6 +471,8 @@ vers.o : .git_hash_stamp
 prec.o :
 imkl.o :
 cons.o : prec.o
+gpu_bridge.o : prec.o cons.o
+metal_rad_wall.o :
 chem.o : cons.o func.o
 prop.o : prec.o
 devc.o : prec.o
