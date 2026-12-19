@@ -916,6 +916,7 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: AUTO_PATH_LENGTH = .FALSE. !< Parameter-free local absorber-scale multi-table gray RADCAL closure
 
 END MODULE RADCONS
 

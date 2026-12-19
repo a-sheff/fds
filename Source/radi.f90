@@ -2824,6 +2824,7 @@ TYPE RAD_MESH_WORK_TYPE
    INTEGER :: SLOT_OMESH=0                                 !< Slot before those of the cells seen by other meshes
    INTEGER :: SLOT_PART=0                                  !< Slot before those of the particles with an orientation
    INTEGER :: SLOT_RADF=0                                  !< Slot before those of the cells of the radiation files
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: PSI_AUTO     !< Absorber weight field for AUTO_PATH_LENGTH
 END TYPE RAD_MESH_WORK_TYPE
 
 TYPE(RAD_MESH_WORK_TYPE), ALLOCATABLE, DIMENSION(:), TARGET :: RAD_MESH_WORK
@@ -2848,6 +2849,15 @@ REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: Y2RADCAL_SPECIES !< Primitive species m
 REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: Z2RADCAL_SPECIES !< Tracked species mapping to radcal species (with KAPPA_COND)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: MWR_Z_COND   !< Reciprocal molecular weight scaled by KAPPA_COND
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RADCAL_SPECIES2KAPPA ! Absorption coefficient look-up table
+INTEGER, PARAMETER :: N_AUTO_PATH_LEN = 5                         !< Number of log-spaced RADCAL tables for AUTO_PATH_LENGTH
+REAL(EB), PARAMETER :: AUTO_PATH_LEN_MIN = 0.015_EB               !< Minimum beam length in AUTO_PATH_LENGTH table (m)
+REAL(EB), PARAMETER :: AUTO_PATH_LEN_MAX = 3.840_EB               !< Maximum beam length in AUTO_PATH_LENGTH table (m)
+REAL(EB), PARAMETER :: R_LOG_AUTO_PATH_FAC = 0.7213475204444817_EB !< 1/LOG(4) for factor-of-4 beam length grid
+REAL(EB), PARAMETER :: AUTO_PATH_LEN_GRID(N_AUTO_PATH_LEN) = &
+   (/ 0.015_EB, 0.060_EB, 0.240_EB, 0.960_EB, 3.840_EB /)
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RADCAL_AUTO_KAPPA    !< Multi-scale gray RADCAL table (NS,0:NX,0:NT,1:5)
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: Z2AUTO_ABSORBER            !< Tracked-species molecular gas absorber weights
+REAL(EB) :: AUTO_L_DOM = 1.0_EB                                   !< Domain Hottel mean beam length 3.6*V/A (m)
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: KAPPA_COND  !< Array to remove condensed species from absorption coefficient look-up
 INTEGER :: N_RADCAL_ARRAY_SIZE                     !< Number of radcal species present
 INTEGER :: RADCAL_SPECIES_INDEX(16)                !< Mapping of radcal species present to radcal calling function
@@ -2884,8 +2894,9 @@ USE COMP_FUNCTIONS, ONLY: SHUTDOWN
 USE MIEV
 USE RADCAL_CALC
 USE WSGG_ARRAYS
-REAL(EB) :: PLANCK_C2,KSI,LT,RCRHO,YY,BBF,AP0,AMEAN,RADIANCE,TRANSMISSIVITY,XX
-INTEGER  :: N,I,J,K,IPC,IZERO,IBND,NS,NRA,NSB,RADCAL_TEMP(16)=0,RCT_SKIP=-1,NM
+REAL(EB) :: PLANCK_C2,KSI,LT,RCRHO,YY,BBF,AP0,AMEAN,RADIANCE,TRANSMISSIVITY,XX, &
+            DX_DOM,DY_DOM,DZ_DOM,VOL_DOM,AREA_DOM
+INTEGER  :: N,I,J,K,IPC,IZERO,IBND,NS,NRA,NSB,RADCAL_TEMP(16)=0,RCT_SKIP=-1,NM,IL_AUTO
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE (RAD_FILE_TYPE), POINTER :: RF
 TYPE (SPECIES_TYPE), POINTER :: SS
@@ -3223,6 +3234,27 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
       CALL ChkMemErr('RADI','MWR_Z_COND',IZERO)
       MWR_Z_COND(1:N_TRACKED_SPECIES) = MWR_Z(1:N_TRACKED_SPECIES)*KAPPA_COND(1:N_TRACKED_SPECIES)
 
+      IF (AUTO_PATH_LENGTH .AND. NSB==1) THEN
+         ALLOCATE(Z2AUTO_ABSORBER(1:N_TRACKED_SPECIES),STAT=IZERO)
+         CALL ChkMemErr('RADI','Z2AUTO_ABSORBER',IZERO)
+         Z2AUTO_ABSORBER = 0._EB
+         DO N=1,N_RADCAL_ARRAY_SIZE
+            IF (RADCAL_SPECIES_INDEX(N)>=1 .AND. RADCAL_SPECIES_INDEX(N)<=12) THEN
+               Z2AUTO_ABSORBER(1:N_TRACKED_SPECIES) = Z2AUTO_ABSORBER(1:N_TRACKED_SPECIES) + &
+                  Z2RADCAL_SPECIES(1:N_TRACKED_SPECIES,N)
+            ENDIF
+         ENDDO
+         DX_DOM = MAXVAL(MESHES(1:NMESHES)%XF) - MINVAL(MESHES(1:NMESHES)%XS)
+         DY_DOM = MAXVAL(MESHES(1:NMESHES)%YF) - MINVAL(MESHES(1:NMESHES)%YS)
+         DZ_DOM = MAXVAL(MESHES(1:NMESHES)%ZF) - MINVAL(MESHES(1:NMESHES)%ZS)
+         VOL_DOM  = DX_DOM*DY_DOM*DZ_DOM
+         AREA_DOM = 2._EB*(DX_DOM*DY_DOM + DY_DOM*DZ_DOM + DX_DOM*DZ_DOM)
+         AUTO_L_DOM = MIN(AUTO_PATH_LEN_MAX, MAX(AUTO_PATH_LEN_MIN, 3.6_EB*VOL_DOM/MAX(AREA_DOM,TWENTY_EPSILON_EB)))
+         ALLOCATE(RADCAL_AUTO_KAPPA(N_RADCAL_ARRAY_SIZE,0:N_KAPPA_X,0:N_KAPPA_T,N_AUTO_PATH_LEN),STAT=IZERO)
+         CALL ChkMemErr('RADI','RADCAL_AUTO_KAPPA',IZERO)
+         RADCAL_AUTO_KAPPA = 0._EB
+      ENDIF
+
       ! Allocate arrays for RadCal
 
       CALL RCALLOC
@@ -3283,11 +3315,21 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
                         PARTIAL_PRESSURES_ATM(16,1) = YY*RCRHO/SPECIES(SOOT_INDEX)%DENSITY_SOLID
                         PARTIAL_PRESSURES_ATM(14,1) = 1._EB
                   END SELECT
-                  CALL SUB_RADCAL(AMEAN,AP0,RADIANCE,TRANSMISSIVITY)
-                  IF (PATH_LENGTH > TWENTY_EPSILON_EB) THEN
-                     RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = MIN(AMEAN,AP0)/BBF
-                  ELSE ! zero path length
-                     RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AP0/BBF
+                  IF (AUTO_PATH_LENGTH .AND. NSB==1) THEN
+                     DO IL_AUTO=1,N_AUTO_PATH_LEN
+                        SEGMENT_LENGTH_M(1) = AUTO_PATH_LEN_GRID(IL_AUTO)
+                        CALL SUB_RADCAL(AMEAN,AP0,RADIANCE,TRANSMISSIVITY)
+                        RADCAL_AUTO_KAPPA(NS,J+1,K,IL_AUTO) = MIN(AMEAN,AP0)/BBF
+                     ENDDO
+                     SEGMENT_LENGTH_M(1) = MAX(PATH_LENGTH,1.0E-4_EB)
+                     RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = RADCAL_AUTO_KAPPA(NS,J+1,K,2)
+                  ELSE
+                     CALL SUB_RADCAL(AMEAN,AP0,RADIANCE,TRANSMISSIVITY)
+                     IF (PATH_LENGTH > TWENTY_EPSILON_EB) THEN
+                        RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = MIN(AMEAN,AP0)/BBF
+                     ELSE ! zero path length
+                        RADCAL_SPECIES2KAPPA(NS,J+1,K,IBND) = AP0/BBF
+                     ENDIF
                   ENDIF
                END DO RADCAL_SPECIES_LOOP
             ENDDO X_LOOP_Z
@@ -3295,16 +3337,22 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
          ! Interpolate KAPPA at RADTMP
          IF (RCT_SKIP == 0) THEN
             RADCAL_SPECIES2KAPPA(:,:,0,IBND) = RADCAL_SPECIES2KAPPA(:,:,1,IBND)
+            IF (ALLOCATED(RADCAL_AUTO_KAPPA)) RADCAL_AUTO_KAPPA(:,:,0,:) = RADCAL_AUTO_KAPPA(:,:,1,:)
          ELSEIF (RCT_SKIP == N_KAPPA_T) THEN
             RADCAL_SPECIES2KAPPA(:,:,N_KAPPA_T,IBND) = RADCAL_SPECIES2KAPPA(:,:,N_KAPPA_T-1,IBND)
+            IF (ALLOCATED(RADCAL_AUTO_KAPPA)) RADCAL_AUTO_KAPPA(:,:,N_KAPPA_T,:) = RADCAL_AUTO_KAPPA(:,:,N_KAPPA_T-1,:)
          ELSEIF (RCT_SKIP > 0) THEN
             RADCAL_SPECIES2KAPPA(:,:,RCT_SKIP,IBND) = 0.5_EB*(RADCAL_SPECIES2KAPPA(:,:,RCT_SKIP-1,IBND)+ &
                                                               RADCAL_SPECIES2KAPPA(:,:,RCT_SKIP+1,IBND))
+            IF (ALLOCATED(RADCAL_AUTO_KAPPA)) &
+               RADCAL_AUTO_KAPPA(:,:,RCT_SKIP,:) = 0.5_EB*(RADCAL_AUTO_KAPPA(:,:,RCT_SKIP-1,:)+ &
+                                                           RADCAL_AUTO_KAPPA(:,:,RCT_SKIP+1,:))
          ENDIF
          CALL RCDEALLOC2  ! Deallocate RadCal wavelength dependent arrays
       ENDDO BAND_LOOP_Z
       !Adjust values from /cm to /m
       RADCAL_SPECIES2KAPPA =  RADCAL_SPECIES2KAPPA * 100._EB
+      IF (ALLOCATED(RADCAL_AUTO_KAPPA)) RADCAL_AUTO_KAPPA = RADCAL_AUTO_KAPPA * 100._EB
       CALL RCDEALLOC  ! Deallocate RadCal arrays
 
    ENDIF BUILD_KAPPA_ARRAY
@@ -3312,6 +3360,9 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
    ! Trap any errors
 
    IF (ANY(RADCAL_SPECIES2KAPPA<0._EB)) CALL SHUTDOWN('ERROR: KAPPA < 0 in RADCAL')
+   IF (ALLOCATED(RADCAL_AUTO_KAPPA)) THEN
+      IF (ANY(RADCAL_AUTO_KAPPA<0._EB)) CALL SHUTDOWN('ERROR: KAPPA < 0 in RADCAL_AUTO_KAPPA')
+   ENDIF
 
 ENDIF MAKE_KAPPA_ARRAYS
 
@@ -4352,7 +4403,9 @@ USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
 REAL(EB) :: RAP, AX, AXU, AXD, AYU, AYD, AZ, VC, RU, RD, RP, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,DLO,COS_DLO, &
-            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3)
+            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3), &
+            PSI_C,PSI_XM,PSI_XP,PSI_YM,PSI_YP,PSI_ZM,PSI_ZP, &
+            DPDX,DPDY,DPDZ,D2PX,D2PY,D2PZ,GRAD_SCALE,L_MIN_CELL,L_EFF,R_TMPA
 
 INTEGER  :: N,NN,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
@@ -4374,6 +4427,7 @@ REAL(EB) :: DT_AVG                                   ! Averaging interval of the
 INTEGER :: IID,JJD,KKD,IP
 LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP
 LOGICAL :: GHOST_VALUE                               ! The intensity leaving a wall cell is that of its ghost cell
+TYPE(RAD_MESH_WORK_TYPE), POINTER :: RMW
 TYPE (OMESH_TYPE), POINTER :: M2
 TYPE(SURFACE_TYPE), POINTER :: SF
 TYPE(VENTS_TYPE), POINTER :: VT
@@ -4566,24 +4620,88 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       ELSEIF (N_RADCAL_ARRAY_SIZE>0) THEN
 
-         !$OMP PARALLEL PRIVATE(ZZ_GET)
-         ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
-         !$OMP DO SCHEDULE(STATIC)
-         DO K=1,KBAR
-            DO J=1,JBAR
-               DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-                  IF (CC_IBM) THEN
-                     IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
-                  ENDIF
-                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
-                  KAPPA_GAS(I,J,K) = GET_KAPPA(ZZ_GET,TMP(I,J,K),IBND)
+         RMW => RAD_MESH_WORK(NM)
+         IF (AUTO_PATH_LENGTH .AND. NUMBER_SPECTRAL_BANDS==1 .AND. ALLOCATED(RADCAL_AUTO_KAPPA)) THEN
+            IF (ALLOCATED(RMW%PSI_AUTO)) THEN
+               IF (UBOUND(RMW%PSI_AUTO,1)<IBP1 .OR. UBOUND(RMW%PSI_AUTO,2)<JBP1 .OR. UBOUND(RMW%PSI_AUTO,3)<KBP1) &
+                  DEALLOCATE(RMW%PSI_AUTO)
+            ENDIF
+            IF (.NOT.ALLOCATED(RMW%PSI_AUTO)) ALLOCATE(RMW%PSI_AUTO(0:IBP1,0:JBP1,0:KBP1))
+            R_TMPA = 1._EB/MAX(TMPA,1._EB)
+            !$OMP PARALLEL PRIVATE(K,J,I,ZZ_GET,PSI_C,PSI_XM,PSI_XP,PSI_YM,PSI_YP,PSI_ZM,PSI_ZP, &
+            !$OMP& DPDX,DPDY,DPDZ,D2PX,D2PY,D2PZ,GRAD_SCALE,L_MIN_CELL,L_EFF)
+            ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+            !$OMP DO SCHEDULE(STATIC)
+            DO K=0,KBP1
+               DO J=0,JBP1
+                  DO I=0,IBP1
+                     IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+                        RMW%PSI_AUTO(I,J,K) = 0._EB
+                     ELSE
+                        RMW%PSI_AUTO(I,J,K) = MAX(0._EB, &
+                           DOT_PRODUCT(Z2AUTO_ABSORBER(1:N_TRACKED_SPECIES),ZZ(I,J,K,1:N_TRACKED_SPECIES))) * &
+                           (TMP(I,J,K)*R_TMPA)
+                     ENDIF
+                  ENDDO
                ENDDO
             ENDDO
-         ENDDO
-         !$OMP END DO
-         DEALLOCATE(ZZ_GET)
-         !$OMP END PARALLEL
+            !$OMP END DO
+            !$OMP DO SCHEDULE(STATIC)
+            DO K=1,KBAR
+               DO J=1,JBAR
+                  DO I=1,IBAR
+                     IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                     IF (CC_IBM) THEN
+                        IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                     ENDIF
+                     PSI_C = RMW%PSI_AUTO(I,J,K)
+                     IF (PSI_C <= TWENTY_EPSILON_EB) THEN
+                        L_EFF = AUTO_L_DOM
+                     ELSE
+                        IF (CELL(CELL_INDEX(I-1,J,K))%SOLID) THEN ; PSI_XM = PSI_C ; ELSE ; PSI_XM = RMW%PSI_AUTO(I-1,J,K) ; ENDIF
+                        IF (CELL(CELL_INDEX(I+1,J,K))%SOLID) THEN ; PSI_XP = PSI_C ; ELSE ; PSI_XP = RMW%PSI_AUTO(I+1,J,K) ; ENDIF
+                        IF (CELL(CELL_INDEX(I,J-1,K))%SOLID) THEN ; PSI_YM = PSI_C ; ELSE ; PSI_YM = RMW%PSI_AUTO(I,J-1,K) ; ENDIF
+                        IF (CELL(CELL_INDEX(I,J+1,K))%SOLID) THEN ; PSI_YP = PSI_C ; ELSE ; PSI_YP = RMW%PSI_AUTO(I,J+1,K) ; ENDIF
+                        IF (CELL(CELL_INDEX(I,J,K-1))%SOLID) THEN ; PSI_ZM = PSI_C ; ELSE ; PSI_ZM = RMW%PSI_AUTO(I,J,K-1) ; ENDIF
+                        IF (CELL(CELL_INDEX(I,J,K+1))%SOLID) THEN ; PSI_ZP = PSI_C ; ELSE ; PSI_ZP = RMW%PSI_AUTO(I,J,K+1) ; ENDIF
+                        DPDX = 0.5_EB*(PSI_XP - PSI_XM)*RDX(I)
+                        DPDY = 0.5_EB*(PSI_YP - PSI_YM)*RDY(J)
+                        DPDZ = 0.5_EB*(PSI_ZP - PSI_ZM)*RDZ(K)
+                        D2PX = ABS(PSI_XP - 2._EB*PSI_C + PSI_XM)*(RDX(I)*RDX(I))
+                        D2PY = ABS(PSI_YP - 2._EB*PSI_C + PSI_YM)*(RDY(J)*RDY(J))
+                        D2PZ = ABS(PSI_ZP - 2._EB*PSI_C + PSI_ZM)*(RDZ(K)*RDZ(K))
+                        GRAD_SCALE = SQRT(DPDX*DPDX + DPDY*DPDY + DPDZ*DPDZ + 0.5_EB*PSI_C*(D2PX + D2PY + D2PZ))
+                        L_MIN_CELL = MAX(AUTO_PATH_LEN_MIN, 2.0_EB*(DX(I)*DY(J)*DZ(K))**(1._EB/3._EB))
+                        L_EFF = MIN(AUTO_L_DOM, MAX(L_MIN_CELL, 1.8_EB*PSI_C/(GRAD_SCALE + 1.8_EB*PSI_C/AUTO_L_DOM)))
+                     ENDIF
+                     ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                     KAPPA_GAS(I,J,K) = GET_KAPPA_AUTO(ZZ_GET,TMP(I,J,K),L_EFF)
+                  ENDDO
+               ENDDO
+            ENDDO
+            !$OMP END DO
+            DEALLOCATE(ZZ_GET)
+            !$OMP END PARALLEL
+         ELSE
+            !$OMP PARALLEL PRIVATE(ZZ_GET)
+            ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+            !$OMP DO SCHEDULE(STATIC)
+            DO K=1,KBAR
+               DO J=1,JBAR
+                  DO I=1,IBAR
+                     IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                     IF (CC_IBM) THEN
+                        IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                     ENDIF
+                     ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                     KAPPA_GAS(I,J,K) = GET_KAPPA(ZZ_GET,TMP(I,J,K),IBND)
+                  ENDDO
+               ENDDO
+            ENDDO
+            !$OMP END DO
+            DEALLOCATE(ZZ_GET)
+            !$OMP END PARALLEL
+         ENDIF
       ENDIF
 
       ! Compute source term KFST4_GAS = KAPPA*4*SIGMA*TMP**4
@@ -6600,6 +6718,49 @@ END SUBROUTINE RTE_GENERAL_CELL
 !> \param AX,AY,AZ Projected areas of the uncut Cartesian faces
 !> \param A_SUM Sum of the downwind projected areas
 !> \param AIU_SUM Sum of the upwind projected areas multiplied by the upwind intensities
+
+!> \brief Compute gray-gas absorption coefficient interpolated across log-spaced local absorber path lengths
+!> \param Z_IN Array of tracked species
+!> \param TMP Temperature (K)
+!> \param L_EFF Local effective absorber mean beam length (m)
+
+REAL(EB) FUNCTION GET_KAPPA_AUTO(Z_IN,TMP,L_EFF)
+
+REAL(EB), INTENT(IN) :: Z_IN(1:N_TRACKED_SPECIES),TMP,L_EFF
+REAL(EB) :: INT_FAC,KAPPA_SUM,SCALED_X_RADCAL_SPECIES,MWA,S_L,W_L,K_L1,K_L2,K1_LO,K2_LO
+INTEGER :: LBND,UBND,N,TYY,IL1,IL2
+
+KAPPA_SUM = 0._EB
+TYY = MAX(0, MIN(N_KAPPA_T, INT((TMP - RTMPMIN)*TYY_FAC)))
+MWA = 1._EB/MAX(TWENTY_EPSILON_EB, DOT_PRODUCT(MWR_Z_COND,Z_IN))
+S_L = MAX(1._EB, MIN(REAL(N_AUTO_PATH_LEN,EB), 1._EB + LOG(MAX(L_EFF,AUTO_PATH_LEN_MIN)/AUTO_PATH_LEN_MIN)*R_LOG_AUTO_PATH_FAC))
+IL1 = MIN(N_AUTO_PATH_LEN-1, INT(S_L))
+IL2 = IL1 + 1
+W_L = S_L - REAL(IL1,EB)
+
+DO N = 1, N_RADCAL_ARRAY_SIZE
+   SCALED_X_RADCAL_SPECIES = DOT_PRODUCT(Z2RADCAL_SPECIES(:,N),Z_IN)
+   IF (SCALED_X_RADCAL_SPECIES<TWENTY_EPSILON_EB) CYCLE
+   IF (RADCAL_SPECIES_INDEX(N)==16) THEN
+      INT_FAC = MAX(0._EB,MIN(REAL(N_KAPPA_X,EB),LOG(SCALED_X_RADCAL_SPECIES*R_KAPPA_C_MIN)*R_LOG_KAPPA_C_FAC+1._EB))
+   ELSE
+      INT_FAC = MAX(0._EB,MIN(REAL(N_KAPPA_X,EB),LOG(SCALED_X_RADCAL_SPECIES*MWA*R_KAPPA_X_MIN)*R_LOG_KAPPA_X_FAC+1._EB))
+   ENDIF
+   LBND = INT(INT_FAC)
+   INT_FAC = INT_FAC - LBND
+   LBND = MIN(LBND,N_KAPPA_X)
+   UBND = MIN(LBND+1,N_KAPPA_X)
+   K1_LO = RADCAL_AUTO_KAPPA(N,LBND,TYY,IL1)
+   K2_LO = RADCAL_AUTO_KAPPA(N,LBND,TYY,IL2)
+   K_L1  = K1_LO + INT_FAC*(RADCAL_AUTO_KAPPA(N,UBND,TYY,IL1) - K1_LO)
+   K_L2  = K2_LO + INT_FAC*(RADCAL_AUTO_KAPPA(N,UBND,TYY,IL2) - K2_LO)
+   KAPPA_SUM = KAPPA_SUM + K_L1 + W_L*(K_L2 - K_L1)
+ENDDO
+
+GET_KAPPA_AUTO = KAPPA_SUM
+
+END FUNCTION GET_KAPPA_AUTO
+
 
 SUBROUTINE CC_IBM_CELL_SWEEP(I,J,K,ISTEP,JSTEP,KSTEP,IBND,N,DLA,ILXU,ILYU,ILZU,AX,AY,AZ,A_SUM,AIU_SUM)
 
