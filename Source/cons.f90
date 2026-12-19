@@ -478,6 +478,7 @@ LOGICAL, ALLOCATABLE, DIMENSION(:) :: RADIATION_COMPLETED  !< Indicates that the
 
 LOGICAL :: RANDOM_ROTATION=.TRUE.                           !< If TRUE, randomly rotate solid angles each full RTE solve
                                                             !< (default, except for 2D and cylindrical cases)
+LOGICAL :: ANTITHETIC_ROTATION=.FALSE.                      !< If TRUE, pair consecutive random rotations via half-cell SO(3) shift
 LOGICAL :: RADIATION_AVERAGE=.FALSE.                        !< Apply filtered sources and matched boundary fluxes
                                                             !< (default with RANDOM_ROTATION)
 CHARACTER(100) :: RADIATION_AVERAGE_OFF_REASON=''           !< Why the running average is off (written to the .out file)

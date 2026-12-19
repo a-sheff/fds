@@ -2829,6 +2829,8 @@ INTEGER, PARAMETER :: N_EXP_WEIGHT=40000                    !< Number of interva
 REAL(EB), PARAMETER :: TAU_EXP_WEIGHT=40._EB                !< Optical depth covered by the EXPONENTIAL weight table
 REAL(EB) :: EXP_WEIGHT(0:N_EXP_WEIGHT)                      !< w(tau)=1/(1-exp(-tau))-1/tau at tau=I*TAU_EXP_WEIGHT/N_EXP_WEIGHT
 REAL(EB) :: RDTAU_EXP_WEIGHT                                !< 1/(table spacing)
+LOGICAL :: ANTITHETIC_PAIR_READY=.FALSE.                    !< True when an odd random rotation basis is cached for the even pair
+REAL(EB) :: ANTITHETIC_BASIS(3,3)=0._EB                     !< Cached odd orthonormal basis [MERIDIAN, AZIMUTH, AXIS]
 
 CONTAINS
 
@@ -3540,6 +3542,7 @@ USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
 
 INTEGER  :: NRA,N,NN,NI,K,IO,I,IERR
 REAL(EB) :: TNOW,AXIS(3),MERIDIAN(3), AZIMUTH(3),E1(3),E2(3),REF(3),PSI,DLO,MAGTMP,RNDNUM(3)
+REAL(EB) :: ALPHA,BETA,CA,SA,CB,SB,Q_HALF(3,3),R_EVEN(3,3)
 REAL(EB) :: PROJ_SUM_X, PROJ_SUM_Y, PROJ_SUM_Z
 REAL(EB) :: REFLECTED_DIRECTION(3), DOT_MAX, DOT_TMP
 
@@ -3548,47 +3551,71 @@ TNOW=CURRENT_TIME()
 NRA = NUMBER_RADIATION_ANGLES
 
 IF (ALLOW_RANDOM_RADIATION_ROTATION) THEN
-   IF (MY_RANK == 0) THEN
-       CALL RANDOM_NUMBER(RNDNUM)
+   IF (ANTITHETIC_ROTATION .AND. ANTITHETIC_PAIR_READY) THEN
+      ! Deterministic half-cell SO(3) complement R_even = R_odd * R_z(beta) * R_y(alpha):
+      ! tilt local Z by half a polar band pi/(2*NRT) and spin by half an equatorial azimuthal cell pi/NRP_eq.
+      ALPHA = 0.5_EB*PI/REAL(NRT,EB)
+      BETA  = PI/REAL(MAXVAL(NRP(1:NRT)),EB)
+      CA = COS(ALPHA) ; SA = SIN(ALPHA)
+      CB = COS(BETA)  ; SB = SIN(BETA)
+      Q_HALF(1,1) =  CB*CA ; Q_HALF(1,2) = -SB    ; Q_HALF(1,3) = CB*SA
+      Q_HALF(2,1) =  SB*CA ; Q_HALF(2,2) =  CB    ; Q_HALF(2,3) = SB*SA
+      Q_HALF(3,1) = -SA    ; Q_HALF(3,2) =  0._EB ; Q_HALF(3,3) = CA
+      R_EVEN   = MATMUL(ANTITHETIC_BASIS,Q_HALF)
+      MERIDIAN = R_EVEN(:,1)
+      AZIMUTH  = R_EVEN(:,2)
+      AXIS     = R_EVEN(:,3)
+      ANTITHETIC_PAIR_READY = .FALSE.
+   ELSE
+      IF (MY_RANK == 0) THEN
+          CALL RANDOM_NUMBER(RNDNUM)
+      ENDIF
+      CALL MPI_BCAST(RNDNUM, 3, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, IERR) !broadcast the random number array
+
+      CALL GENERATE_RANDOM_UNIT_VECTOR(RNDNUM(1:2),AXIS)
+      PSI = RNDNUM(3)
+
+      PSI = TWOPI*PSI
+      REF = (/0._EB,0._EB,1._EB/)
+      IF (ABS(DOT_PRODUCT(AXIS,REF)) > ONE_M_EPS) THEN
+         REF = (/1._EB,0._EB,0._EB/)
+      ENDIF
+
+      ! e1 = REF x AXIS
+      E1(1) = REF(2)*AXIS(3) - REF(3)*AXIS(2)
+      E1(2) = REF(3)*AXIS(1) - REF(1)*AXIS(3)
+      E1(3) = REF(1)*AXIS(2) - REF(2)*AXIS(1)
+      MAGTMP = SQRT(DOT_PRODUCT(E1,E1))
+      E1 = E1/MAGTMP
+
+      ! e2 = AXIS x e1
+      E2(1) = AXIS(2)*E1(3) - AXIS(3)*E1(2)
+      E2(2) = AXIS(3)*E1(1) - AXIS(1)*E1(3)
+      E2(3) = AXIS(1)*E1(2) - AXIS(2)*E1(1)
+
+      MAGTMP = SQRT(DOT_PRODUCT(E2,E2))
+      E2 = E2/MAGTMP
+
+      ! Random spin around axis
+      MERIDIAN = COS(PSI)*E1 + SIN(PSI)*E2
+      MAGTMP = SQRT(DOT_PRODUCT(MERIDIAN,MERIDIAN))
+      MERIDIAN = MERIDIAN/MAGTMP
+
+      ! AZIMUTH = AXIS x MERIDIAN
+      AZIMUTH(1) = AXIS(2)*MERIDIAN(3) - AXIS(3)*MERIDIAN(2)
+      AZIMUTH(2) = AXIS(3)*MERIDIAN(1) - AXIS(1)*MERIDIAN(3)
+      AZIMUTH(3) = AXIS(1)*MERIDIAN(2) - AXIS(2)*MERIDIAN(1)
+
+      MAGTMP = SQRT(DOT_PRODUCT(AZIMUTH,AZIMUTH))
+      AZIMUTH = AZIMUTH/MAGTMP
+
+      IF (ANTITHETIC_ROTATION) THEN
+         ANTITHETIC_BASIS(:,1) = MERIDIAN
+         ANTITHETIC_BASIS(:,2) = AZIMUTH
+         ANTITHETIC_BASIS(:,3) = AXIS
+         ANTITHETIC_PAIR_READY = .TRUE.
+      ENDIF
    ENDIF
-   CALL MPI_BCAST(RNDNUM, 3, MPI_DOUBLE_PRECISION, 0, MPI_COMM_WORLD, IERR) !broadcast the random number array
-
-   CALL GENERATE_RANDOM_UNIT_VECTOR(RNDNUM(1:2),AXIS)
-   PSI = RNDNUM(3)
-
-   PSI = TWOPI*PSI
-   REF = (/0._EB,0._EB,1._EB/)
-   IF (ABS(DOT_PRODUCT(AXIS,REF)) > ONE_M_EPS) THEN
-      REF = (/1._EB,0._EB,0._EB/)
-   ENDIF
-
-   ! e1 = REF x AXIS
-   E1(1) = REF(2)*AXIS(3) - REF(3)*AXIS(2)
-   E1(2) = REF(3)*AXIS(1) - REF(1)*AXIS(3)
-   E1(3) = REF(1)*AXIS(2) - REF(2)*AXIS(1)
-   MAGTMP = SQRT(DOT_PRODUCT(E1,E1))
-   E1 = E1/MAGTMP
-
-   ! e2 = AXIS x e1
-   E2(1) = AXIS(2)*E1(3) - AXIS(3)*E1(2)
-   E2(2) = AXIS(3)*E1(1) - AXIS(1)*E1(3)
-   E2(3) = AXIS(1)*E1(2) - AXIS(2)*E1(1)
-
-   MAGTMP = SQRT(DOT_PRODUCT(E2,E2))
-   E2 = E2/MAGTMP
-
-   ! Random spin around axis
-   MERIDIAN = COS(PSI)*E1 + SIN(PSI)*E2
-   MAGTMP = SQRT(DOT_PRODUCT(MERIDIAN,MERIDIAN))
-   MERIDIAN = MERIDIAN/MAGTMP
-
-   ! AZIMUTH = AXIS x MERIDIAN
-   AZIMUTH(1) = AXIS(2)*MERIDIAN(3) - AXIS(3)*MERIDIAN(2)
-   AZIMUTH(2) = AXIS(3)*MERIDIAN(1) - AXIS(1)*MERIDIAN(3)
-   AZIMUTH(3) = AXIS(1)*MERIDIAN(2) - AXIS(2)*MERIDIAN(1)
-
-   MAGTMP = SQRT(DOT_PRODUCT(AZIMUTH,AZIMUTH))
-   AZIMUTH = AZIMUTH/MAGTMP
 
 ELSE
    ! No random rotation

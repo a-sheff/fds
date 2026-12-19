@@ -3534,7 +3534,11 @@ WRITE_RADIATION: IF (RADIATION .AND. ALLOCATED(RSA)) THEN
    WRITE(LU_OUTPUT,'(A,I4)')   '   Time step increment      ', TIME_STEP_INCREMENT
    WRITE(LU_OUTPUT,'(A,I4)')   '   Angle increment          ', ANGLE_INCREMENT
    IF (ALLOW_RANDOM_RADIATION_ROTATION) THEN
-      WRITE(LU_OUTPUT,'(A)')   '   Random rotation            on'
+      IF (ANTITHETIC_ROTATION) THEN
+         WRITE(LU_OUTPUT,'(A)') '   Random rotation            on (antithetic pairs)'
+      ELSE
+         WRITE(LU_OUTPUT,'(A)') '   Random rotation            on'
+      ENDIF
    ELSE
       WRITE(LU_OUTPUT,'(A)')   '   Random rotation            off'
    ENDIF

@@ -10354,7 +10354,8 @@ USE RADCONS
 REAL(EB) :: BAND_LIMITS(MAX_NUMBER_SPECTRAL_BANDS+1)
 LOGICAL :: OPTICALLY_THIN
 CHARACTER(LABEL_LENGTH) :: DIFFERENCING_SCHEME
-NAMELIST /RADI/ ANGLE_INCREMENT,BAND_LIMITS,C_MAX,C_MIN,DIFFERENCING_SCHEME,INITIAL_RADIATION_ITERATIONS,KAPPA0,&
+NAMELIST /RADI/ ANGLE_INCREMENT,ANTITHETIC_ROTATION,BAND_LIMITS,C_MAX,C_MIN,DIFFERENCING_SCHEME,&
+                INITIAL_RADIATION_ITERATIONS,KAPPA0,&
                 KBA_SWEEP,MIE_MINIMUM_DIAMETER,MIE_MAXIMUM_DIAMETER,MIE_NDG,NMIEANG,NUMBER_RADIATION_ANGLES,&
                 OPTICALLY_THIN,PATH_LENGTH,QR_CLIP,RADIATION,RADIATION_ITERATIONS,RADTMP,RANDOM_ROTATION,&
                 TIME_STEP_INCREMENT,WIDE_BAND_MODEL,WSGG_MODEL,RADIATION_AVERAGE,&
@@ -10388,6 +10389,7 @@ OPTICALLY_THIN       = .FALSE.
 DIFFERENCING_SCHEME  = 'null'   ! if not given: EXPONENTIAL with random rotation, STEP without (below)
 KBA_SWEEP            = .TRUE.   ! on by default; off if the user sets KBA_SWEEP=F, and for 2D and cylindrical cases
 RANDOM_ROTATION      = .TRUE.   ! on by default; off if the user sets it to F, and for 2D and cylindrical cases
+ANTITHETIC_ROTATION  = .FALSE.  ! opt-in SO(3) antithetic rotation pairs when RANDOM_ROTATION=T
 
 ! Read radiation parameters twice: the first read gives RANDOM_ROTATION, which sets the defaults below, and the second
 ! read restores the values given by the user. Random rotation is not available for 2D and cylindrical cases.
@@ -10404,6 +10406,7 @@ DO I_READ=1,2
    ENDDO READ_LOOP
    23 REWIND(LU_INPUT) ; INPUT_FILE_LINE_NUMBER = 0
    IF (TWO_D .OR. CYLINDRICAL) RANDOM_ROTATION = .FALSE.
+   IF (.NOT.RANDOM_ROTATION) ANTITHETIC_ROTATION = .FALSE.
    IF (I_READ==2) EXIT
    ! With random rotation: running average and 24 angles (4 polar bands of 4,8,8,4). Without: no running average and
    ! 100 angles (60 in 2D), as before random rotation. ANGLE_INCREMENT is set below.
