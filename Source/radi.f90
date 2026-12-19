@@ -2775,13 +2775,15 @@ TYPE KBA_LINK_TYPE
    INTEGER :: RANK=0                                 !< MPI process of the neighbouring mesh
    INTEGER :: TAG=0                                  !< Message tag of the link (index of the link in the global list)
    INTEGER :: NIC=0                                  !< Number of face values per angle
-   INTEGER, ALLOCATABLE, DIMENSION(:) :: COUNT       !< Number of face values exchanged for each angle in the current pass
-   INTEGER, ALLOCATABLE, DIMENSION(:) :: OFFSET      !< Offset of each angle's face values in BUF
-   REAL(EB), ALLOCATABLE, DIMENSION(:) :: BUF        !< Receive: buffer for one pass. Send: buffer for all angles and bands.
+   INTEGER :: N_REQ=0                                !< Send: number of active cross-rank MPI_ISEND requests in this solve
+   INTEGER :: SEND_POS=0                             !< Send: next free slot in BUF across bands/passes
+   INTEGER :: CLASS_COUNT(0:26)=0                    !< Face values exchanged per sign class in the current pass
+   INTEGER :: CLASS_OFFSET(0:26)=0                   !< Receive: offset of each sign class in BUF
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: BUF        !< Cross-rank only. Recv/Send buffer for one band.
 #ifdef WITHOUT_MPIF08
-   INTEGER, ALLOCATABLE, DIMENSION(:,:) :: REQ       !< MPI request for each angle (and band for sends)
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: REQ         !< Cross-rank only. Recv: 0:26. Send: 1:27*ANGLE_INCREMENT.
 #else
-   TYPE(MPI_REQUEST), ALLOCATABLE, DIMENSION(:,:) :: REQ
+   TYPE(MPI_REQUEST), ALLOCATABLE, DIMENSION(:) :: REQ
 #endif
 END TYPE KBA_LINK_TYPE
 
@@ -2829,6 +2831,9 @@ END TYPE RAD_MESH_WORK_TYPE
 TYPE(RAD_MESH_WORK_TYPE), ALLOCATABLE, DIMENSION(:), TARGET :: RAD_MESH_WORK
 INTEGER, ALLOCATABLE, DIMENSION(:,:) :: KBA_LEVEL           !< (mesh,sign class) Sweep stage of a mesh for angles of a sign class
 INTEGER :: KBA_CLASS_RANK(0:26)=0                           !< Place of a sign class in the angle order of an update
+INTEGER :: KBA_CLASS_NA(0:26)=0                             !< Number of angles in each sign class in the current pass
+INTEGER, ALLOCATABLE, DIMENSION(:,:) :: KBA_CLASS_ANGLES    !< (1:KBA_CLASS_NA(IC),IC) angles of sign class IC in ascending N
+LOGICAL :: KBA_HAS_CROSS_RANK=.FALSE.                       !< True if this process has any cross-rank KBA link
 #ifdef WITHOUT_MPIF08
 INTEGER :: KBA_COMM
 #else
@@ -3845,13 +3850,12 @@ END SUBROUTINE INTERPOLATE_IL
 
 SUBROUTINE KBA_SETUP
 
-INTEGER :: NM,NOM,LL,IERR,I,J,K,M,IC,S(3),N_LOCAL,N_EDGE,HEAD,TAIL,NRA,NSB,ERROR_CODE,NR,NS
+INTEGER :: NM,NOM,LL,IERR,I,J,K,M,IC,S(3),N_LOCAL,N_EDGE,HEAD,TAIL,NRA,ERROR_CODE,NR,NS
 INTEGER, ALLOCATABLE, DIMENSION(:) :: LOCAL_EDGES,EDGES,COUNTS,DISPLS,FIRST,ORDERED,INDEG,QUEUE
 INTEGER, PARAMETER :: MAX_TAG=32767  ! Smallest upper bound of MPI message tags allowed by the MPI standard
 TYPE(OMESH_TYPE), POINTER :: OM
 
 NRA = NUMBER_RADIATION_ANGLES
-NSB = NUMBER_SPECTRAL_BANDS
 
 ! Periodic boundaries connect a mesh to itself
 
@@ -3965,7 +3969,9 @@ ENDDO
 
 ! Message links: receive links of the local downwind meshes, send links of the local upwind meshes
 
+ALLOCATE(KBA_CLASS_ANGLES(NRA,0:26))
 ALLOCATE(KBA_MESH(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+KBA_HAS_CROSS_RANK = .FALSE.
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    NR = 0
    NS = 0
@@ -3980,12 +3986,12 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       IF (EDGES(3*J-2)==NM) THEN
          NOM = EDGES(3*J-1)
          NR = NR + 1
-         CALL KBA_ALLOCATE_LINK(KBA_MESH(NM)%RECV(NR),NOM,J,MESHES(NM)%OMESH(NOM)%NIC_R,1)
+         CALL KBA_ALLOCATE_LINK(KBA_MESH(NM)%RECV(NR),NOM,J,MESHES(NM)%OMESH(NOM)%NIC_R,.FALSE.)
       ENDIF
       IF (EDGES(3*J-1)==NM) THEN
          NOM = EDGES(3*J-2)
          NS = NS + 1
-         CALL KBA_ALLOCATE_LINK(KBA_MESH(NM)%SEND(NS),NOM,J,MESHES(NM)%OMESH(NOM)%NIC_S,NSB)
+         CALL KBA_ALLOCATE_LINK(KBA_MESH(NM)%SEND(NS),NOM,J,MESHES(NM)%OMESH(NOM)%NIC_S,.TRUE.)
       ENDIF
    ENDDO
 ENDDO
@@ -4002,19 +4008,29 @@ KBA_SWEEP = .FALSE.
 KBA_SWEEP_OFF_REASON = REASON
 END SUBROUTINE KBA_SWITCH_OFF
 
-!> \brief Allocate the buffers of a KBA link (NB bands: 1 for a receive link, all bands for a send link)
+!> \brief Allocate the buffers of a cross-rank KBA link; same-rank links use zero-copy directly from IL_S to IL_R
 
-SUBROUTINE KBA_ALLOCATE_LINK(LINK,NOM_LINK,TAG,NIC,NB)
+SUBROUTINE KBA_ALLOCATE_LINK(LINK,NOM_LINK,TAG,NIC,IS_SEND)
 TYPE(KBA_LINK_TYPE), INTENT(INOUT) :: LINK
-INTEGER, INTENT(IN) :: NOM_LINK,TAG,NIC,NB
+INTEGER, INTENT(IN) :: NOM_LINK,TAG,NIC
+LOGICAL, INTENT(IN) :: IS_SEND
 LINK%NOM  = NOM_LINK
 LINK%RANK = PROCESS(NOM_LINK)
 LINK%TAG  = TAG
 LINK%NIC  = NIC
-ALLOCATE(LINK%COUNT(NRA),LINK%OFFSET(NRA),LINK%REQ(NRA,NB),LINK%BUF(NIC*NRA*NB))
-LINK%COUNT  = 0
-LINK%OFFSET = 0
-LINK%REQ    = MPI_REQUEST_NULL
+LINK%N_REQ    = 0
+LINK%SEND_POS = 0
+LINK%CLASS_COUNT  = 0
+LINK%CLASS_OFFSET = 0
+IF (LINK%RANK/=MY_RANK) THEN
+   KBA_HAS_CROSS_RANK = .TRUE.
+   IF (IS_SEND) THEN
+      ALLOCATE(LINK%REQ(27*ANGLE_INCREMENT),LINK%BUF(NIC*NRA))
+   ELSE
+      ALLOCATE(LINK%REQ(0:26),LINK%BUF(NIC*NRA))
+   ENDIF
+   LINK%REQ = MPI_REQUEST_NULL
+ENDIF
 END SUBROUTINE KBA_ALLOCATE_LINK
 
 END SUBROUTINE KBA_SETUP
@@ -4048,16 +4064,24 @@ END FUNCTION KBA_SIGN
 END FUNCTION KBA_CLASS
 
 
+!> \brief Sort key of sign class IC on mesh NM: sweep stage first, then sign class rank in the angle order
+
+INTEGER FUNCTION KBA_CLASS_KEY(NM,IC)
+INTEGER, INTENT(IN) :: NM,IC
+INTEGER :: LEVEL
+LEVEL = 0
+IF (KBA_SWEEP) LEVEL = KBA_LEVEL(NM,IC)
+KBA_CLASS_KEY = 27*LEVEL + KBA_CLASS_RANK(IC)
+END FUNCTION KBA_CLASS_KEY
+
+
 !> \brief Sort key of angle N on mesh NM: sweep stage first, then sign class, then angle index. Consecutive angles of a
 !> sign class share the sweep direction and are swept together. The sign classes follow each other in the order in which
 !> the angle loop of the update first meets them (KBA_CLASS_RANK).
 
 INTEGER FUNCTION KBA_KEY(NM,N)
 INTEGER, INTENT(IN) :: NM,N
-INTEGER :: LEVEL
-LEVEL = 0
-IF (KBA_SWEEP) LEVEL = KBA_LEVEL(NM,KBA_CLASS(N))
-KBA_KEY = (27*LEVEL+KBA_CLASS_RANK(KBA_CLASS(N)))*(NUMBER_RADIATION_ANGLES+1) + N
+KBA_KEY = KBA_CLASS_KEY(NM,KBA_CLASS(N))*(NUMBER_RADIATION_ANGLES+1) + N
 END FUNCTION KBA_KEY
 
 
@@ -4087,13 +4111,14 @@ ENDDO
 END SUBROUTINE KBA_ORDER
 
 
-!> \brief Start a KBA pass: sort the angles into sweep order and post the receives in the senders' order
+!> \brief Start a KBA pass: sort the angles into octant-grouped sweep order and post one coalesced MPI_IRECV
+!> per cross-rank (RECV link, active sign class) in the sender's sweep order. Same-rank links bypass MPI.
 
 SUBROUTINE KBA_BEGIN_PASS(NM,ORDER,NA)
 USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
 INTEGER, INTENT(IN) :: NM,NA
 INTEGER, INTENT(INOUT) :: ORDER(NA)
-INTEGER :: BASE(NA),ORDER_NOM(NA),I,IA,N,CNT,OFF,IERR
+INTEGER :: BASE(NA),I,J,IA,N,IC,N0,CNT_FACE,CNT,OFF,IERR,N_ACT,ACT_CLASS(27),ACT_KEY(27),KEY_TMP,IC_TMP
 TYPE(OMESH_TYPE), POINTER :: OM
 TYPE(KBA_LINK_TYPE), POINTER :: LINK
 REAL(EB) :: TNOW
@@ -4102,29 +4127,78 @@ TNOW = CURRENT_TIME()
 BASE = ORDER
 CALL KBA_ORDER(NM,BASE,ORDER,NA)
 
+! Partition the pass's angles into sign classes in ascending N order (identical across all meshes).
+KBA_CLASS_NA = 0
+DO IA=1,NA
+   N = ORDER(IA)
+   IC = KBA_CLASS(N)
+   KBA_CLASS_NA(IC) = KBA_CLASS_NA(IC) + 1
+   KBA_CLASS_ANGLES(KBA_CLASS_NA(IC),IC) = N
+ENDDO
+
+N_ACT = 0
+DO IC=0,26
+   IF (KBA_CLASS_NA(IC)>0) THEN
+      N_ACT = N_ACT + 1
+      ACT_CLASS(N_ACT) = IC
+   ENDIF
+ENDDO
+
 DO I=1,SIZE(KBA_MESH(NM)%RECV)
    LINK => KBA_MESH(NM)%RECV(I)
    OM => MESHES(NM)%OMESH(LINK%NOM)
-   CALL KBA_ORDER(LINK%NOM,BASE,ORDER_NOM,NA)
-   LINK%COUNT = 0
-   OFF = 0
-   DO IA=1,NA
-      N = ORDER_NOM(IA)
-      CNT = COUNT(DLN(OM%IOR_R(1:OM%NIC_R),N)>0._EB)
-      IF (CNT==0) CYCLE
-      LINK%COUNT(N)  = CNT
-      LINK%OFFSET(N) = OFF
-      CALL MPI_IRECV(LINK%BUF(OFF+1),CNT,MPI_DOUBLE_PRECISION,LINK%RANK,LINK%TAG,KBA_COMM,LINK%REQ(N,1),IERR)
-      OFF = OFF + CNT
-   ENDDO
+   LINK%CLASS_COUNT  = 0
+   LINK%CLASS_OFFSET = 0
+   IF (LINK%RANK==MY_RANK) THEN
+      DO IA=1,N_ACT
+         IC = ACT_CLASS(IA)
+         N0 = KBA_CLASS_ANGLES(1,IC)
+         CNT_FACE = COUNT(DLN(OM%IOR_R(1:OM%NIC_R),N0)>0._EB)
+         LINK%CLASS_COUNT(IC) = CNT_FACE * KBA_CLASS_NA(IC)
+      ENDDO
+   ELSE
+      ! Post receives in the sender's (KBA_LEVEL, IC) sweep order so tags match FIFO without deadlock.
+      DO IA=1,N_ACT
+         ACT_KEY(IA) = KBA_CLASS_KEY(LINK%NOM,ACT_CLASS(IA))
+      ENDDO
+      DO IA=2,N_ACT
+         KEY_TMP = ACT_KEY(IA)
+         IC_TMP  = ACT_CLASS(IA)
+         J = IA - 1
+         DO WHILE (J>=1)
+            IF (ACT_KEY(J)<=KEY_TMP) EXIT
+            ACT_KEY(J+1)   = ACT_KEY(J)
+            ACT_CLASS(J+1) = ACT_CLASS(J)
+            J = J - 1
+         ENDDO
+         ACT_KEY(J+1)   = KEY_TMP
+         ACT_CLASS(J+1) = IC_TMP
+      ENDDO
+      OFF = 0
+      DO IA=1,N_ACT
+         IC = ACT_CLASS(IA)
+         N0 = KBA_CLASS_ANGLES(1,IC)
+         CNT_FACE = COUNT(DLN(OM%IOR_R(1:OM%NIC_R),N0)>0._EB)
+         IF (CNT_FACE==0) CYCLE
+         CNT = CNT_FACE * KBA_CLASS_NA(IC)
+         LINK%CLASS_COUNT(IC)  = CNT
+         LINK%CLASS_OFFSET(IC) = OFF
+         CALL MPI_IRECV(LINK%BUF(OFF+1),CNT,MPI_DOUBLE_PRECISION,LINK%RANK,LINK%TAG,KBA_COMM,LINK%REQ(IC),IERR)
+         OFF = OFF + CNT
+      ENDDO
+   ENDIF
 ENDDO
 
 DO I=1,SIZE(KBA_MESH(NM)%SEND)
    LINK => KBA_MESH(NM)%SEND(I)
+   LINK%CLASS_COUNT = 0
+   IF (LINK%RANK==MY_RANK) CYCLE
    OM => MESHES(NM)%OMESH(LINK%NOM)
-   DO IA=1,NA
-      N = ORDER(IA)
-      LINK%COUNT(N) = COUNT(DLN(OM%IOR_S(1:OM%NIC_S),N)>0._EB)
+   DO IA=1,N_ACT
+      IC = ACT_CLASS(IA)
+      N0 = KBA_CLASS_ANGLES(1,IC)
+      CNT_FACE = COUNT(DLN(OM%IOR_S(1:OM%NIC_S),N0)>0._EB)
+      LINK%CLASS_COUNT(IC) = CNT_FACE * KBA_CLASS_NA(IC)
    ENDDO
 ENDDO
 
@@ -4133,81 +4207,131 @@ CALL KBA_COMM_TIME(TNOW)
 END SUBROUTINE KBA_BEGIN_PASS
 
 
-!> \brief Wait for the upwind face intensities of angle N and store them in IL_R
+!> \brief Receive upwind face intensities for all angles of sign class IC into IL_R (zero-copy for same-rank links)
 
-SUBROUTINE KBA_RECEIVE(NM,N,IBND)
+SUBROUTINE KBA_RECEIVE(NM,IC,IBND)
 USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
-INTEGER, INTENT(IN) :: NM,N,IBND
-INTEGER :: I,LL,K,IERR
-TYPE(OMESH_TYPE), POINTER :: OM
+INTEGER, INTENT(IN) :: NM,IC,IBND
+INTEGER :: I,IA,N,N0,LL,K,IERR,NA_IC
+TYPE(OMESH_TYPE), POINTER :: OM,OM_S
 TYPE(KBA_LINK_TYPE), POINTER :: LINK
 REAL(EB) :: TNOW
 
 TNOW = CURRENT_TIME()
+NA_IC = KBA_CLASS_NA(IC)
+N0 = KBA_CLASS_ANGLES(1,IC)
 DO I=1,SIZE(KBA_MESH(NM)%RECV)
    LINK => KBA_MESH(NM)%RECV(I)
-   IF (LINK%COUNT(N)==0) CYCLE
-   CALL MPI_WAIT(LINK%REQ(N,1),MPI_STATUS_IGNORE,IERR)
+   IF (LINK%CLASS_COUNT(IC)==0) CYCLE
    OM => MESHES(NM)%OMESH(LINK%NOM)
-   K = LINK%OFFSET(N)
-   DO LL=1,OM%NIC_R
-      IF (DLN(OM%IOR_R(LL),N)<=0._EB) CYCLE
-      K = K + 1
-      OM%IL_R(LL,N,IBND) = LINK%BUF(K)
-   ENDDO
+   IF (LINK%RANK==MY_RANK) THEN
+      OM_S => MESHES(LINK%NOM)%OMESH(NM)
+      DO IA=1,NA_IC
+         N = KBA_CLASS_ANGLES(IA,IC)
+         DO LL=1,OM%NIC_R
+            IF (DLN(OM%IOR_R(LL),N0)<=0._EB) CYCLE
+            OM%IL_R(LL,N,IBND) = OM_S%IL_S(LL,N,IBND)
+         ENDDO
+      ENDDO
+   ELSE
+      CALL MPI_WAIT(LINK%REQ(IC),MPI_STATUS_IGNORE,IERR)
+      K = LINK%CLASS_OFFSET(IC)
+      DO IA=1,NA_IC
+         N = KBA_CLASS_ANGLES(IA,IC)
+         DO LL=1,OM%NIC_R
+            IF (DLN(OM%IOR_R(LL),N0)<=0._EB) CYCLE
+            K = K + 1
+            OM%IL_R(LL,N,IBND) = LINK%BUF(K)
+         ENDDO
+      ENDDO
+   ENDIF
 ENDDO
 CALL KBA_COMM_TIME(TNOW)
 
 END SUBROUTINE KBA_RECEIVE
 
 
-!> \brief Send the downwind face intensities of angle N (IL_S) to the downwind meshes
+!> \brief Pack and send one coalesced MPI_ISEND per cross-rank downwind link for all angles of sign class IC
 
-SUBROUTINE KBA_SEND_ANGLE(NM,N,IBND)
+SUBROUTINE KBA_SEND_ANGLE(NM,IC,IBND)
 USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
-INTEGER, INTENT(IN) :: NM,N,IBND
-INTEGER :: I,LL,K,K0,IERR
+INTEGER, INTENT(IN) :: NM,IC,IBND
+INTEGER :: I,IA,N,N0,LL,K,K0,IERR,NA_IC
 TYPE(OMESH_TYPE), POINTER :: OM
 TYPE(KBA_LINK_TYPE), POINTER :: LINK
 REAL(EB) :: TNOW
 
 TNOW = CURRENT_TIME()
+NA_IC = KBA_CLASS_NA(IC)
+N0 = KBA_CLASS_ANGLES(1,IC)
 DO I=1,SIZE(KBA_MESH(NM)%SEND)
    LINK => KBA_MESH(NM)%SEND(I)
-   IF (LINK%COUNT(N)==0) CYCLE
+   IF (LINK%RANK==MY_RANK .OR. LINK%CLASS_COUNT(IC)==0) CYCLE
    OM => MESHES(NM)%OMESH(LINK%NOM)
-   K0 = ((IBND-1)*NUMBER_RADIATION_ANGLES + N-1)*LINK%NIC
+   K0 = LINK%SEND_POS
    K = K0
-   DO LL=1,OM%NIC_S
-      IF (DLN(OM%IOR_S(LL),N)<=0._EB) CYCLE
-      K = K + 1
-      LINK%BUF(K) = OM%IL_S(LL,N,IBND)
+   DO IA=1,NA_IC
+      N = KBA_CLASS_ANGLES(IA,IC)
+      DO LL=1,OM%NIC_S
+         IF (DLN(OM%IOR_S(LL),N0)<=0._EB) CYCLE
+         K = K + 1
+         LINK%BUF(K) = OM%IL_S(LL,N,IBND)
+      ENDDO
    ENDDO
-   CALL MPI_ISEND(LINK%BUF(K0+1),LINK%COUNT(N),MPI_DOUBLE_PRECISION,LINK%RANK,LINK%TAG,KBA_COMM,LINK%REQ(N,IBND),IERR)
+   LINK%SEND_POS = K
+   LINK%N_REQ = LINK%N_REQ + 1
+   CALL MPI_ISEND(LINK%BUF(K0+1),LINK%CLASS_COUNT(IC),MPI_DOUBLE_PRECISION,LINK%RANK,LINK%TAG,KBA_COMM,LINK%REQ(LINK%N_REQ),IERR)
 ENDDO
 CALL KBA_COMM_TIME(TNOW)
 
 END SUBROUTINE KBA_SEND_ANGLE
 
 
-!> \brief Wait for all KBA sends of this process; called after all its meshes have been swept
+!> \brief Poke MPI progress between angles of a coalesced sign class so rendezvous handshakes advance promptly
 
-SUBROUTINE KBA_COMPLETE_SENDS
+SUBROUTINE KBA_PROGRESS
+INTEGER :: IERR
+LOGICAL :: FLAG
+IF (.NOT.KBA_HAS_CROSS_RANK) RETURN
+CALL MPI_IPROBE(MPI_ANY_SOURCE,MPI_ANY_TAG,KBA_COMM,FLAG,MPI_STATUS_IGNORE,IERR)
+END SUBROUTINE KBA_PROGRESS
+
+
+!> \brief Wait for all cross-rank KBA sends of this process
+
+SUBROUTINE KBA_WAIT_SENDS(IN_RADI)
 USE COMP_FUNCTIONS, ONLY : CURRENT_TIME
-INTEGER :: NM,I,IB,IERR
+LOGICAL, INTENT(IN) :: IN_RADI
+INTEGER :: NM,I,IERR
+TYPE(KBA_LINK_TYPE), POINTER :: LINK
 REAL(EB) :: TNOW
 
-IF (.NOT.KBA_SWEEP) RETURN
+IF (.NOT.KBA_SWEEP .OR. .NOT.KBA_HAS_CROSS_RANK) RETURN
 TNOW = CURRENT_TIME()
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    DO I=1,SIZE(KBA_MESH(NM)%SEND)
-      DO IB=1,NUMBER_SPECTRAL_BANDS
-         CALL MPI_WAITALL(NUMBER_RADIATION_ANGLES,KBA_MESH(NM)%SEND(I)%REQ(:,IB),MPI_STATUSES_IGNORE,IERR)
-      ENDDO
+      LINK => KBA_MESH(NM)%SEND(I)
+      IF (LINK%RANK==MY_RANK) CYCLE
+      IF (LINK%N_REQ>0) THEN
+         CALL MPI_WAITALL(LINK%N_REQ,LINK%REQ(1:LINK%N_REQ),MPI_STATUSES_IGNORE,IERR)
+         LINK%N_REQ = 0
+      ENDIF
+      LINK%SEND_POS = 0
    ENDDO
 ENDDO
-T_USED(11) = T_USED(11) + CURRENT_TIME() - TNOW
+IF (IN_RADI) THEN
+   CALL KBA_COMM_TIME(TNOW)
+ELSE
+   T_USED(11) = T_USED(11) + CURRENT_TIME() - TNOW
+ENDIF
 
+END SUBROUTINE KBA_WAIT_SENDS
+
+
+!> \brief Wait for all cross-rank KBA sends of this process; called after all its meshes have been swept
+
+SUBROUTINE KBA_COMPLETE_SENDS
+CALL KBA_WAIT_SENDS(.FALSE.)
 END SUBROUTINE KBA_COMPLETE_SENDS
 
 
@@ -4362,8 +4486,9 @@ INTEGER  :: N,NN,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
 INTEGER :: ANGLE_ORDER(NUMBER_RADIATION_ANGLES),ANGLE_BASE(NUMBER_RADIATION_ANGLES)
 INTEGER :: NLIST(N_LANE)                             ! Angles swept together
 INTEGER :: IOR_UP(3)                                 ! Orientations of the walls on the upwind sides of the mesh
-INTEGER :: NM_LOOP,NM_NEXT,IT,N_TASK,KEY,KEY_MIN
+INTEGER :: NM_LOOP,NM_NEXT,IT,N_TASK,KEY,KEY_MIN,IC_TASK,IC_NEXT,NA_REM
 INTEGER, ALLOCATABLE, DIMENSION(:) :: TASK_MESH,TASK_HEAD,TASK_SIZE,HEAD_M
+LOGICAL, ALLOCATABLE, DIMENSION(:) :: TASK_FIRST,TASK_LAST
 INTEGER, ALLOCATABLE, DIMENSION(:,:) :: MESH_ORDER
 REAL(EB) :: XID,YJD,ZKD,KAPPA_PART_SINGLE,DLF,DLA(3),TSI,TMP_EXTERIOR,TEMP_ORIENTATION(3),&
             COS_DLO_ARR(NUMBER_RADIATION_ANGLES)
@@ -4401,6 +4526,9 @@ IF (.NOT.ALLOCATED(RAD_MESH_WORK)) ALLOCATE(RAD_MESH_WORK(LOWER_MESH_INDEX:UPPER
 ALLOCATE(MESH_ORDER(NUMBER_RADIATION_ANGLES,NM_FIRST:NM_LAST),HEAD_M(NM_FIRST:NM_LAST))
 N_TASK = NUMBER_RADIATION_ANGLES*(NM_LAST-NM_FIRST+1)
 ALLOCATE(TASK_MESH(N_TASK),TASK_HEAD(N_TASK),TASK_SIZE(N_TASK))
+ALLOCATE(TASK_FIRST(N_TASK),TASK_LAST(N_TASK))
+TASK_FIRST = .FALSE.
+TASK_LAST  = .FALSE.
 
 ! Ratio of solid angle, used in scattering
 
@@ -4949,7 +5077,8 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             KEY_MIN = 0
             DO NM_LOOP=NM_FIRST,NM_LAST
                IF (HEAD_M(NM_LOOP)>NA) CYCLE
-               KEY = KBA_KEY(NM_LOOP,MESH_ORDER(HEAD_M(NM_LOOP),NM_LOOP))
+               IC_TASK = KBA_CLASS(MESH_ORDER(HEAD_M(NM_LOOP),NM_LOOP))
+               KEY = KBA_CLASS_KEY(NM_LOOP,IC_TASK)
                IF (NM_NEXT==0 .OR. KEY<KEY_MIN) THEN
                   NM_NEXT = NM_LOOP
                   KEY_MIN = KEY
@@ -4957,18 +5086,25 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             ENDDO
             IF (NM_NEXT==0) EXIT TASK_BUILD_LOOP
             IA = HEAD_M(NM_NEXT)
-            N_BATCH = 1
-            IF (.NOT.TWO_D) THEN
-               DO WHILE (N_BATCH<N_LANE .AND. IA+N_BATCH<=NA)
-                  IF (KBA_CLASS(MESH_ORDER(IA+N_BATCH,NM_NEXT))/=KBA_CLASS(MESH_ORDER(IA,NM_NEXT))) EXIT
-                  N_BATCH = N_BATCH + 1
-               ENDDO
-            ENDIF
-            N_TASK = N_TASK + 1
-            TASK_MESH(N_TASK) = NM_NEXT
-            TASK_HEAD(N_TASK) = IA
-            TASK_SIZE(N_TASK) = N_BATCH
-            HEAD_M(NM_NEXT)   = IA + N_BATCH
+            IC_NEXT = KBA_CLASS(MESH_ORDER(IA,NM_NEXT))
+            NA_REM = 1
+            DO WHILE (IA+NA_REM<=NA)
+               IF (KBA_CLASS(MESH_ORDER(IA+NA_REM,NM_NEXT))/=IC_NEXT) EXIT
+               NA_REM = NA_REM + 1
+            ENDDO
+            DO WHILE (NA_REM>0)
+               N_BATCH = 1
+               IF (.NOT.TWO_D) N_BATCH = MIN(N_LANE,NA_REM)
+               N_TASK = N_TASK + 1
+               TASK_MESH(N_TASK)  = NM_NEXT
+               TASK_HEAD(N_TASK)  = IA
+               TASK_SIZE(N_TASK)  = N_BATCH
+               TASK_FIRST(N_TASK) = (IA==HEAD_M(NM_NEXT))
+               TASK_LAST(N_TASK)  = (NA_REM==N_BATCH)
+               IA     = IA + N_BATCH
+               NA_REM = NA_REM - N_BATCH
+            ENDDO
+            HEAD_M(NM_NEXT) = IA
          ENDDO TASK_BUILD_LOOP
 
          TASK_LOOP: DO IT = 1,N_TASK  ! Sweep through the control angles of every mesh
@@ -4988,13 +5124,9 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             M_UIID = ANGLE_INC_COUNTER
             IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) M_UIID = IBND
 
-            ! KBA: wait for the intensities of these angles from the upwind meshes
+            ! KBA: wait for the intensities of this sign class from the upwind meshes
 
-            IF (KBA_SWEEP) THEN
-               DO L=1,N_BATCH
-                  CALL KBA_RECEIVE(NM,NLIST(L),IBND)
-               ENDDO
-            ENDIF
+            IF (KBA_SWEEP .AND. TASK_FIRST(IT)) CALL KBA_RECEIVE(NM,KBA_CLASS(N),IBND)
 
             ! Determine sweep direction in physical space
 
@@ -5302,12 +5434,12 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                ENDDO OTHER_WALL_LOOP
             ENDDO INTERPOLATION_LOOP
 
-            ! KBA: send the intensities of these angles to the downwind meshes
-
             IF (KBA_SWEEP) THEN
-               DO L=1,N_BATCH
-                  CALL KBA_SEND_ANGLE(NM,NLIST(L),IBND)
-               ENDDO
+               IF (TASK_LAST(IT)) THEN
+                  CALL KBA_SEND_ANGLE(NM,KBA_CLASS(N),IBND)
+               ELSE
+                  CALL KBA_PROGRESS
+               ENDIF
             ENDIF
 
             ! Compute projected intensity on particles with a specified ORIENTATION
@@ -5369,6 +5501,8 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             ENDDO
 
          ENDDO TASK_LOOP
+
+         IF (KBA_SWEEP) CALL KBA_WAIT_SENDS(.TRUE.)
 
       ENDDO UPDATE_LOOP
 
@@ -5593,7 +5727,7 @@ FINISH_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
 
 ENDDO FINISH_LOOP
 
-DEALLOCATE(MESH_ORDER,HEAD_M,TASK_MESH,TASK_HEAD,TASK_SIZE)
+DEALLOCATE(MESH_ORDER,HEAD_M,TASK_MESH,TASK_HEAD,TASK_SIZE,TASK_FIRST,TASK_LAST)
 
 END SUBROUTINE RADIATION_FVM
 
