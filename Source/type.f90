@@ -181,6 +181,7 @@ END TYPE MATL_COMP_TYPE
 !> \brief Radiation intensity at a boundary for a given wavelength band
 
 TYPE BAND_TYPE
+   REAL(EB) :: INRAD=0._EB                    !< Cached band incoming radiation integral (W/m2)
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: ILW !< (1:NRA) Radiation intensity (W/m2/sr)
 END TYPE BAND_TYPE
 
