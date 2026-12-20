@@ -498,6 +498,7 @@ S13 => WORK5
 S23 => WORK6
 SS  => WORK7
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,ONTHDIV,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -532,6 +533,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! second-order extrapolation to ghost cells
 
@@ -567,6 +569,7 @@ CALL TEST_FILTER(SHAT23,S23)
 
 ! calculate magnitude of test filtered strain rate
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -579,6 +582,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! calculate the grid filtered stress tensor, beta
 
@@ -589,12 +593,20 @@ BETA12 => WORK4
 BETA13 => WORK5
 BETA23 => WORK6
 
-BETA11 = SS*S11
-BETA22 = SS*S22
-BETA33 = SS*S33
-BETA12 = SS*S12
-BETA13 = SS*S13
-BETA23 = SS*S23
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
+DO K = 0,KBP1
+   DO J = 0,JBP1
+      DO I = 0,IBP1
+         BETA11(I,J,K) = SS(I,J,K)*S11(I,J,K)
+         BETA22(I,J,K) = SS(I,J,K)*S22(I,J,K)
+         BETA33(I,J,K) = SS(I,J,K)*S33(I,J,K)
+         BETA12(I,J,K) = SS(I,J,K)*S12(I,J,K)
+         BETA13(I,J,K) = SS(I,J,K)*S13(I,J,K)
+         BETA23(I,J,K) = SS(I,J,K)*S23(I,J,K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 
 ! ghost values for beta_ij should be filled already
 
@@ -630,6 +642,7 @@ M12 => WORK4
 M13 => WORK5
 M23 => WORK6
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,TEMP_TERM)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -643,6 +656,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! calculate the Leonard term, Lij
 
@@ -663,6 +677,7 @@ MMHAT => TURB_WORK1
 ML    => TURB_WORK2
 MLHAT => TURB_WORK2
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -676,6 +691,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost
 
@@ -687,6 +703,7 @@ CALL EX2G3D(MM,0._EB,1.E10_EB)
 WORK9=ML; CALL TEST_FILTER(MLHAT,WORK9)
 WORK9=MM; CALL TEST_FILTER(MMHAT,WORK9)
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -708,6 +725,7 @@ DO K = 1,KBAR
       END DO
    END DO
 END DO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE VARDEN_DYNSMAG
 
@@ -749,12 +767,20 @@ RUV => TURB_WORK7
 RUW => TURB_WORK8
 RVW => TURB_WORK9
 
-RUU(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)
-RVV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RWW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
-RUV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RUW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
-RVW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
+DO K = 0,KBP1
+   DO J = 0,JBP1
+      DO I = 0,IBP1
+         RUU(I,J,K) = RHOP(I,J,K)*UP(I,J,K)*UP(I,J,K)
+         RVV(I,J,K) = RHOP(I,J,K)*VP(I,J,K)*VP(I,J,K)
+         RWW(I,J,K) = RHOP(I,J,K)*WP(I,J,K)*WP(I,J,K)
+         RUV(I,J,K) = RHOP(I,J,K)*UP(I,J,K)*VP(I,J,K)
+         RUW(I,J,K) = RHOP(I,J,K)*UP(I,J,K)*WP(I,J,K)
+         RVW(I,J,K) = RHOP(I,J,K)*VP(I,J,K)*WP(I,J,K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost cells
 
@@ -787,9 +813,17 @@ RU => TURB_WORK1 ! will be overwritten by RU_HAT
 RV => TURB_WORK2
 RW => TURB_WORK3
 
-RU(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)
-RV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
+DO K = 0,KBP1
+   DO J = 0,JBP1
+      DO I = 0,IBP1
+         RU(I,J,K) = RHOP(I,J,K)*UP(I,J,K)
+         RV(I,J,K) = RHOP(I,J,K)*VP(I,J,K)
+         RW(I,J,K) = RHOP(I,J,K)*WP(I,J,K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost cells
 
@@ -816,6 +850,7 @@ L12 => TURB_WORK7
 L13 => TURB_WORK8
 L23 => TURB_WORK9
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,INV_RHOPHAT)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -829,6 +864,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE CALC_VARDEN_LEONARD_TERM
 
@@ -1110,41 +1146,43 @@ SUBROUTINE WALE_VISCOSITY(NU_T,G_IJ,DELTA)
 
 ! F. Nicoud, F. Ducros. Subgrid-scale stress modelling based on the square of the velocity gradient tensor.
 ! Flow, Turbulence, and Combustion, Vol. 62, pp. 183-200, 1999.
+!
+! Unrolled scalar evaluation of the traceless symmetric square S^d_ij = 0.5*(g^2_ij + g^2_ji) - (1/3)*tr(g^2)*delta_ij
+! (retaining all dilatation terms for nonzero velocity divergence) with 3 SQRTs replacing fractional pow() calls.
 
 REAL(EB), INTENT(OUT) :: NU_T
 REAL(EB), INTENT(IN) :: G_IJ(3,3),DELTA
-REAL(EB) :: S_IJ(3,3),G2_IJ(3,3),SD_IJ(3,3),S2,SD2,TRACE_G2,DENOM
-INTEGER :: I,J,K
+REAL(EB) :: G11,G12,G13,G21,G22,G23,G31,G32,G33,S12,S13,S23,P12,P13,P23
+REAL(EB) :: A11,A22,A33,TRACE_G2,SD11,SD22,SD33,SD12,SD13,SD23,S2,SD2,SD_R,DENOM
 
-! Compute strain and the square of the velocity gradient tensor.
+G11 = G_IJ(1,1) ; G12 = G_IJ(1,2) ; G13 = G_IJ(1,3)
+G21 = G_IJ(2,1) ; G22 = G_IJ(2,2) ; G23 = G_IJ(2,3)
+G31 = G_IJ(3,1) ; G32 = G_IJ(3,2) ; G33 = G_IJ(3,3)
 
-G2_IJ = 0._EB
-DO J=1,3
-   DO I=1,3
-      S_IJ(I,J) = 0.5_EB * ( G_IJ(I,J) + G_IJ(J,I) )
-      DO K=1,3
-         G2_IJ(I,J) = G2_IJ(I,J) + G_IJ(I,K)*G_IJ(K,J)
-      ENDDO
-   ENDDO
-ENDDO
+S12 = 0.5_EB*(G12 + G21)
+S13 = 0.5_EB*(G13 + G31)
+S23 = 0.5_EB*(G23 + G32)
+S2  = G11*G11 + G22*G22 + G33*G33 + 2._EB*(S12*S12 + S13*S13 + S23*S23)
 
-! The traceless symmetric square retains dilatation terms for nonzero velocity divergence.
+P12 = G12*G21 ; P13 = G13*G31 ; P23 = G23*G32
+A11 = G11*G11 + P12 + P13
+A22 = P12 + G22*G22 + P23
+A33 = P13 + P23 + G33*G33
+TRACE_G2 = ONTH*(A11 + A22 + A33)
 
-TRACE_G2 = ONTH*(G2_IJ(1,1)+G2_IJ(2,2)+G2_IJ(3,3))
-S2 = 0._EB
-SD2 = 0._EB
-DO J=1,3
-   DO I=1,3
-      SD_IJ(I,J) = 0.5_EB*(G2_IJ(I,J)+G2_IJ(J,I))
-      IF (I==J) SD_IJ(I,J) = SD_IJ(I,J) - TRACE_G2
-      S2 = S2 + S_IJ(I,J)*S_IJ(I,J)
-      SD2 = SD2 + SD_IJ(I,J)*SD_IJ(I,J)
-   ENDDO
-ENDDO
+SD11 = A11 - TRACE_G2
+SD22 = A22 - TRACE_G2
+SD33 = A33 - TRACE_G2
+SD12 = (G11 + G22)*S12 + 0.5_EB*(G13*G32 + G23*G31)
+SD13 = (G11 + G33)*S13 + 0.5_EB*(G12*G23 + G32*G21)
+SD23 = (G22 + G33)*S23 + 0.5_EB*(G21*G13 + G31*G12)
 
-DENOM = S2**2.5_EB + SD2**1.25_EB
+SD2  = SD11*SD11 + SD22*SD22 + SD33*SD33 + 2._EB*(SD12*SD12 + SD13*SD13 + SD23*SD23)
+SD_R = SQRT(SD2)
+
+DENOM = S2*S2*SQRT(S2) + SD2*SQRT(SD_R)
 IF (DENOM>TWENTY_EPSILON_EB) THEN
-   NU_T = (C_WALE*DELTA)**2 * SD2**1.5_EB / DENOM
+   NU_T = (C_WALE*DELTA)**2 * (SD2*SD_R) / DENOM
 ELSE
    NU_T = 0._EB
 ENDIF
@@ -1329,8 +1367,14 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
       ZZP=>ZZ
    ENDIF
 
+   !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(I,J,K,RHOBAR,DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ, &
+   !$OMP& DZDX,DZDY,DZDZ,DX2,DY2,DZ2,KX,KY,KZ)
+
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
+      DZ2 = DZ(K)**2
       DO J=1,JBAR
+         DY2 = DY(J)**2
          DO I=0,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I+1,J,K))
 
@@ -1343,8 +1387,6 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
             DZDZ = 0.25_EB*RDZ(K)*( ZZP(I,J,K+1,N) + ZZP(I+1,J,K+1,N) - ZZP(I,J,K-1,N) - ZZP(I+1,J,K-1,N) )
 
             DX2 = DXN(I)**2
-            DY2 = DY(J)**2
-            DZ2 = DZ(K)**2
 
             RHO_D_DZDX(I,J,K,N) = RHO_D_DZDX(I,J,K,N) + RHOBAR*C_NL*( DX2*DZDX*DUDX + DY2*DZDY*DUDY + DZ2*DZDZ*DUDZ )
             KX = C_NL * ( ABS(DX2*DUDX) + ABS(DY2*DUDY) + ABS(DZ2*DUDZ) ) ! stability strength for this x-face (m2/s)
@@ -1352,9 +1394,13 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
 
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
+      DZ2 = DZ(K)**2
       DO J=0,JBAR
+         DY2 = DYN(J)**2
          DO I=1,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J+1,K))
 
@@ -1367,8 +1413,6 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
             DZDZ = 0.25_EB*RDZ(K)*( ZZP(I,J,K+1,N) + ZZP(I,J+1,K+1,N) - ZZP(I,J,K-1,N) - ZZP(I,J+1,K-1,N) )
 
             DX2 = DX(I)**2
-            DY2 = DYN(J)**2
-            DZ2 = DZ(K)**2
 
             RHO_D_DZDY(I,J,K,N) = RHO_D_DZDY(I,J,K,N) + RHOBAR*C_NL*( DX2*DZDX*DVDX + DY2*DZDY*DVDY + DZ2*DZDZ*DVDZ )
             KY = C_NL * ( ABS(DX2*DVDX) + ABS(DY2*DVDY) + ABS(DZ2*DVDZ) )
@@ -1376,9 +1420,13 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
 
+   !$OMP DO SCHEDULE(STATIC)
    DO K=0,KBAR
+      DZ2 = DZN(K)**2
       DO J=1,JBAR
+         DY2 = DY(J)**2
          DO I=1,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J,K+1))
 
@@ -1391,8 +1439,6 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
             DZDZ = RDZN(K)*(ZZP(I,J,K+1,N)-ZZP(I,J,K,N))
 
             DX2 = DX(I)**2
-            DY2 = DY(J)**2
-            DZ2 = DZN(K)**2
 
             RHO_D_DZDZ(I,J,K,N) = RHO_D_DZDZ(I,J,K,N) + RHOBAR*C_NL*( DX2*DZDX*DWDX + DY2*DZDY*DWDY + DZ2*DZDZ*DWDZ )
             KZ = C_NL * ( ABS(DX2*DWDX) + ABS(DY2*DWDY) + ABS(DZ2*DWDZ) )
@@ -1400,6 +1446,8 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
+   !$OMP END PARALLEL
 
 ELSE SCALAR_FLUX_IF
 
@@ -1423,8 +1471,14 @@ ELSE SCALAR_FLUX_IF
       RHOP=>RHO
    ENDIF
 
+   !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(I,J,K,DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ, &
+   !$OMP& DTDX,DTDY,DTDZ,DX2,DY2,DZ2,KX,KY,KZ)
+
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
+      DZ2 = DZ(K)**2
       DO J=1,JBAR
+         DY2 = DY(J)**2
          DO I=0,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I+1,J,K))
             IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
@@ -1442,8 +1496,6 @@ ELSE SCALAR_FLUX_IF
             DTDZ = 0.25_EB*RDZ(K)*( TMP(I,J,K+1) + TMP(I+1,J,K+1) - TMP(I,J,K-1) - TMP(I+1,J,K-1) )
 
             DX2 = DXN(I)**2
-            DY2 = DY(J)**2
-            DZ2 = DZ(K)**2
 
             KDTDX(I,J,K) = KDTDX(I,J,K) + RHOBAR*CPBAR*C_NL*(DX2*DUDX*DTDX + DY2*DUDY*DTDY + DZ2*DUDZ*DTDZ)
             KX = C_NL * ( ABS(DX2*DUDX) + ABS(DY2*DUDY) + ABS(DZ2*DUDZ) ) ! stability strength for this x-face (m2/s)
@@ -1451,9 +1503,13 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
 
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
+      DZ2 = DZ(K)**2
       DO J=0,JBAR
+         DY2 = DYN(J)**2
          DO I=1,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J+1,K))
             IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
@@ -1471,8 +1527,6 @@ ELSE SCALAR_FLUX_IF
             DTDZ = 0.25_EB*RDZ(K)*( TMP(I,J,K+1) + TMP(I,J+1,K+1) - TMP(I,J,K-1) - TMP(I,J+1,K-1) )
 
             DX2 = DX(I)**2
-            DY2 = DYN(J)**2
-            DZ2 = DZ(K)**2
 
             KDTDY(I,J,K) = KDTDY(I,J,K) + RHOBAR*CPBAR*C_NL*(DX2*DVDX*DTDX + DY2*DVDY*DTDY + DZ2*DVDZ*DTDZ)
             KY = C_NL * ( ABS(DX2*DVDX) + ABS(DY2*DVDY) + ABS(DZ2*DVDZ) )
@@ -1480,9 +1534,13 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
 
+   !$OMP DO SCHEDULE(STATIC)
    DO K=0,KBAR
+      DZ2 = DZN(K)**2
       DO J=1,JBAR
+         DY2 = DY(J)**2
          DO I=1,IBAR
             RHOBAR = 0.5_EB*(RHOP(I,J,K)+RHOP(I,J,K+1))
             IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
@@ -1500,8 +1558,6 @@ ELSE SCALAR_FLUX_IF
             DTDZ = RDZN(K)*(TMP(I,J,K+1)-TMP(I,J,K))
 
             DX2 = DX(I)**2
-            DY2 = DY(J)**2
-            DZ2 = DZN(K)**2
 
             KDTDZ(I,J,K) = KDTDZ(I,J,K) + RHOBAR*CPBAR*C_NL*(DX2*DWDX*DTDX + DY2*DWDY*DTDY + DZ2*DWDZ*DTDZ)
             KZ = C_NL * ( ABS(DX2*DWDX) + ABS(DY2*DWDY) + ABS(DZ2*DWDZ) )
@@ -1509,6 +1565,8 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
+   !$OMP END PARALLEL
 
 ENDIF SCALAR_FLUX_IF
 
