@@ -3866,7 +3866,10 @@ READ(LU_RESTART(NM)) RAD_AVG_IN_FILE,RAD_HISTORY
 IF (RAD_AVG_IN_FILE .AND. .NOT.RADIATION_AVERAGE) THEN
    READ(LU_RESTART(NM))  ! filter settings
    READ(LU_RESTART(NM))  ! averaging time
-   IF (RAD_HISTORY) READ(LU_RESTART(NM))   ! mean G
+   IF (RAD_HISTORY) THEN
+      READ(LU_RESTART(NM))   ! mean G
+      IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) READ(LU_RESTART(NM))   ! mean band G
+   ENDIF
 ELSEIF (.NOT.RAD_AVG_IN_FILE .AND. RADIATION_AVERAGE) THEN
    IF (NM==1) WRITE(LU_ERR,'(A)') 'WARNING: The restart file has no radiation running average. It starts again at '//&
                                   'the restart time.'
