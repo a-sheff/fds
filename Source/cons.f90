@@ -905,6 +905,7 @@ REAL(EB) :: MIE_MINIMUM_DIAMETER  !< Minimum droplet size (micron) considered in
 REAL(EB) :: MIE_MAXIMUM_DIAMETER  !< Maximum droplet size (micron) considered in Mie initialization
 
 INTEGER :: TIME_STEP_INCREMENT    !< Frequency of calls to radiation solver
+INTEGER :: BAND_INCREMENT = 1     !< Spectral band cycling increment for multi-band / WSGG models
 INTEGER :: NMIEANG                !< Number of angle bins in forward scattering integration
 INTEGER :: NRDMIE                 !< Number of particle radii in Mie calculations
 INTEGER :: NLMBDMIE               !< Number of wavelengths in Mie calculations
