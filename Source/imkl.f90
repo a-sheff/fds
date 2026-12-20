@@ -227,6 +227,7 @@ MODULE HYPRE_INTERFACE
    INTEGER, PARAMETER :: HYPRE_PRECOND_NUMSWEEPS = 1         ! Number of sweeps on each level of preconditioner
    REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_TOL = 0.D0       ! Preconditioner convergence tolerance
    INTEGER, PARAMETER :: HYPRE_PRECOND_MAXITER = 1           ! Max number of iterations for preconditioner
+   INTEGER, PARAMETER :: HYPRE_PRECOND_AGG_MIN_UNKH = 100000 ! Min unknowns to enable 1-level aggressive coarsening (non-CC_IBM 3D)
 
 
    TYPE HYPRE_ZM_TYPE
@@ -428,6 +429,12 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_BOOMERAMGSETMAXITER
 
+      SUBROUTINE HYPRE_BOOMERAMGSETAGGNUMLEVELS(PRECOND, N, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         INTEGER,         INTENT(IN)  :: N
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGSETAGGNUMLEVELS
+
       SUBROUTINE HYPRE_PARCSRPCGSETPRECOND(SOLVER, PRECOND_ID, PRECOND, IERR)
          INTEGER(KIND=8), INTENT(IN)  :: SOLVER
          INTEGER,         INTENT(IN)  :: PRECOND_ID
@@ -485,6 +492,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_PRECOND_SETPRINTLEVEL,         &  ! introduced by FDS interface
              HYPRE_PRECOND_COARSENINGTYPE,        &  ! introduced by FDS interface
              HYPRE_PRECOND_SETRELAXTYPE,          &  ! introduced by FDS interface
+             HYPRE_PRECOND_AGG_MIN_UNKH,          &  ! introduced by FDS interface
              HYPRE_PRECOND_NUMSWEEPS,             &  ! introduced by FDS interface
              HYPRE_PRECOND_TOL,                   &  ! introduced by FDS interface
              HYPRE_PRECOND_MAXITER,               &  ! introduced by FDS interface
@@ -533,6 +541,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_BOOMERAMGSETNUMSWEEPS,         &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETTOL,               &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETMAXITER,           &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGSETAGGNUMLEVELS,      &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETPRECOND,           &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETUP,                &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSOLVE,                &  ! subroutine in HYPRE library
