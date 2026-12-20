@@ -9887,6 +9887,7 @@ DO N=1,N_MATL
 ENDDO
 
 NWP_MAX = 0  ! For some utility arrays, need to know the greatest number of points of all surface types
+N_LAYERS_MAX = 1
 
 ! Loop through all surfaces, looking for those that are thermally-thick (have layers).
 ! Compute smallest cell size for each layer such that internal cells double in size.
@@ -9945,6 +9946,7 @@ SURF_GRID_LOOP: DO SURF_INDEX=0,N_SURF
    ! Allocate arrays to hold x_s, 1/dx_s (center to center, RDXN), 1/dx_s (edge to edge, RDX)
 
    NWP_MAX = MAX(NWP_MAX,SF%N_CELLS_MAX)
+   N_LAYERS_MAX = MAX(N_LAYERS_MAX,SF%N_LAYERS)
    ALLOCATE(SF%DX(1:SF%N_CELLS_MAX))
    ALLOCATE(SF%RDX(0:SF%N_CELLS_MAX+1))
    ALLOCATE(SF%RDXN(0:SF%N_CELLS_MAX))
