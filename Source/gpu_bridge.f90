@@ -399,8 +399,8 @@ SUBROUTINE CPU_SWG10_WAVEFRONT_SWEEP_FP64( &
    REAL(EB), INTENT(IN)  :: BND_INTENSITY(6, N_BANDS)
    REAL(EB), INTENT(OUT) :: UIID(NX, NY, NZ, N_BANDS)
 
-   REAL(EB), ALLOCATABLE :: IL(:,:,:), UIID_PRIV(:,:,:,:)
-   INTEGER :: TASK, N_TASKS, IBND, N, I, J, K
+   REAL(EB), ALLOCATABLE :: IL(:,:,:), UIID_PRIV(:,:,:)
+   INTEGER :: IBND, N, I, J, K
    INTEGER :: ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, KSTART, KEND, KSTEP
    INTEGER :: X_FACE, Y_FACE, Z_FACE
    REAL(EB) :: ADLX, ADLY, ADLZ, RSA_N, BND_X, BND_Y, BND_Z
@@ -414,81 +414,80 @@ SUBROUTINE CPU_SWG10_WAVEFRONT_SWEEP_FP64( &
    ENDDO
    !$OMP END PARALLEL DO
 
-   N_TASKS = N_BANDS * N_ANGLES
-
-   !$OMP PARALLEL PRIVATE(IL, UIID_PRIV, TASK, IBND, N, I, J, K, &
+   !$OMP PARALLEL PRIVATE(IL, UIID_PRIV, IBND, N, I, J, K, &
    !$OMP&                 ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, KSTART, KEND, KSTEP, &
    !$OMP&                 X_FACE, Y_FACE, Z_FACE, ADLX, ADLY, ADLZ, RSA_N, BND_X, BND_Y, BND_Z, &
    !$OMP&                 AY1, AZ1, VC1, AX, AY, AZ, VC, ILXU, ILYU, ILZU, A_SUM, AIU_SUM, RAP, IL_NEW)
    ALLOCATE(IL(0:NX+1, 0:NY+1, 0:NZ+1))
-   ALLOCATE(UIID_PRIV(NX, NY, NZ, N_BANDS))
-   UIID_PRIV = 0._EB
+   ALLOCATE(UIID_PRIV(NX, NY, NZ))
 
-   !$OMP DO SCHEDULE(STATIC)
-   DO TASK = 0, N_TASKS - 1
-      IBND  = TASK / N_ANGLES + 1
-      N     = MOD(TASK, N_ANGLES) + 1
-      ADLX  = ABS(DLX(N))
-      ADLY  = ABS(DLY(N))
-      ADLZ  = ABS(DLZ(N))
-      RSA_N = RSA(N)
+   DO IBND = 1, N_BANDS
+      UIID_PRIV = 0._EB
+      !$OMP DO SCHEDULE(STATIC)
+      DO N = 1, N_ANGLES
+         ADLX  = ABS(DLX(N))
+         ADLY  = ABS(DLY(N))
+         ADLZ  = ABS(DLZ(N))
+         RSA_N = RSA(N)
 
-      IF (DLX(N) >= 0._EB) THEN
-         ISTART = 1;  IEND = NX; ISTEP = 1;  X_FACE = 1
-      ELSE
-         ISTART = NX; IEND = 1;  ISTEP = -1; X_FACE = 2
-      ENDIF
-      IF (DLY(N) >= 0._EB) THEN
-         JSTART = 1;  JEND = NY; JSTEP = 1;  Y_FACE = 3
-      ELSE
-         JSTART = NY; JEND = 1;  JSTEP = -1; Y_FACE = 4
-      ENDIF
-      IF (DLZ(N) >= 0._EB) THEN
-         KSTART = 1;  KEND = NZ; KSTEP = 1;  Z_FACE = 5
-      ELSE
-         KSTART = NZ; KEND = 1;  KSTEP = -1; Z_FACE = 6
-      ENDIF
+         IF (DLX(N) >= 0._EB) THEN
+            ISTART = 1;  IEND = NX; ISTEP = 1;  X_FACE = 1
+         ELSE
+            ISTART = NX; IEND = 1;  ISTEP = -1; X_FACE = 2
+         ENDIF
+         IF (DLY(N) >= 0._EB) THEN
+            JSTART = 1;  JEND = NY; JSTEP = 1;  Y_FACE = 3
+         ELSE
+            JSTART = NY; JEND = 1;  JSTEP = -1; Y_FACE = 4
+         ENDIF
+         IF (DLZ(N) >= 0._EB) THEN
+            KSTART = 1;  KEND = NZ; KSTEP = 1;  Z_FACE = 5
+         ELSE
+            KSTART = NZ; KEND = 1;  KSTEP = -1; Z_FACE = 6
+         ENDIF
 
-      BND_X = BND_INTENSITY(X_FACE, IBND)
-      BND_Y = BND_INTENSITY(Y_FACE, IBND)
-      BND_Z = BND_INTENSITY(Z_FACE, IBND)
+         BND_X = BND_INTENSITY(X_FACE, IBND)
+         BND_Y = BND_INTENSITY(Y_FACE, IBND)
+         BND_Z = BND_INTENSITY(Z_FACE, IBND)
 
-      IL(ISTART - ISTEP, 1:NY, 1:NZ) = BND_X
-      IL(1:NX, JSTART - JSTEP, 1:NZ) = BND_Y
-      IL(1:NX, 1:NY, KSTART - KSTEP) = BND_Z
+         IL(ISTART - ISTEP, 1:NY, 1:NZ) = BND_X
+         IL(1:NX, JSTART - JSTEP, 1:NZ) = BND_Y
+         IL(1:NX, 1:NY, KSTART - KSTEP) = BND_Z
 
-      DO K = KSTART, KEND, KSTEP
-         DO J = JSTART, JEND, JSTEP
-            AY1 = DZ(K) * ADLY
-            VC1 = DY(J) * DZ(K)
-            AX  = VC1   * ADLX
-            AZ1 = DY(J) * ADLZ
-            DO I = ISTART, IEND, ISTEP
-               IF (SOLID_MASK(I, J, K) /= 0_C_INT) THEN
-                  IL(I, J, K) = RTE_SOURCE(I, J, K, IBND)
-               ELSE
-                  ILXU    = IL(I - ISTEP, J, K)
-                  ILYU    = IL(I, J - JSTEP, K)
-                  ILZU    = IL(I, J, K - KSTEP)
-                  VC      = DX(I) * VC1
-                  AY      = DX(I) * AY1
-                  AZ      = DX(I) * AZ1
-                  A_SUM   = AX + AY + AZ
-                  AIU_SUM = AX * ILXU + AY * ILYU + AZ * ILZU
-                  RAP     = 1._EB / (A_SUM + EXTCOE(I, J, K, IBND) * VC * RSA_N)
-                  IL_NEW  = MAX(0._EB, RAP * (AIU_SUM + VC * RSA_N * RFPI * RTE_SOURCE(I, J, K, IBND)))
-                  IL(I, J, K) = IL_NEW
-                  UIID_PRIV(I, J, K, IBND) = UIID_PRIV(I, J, K, IBND) + RSA_N * IL_NEW
-               ENDIF
+         DO K = KSTART, KEND, KSTEP
+            DO J = JSTART, JEND, JSTEP
+               AY1 = DZ(K) * ADLY
+               VC1 = DY(J) * DZ(K)
+               AX  = VC1   * ADLX
+               AZ1 = DY(J) * ADLZ
+               DO I = ISTART, IEND, ISTEP
+                  IF (SOLID_MASK(I, J, K) /= 0_C_INT) THEN
+                     IL(I, J, K) = RTE_SOURCE(I, J, K, IBND)
+                  ELSE
+                     ILXU    = IL(I - ISTEP, J, K)
+                     ILYU    = IL(I, J - JSTEP, K)
+                     ILZU    = IL(I, J, K - KSTEP)
+                     VC      = DX(I) * VC1
+                     AY      = DX(I) * AY1
+                     AZ      = DX(I) * AZ1
+                     A_SUM   = AX + AY + AZ
+                     AIU_SUM = AX * ILXU + AY * ILYU + AZ * ILZU
+                     RAP     = 1._EB / (A_SUM + EXTCOE(I, J, K, IBND) * VC * RSA_N)
+                     IL_NEW  = MAX(0._EB, RAP * (AIU_SUM + VC * RSA_N * RFPI * RTE_SOURCE(I, J, K, IBND)))
+                     IL(I, J, K) = IL_NEW
+                     UIID_PRIV(I, J, K) = UIID_PRIV(I, J, K) + RSA_N * IL_NEW
+                  ENDIF
+               ENDDO
             ENDDO
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+      !$OMP END DO NOWAIT
 
-   !$OMP CRITICAL
-   UIID = UIID + UIID_PRIV
-   !$OMP END CRITICAL
+      !$OMP CRITICAL
+      UIID(:, :, :, IBND) = UIID(:, :, :, IBND) + UIID_PRIV
+      !$OMP END CRITICAL
+      !$OMP BARRIER
+   ENDDO
 
    DEALLOCATE(IL, UIID_PRIV)
    !$OMP END PARALLEL
@@ -827,6 +826,14 @@ SUBROUTINE GPU_WALL_PYROLYSIS_THOMAS_SOA( &
    LOGICAL :: TRY_GPU
    REAL(EB), ALLOCATABLE :: TMP64(:,:), RHO64(:,:,:), TF64(:), TB64(:), QR64(:), QC64(:), MD64(:)
 
+   ! Note: Q_RAD_IN is incident radiative flux q''_inc (W/m2), consistent with GPU_TARGET_REVERSE_PMC;
+   !       surface absorption multiplies by EMISSIVITY (divide FDS B1%Q_RAD_IN by B1%EMISSIVITY if bridging).
+   IF (N_WALLS <= 0 .OR. NWP <= 0 .OR. NWP > 32 .OR. N_MATL <= 0 .OR. N_MATL > 4 .OR. N_SUBSTEPS <= 0) THEN
+      IF (PRESENT(RAN_ON_GPU)) RAN_ON_GPU = .FALSE.
+      IF (PRESENT(IERR)) IERR = -1
+      RETURN
+   ENDIF
+
    TRY_GPU = GPU_ACCELERATION
    IF (PRESENT(USE_METAL)) TRY_GPU = USE_METAL
 
@@ -838,7 +845,12 @@ SUBROUTINE GPU_WALL_PYROLYSIS_THOMAS_SOA( &
       MATL_PACKED(3,  M) = REAL(MATLS(M)%K_S_SLOPE, C_FLOAT)
       MATL_PACKED(4,  M) = REAL(MATLS(M)%C_S0,      C_FLOAT)
       MATL_PACKED(5,  M) = REAL(MATLS(M)%C_S_SLOPE, C_FLOAT)
-      MATL_PACKED(6,  M) = REAL(MATLS(M)%A_PYRO,    C_FLOAT)
+      ! Pass log(A_PYRO) computed in FP64 to prevent FP32 overflow (> 3.4e38 -> Inf*0=NaN)
+      IF (MATLS(M)%A_PYRO > 0._EB) THEN
+         MATL_PACKED(6, M) = REAL(LOG(MATLS(M)%A_PYRO), C_FLOAT)
+      ELSE
+         MATL_PACKED(6, M) = -1.E30_C_FLOAT
+      ENDIF
       MATL_PACKED(7,  M) = REAL(MATLS(M)%E_PYRO,    C_FLOAT)
       MATL_PACKED(8,  M) = REAL(MATLS(M)%N_S_PYRO,  C_FLOAT)
       MATL_PACKED(9,  M) = REAL(MATLS(M)%NU_CHAR,   C_FLOAT)
@@ -923,15 +935,18 @@ SUBROUTINE CPU_WALL_PYROLYSIS_THOMAS_SOA_FP64( &
    REAL(EB) :: AAS(32), BBS(32), DDT(32), CCS(32)
    REAL(EB) :: QRAD_IN, TG_F, HTCF, EPS, TG_B, HTCB
    REAL(EB) :: TI, RM, RM_NEW, RATIO, POW_TERM, RATE, VOLSUM, KI, RCI, VOL_M, KM, CM
-   REAL(EB) :: Q_PYRO, MDOT_NODE, MDOT_STEP, MDOT_LAST, QCON_ACCUM
+   REAL(EB) :: Q_PYRO, MDOT_NODE, MDOT_STEP, MDOT_ACCUM, QCON_ACCUM, QROUT_T4_ACCUM
    REAL(EB) :: TF_OLD, TB_OLD, TMP_F, TMP_B, KODXF, KODXB, RFACF, RFACF2, QDXKF
-   REAL(EB) :: RFACB, RFACB2, QDXKB, INV_RC, RR, W
+   REAL(EB) :: RFACB, RFACB2, QDXKB, INV_RC, RR, W, INV_NSUB
+
+   IF (N_WALLS <= 0 .OR. NWP <= 0 .OR. NWP > 32 .OR. N_MATL <= 0 .OR. N_MATL > 4 .OR. N_SUBSTEPS <= 0) RETURN
+   INV_NSUB = 1._EB / REAL(MAX(1, N_SUBSTEPS), EB)
 
    !$OMP PARALLEL DO SCHEDULE(STATIC) &
    !$OMP& PRIVATE(IW, STEP_IDX, I, M, C_IDX, T_LOC, RHO_LOC, RHO_DOT, Q_S, K_NODE, RHOC, K_FACE, &
    !$OMP&         AAS, BBS, DDT, CCS, QRAD_IN, TG_F, HTCF, EPS, TG_B, HTCB, TI, RM, RM_NEW, &
    !$OMP&         RATIO, POW_TERM, RATE, VOLSUM, KI, RCI, VOL_M, KM, CM, Q_PYRO, MDOT_NODE, &
-   !$OMP&         MDOT_STEP, MDOT_LAST, QCON_ACCUM, TF_OLD, TB_OLD, TMP_F, TMP_B, KODXF, KODXB, &
+   !$OMP&         MDOT_STEP, MDOT_ACCUM, QCON_ACCUM, QROUT_T4_ACCUM, TF_OLD, TB_OLD, TMP_F, TMP_B, KODXF, KODXB, &
    !$OMP&         RFACF, RFACF2, QDXKF, RFACB, RFACB2, QDXKB, INV_RC, RR, W)
    DO IW = 1, N_WALLS
       DO I = 0, NWP + 1
@@ -950,10 +965,11 @@ SUBROUTINE CPU_WALL_PYROLYSIS_THOMAS_SOA_FP64( &
       TG_B    = TMP_GAS_BACK(IW)
       HTCB    = HTC_BACK(IW)
 
-      MDOT_LAST  = 0._EB
-      QCON_ACCUM = 0._EB
-      TMP_F      = MIN(TMP_MAX, MAX(TMP_MIN, 0.5_EB * (T_LOC(0) + T_LOC(1))))
-      TMP_B      = MIN(TMP_MAX, MAX(TMP_MIN, 0.5_EB * (T_LOC(NWP) + T_LOC(NWP + 1))))
+      MDOT_ACCUM     = 0._EB
+      QCON_ACCUM     = 0._EB
+      QROUT_T4_ACCUM = 0._EB
+      TMP_F          = MIN(TMP_MAX, MAX(TMP_MIN, 0.5_EB * (T_LOC(0) + T_LOC(1))))
+      TMP_B          = MIN(TMP_MAX, MAX(TMP_MIN, 0.5_EB * (T_LOC(NWP) + T_LOC(NWP + 1))))
 
       DO STEP_IDX = 1, N_SUBSTEPS
          MDOT_STEP = 0._EB
@@ -972,8 +988,8 @@ SUBROUTINE CPU_WALL_PYROLYSIS_THOMAS_SOA_FP64( &
                   ELSE
                      POW_TERM = RATIO ** MATLS(M)%N_S_PYRO
                   ENDIF
-                  RATE = MATLS(M)%A_PYRO * MATLS(M)%RHO_REF * POW_TERM * &
-                         EXP(-MATLS(M)%E_PYRO / (R0 * TI))
+                  RATE = MATLS(M)%RHO_REF * POW_TERM * &
+                         EXP(LOG(MATLS(M)%A_PYRO) - MATLS(M)%E_PYRO / (R0 * TI))
                   RATE = MIN(RATE, RM / DT_SUB)
 
                   RHO_DOT(M) = RHO_DOT(M) - RATE
@@ -1010,7 +1026,7 @@ SUBROUTINE CPU_WALL_PYROLYSIS_THOMAS_SOA_FP64( &
             Q_S(I)    = Q_PYRO
             MDOT_STEP = MDOT_STEP + MDOT_NODE
          ENDDO
-         MDOT_LAST = MDOT_STEP
+         MDOT_ACCUM = MDOT_ACCUM + MDOT_STEP
 
          K_FACE(0)   = K_NODE(1)
          K_FACE(NWP) = K_NODE(NWP)
@@ -1036,7 +1052,7 @@ SUBROUTINE CPU_WALL_PYROLYSIS_THOMAS_SOA_FP64( &
          KODXF  = K_FACE(0) / DXF
          RFACF  = 0.5_EB * HTCF + 2._EB * EPS * SIGMA * TF_OLD**3
          RFACF2 = (KODXF - RFACF) / (KODXF + RFACF)
-         QDXKF  = (HTCF * TG_F + QRAD_IN + 3._EB * EPS * SIGMA * TF_OLD**4) / (KODXF + RFACF)
+         QDXKF  = (HTCF * TG_F + EPS * QRAD_IN + 3._EB * EPS * SIGMA * TF_OLD**4) / (KODXF + RFACF)
 
          IF (BACKING_TYPE(IW) == 1_C_INT) THEN
             RFACB2 = 1._EB
@@ -1075,7 +1091,8 @@ SUBROUTINE CPU_WALL_PYROLYSIS_THOMAS_SOA_FP64( &
          IF (TMP_F <= TMP_MIN .OR. TMP_F >= TMP_MAX) T_LOC(0)       = 2._EB * TMP_F - T_LOC(1)
          IF (TMP_B <= TMP_MIN .OR. TMP_B >= TMP_MAX) T_LOC(NWP + 1) = 2._EB * TMP_B - T_LOC(NWP)
 
-         QCON_ACCUM = QCON_ACCUM + HTCF * (TG_F - 0.5_EB * (TF_OLD + TMP_F))
+         QCON_ACCUM     = QCON_ACCUM + HTCF * (TG_F - 0.5_EB * (TF_OLD + TMP_F))
+         QROUT_T4_ACCUM = QROUT_T4_ACCUM + 0.5_EB * (TF_OLD**4 + TMP_F**4)
       ENDDO
 
       DO I = 0, NWP + 1
@@ -1089,9 +1106,9 @@ SUBROUTINE CPU_WALL_PYROLYSIS_THOMAS_SOA_FP64( &
 
       TMP_F_OUT(IW)     = TMP_F
       TMP_B_OUT(IW)     = TMP_B
-      Q_RAD_OUT(IW)     = EPS * SIGMA * TMP_F**4
-      Q_CON_F_OUT(IW)   = QCON_ACCUM / REAL(MAX(1, N_SUBSTEPS), EB)
-      MDOT_PYRO_OUT(IW) = MDOT_LAST
+      Q_RAD_OUT(IW)     = EPS * SIGMA * QROUT_T4_ACCUM * INV_NSUB
+      Q_CON_F_OUT(IW)   = QCON_ACCUM * INV_NSUB
+      MDOT_PYRO_OUT(IW) = MDOT_ACCUM * INV_NSUB
    ENDDO
    !$OMP END PARALLEL DO
 END SUBROUTINE CPU_WALL_PYROLYSIS_THOMAS_SOA_FP64

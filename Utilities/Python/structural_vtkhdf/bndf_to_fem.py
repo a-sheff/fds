@@ -313,7 +313,7 @@ class DirectionalBNDFMapper:
                 continue
 
             dom_ior[jf] = max(dir_weights, key=lambda item: item[1])[0]
-            ast_acc = np.zeros(n_steps, dtype=np.float64)
+            ast4_acc = np.zeros(n_steps, dtype=np.float64)
             hc_acc = np.zeros(n_steps, dtype=np.float64)
             w_total = 0.0
 
@@ -334,13 +334,14 @@ class DirectionalBNDFMapper:
                 inv_d = 1.0 / np.maximum(0.015, dists) ** 2
                 inv_d /= np.sum(inv_d)
 
-                ast_dir = self.ast_K[:, g_ids] @ inv_d
+                # Radiative-flux-preserving T_AST^4 weighted average in Kelvin
+                ast4_dir = np.power(self.ast_K[:, g_ids], 4.0) @ inv_d
                 hc_dir = self.hc[:, g_ids] @ inv_d
-                ast_acc += dir_w * ast_dir
+                ast4_acc += dir_w * ast4_dir
                 hc_acc += dir_w * hc_dir
                 w_total += dir_w
 
-            mapped_ast_K[:, jf] = ast_acc / w_total
+            mapped_ast_K[:, jf] = np.power(np.maximum(0.0, ast4_acc / w_total), 0.25)
             mapped_hc[:, jf] = hc_acc / w_total
 
         return {
@@ -618,6 +619,12 @@ class Skfem3DThermomechanicalSolver:
         self.mech_scalar_basis = Basis(self.mesh, mech_scalar_elem)
         self.mech_basis = Basis(self.mesh, ElementVector(mech_scalar_elem))
         self.mech_top_fb = self.mech_basis.boundary(self.top_facets)
+        self._th_on_mech_q = (
+            Basis(self.mesh, self.th_elem, quadrature=self.mech_basis.quadrature)
+            if use_quadratic_mechanics
+            else self.th_basis
+        )
+        self._gl4_pts, self._gl4_wts = np.polynomial.legendre.leggauss(4)
 
         # Precompute simply-supported pin-roller Dirichlet DOFs on bottom flange ends (x=x0, x=x0+L, z=z_bottom)
         x0 = beam.x_origin
@@ -704,23 +711,38 @@ class Skfem3DThermomechanicalSolver:
             enth_qp += 0.5 * wi * rhocp_mid * dT
         return float(np.sum(enth_qp * self.th_basis.dx))
 
+    def _chord_thermal_capacity(self, T_old_qp: np.ndarray, T_cur_qp: np.ndarray) -> np.ndarray:
+        """
+        Conservative chord volumetric heat capacity (H(T_cur) - H(T_old)) / (T_cur - T_old)
+        via 4-point Gauss-Legendre integration so narrow phase-change peaks (EC3 steel 735 C
+        Curie peak and EC2 concrete 115 C moisture peak) are never skipped.
+        """
+        dT = T_cur_qp - T_old_qp
+        rhocp_avg = np.zeros_like(T_cur_qp)
+        for xi, wi in zip(self._gl4_pts, self._gl4_wts):
+            T_mid = T_old_qp + 0.5 * (xi + 1.0) * dT
+            rc_mid, _ = self._thermal_elem_props(T_mid)
+            rhocp_avg += 0.5 * wi * rc_mid
+        return rhocp_avg
+
     def advance_thermal_step(
         self,
         dt: float,
         ast_K_facets: np.ndarray,
         hc_facets: np.ndarray,
-        max_newton_iter: int = 10,
+        max_newton_iter: int = 12,
         tol_K: float = 1e-3,
     ) -> Dict[str, float]:
         """
-        Advance 3D nonlinear transient heat conduction by dt [s] using implicit Backward Euler
-        with exact Newton-Raphson linearization of Wickstrom's radiative + convective AST flux.
+        Advance 3D nonlinear transient heat conduction by dt [s] using conservative enthalpy
+        Backward Euler with Newton-Raphson linearization of Wickstrom's AST flux.
         """
         if dt <= 0.0:
             return {"newton_iters": 0, "max_delta_T_K": 0.0, "step_boundary_power_W": 0.0}
 
         T_old = self.T_K.copy()
         T_cur = self.T_K.copy()
+        T_old_qp = self.th_basis.interpolate(T_old).value
 
         # Broadcast facet arrays (n_fire_facets, 1) to match boundary quadrature points (n_fire_facets, n_bqp)
         ast_qp = np.asarray(ast_K_facets, dtype=np.float64)[:, None]
@@ -733,7 +755,8 @@ class Skfem3DThermomechanicalSolver:
         for it in range(1, max_newton_iter + 1):
             iters_used = it
             T_vol_qp = self.th_basis.interpolate(T_cur).value
-            rhocp_qp, k_qp = self._thermal_elem_props(T_vol_qp)
+            _, k_qp = self._thermal_elem_props(T_vol_qp)
+            rhocp_qp = self._chord_thermal_capacity(T_old_qp, T_vol_qp)
 
             @BilinearForm
             def lhs_vol(u, v, w):
@@ -743,7 +766,6 @@ class Skfem3DThermomechanicalSolver:
             def rhs_vol(v, w):
                 return (w["rhocp"] / dt) * w["T_old"] * v
 
-            T_old_qp = self.th_basis.interpolate(T_old).value
             A_vol = asm(lhs_vol, self.th_basis, rhocp=rhocp_qp, k=k_qp)
             b_vol = asm(rhs_vol, self.th_basis, rhocp=rhocp_qp, T_old=T_old_qp)
 
@@ -791,15 +813,8 @@ class Skfem3DThermomechanicalSolver:
         Solve 3D thermomechanical equilibrium under temperature-dependent Eurocode 3 / AISC 360
         stiffness degradation E(T), nonlinear thermal expansion eps_th(T), and applied load.
         """
-        # Project nodal Hex1 temperature onto mechanics quadrature points
-        # For Hex1, mesh vertices match nodal DOFs; interpolate cleanly via spatial nodal values:
-        if self.use_quadratic_mechanics:
-            # Interpolate Hex1 temperature at HexS2 DOF locations using element coordinates,
-            # or evaluate directly on th_basis configured with mech_basis.quadrature!
-            th_on_mech_q = Basis(self.mesh, self.th_elem, quadrature=self.mech_basis.quadrature)
-            T_qp = th_on_mech_q.interpolate(self.T_K).value
-        else:
-            T_qp = self.th_basis.interpolate(self.T_K).value
+        # Project nodal Hex1 temperature onto mechanics quadrature points via cached Basis
+        T_qp = self._th_on_mech_q.interpolate(self.T_K).value
 
         is_conc = (self.beam.elem_material_id == 1)[:, None]
         E_s = steel_youngs_modulus_ec3(T_qp)
@@ -2014,6 +2029,9 @@ def run_oneway_bndf_to_fem(
     history_T_slab_C.append(init_mech["T_slab_mean_C"] if init_mech["T_slab_mean_C"] is not None else 20.0)
     history_E_ret.append(init_mech["min_steel_E_retention_ratio"])
 
+    last_def = init_mech["midspan_deflection_mm"]
+    last_er = init_mech["min_steel_E_retention_ratio"]
+
     for s in range(1, n_steps):
         dt_total = float(struct_times[s] - struct_times[s - 1])
         # Sub-step if dt_total > 15s for tight implicit time accuracy
@@ -2028,10 +2046,6 @@ def run_oneway_bndf_to_fem(
         T_nodes_history_K[s] = solver.T_K.copy()
 
         if (s % max(1, mech_eval_stride) == 0) or (s == n_steps - 1):
-            m_res = solver.solve_thermomechanics()
-            last_def = m_res["midspan_deflection_mm"]
-            last_er = m_res["min_steel_E_retention_ratio"]
-        else:
             m_res = solver.solve_thermomechanics()
             last_def = m_res["midspan_deflection_mm"]
             last_er = m_res["min_steel_E_retention_ratio"]

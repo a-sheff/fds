@@ -267,6 +267,8 @@ class KennedyOHaganMFGP:
             + [(math.log(1e-6), math.log(0.08))]  # noise_fine
         )
 
+        mean_ratio = self.y_scale_mean / self.y_scale_std
+
         def joint_nll(phi: np.ndarray) -> float:
             rho = float(phi[0])
             mu_d = float(phi[1])
@@ -287,9 +289,10 @@ class KennedyOHaganMFGP:
                 [K_top_right.T, K_bot_right],
             ])
 
+            # Physical f_f = rho * f_c + delta -> y_f,n = rho * y_c,n + delta_n + (rho - 1) * (y_bar / s)
             m_joint = np.concatenate([
                 np.full(nc, self.mu_c),
-                np.full(nf, rho * self.mu_c + mu_d),
+                np.full(nf, rho * self.mu_c + mu_d + (rho - 1.0) * mean_ratio),
             ])
             resid = y_joint - m_joint
 
@@ -316,7 +319,7 @@ class KennedyOHaganMFGP:
             rho_init = float(np.clip(cov_cf / max(var_cf, 1e-6), 0.3, 1.8))
         else:
             rho_init = 1.0
-        mu_d_init = float(np.clip(np.mean(yf_n - rho_init * mu_c_on_f_n), -2.0, 2.0))
+        mu_d_init = float(np.clip(np.mean(yf_n - rho_init * mu_c_on_f_n - (rho_init - 1.0) * mean_ratio), -2.0, 2.0))
 
         inits = [
             np.concatenate([
@@ -355,7 +358,7 @@ class KennedyOHaganMFGP:
         ])
         m_joint = np.concatenate([
             np.full(nc, self.mu_c),
-            np.full(nf, self.rho * self.mu_c + self.mu_d),
+            np.full(nf, self.rho * self.mu_c + self.mu_d + (self.rho - 1.0) * mean_ratio),
         ])
         self._cho_joint = cho_factor(K_joint, lower=True)
         self._alpha_joint = cho_solve(self._cho_joint, y_joint - m_joint)
@@ -379,7 +382,11 @@ class KennedyOHaganMFGP:
             self.rho * Kc_sc,
             (self.rho ** 2) * Kc_sf + Kd_sf,
         ])
-        prior_mean_n = self.rho * self.mu_c + self.mu_d
+        prior_mean_n = (
+            self.rho * self.mu_c
+            + self.mu_d
+            + (self.rho - 1.0) * (self.y_scale_mean / self.y_scale_std)
+        )
         mu_n = prior_mean_n + k_star @ self._alpha_joint
         mu = self.y_scale_mean + self.y_scale_std * mu_n
 
@@ -416,30 +423,23 @@ def constrained_expected_improvement(
     mu, std = obj_gp(X_cand)
     std_safe = np.maximum(std, 1e-9)
 
-    pof_prod = np.ones(len(X_cand), dtype=float)
-    pof_min = np.ones(len(X_cand), dtype=float)
+    pof = np.ones(len(X_cand), dtype=float)
     expected_viol = np.zeros(len(X_cand), dtype=float)
-    n_c = max(len(constraint_gps), 1)
     for c_pred in constraint_gps:
         c_mu, c_std = c_pred(X_cand)
         c_std_s = np.maximum(c_std, 1e-6)
         z_c = c_mu / c_std_s
         p_m = _norm_cdf(z_c)
-        pof_prod *= p_m
-        pof_min = np.minimum(pof_min, p_m)
+        pof *= p_m
         expected_viol += np.maximum(0.0, -c_mu)
-
-    # Geometric-worst-case joint PoF: immune to artificial underflow from correlated
-    # tenability constraints while bounded above by the tightest single constraint PoF
-    pof = np.sqrt(pof_min * np.power(np.maximum(pof_prod, 1e-30), 1.0 / n_c))
 
     if best_feasible_obj is not None and math.isfinite(best_feasible_obj):
         imp = best_feasible_obj - mu - xi
         z = imp / std_safe
         ei = imp * _norm_cdf(z) + std_safe * _norm_pdf(z)
         ei = np.maximum(ei, 0.0)
-        # Smooth violation-damped Constrained EI focusing along the feasible boundary
-        cei = ei * (pof ** 2.5) * np.exp(-3.0 * expected_viol)
+        # Standard Gelbart/Gardner Constrained EI: cEI(x) = EI(x) * prod_m Phi(c_mu_m / c_std_m)
+        cei = ei * pof
         if float(np.max(cei)) < 1e-12:
             cei = pof / (1.0 + expected_viol) + 0.05 * std_safe
         return cei, pof
@@ -739,17 +739,44 @@ class MultiFidelityBayesianOptimizer:
 
         for b_idx in range(n_batch):
             if use_pareto_scalarization and (b_idx % 2 == 1):
-                # ParEGO random scalarization weighting objective vs -ASET_margin
-                w = float(self.rng.uniform(0.25, 0.85))
-                def scalar_pred(X: np.ndarray, w_val: float = w) -> Tuple[np.ndarray, np.ndarray]:
+                # Knowles (2006) ParEGO augmented Tchebycheff scalarization over normalized [0, 1] objectives
+                w = float(self.rng.uniform(0.20, 0.80))
+                rho_tcheb = 0.05
+                all_o1 = np.array([r.objective for r in pool_results], dtype=float)
+                all_o2 = np.array([-r.aset_margin_s for r in pool_results], dtype=float)
+                o1_min, o1_rng = float(np.min(all_o1)), max(float(np.ptp(all_o1)), 1e-6)
+                o2_min, o2_rng = float(np.min(all_o2)), max(float(np.ptp(all_o2)), 1e-6)
+
+                def scalar_pred(
+                    X: np.ndarray,
+                    w_val: float = w,
+                    r_tc: float = rho_tcheb,
+                    a_min: float = o1_min,
+                    a_rng: float = o1_rng,
+                    b_min: float = o2_min,
+                    b_rng: float = o2_rng,
+                ) -> Tuple[np.ndarray, np.ndarray]:
                     m1, s1 = pred_obj(X)
                     m2, s2 = pred_aset(X)
-                    mu_s = w_val * m1 - (1.0 - w_val) * (0.15 * m2)
-                    std_s = np.sqrt((w_val * s1) ** 2 + ((1.0 - w_val) * 0.15 * s2) ** 2)
+                    f1 = (m1 - a_min) / a_rng
+                    f2 = (-m2 - b_min) / b_rng
+                    sf1 = s1 / a_rng
+                    sf2 = s2 / b_rng
+                    wf1 = w_val * f1
+                    wf2 = (1.0 - w_val) * f2
+                    mu_s = np.maximum(wf1, wf2) + r_tc * (wf1 + wf2)
+                    dom1 = (wf1 >= wf2).astype(float)
+                    std_s = np.sqrt(
+                        ((dom1 + r_tc) * w_val * sf1) ** 2
+                        + (((1.0 - dom1) + r_tc) * (1.0 - w_val) * sf2) ** 2
+                    )
                     return mu_s, std_s
 
                 feas_s = [
-                    w * r.objective - (1.0 - w) * (0.15 * r.aset_margin_s)
+                    max(w * (r.objective - o1_min) / o1_rng, (1.0 - w) * (-r.aset_margin_s - o2_min) / o2_rng)
+                    + rho_tcheb * (
+                        w * (r.objective - o1_min) / o1_rng + (1.0 - w) * (-r.aset_margin_s - o2_min) / o2_rng
+                    )
                     for r in pool_results if r.feasible
                 ]
                 bf_s = min(feas_s) if feas_s else None

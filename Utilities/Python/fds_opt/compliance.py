@@ -240,34 +240,37 @@ def evaluate_fpe_compliance(
 
     min_vis_m = 30.0
     for cid in cfg.visibility_devcs:
-        if devc_data.has_column(cid):
-            vis = devc_data.get_series(cid, target_unit="m")
-            v_min_col = float(np.nanmin(vis))
-            min_vis_m = min(min_vis_m, v_min_col)
-            t_cross = _first_crossing_time(time_s, vis, cfg.min_visibility_m, sense=">=")
-            if t_cross is not None and t_cross < aset_s:
-                aset_s = t_cross
-                governing_mode = f"visibility:{cid}"
+        if not devc_data.has_column(cid):
+            raise KeyError(f"Configured visibility DEVC column '{cid}' missing from {devc_data.path.name}")
+        vis = devc_data.get_series(cid, target_unit="m")
+        v_min_col = float(np.nanmin(vis))
+        min_vis_m = min(min_vis_m, v_min_col)
+        t_cross = _first_crossing_time(time_s, vis, cfg.min_visibility_m, sense=">=")
+        if t_cross is not None and t_cross < aset_s:
+            aset_s = t_cross
+            governing_mode = f"visibility:{cid}"
 
     max_tgas_c = 20.0
     for cid in cfg.temperature_devcs:
-        if devc_data.has_column(cid):
-            tgas_c = devc_data.get_series(cid, target_unit="C")
-            max_tgas_c = max(max_tgas_c, float(np.nanmax(tgas_c)))
-            t_cross = _first_crossing_time(time_s, tgas_c, cfg.max_gas_temp_c, sense="<=")
-            if t_cross is not None and t_cross < aset_s:
-                aset_s = t_cross
-                governing_mode = f"temperature:{cid}"
+        if not devc_data.has_column(cid):
+            raise KeyError(f"Configured temperature DEVC column '{cid}' missing from {devc_data.path.name}")
+        tgas_c = devc_data.get_series(cid, target_unit="C")
+        max_tgas_c = max(max_tgas_c, float(np.nanmax(tgas_c)))
+        t_cross = _first_crossing_time(time_s, tgas_c, cfg.max_gas_temp_c, sense="<=")
+        if t_cross is not None and t_cross < aset_s:
+            aset_s = t_cross
+            governing_mode = f"temperature:{cid}"
 
     max_fed_val = 0.0
     for cid in cfg.fed_devcs:
-        if devc_data.has_column(cid):
-            fed = devc_data.get_series(cid)
-            max_fed_val = max(max_fed_val, float(np.nanmax(fed)))
-            t_cross = _first_crossing_time(time_s, fed, cfg.max_fed, sense="<=")
-            if t_cross is not None and t_cross < aset_s:
-                aset_s = t_cross
-                governing_mode = f"fed:{cid}"
+        if not devc_data.has_column(cid):
+            raise KeyError(f"Configured FED DEVC column '{cid}' missing from {devc_data.path.name}")
+        fed = devc_data.get_series(cid)
+        max_fed_val = max(max_fed_val, float(np.nanmax(fed)))
+        t_cross = _first_crossing_time(time_s, fed, cfg.max_fed, sense="<=")
+        if t_cross is not None and t_cross < aset_s:
+            aset_s = t_cross
+            governing_mode = f"fed:{cid}"
 
     required_aset_s = cfg.aset_safety_factor * cfg.rset_s
     aset_margin_s = aset_s - required_aset_s
@@ -285,9 +288,10 @@ def evaluate_fpe_compliance(
         steady_mask = np.ones_like(time_s, dtype=bool)
 
     for cid in cfg.makeup_vel_devcs:
-        if devc_data.has_column(cid):
-            vel_arr = np.abs(devc_data.get_series(cid, target_unit="m/s"))
-            v_meas_max = max(v_meas_max, float(np.nanmax(vel_arr[steady_mask])))
+        if not devc_data.has_column(cid):
+            raise KeyError(f"Configured makeup velocity DEVC column '{cid}' missing from {devc_data.path.name}")
+        vel_arr = np.abs(devc_data.get_series(cid, target_unit="m/s"))
+        v_meas_max = max(v_meas_max, float(np.nanmax(vel_arr[steady_mask])))
 
     v_makeup_ms = max(v_design, v_meas_max)
 
@@ -344,16 +348,19 @@ def evaluate_fpe_compliance(
 
     t_uppers_k: List[float] = []
     for cid in cfg.upper_temp_devcs:
-        if devc_data.has_column(cid):
-            tu_k = devc_data.get_series(cid, target_unit="K")
-            t_uppers_k.append(float(np.nanmean(tu_k[late_mask])))
-    upper_temp_k = max(t_uppers_k) if t_uppers_k else (273.15 + max(max_tgas_c, 45.0))
+        if not devc_data.has_column(cid):
+            raise KeyError(f"Configured upper-layer temp DEVC column '{cid}' missing from {devc_data.path.name}")
+        tu_k = devc_data.get_series(cid, target_unit="K")
+        t_uppers_k.append(float(np.nanmean(tu_k[late_mask])))
+    # Conservative NFPA 92 plugholing check: minimum upper-layer temperature minimizes buoyancy (lowest V_max)
+    upper_temp_k = min(t_uppers_k) if t_uppers_k else (273.15 + max(max_tgas_c, 45.0))
 
     t_lowers_k: List[float] = []
     for cid in cfg.lower_temp_devcs:
-        if devc_data.has_column(cid):
-            tl_k = devc_data.get_series(cid, target_unit="K")
-            t_lowers_k.append(float(np.nanmean(tl_k[late_mask])))
+        if not devc_data.has_column(cid):
+            raise KeyError(f"Configured lower-layer temp DEVC column '{cid}' missing from {devc_data.path.name}")
+        tl_k = devc_data.get_series(cid, target_unit="K")
+        t_lowers_k.append(float(np.nanmean(tl_k[late_mask])))
     lower_temp_k = min(t_lowers_k) if t_lowers_k else 293.15
 
     gamma = float(params.get("plugholing_gamma", cfg.plugholing_gamma))
@@ -368,15 +375,17 @@ def evaluate_fpe_compliance(
     # 4. Structural Peak AST and Heat Flux Ceiling
     peak_ast_c = 20.0
     for cid in cfg.ast_devcs:
-        if devc_data.has_column(cid):
-            ast_c = devc_data.get_series(cid, target_unit="C")
-            peak_ast_c = max(peak_ast_c, float(np.nanmax(ast_c)))
+        if not devc_data.has_column(cid):
+            raise KeyError(f"Configured AST DEVC column '{cid}' missing from {devc_data.path.name}")
+        ast_c = devc_data.get_series(cid, target_unit="C")
+        peak_ast_c = max(peak_ast_c, float(np.nanmax(ast_c)))
 
     peak_hf_kwm2 = 0.0
     for cid in cfg.heat_flux_devcs:
-        if devc_data.has_column(cid):
-            hf_kwm2 = np.abs(devc_data.get_series(cid, target_unit="kW/m2"))
-            peak_hf_kwm2 = max(peak_hf_kwm2, float(np.nanmax(hf_kwm2)))
+        if not devc_data.has_column(cid):
+            raise KeyError(f"Configured heat flux DEVC column '{cid}' missing from {devc_data.path.name}")
+        hf_kwm2 = np.abs(devc_data.get_series(cid, target_unit="kW/m2"))
+        peak_hf_kwm2 = max(peak_hf_kwm2, float(np.nanmax(hf_kwm2)))
 
     peak_hrr_kw = 0.0
     if hrr_data is not None and hrr_data.has_column("HRR"):
@@ -397,30 +406,7 @@ def evaluate_fpe_compliance(
         code_reference="NFPA 92 / SFPE Tenability (ASET >= 1.5 * RSET at z = 1.8 m)",
     )
 
-    vis_margin = min_vis_m - cfg.min_visibility_m
-    constraints["visibility_1p8m"] = ConstraintEval(
-        name="visibility_1p8m",
-        passed=(aset_s >= required_aset_s) if governing_mode.startswith("visibility") else (
-            _first_crossing_time(
-                time_s[time_s <= required_aset_s],
-                np.minimum.reduce([
-                    devc_data.get_series(c, target_unit="m")[time_s <= required_aset_s]
-                    for c in cfg.visibility_devcs if devc_data.has_column(c)
-                ]),
-                cfg.min_visibility_m,
-                ">=",
-            ) is None if any(devc_data.has_column(c) for c in cfg.visibility_devcs) else True
-        ),
-        value=min_vis_m,
-        limit=cfg.min_visibility_m,
-        sense=">=",
-        margin=vis_margin,
-        normalized_margin=vis_margin / max(cfg.min_visibility_m, 1.0),
-        units="m",
-        code_reference="SFPE / ISO 13571 Visibility >= 10 m at 1.8 m head height",
-    )
-
-    # Note: strictly enforce visibility, temperature, and FED over [0, required_aset_s] AND report global extrema
+    # Strictly enforce visibility, temperature, and FED over [0, required_aset_s] AND report global extrema
     t_req_mask = time_s <= min(required_aset_s, t_end)
     if not np.any(t_req_mask):
         t_req_mask = np.ones_like(time_s, dtype=bool)

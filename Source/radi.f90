@@ -333,8 +333,9 @@ MODULE FSK_ARRAYS
 USE PRECISION_PARAMETERS
 REAL(EB), ALLOCATABLE, DIMENSION(:)     :: FSK_G_ARRAY,FSK_W_ARRAY
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: FSK_A_ARRAY,FSK_K_GAS_ARRAY
-REAL(EB), ALLOCATABLE, DIMENSION(:,:)   :: FSK_K_CO_ARRAY,FSK_K_FUEL_ARRAY,FSK_K_SOOT_ARRAY
-INTEGER :: CO_SPEC_INDEX_FSK=-1,CH4_SPEC_INDEX_FSK=-1,C2H4_SPEC_INDEX_FSK=-1,CH3OH_SPEC_INDEX_FSK=-1
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: FSK_K_CO_ARRAY,FSK_K_FUEL_ARRAY,FSK_K_SOOT_ARRAY
+INTEGER :: CO_SPEC_INDEX_FSK=-1,N_FUEL_SPECS_FSK=0,FUEL_RADCAL_IDX_FSK=4
+INTEGER :: FUEL_SPEC_INDICES_FSK(12)=0
 
 END MODULE FSK_ARRAYS
 
@@ -3275,7 +3276,7 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
                   CASE(2) ; SWG_OM_LO = 3150._EB ; SWG_OM_HI =  4050._EB
                   CASE(3) ; SWG_OM_LO = 2400._EB ; SWG_OM_HI =  3150._EB
                   CASE(4) ; SWG_OM_LO = 2075._EB ; SWG_OM_HI =  2400._EB
-                  CASE(5) ; SWG_OM_LO =  200._EB ; SWG_OM_HI =  2075._EB
+                  CASE(5) ; SWG_OM_LO =   50._EB ; SWG_OM_HI =  2075._EB
                END SELECT
             ELSE
                SELECT CASE(IBND)
@@ -3288,7 +3289,7 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
                   CASE( 7) ; SWG_OM_LO = 1900._EB ; SWG_OM_HI =  2200._EB
                   CASE( 8) ; SWG_OM_LO = 1300._EB ; SWG_OM_HI =  1900._EB
                   CASE( 9) ; SWG_OM_LO =  700._EB ; SWG_OM_HI =  1300._EB
-                  CASE(10) ; SWG_OM_LO =  200._EB ; SWG_OM_HI =   700._EB
+                  CASE(10) ; SWG_OM_LO =   50._EB ; SWG_OM_HI =   700._EB
                END SELECT
             ENDIF
             DO K = 0,N_KAPPA_T
@@ -3439,20 +3440,78 @@ MAKE_FSK_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. FSK_MODEL) THEN
    DO NS=1,N_TRACKED_SPECIES
       IF (SPECIES_MIXTURE(NS)%EVAPORATION_SMIX_INDEX>0) CALL MEAN_CROSS_SECTIONS(SMIX_INDEX=NS)
    ENDDO
+   CO_SPEC_INDEX_FSK   = -1
+   N_FUEL_SPECS_FSK    = 0
+   FUEL_SPEC_INDICES_FSK = 0
+   FUEL_RADCAL_IDX_FSK = 4
    DO NS=1,N_SPECIES
       SELECT CASE(TRIM(SPECIES(NS)%RADCAL_ID))
-         CASE('CARBON MONOXIDE') ; CO_SPEC_INDEX_FSK    = NS
-         CASE('METHANE')         ; CH4_SPEC_INDEX_FSK   = NS
-         CASE('ETHYLENE')        ; C2H4_SPEC_INDEX_FSK  = NS
-         CASE('METHANOL')        ; CH3OH_SPEC_INDEX_FSK = NS
+         CASE('CARBON MONOXIDE')
+            CO_SPEC_INDEX_FSK = NS
+         CASE('METHANE')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 4
+            ENDIF
+         CASE('ETHYLENE')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 5
+            ENDIF
+         CASE('ETHANE')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 6
+            ENDIF
+         CASE('PROPYLENE')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 7
+            ENDIF
+         CASE('PROPANE')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 8
+            ENDIF
+         CASE('TOLUENE')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 9
+            ENDIF
+         CASE('N-HEPTANE')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 10
+            ENDIF
+         CASE('METHANOL')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 11
+            ENDIF
+         CASE('MMA')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+               IF (N_FUEL_SPECS_FSK == 1 .OR. NS == FUEL_INDEX) FUEL_RADCAL_IDX_FSK = 12
+            ENDIF
       END SELECT
    ENDDO
    ALLOCATE(FSK_G_ARRAY(1:NSB), FSK_W_ARRAY(1:NSB))
    ALLOCATE(FSK_A_ARRAY(0:N_KAPPA_T,1:5,1:NSB), FSK_K_GAS_ARRAY(0:N_KAPPA_T,1:5,1:NSB))
-   ALLOCATE(FSK_K_CO_ARRAY(0:N_KAPPA_T,1:NSB), FSK_K_FUEL_ARRAY(0:N_KAPPA_T,1:NSB), FSK_K_SOOT_ARRAY(0:N_KAPPA_T,1:NSB))
+   ALLOCATE(FSK_K_CO_ARRAY(0:N_KAPPA_T,1:5,1:NSB), FSK_K_FUEL_ARRAY(0:N_KAPPA_T,1:5,1:NSB), &
+            FSK_K_SOOT_ARRAY(0:N_KAPPA_T,1:5,1:NSB))
    CALL RCALLOC
    CALL RADCAL_BUILD_FSK_TABLES(NSB,N_KAPPA_T,RTMPMIN,RTMPMAX,FSK_G_ARRAY,FSK_W_ARRAY,FSK_A_ARRAY, &
-                                FSK_K_GAS_ARRAY,FSK_K_CO_ARRAY,FSK_K_FUEL_ARRAY,FSK_K_SOOT_ARRAY)
+                                FSK_K_GAS_ARRAY,FSK_K_CO_ARRAY,FSK_K_FUEL_ARRAY,FSK_K_SOOT_ARRAY, &
+                                FUEL_RADCAL_IDX=FUEL_RADCAL_IDX_FSK)
    CALL RCDEALLOC
 ENDIF MAKE_FSK_ARRAYS
 
@@ -4468,7 +4527,7 @@ REAL(EB) :: W_LANE(N_LANE)                           ! Weights of these angles i
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 REAL(EB) :: DT_AVG                                   ! Averaging interval of the running average on this mesh (s)
 INTEGER :: IID,JJD,KKD,IP
-LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP
+LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP, FULL_BAND_PASS, DO_BAND_SWEEP
 LOGICAL :: GHOST_VALUE                               ! The intensity leaving a wall cell is that of its ghost cell
 
 TYPE (OMESH_TYPE), POINTER :: M2
@@ -4717,7 +4776,9 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       WIDE_BAND_MODEL_IF: IF (WIDE_BAND_MODEL) THEN
 
+         !$OMP PARALLEL PRIVATE(I,J,K,IC,ALPHA_CC,BBF,VOL) REDUCTION(+:RAD_Q_SUM,KFST4_SUM)
          ALPHA_CC = 1._EB
+         !$OMP DO SCHEDULE(STATIC)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
@@ -4731,17 +4792,23 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TMP(I,J,K))
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                   IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
-                     VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                     VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                      RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
                      KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
                   ENDIF
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END DO
+         !$OMP END PARALLEL
 
       ELSEIF (WSGG_MODEL) THEN WIDE_BAND_MODEL_IF
 
+         !$OMP PARALLEL PRIVATE(I,J,K,IC,ALPHA_CC,ZZ_GET,R_MIXTURE,X_H2O,X_CO2,MOL_RAT,TOTAL_P,PARTIAL_P, &
+         !$OMP&                 BBF,SOOT_MASS_FRACTION,VOL) REDUCTION(+:RAD_Q_SUM,KFST4_SUM)
+         ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
          ALPHA_CC = 1._EB
+         !$OMP DO SCHEDULE(STATIC)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
@@ -4752,33 +4819,40 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      IC = CCVAR(I,J,K,CC_IDCC)
                      IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
                   ENDIF
-                  Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)                  ! Mass frac of the tracked species
-                  R_MIXTURE = RSUM(I,J,K)                                                       ! Specific gas constant of the mixture
-                  X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)
-                  X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)
-                  MOL_RAT = X_H2O/(X_CO2 + TWENTY_EPSILON_EB)                                      ! Molar ratio
-                  TOTAL_P = PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K))    ! Total pressure
-                  PARTIAL_P = TOTAL_P*(X_H2O + X_CO2)/P_STP                                     ! Partial press of the CO2-H2O mixture
-                  BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)                                         ! Temp coefficient for the jth gas
+                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)                  ! Mass frac of the tracked species
+                  R_MIXTURE = RSUM(I,J,K)                                                      ! Specific gas constant of mixture
+                  X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,ZZ_GET,R_MIXTURE)
+                  X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,ZZ_GET,R_MIXTURE)
+                  MOL_RAT = X_H2O/(X_CO2 + TWENTY_EPSILON_EB)                                  ! Molar ratio
+                  TOTAL_P = PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K))   ! Total pressure
+                  PARTIAL_P = TOTAL_P*(X_H2O + X_CO2)/P_STP                                    ! Partial press of CO2-H2O mixture
+                  BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)                                        ! Temp coefficient for the jth gas
                   SOOT_MASS_FRACTION = 0._EB
-                  IF (SOOT_INDEX>0) CALL GET_MASS_FRACTION(Z_ARRAY,SOOT_INDEX,SOOT_MASS_FRACTION)
+                  IF (SOOT_INDEX>0) CALL GET_MASS_FRACTION(ZZ_GET,SOOT_INDEX,SOOT_MASS_FRACTION)
 
                   KAPPA_GAS(I,J,K) = KAPPA_WSGG(X_H2O, X_CO2,MOL_RAT,PARTIAL_P,IBND) + &
-                                     KAPPA_SOOT(RHO(I,J,K)*SOOT_MASS_FRACTION,TMP(I,J,K))       ! Absorp coeff for the jth gas
+                                     KAPPA_SOOT(RHO(I,J,K)*SOOT_MASS_FRACTION,TMP(I,J,K))      ! Absorp coeff for the jth gas
 
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                   IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
-                     VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                     VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                      RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
                      KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
                   ENDIF
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END DO
+         DEALLOCATE(ZZ_GET)
+         !$OMP END PARALLEL
 
       ELSEIF (FSK_MODEL) THEN WIDE_BAND_MODEL_IF
 
+         !$OMP PARALLEL PRIVATE(I,J,K,IC,LL,ALPHA_CC,ZZ_GET,R_MIXTURE,X_H2O,X_CO2,X_CO_LOC,X_FUEL_LOC, &
+         !$OMP&                 MOL_RAT,TOTAL_P,BBF,SOOT_MASS_FRACTION,FV_SOOT_LOC,VOL) REDUCTION(+:RAD_Q_SUM,KFST4_SUM)
+         ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
          ALPHA_CC = 1._EB
+         !$OMP DO SCHEDULE(STATIC)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
@@ -4789,35 +4863,38 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      IC = CCVAR(I,J,K,CC_IDCC)
                      IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
                   ENDIF
-                  Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
                   R_MIXTURE = RSUM(I,J,K)
-                  X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)
-                  X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)
+                  X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,ZZ_GET,R_MIXTURE)
+                  X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,ZZ_GET,R_MIXTURE)
                   X_CO_LOC = 0._EB
-                  IF (CO_SPEC_INDEX_FSK>0) X_CO_LOC = GET_VOLUME_FRACTION(CO_SPEC_INDEX_FSK,Z_ARRAY,R_MIXTURE)
+                  IF (CO_SPEC_INDEX_FSK>0) X_CO_LOC = GET_VOLUME_FRACTION(CO_SPEC_INDEX_FSK,ZZ_GET,R_MIXTURE)
                   X_FUEL_LOC = 0._EB
-                  IF (CH4_SPEC_INDEX_FSK>0)   X_FUEL_LOC = X_FUEL_LOC + GET_VOLUME_FRACTION(CH4_SPEC_INDEX_FSK,Z_ARRAY,R_MIXTURE)
-                  IF (C2H4_SPEC_INDEX_FSK>0)  X_FUEL_LOC = X_FUEL_LOC + GET_VOLUME_FRACTION(C2H4_SPEC_INDEX_FSK,Z_ARRAY,R_MIXTURE)
-                  IF (CH3OH_SPEC_INDEX_FSK>0) X_FUEL_LOC = X_FUEL_LOC + GET_VOLUME_FRACTION(CH3OH_SPEC_INDEX_FSK,Z_ARRAY,R_MIXTURE)
+                  DO LL=1,N_FUEL_SPECS_FSK
+                     X_FUEL_LOC = X_FUEL_LOC + GET_VOLUME_FRACTION(FUEL_SPEC_INDICES_FSK(LL),ZZ_GET,R_MIXTURE)
+                  ENDDO
                   MOL_RAT = X_H2O/(X_CO2 + TWENTY_EPSILON_EB)
                   TOTAL_P = (PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K)))/P_STP
                   BBF = A_FSK(TMP(I,J,K),MOL_RAT,IBND)
                   SOOT_MASS_FRACTION = 0._EB
                   FV_SOOT_LOC        = 0._EB
                   IF (SOOT_INDEX>0) THEN
-                     CALL GET_MASS_FRACTION(Z_ARRAY,SOOT_INDEX,SOOT_MASS_FRACTION)
+                     CALL GET_MASS_FRACTION(ZZ_GET,SOOT_INDEX,SOOT_MASS_FRACTION)
                      FV_SOOT_LOC = RHO(I,J,K)*SOOT_MASS_FRACTION/MAX(SPECIES(SOOT_INDEX)%DENSITY_SOLID,1._EB)
                   ENDIF
                   KAPPA_GAS(I,J,K) = KAPPA_FSK(X_H2O,X_CO2,X_CO_LOC,X_FUEL_LOC,FV_SOOT_LOC,MOL_RAT,TOTAL_P,TMP(I,J,K),IBND)
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                   IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                     VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                     VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                      RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
                      KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
                   ENDIF
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END DO
+         DEALLOCATE(ZZ_GET)
+         !$OMP END PARALLEL
 
       ELSE WIDE_BAND_MODEL_IF
 
@@ -4846,7 +4923,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      ENDIF
                      KFST4_GAS(I,J,K) = KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                      IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                        VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                        VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                         RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + (CHI_R(I,J,K)*Q(I,J,K)+KAPPA_GAS(I,J,K)*G_ABS(I,J,K))*VOL
                         KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_GAS(I,J,K)*VOL
                      ENDIF
@@ -5932,12 +6009,12 @@ REAL(EB), PARAMETER :: R2_ALPHA1 = 0.75487766624669276005_EB !< 1 / phi_2 (2D R2
 REAL(EB), PARAMETER :: R2_ALPHA2 = 0.56984029099805326591_EB !< 1 / phi_2^2
 
 INTEGER :: NW_TOT,IW,IRAY,N_RAYS,IOR,I,J,K,IAX,ISTEP_HIT,STEP_X,STEP_Y,STEP_Z,MAX_STEPS,ISTEP_CNT,IC,IW_HIT,BTYPE, &
-           NOM_HIT,N_ANG,N_BEST,LL_HIT,CALL_IDX
-INTEGER(INT64) :: H1,H2,RAY_BASE
+           NOM_HIT,N_ANG,LL_HIT,CALL_IDX,IOR_HIT,N_TOP(3),N_VALID,M_TOP
+INTEGER(INT64) :: H1,H2,H_RR,RAY_BASE
 REAL(EB) :: RAY_WEIGHT,SHIFT_U1,SHIFT_U2,U1,U2,COS_TH,SIN_TH,PHI_R,CS_PHI,SN_PHI,CT1,CT2, &
             X0,Y0,Z0,DX_RAY,DY_RAY,DZ_RAY,T_CUR,T_NEXT,T_MAX_X,T_MAX_Y,T_MAX_Z,DS, &
             T_RAY,I_RAY_ACC,I_SUM,KAP,SRC_PI,TAU,ATTEN,EMIS_HIT,I_WALL_LEAVE,TMP_EXT_LOC, &
-            DOT_BEST,DOT_CUR,S_IN
+            DOT_CUR,S_IN,P_SURV,U_RR,DOT_TOP(3),W_TOP,W_SUM,IL_AVG_ANG
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: INRAD_PMC_NEW
 LOGICAL,  ALLOCATABLE, DIMENSION(:) :: IS_PMC_WALL
 
@@ -5972,10 +6049,11 @@ ENDIF
 ! are strictly read-only; each thread writes exclusively to INRAD_PMC_NEW(IW).
 
 !$OMP PARALLEL DO SCHEDULE(DYNAMIC,16) &
-!$OMP PRIVATE(IW,IOR,X0,Y0,Z0,H1,H2,RAY_BASE,SHIFT_U1,SHIFT_U2,I_SUM,IRAY,U1,U2,COS_TH,SIN_TH,PHI_R,CS_PHI,SN_PHI, &
+!$OMP PRIVATE(IW,IOR,X0,Y0,Z0,H1,H2,H_RR,RAY_BASE,SHIFT_U1,SHIFT_U2,I_SUM,IRAY,U1,U2,COS_TH,SIN_TH,PHI_R,CS_PHI,SN_PHI, &
 !$OMP         CT1,CT2,DX_RAY,DY_RAY,DZ_RAY,I,J,K,STEP_X,STEP_Y,STEP_Z,T_MAX_X,T_MAX_Y,T_MAX_Z,T_CUR,T_NEXT, &
 !$OMP         T_RAY,I_RAY_ACC,ISTEP_CNT,IAX,ISTEP_HIT,DS,KAP,SRC_PI,TAU,ATTEN,IC,IW_HIT,BTYPE,EMIS_HIT, &
-!$OMP         I_WALL_LEAVE,TMP_EXT_LOC,NOM_HIT,N_BEST,DOT_BEST,N_ANG,DOT_CUR,LL_HIT)
+!$OMP         I_WALL_LEAVE,TMP_EXT_LOC,NOM_HIT,IOR_HIT,N_ANG,DOT_CUR,LL_HIT,P_SURV,U_RR,N_TOP,DOT_TOP,N_VALID, &
+!$OMP         M_TOP,W_TOP,W_SUM,IL_AVG_ANG)
 WALL_PMC_LOOP: DO IW = 1, NW_TOT
    IF (.NOT.IS_PMC_WALL(IW)) CYCLE WALL_PMC_LOOP
 
@@ -6103,7 +6181,17 @@ WALL_PMC_LOOP: DO IW = 1, NW_TOT
             I_RAY_ACC = I_RAY_ACC + T_RAY*(SRC_PI/KAP)*(1._EB - ATTEN)
          ENDIF
          T_RAY = T_RAY*ATTEN
-         IF (T_RAY < 1.E-4_EB) EXIT VOXEL_LOOP
+         ! Unbiased Russian Roulette path termination for low-transmittance rays (zero truncation bias)
+         IF (T_RAY < 0.05_EB) THEN
+            P_SURV = MAX(0.05_EB, T_RAY)
+            H_RR   = H1 + INT(IRAY,INT64)*2654435761_INT64 + INT(ISTEP_CNT,INT64)*2246822519_INT64 + H2
+            H_RR   = IEOR(H_RR, ISHFT(H_RR, -15))
+            H_RR   = IAND(H_RR, 2147483647_INT64)*1103515245_INT64 + 12345_INT64
+            H_RR   = IAND(IEOR(H_RR, ISHFT(H_RR, -13)), 2147483647_INT64)
+            U_RR   = REAL(H_RR, EB) / 2147483648.0_EB
+            IF (U_RR >= P_SURV) EXIT VOXEL_LOOP
+            T_RAY = T_RAY / P_SURV
+         ENDIF
 
          ! Check if exited cell face is a boundary / obstruction wall
          IW_HIT = 0
@@ -6150,20 +6238,41 @@ WALL_PMC_LOOP: DO IW = 1, NW_TOT
                NOM_HIT = EXTERNAL_WALL(IW_HIT)%NOM
                I_WALL_LEAVE = BBFA*RPI_SIGMA*TMPA4
                IF (NOM_HIT > 0 .AND. EXTERNAL_WALL(IW_HIT)%NIC_MAX >= EXTERNAL_WALL(IW_HIT)%NIC_MIN) THEN
-                  N_BEST   = 1
-                  DOT_BEST = -HUGE_EB
+                  IOR_HIT = BOUNDARY_COORD(WALL(IW_HIT)%BC_INDEX)%IOR
+                  N_TOP   = 0
+                  DOT_TOP = -HUGE_EB
                   DO N_ANG = 1, NUMBER_RADIATION_ANGLES
+                     IF (IOR_HIT /= 0) THEN
+                        IF (DLN(IOR_HIT,N_ANG) <= 0._EB) CYCLE
+                     ENDIF
                      DOT_CUR = -(DX_RAY*DLANG(1,N_ANG) + DY_RAY*DLANG(2,N_ANG) + DZ_RAY*DLANG(3,N_ANG))
-                     IF (DOT_CUR > DOT_BEST) THEN
-                        DOT_BEST = DOT_CUR
-                        N_BEST   = N_ANG
+                     IF (DOT_CUR > DOT_TOP(1)) THEN
+                        DOT_TOP(3) = DOT_TOP(2) ; N_TOP(3) = N_TOP(2)
+                        DOT_TOP(2) = DOT_TOP(1) ; N_TOP(2) = N_TOP(1)
+                        DOT_TOP(1) = DOT_CUR    ; N_TOP(1) = N_ANG
+                     ELSEIF (DOT_CUR > DOT_TOP(2)) THEN
+                        DOT_TOP(3) = DOT_TOP(2) ; N_TOP(3) = N_TOP(2)
+                        DOT_TOP(2) = DOT_CUR    ; N_TOP(2) = N_ANG
+                     ELSEIF (DOT_CUR > DOT_TOP(3)) THEN
+                        DOT_TOP(3) = DOT_CUR    ; N_TOP(3) = N_ANG
                      ENDIF
                   ENDDO
-                  I_WALL_LEAVE = 0._EB
-                  DO LL_HIT = EXTERNAL_WALL(IW_HIT)%NIC_MIN, EXTERNAL_WALL(IW_HIT)%NIC_MAX
-                     I_WALL_LEAVE = I_WALL_LEAVE + OMESH(NOM_HIT)%IL_R(LL_HIT,N_BEST,IBND)
-                  ENDDO
-                  I_WALL_LEAVE = I_WALL_LEAVE / REAL(EXTERNAL_WALL(IW_HIT)%NIC_MAX - EXTERNAL_WALL(IW_HIT)%NIC_MIN + 1, EB)
+                  N_VALID = COUNT(N_TOP > 0)
+                  IF (N_VALID > 0) THEN
+                     I_WALL_LEAVE = 0._EB
+                     W_SUM        = 0._EB
+                     DO M_TOP = 1, N_VALID
+                        W_TOP = 1._EB / MAX(1.E-4_EB, 1._EB - DOT_TOP(M_TOP))
+                        IL_AVG_ANG = 0._EB
+                        DO LL_HIT = EXTERNAL_WALL(IW_HIT)%NIC_MIN, EXTERNAL_WALL(IW_HIT)%NIC_MAX
+                           IL_AVG_ANG = IL_AVG_ANG + OMESH(NOM_HIT)%IL_R(LL_HIT,N_TOP(M_TOP),IBND)
+                        ENDDO
+                        IL_AVG_ANG   = IL_AVG_ANG / REAL(EXTERNAL_WALL(IW_HIT)%NIC_MAX - EXTERNAL_WALL(IW_HIT)%NIC_MIN + 1, EB)
+                        I_WALL_LEAVE = I_WALL_LEAVE + W_TOP * IL_AVG_ANG
+                        W_SUM        = W_SUM + W_TOP
+                     ENDDO
+                     I_WALL_LEAVE = I_WALL_LEAVE / W_SUM
+                  ENDIF
                ENDIF
                I_RAY_ACC = I_RAY_ACC + T_RAY*I_WALL_LEAVE
                EXIT VOXEL_LOOP
@@ -7372,9 +7481,17 @@ K_LO = (1._EB-FM)*FSK_K_GAS_ARRAY(IT0,IM0,IQ) + FM*FSK_K_GAS_ARRAY(IT0,IM1,IQ)
 K_HI = (1._EB-FM)*FSK_K_GAS_ARRAY(IT1,IM0,IQ) + FM*FSK_K_GAS_ARRAY(IT1,IM1,IQ)
 K_GAS_MIX = (1._EB-FT)*K_LO + FT*K_HI
 
-K_CO_VAL = (1._EB-FT)*FSK_K_CO_ARRAY(IT0,IQ)   + FT*FSK_K_CO_ARRAY(IT1,IQ)
-K_FU_VAL = (1._EB-FT)*FSK_K_FUEL_ARRAY(IT0,IQ) + FT*FSK_K_FUEL_ARRAY(IT1,IQ)
-K_ST_VAL = (1._EB-FT)*FSK_K_SOOT_ARRAY(IT0,IQ) + FT*FSK_K_SOOT_ARRAY(IT1,IQ)
+K_LO = (1._EB-FM)*FSK_K_CO_ARRAY(IT0,IM0,IQ) + FM*FSK_K_CO_ARRAY(IT0,IM1,IQ)
+K_HI = (1._EB-FM)*FSK_K_CO_ARRAY(IT1,IM0,IQ) + FM*FSK_K_CO_ARRAY(IT1,IM1,IQ)
+K_CO_VAL = (1._EB-FT)*K_LO + FT*K_HI
+
+K_LO = (1._EB-FM)*FSK_K_FUEL_ARRAY(IT0,IM0,IQ) + FM*FSK_K_FUEL_ARRAY(IT0,IM1,IQ)
+K_HI = (1._EB-FM)*FSK_K_FUEL_ARRAY(IT1,IM0,IQ) + FM*FSK_K_FUEL_ARRAY(IT1,IM1,IQ)
+K_FU_VAL = (1._EB-FT)*K_LO + FT*K_HI
+
+K_LO = (1._EB-FM)*FSK_K_SOOT_ARRAY(IT0,IM0,IQ) + FM*FSK_K_SOOT_ARRAY(IT0,IM1,IQ)
+K_HI = (1._EB-FM)*FSK_K_SOOT_ARRAY(IT1,IM0,IQ) + FM*FSK_K_SOOT_ARRAY(IT1,IM1,IQ)
+K_ST_VAL = (1._EB-FT)*K_LO + FT*K_HI
 
 KAPPA_FSK = TOTAL_P_ATM*((X_H2O + X_CO2)*K_GAS_MIX + X_CO*K_CO_VAL + X_FUEL*K_FU_VAL) + FV_SOOT*K_ST_VAL
 
@@ -7412,13 +7529,14 @@ USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
 USE PHYSICAL_FUNCTIONS, ONLY: GET_VOLUME_FRACTION
 USE COMPLEX_GEOMETRY, ONLY: CC_CGSC,CC_SOLID,CC_IDCC
 REAL(EB), INTENT(IN) :: T
-REAL(EB) :: BUD(5),VOL,ALPHA_CC,CHI_R_NET,BBFA_SUM,BBF_W_SUM,MOL_RAT_LOC,Q_IN_INST,TMP_EXT_LOC,PROJ_FAC
+REAL(EB) :: BUD(5),VOL,ALPHA_CC,CHI_R_NET,BBFA_SUM,BBF_W_SUM,MOL_RAT_LOC,Q_IN_INST,Q_IN_INC,TMP_EXT_LOC,PROJ_FAC
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: Z_LOC
-INTEGER  :: NM,I,J,K,IW,IC,IBND_LOC,IOR_LOC,IERR
+INTEGER  :: NM,I,J,K,IW,IC,ICF,IBND_LOC,IOR_LOC,IERR
 INTEGER, SAVE :: LU_BUD=-1
 CHARACTER(FN_LENGTH) :: FN_BUD
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(WALL_TYPE), POINTER :: WC
+TYPE(CFACE_TYPE), POINTER :: CFA
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 
@@ -7460,7 +7578,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                IC = M%CCVAR(I,J,K,CC_IDCC)
                IF (IC>0) ALPHA_CC = M%CUT_CELL(IC)%ALPHA_CC
             ENDIF
-            VOL = M%R(I)*M%DX(I)*M%DY(J)*M%DZ(K)*ALPHA_CC
+            VOL = M%RC(I)*M%DX(I)*M%DY(J)*M%DZ(K)*ALPHA_CC
             IF (ALLOCATED(RAD_MESH_WORK(NM)%RAD_EMIT_INST)) THEN
                BUD(1) = BUD(1) + RAD_MESH_WORK(NM)%RAD_EMIT_INST(I,J,K)*VOL
                BUD(3) = BUD(3) + RAD_MESH_WORK(NM)%RAD_ABS_INST(I,J,K)*VOL
@@ -7491,8 +7609,14 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
                BBF_W_SUM = BBF_W_SUM + BLACKBODY_FRACTION(WL_LOW(IBND_LOC),WL_HIGH(IBND_LOC),B1%TMP_F)
             ENDDO
          ENDIF
-         BUD(2) = BUD(2) + PROJ_FAC*BBF_W_SUM*B1%Q_RAD_OUT*B1%AREA
-         BUD(4) = BUD(4) + Q_IN_INST*B1%AREA
+         IF (B1%EMISSIVITY > 1.E-6_EB) THEN
+            Q_IN_INC = Q_IN_INST / B1%EMISSIVITY
+            BUD(2) = BUD(2) + (PROJ_FAC*BBF_W_SUM*B1%Q_RAD_OUT + (1._EB - B1%EMISSIVITY)*Q_IN_INC)*B1%AREA
+            BUD(4) = BUD(4) + Q_IN_INC*B1%AREA
+         ELSE
+            BUD(2) = BUD(2) + PROJ_FAC*BBF_W_SUM*B1%Q_RAD_OUT*B1%AREA
+            BUD(4) = BUD(4) + Q_IN_INST*B1%AREA
+         ENDIF
       ELSEIF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
          TMP_EXT_LOC = TMPA
          IF (WC%VENT_INDEX > 0) THEN
@@ -7506,6 +7630,29 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          BUD(4) = BUD(4) + Q_IN_INST*B1%AREA
       ENDIF
    ENDDO
+   IF (CC_IBM) THEN
+      DO ICF=M%INTERNAL_CFACE_CELLS_LB+1,M%INTERNAL_CFACE_CELLS_LB+M%N_INTERNAL_CFACE_CELLS
+         CFA => M%CFACE(ICF)
+         IF (CFA%BOUNDARY_TYPE /= SOLID_BOUNDARY .OR. CFA%B1_INDEX <= 0) CYCLE
+         B1 => M%BOUNDARY_PROP1(CFA%B1_INDEX)
+         Q_IN_INST = MERGE(B1%Q_RAD_IN_RAW, B1%Q_RAD_IN, B1%RAD_AVG_APPLIED)
+         BBF_W_SUM = 1._EB
+         IF (WIDE_BAND_MODEL) THEN
+            BBF_W_SUM = 0._EB
+            DO IBND_LOC = 1, NUMBER_SPECTRAL_BANDS
+               BBF_W_SUM = BBF_W_SUM + BLACKBODY_FRACTION(WL_LOW(IBND_LOC),WL_HIGH(IBND_LOC),B1%TMP_F)
+            ENDDO
+         ENDIF
+         IF (B1%EMISSIVITY > 1.E-6_EB) THEN
+            Q_IN_INC = Q_IN_INST / B1%EMISSIVITY
+            BUD(2) = BUD(2) + (BBF_W_SUM*B1%Q_RAD_OUT + (1._EB - B1%EMISSIVITY)*Q_IN_INC)*B1%AREA
+            BUD(4) = BUD(4) + Q_IN_INC*B1%AREA
+         ELSE
+            BUD(2) = BUD(2) + BBF_W_SUM*B1%Q_RAD_OUT*B1%AREA
+            BUD(4) = BUD(4) + Q_IN_INST*B1%AREA
+         ENDIF
+      ENDDO
+   ENDIF
 ENDDO
 DEALLOCATE(Z_LOC)
 

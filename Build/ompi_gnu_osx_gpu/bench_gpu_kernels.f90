@@ -109,7 +109,10 @@ ALL_PASS = (SWG64_32_L2_UIID  < 1.E-3_EB) .AND. &
            (SWG64_64_L2_UIID  < 1.E-3_EB) .AND. &
            (SWG96_64_L2_UIID  < 1.E-3_EB) .AND. &
            (SWG96_128_L2_UIID < 1.E-3_EB) .AND. &
-           (SWG96_64_GPU_WALL_MS < SWG96_64_GRAY_OMP_MS) .AND. &
+           (SWG96_64_GPU_WALL_MS  < 0.25_EB * SWG96_64_CPU_OMP_MS)  .AND. &
+           (SWG96_128_GPU_WALL_MS < 0.20_EB * SWG96_128_CPU_OMP_MS) .AND. &
+           (RPMC_GPU_WALL_MS      < 0.25_EB * RPMC_OMP_MS)          .AND. &
+           (PYRO_GPU_WALL_MS      < 0.25_EB * PYRO_OMP_MS)          .AND. &
            (RPMC_L2_TOT       < 1.E-3_EB) .AND. &
            (RPMC_VIEW_REL_ERR < 2.E-3_EB) .AND. &
            (PYRO_L2_TMP       < 5.E-4_EB) .AND. &

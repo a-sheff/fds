@@ -66,7 +66,7 @@ def canonical_quantity_name(name: str) -> str:
     return q
 
 
-def quantize_float32(arr: np.ndarray, mantissa_bits: Optional[int] = 10) -> np.ndarray:
+def quantize_float32(arr: np.ndarray, mantissa_bits: Optional[int] = 14) -> np.ndarray:
     """
     Quantize float32 mantissa bits for high-ratio byte-shuffled HDF5 chunk compression.
 
@@ -925,7 +925,7 @@ def export_bndf_to_vtkhdf(
     output_path: str | Path,
     compression: Optional[str] = "gzip",
     compression_opts: int = 9,
-    mantissa_bits: Optional[int] = 10,
+    mantissa_bits: Optional[int] = 14,
 ) -> Dict[str, Any]:
     """
     Export all multi-mesh FDS .bf boundary quantities into a single compressed ParaView
@@ -1025,7 +1025,7 @@ def export_slcf_imagedata_to_vtkhdf(
     output_path: str | Path,
     compression: Optional[str] = "gzip",
     compression_opts: int = 9,
-    mantissa_bits: Optional[int] = 10,
+    mantissa_bits: Optional[int] = 14,
 ) -> Dict[str, Any]:
     """
     Stitch multi-mesh volumetric (3D) or co-planar (2D) structured FDS .sf slices onto a
@@ -1100,9 +1100,9 @@ def export_slcf_imagedata_to_vtkhdf(
     gy = np.unique(np.round(np.concatenate(all_yc), 6))
     gz = np.unique(np.round(np.concatenate(all_zc), 6))
 
-    dx = float(np.median(np.diff(gx))) if len(gx) > 1 else 0.1
-    dy = float(np.median(np.diff(gy))) if len(gy) > 1 else 0.1
-    dz = float(np.median(np.diff(gz))) if len(gz) > 1 else 0.1
+    dx = float(np.min(np.diff(gx))) if len(gx) > 1 else 0.1
+    dy = float(np.min(np.diff(gy))) if len(gy) > 1 else 0.1
+    dz = float(np.min(np.diff(gz))) if len(gz) > 1 else 0.1
 
     nx = int(round((gx[-1] - gx[0]) / dx)) + 1 if len(gx) > 1 else 1
     ny = int(round((gy[-1] - gy[0]) / dy)) + 1 if len(gy) > 1 else 1
@@ -1110,6 +1110,9 @@ def export_slcf_imagedata_to_vtkhdf(
 
     origin = np.array([float(gx[0]), float(gy[0]), float(gz[0])], dtype=np.float64)
     spacing = np.array([dx, dy, dz], dtype=np.float64)
+    gx_full = origin[0] + np.arange(nx, dtype=np.float64) * dx
+    gy_full = origin[1] + np.arange(ny, dtype=np.float64) * dy
+    gz_full = origin[2] + np.arange(nz, dtype=np.float64) * dz
 
     # Assemble stitched 4D field arrays (NSteps, nz, ny, nx) per quantity
     quantities: List[str] = []
@@ -1121,10 +1124,18 @@ def export_slcf_imagedata_to_vtkhdf(
             units_map[cq] = d["units"]
 
     fields_4d: Dict[str, np.ndarray] = {
-        q: np.zeros((n_steps, nz, ny, nx), dtype=np.float32) for q in quantities
+        q: np.full((n_steps, nz, ny, nx), np.nan, dtype=np.float32) for q in quantities
     }
 
-    for e, d, xc, yc, zc in block_coords:
+    # Write coarser meshes first so finer meshes overwrite overlap cleanly while coarse regions upsample completely
+    def _block_cell_vol(item: Tuple[SmvSlcfEntry, Dict[str, Any], np.ndarray, np.ndarray, np.ndarray]) -> float:
+        bx, by, bz = item[2], item[3], item[4]
+        dbx = float(np.median(np.diff(bx))) if len(bx) > 1 else dx
+        dby = float(np.median(np.diff(by))) if len(by) > 1 else dy
+        dbz = float(np.median(np.diff(bz))) if len(bz) > 1 else dz
+        return dbx * dby * dbz
+
+    for e, d, xc, yc, zc in sorted(block_coords, key=_block_cell_vol, reverse=True):
         cq = d["canonical_quantity"]
         raw = d["data"][:n_steps]  # (n_steps, nk, nj, ni)
         i1, i2, j1, j2, k1, k2 = d["bounds"]
@@ -1136,10 +1147,27 @@ def export_slcf_imagedata_to_vtkhdf(
         else:
             sub = raw
 
-        ix = np.clip(np.round((xc - origin[0]) / dx).astype(int), 0, nx - 1) if nx > 1 else np.array([0])
-        iy = np.clip(np.round((yc - origin[1]) / dy).astype(int), 0, ny - 1) if ny > 1 else np.array([0])
-        iz = np.clip(np.round((zc - origin[2]) / dz).astype(int), 0, nz - 1) if nz > 1 else np.array([0])
-        fields_4d[cq][:, iz[:, None, None], iy[None, :, None], ix[None, None, :]] = sub
+        m = case.meshes[e.mesh_id]
+        x_lo, x_hi = float(m.x[i1]), float(m.x[i2])
+        y_lo, y_hi = float(m.y[j1]), float(m.y[j2])
+        z_lo, z_hi = float(m.z[k1]), float(m.z[k2])
+
+        ix_cov = np.where((gx_full >= x_lo - 1e-6) & (gx_full <= x_hi + 1e-6))[0] if nx > 1 else np.array([0])
+        iy_cov = np.where((gy_full >= y_lo - 1e-6) & (gy_full <= y_hi + 1e-6))[0] if ny > 1 else np.array([0])
+        iz_cov = np.where((gz_full >= z_lo - 1e-6) & (gz_full <= z_hi + 1e-6))[0] if nz > 1 else np.array([0])
+        if ix_cov.size == 0 or iy_cov.size == 0 or iz_cov.size == 0:
+            continue
+
+        # Nearest-cell index mapping handles both 1:1 uniform blocks and coarse-to-fine upsampling
+        src_i = np.clip(np.argmin(np.abs(xc[None, :] - gx_full[ix_cov, None]), axis=1), 0, sub.shape[3] - 1)
+        src_j = np.clip(np.argmin(np.abs(yc[None, :] - gy_full[iy_cov, None]), axis=1), 0, sub.shape[2] - 1)
+        src_k = np.clip(np.argmin(np.abs(zc[None, :] - gz_full[iz_cov, None]), axis=1), 0, sub.shape[1] - 1)
+        fields_4d[cq][:, iz_cov[:, None, None], iy_cov[None, :, None], ix_cov[None, None, :]] = sub[
+            :, src_k[:, None, None], src_j[None, :, None], src_i[None, None, :]
+        ]
+
+    for q_name, arr_4d in fields_4d.items():
+        fields_4d[q_name] = arr_4d
 
     out_file = Path(output_path).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1169,7 +1197,8 @@ def export_slcf_imagedata_to_vtkhdf(
         for q_name, arr_4d in fields_4d.items():
             vtk_name = sanitize_vtk_name(q_name)
             q_arr = quantize_float32(arr_4d, mantissa_bits=mantissa_bits)
-            max_quant_abs_err[vtk_name] = float(np.max(np.abs(arr_4d - q_arr))) if arr_4d.size else 0.0
+            fin = np.isfinite(arr_4d)
+            max_quant_abs_err[vtk_name] = float(np.max(np.abs(arr_4d[fin] - q_arr[fin]))) if np.any(fin) else 0.0
             ds = _write_h5_dataset(pd, vtk_name, q_arr, compression=compression, compression_opts=compression_opts)
             ds.attrs.create("Units", np.bytes_(units_map.get(q_name, "").encode("ascii", errors="ignore")))
             pdo.create_dataset(vtk_name, data=step_idx_offsets)
@@ -1195,7 +1224,7 @@ def export_slcf_polydata_to_vtkhdf(
     output_path: str | Path,
     compression: Optional[str] = "gzip",
     compression_opts: int = 9,
-    mantissa_bits: Optional[int] = 10,
+    mantissa_bits: Optional[int] = 14,
 ) -> Dict[str, Any]:
     """
     Consolidate all 2D planar FDS .sf slices across arbitrary orientations (X/Y/Z planes)
@@ -1332,9 +1361,10 @@ def export_slcf_polydata_to_vtkhdf(
         for q in all_quantities:
             vtk_name = sanitize_vtk_name(q)
             arr = np.concatenate(qty_blocks[q], axis=1).ravel().astype(np.float32)
-            arr_clean = np.where(np.isnan(arr), 0.0, arr).astype(np.float32)
-            q_arr = quantize_float32(arr_clean, mantissa_bits=mantissa_bits)
-            max_quant_abs_err[vtk_name] = float(np.max(np.abs(arr_clean - q_arr))) if arr_clean.size else 0.0
+            # Preserve NaN for missing planes instead of writing fake 0.0 data
+            q_arr = quantize_float32(arr, mantissa_bits=mantissa_bits)
+            fin = np.isfinite(arr)
+            max_quant_abs_err[vtk_name] = float(np.max(np.abs(arr[fin] - q_arr[fin]))) if np.any(fin) else 0.0
             ds = _write_h5_dataset(cd, vtk_name, q_arr, compression=compression, compression_opts=compression_opts)
             ds.attrs.create("Units", np.bytes_(units_map.get(q, "").encode("ascii", errors="ignore")))
             cdo.create_dataset(vtk_name, data=step_cell_offsets)
@@ -1363,7 +1393,7 @@ def export_prt5_to_vtkhdf(
     output_path: str | Path,
     compression: Optional[str] = "gzip",
     compression_opts: int = 9,
-    mantissa_bits: Optional[int] = 10,
+    mantissa_bits: Optional[int] = 14,
 ) -> Dict[str, Any]:
     """
     Consolidate multi-mesh FDS Lagrangian particle / droplet files (.prt5) into a single
@@ -1474,10 +1504,11 @@ def export_prt5_to_vtkhdf(
         root.attrs.create("Type", np.bytes_("PolyData"))
 
         root.create_dataset("NumberOfPoints", data=num_pts_per_step)
+        # Never quantize geometric Points coordinates
         _write_h5_dataset(
             root,
             "Points",
-            quantize_float32(all_points, mantissa_bits=mantissa_bits),
+            all_points,
             compression=compression,
             compression_opts=compression_opts,
         )
@@ -1610,7 +1641,7 @@ def export_case_to_vtkhdf(
     output_dir: str | Path,
     compression: Optional[str] = "gzip",
     compression_opts: int = 9,
-    mantissa_bits: Optional[int] = 10,
+    mantissa_bits: Optional[int] = 14,
 ) -> Dict[str, Any]:
     """Export all available BNDF, SLCF (ImageData & PolyData), and PRT5 outputs of an FDS case."""
     case = parse_smv_file(smv_path)
@@ -1796,7 +1827,7 @@ def _write_legacy_ascii_vtk_benchmark(case: FDSSmvCase, scratch_dir: Path) -> Tu
 def benchmark_vtkhdf_vs_legacy(
     smv_path: str | Path,
     output_dir: str | Path,
-    mantissa_bits: Optional[int] = 10,
+    mantissa_bits: Optional[int] = 14,
 ) -> Dict[str, Any]:
     """
     Export multi-mesh FDS outputs to compressed ParaView VTKHDF v2.1 (both gzip and lzf)
@@ -1891,7 +1922,7 @@ def main() -> None:
     parser.add_argument("smv", type=Path, help="Path to FDS .smv file")
     parser.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory for .vtkhdf files")
     parser.add_argument("--compression", choices=["gzip", "lzf", "none"], default="gzip")
-    parser.add_argument("--quantize-bits", type=int, default=10, help="Float32 mantissa bits to retain (6-23)")
+    parser.add_argument("--quantize-bits", type=int, default=14, help="Float32 mantissa bits to retain (6-23)")
     parser.add_argument("--benchmark", action="store_true", help="Run size & file-count benchmark vs legacy VTK")
     args = parser.parse_args()
 

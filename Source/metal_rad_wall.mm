@@ -20,10 +20,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <unistd.h>
 
@@ -108,7 +110,7 @@ struct alignas(16) MatlPropGPU {
     float   k_s_slope;
     float   c_s0;
     float   c_s_slope;
-    float   a_pyro;
+    float   log_a_pyro;    // ln(A_PYRO) computed in FP64 (<= -1e20 if inactive)
     float   e_pyro;
     float   n_s_pyro;
     float   nu_char;
@@ -185,9 +187,9 @@ kernel void metal_zero_float_buffer(
 
 // =============================================================================
 // KERNEL 1: 8-Octant Fused Multi-Band (SWG-10) x Multi-Angle 3D Tile-Wavefront
-// Launches ALL 8 octants concurrently (tgp.z = 0..7) on each 8x8x4 macro-tile
-// wavefront plane (tu + tv + tw = plane), reducing global barriers by 10x and
-// saturating all 20 Apple M5 Pro GPU cores even on corner planes!
+// Launches ALL 8 octants concurrently (tgp.z = 0..7) on each 4x4x16 macro-tile
+// wavefront plane (tu + tv + tw = plane), keeping z_carry in registers across
+// 4x4x4 sub-slabs and reusing dynamic tg_src SRAM in-place for high occupancy.
 // =============================================================================
 kernel void metal_swg10_wavefront_sweep(
     device const float*          extcoe        [[buffer(0)]],
@@ -205,7 +207,7 @@ kernel void metal_swg10_wavefront_sweep(
     device atomic_float*         uiid_atomic   [[buffer(12)]],
     constant SwgSweepParams&     P             [[buffer(13)]],
     constant SwgOctantInfo*      oct_infos     [[buffer(14)]],
-    threadgroup float*           tg_slice      [[threadgroup(0)]],
+    threadgroup float*           tg_mem        [[threadgroup(0)]],
     uint3                        tgp           [[threadgroup_position_in_grid]],
     uint3                        tid3          [[thread_position_in_threadgroup]],
     uint3                        tgs3          [[threads_per_threadgroup]])
@@ -230,16 +232,19 @@ kernel void metal_swg10_wavefront_sweep(
     const int tv = int(tc.tv);
     const int tw = int(tc.tw);
 
+    const int wz_rem = P.nz - tw * 16;
+    if (wz_rem <= 0) return;
+    const int n_sub_tw = (min(16, wz_rem) + 3) / 4;
+
     const int lu_max = min(4, P.nx - tu * 4);
     const int lv_max = min(4, P.ny - tv * 4);
-    const int lw_max = min(4, P.nz - tw * 4);
 
-    // Preload entire 4x4x4 tile ONCE into 12.4 KB on-chip SRAM + buffer UIID in SRAM!
+    // Dynamic on-chip SRAM sized to actual n_bands (5.4 KB for SWG-10 -> 3x occupancy).
     // Layout of c_lin = (lw * 4 + lv) * 4 + lu makes lu (physical X, stride-1 in Fortran!)
-    // the contiguous inner index for coalesced DRAM cache-line loads and stores!
-    threadgroup float tg_ext[16 * 64];
-    threadgroup float tg_src[16 * 64];
-    threadgroup float tg_uiid[16 * 64];
+    // the contiguous inner index for coalesced DRAM cache-line loads and stores.
+    threadgroup float* tg_ext   = tg_mem;
+    threadgroup float* tg_src   = tg_mem + n_bands * 64u;
+    threadgroup float* tg_slice = tg_mem + 2u * n_bands * 64u;
     threadgroup int   tg_solid[64];
     threadgroup float tg_dx[4];
     threadgroup float tg_dy[4];
@@ -248,59 +253,11 @@ kernel void metal_swg10_wavefront_sweep(
     if (tid < 4u) {
         int u = tu * 4 + int(tid);
         int v = tv * 4 + int(tid);
-        int w = tw * 4 + int(tid);
         int ip = (O.istep == 1) ? u : (P.nx - 1 - u);
         int jp = (O.jstep == 1) ? v : (P.ny - 1 - v);
-        int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
         tg_dx[tid] = (int(tid) < lu_max) ? dx_arr[ip] : 0.0f;
         tg_dy[tid] = (int(tid) < lv_max) ? dy_arr[jp] : 0.0f;
-        tg_dz[tid] = (int(tid) < lw_max) ? dz_arr[kp] : 0.0f;
     }
-
-    for (uint c_lin = tid; c_lin < 64u; c_lin += tg_size) {
-        int lu = int(c_lin & 3u);
-        int lv = int((c_lin >> 2) & 3u);
-        int lw = int(c_lin >> 4);
-        if (lu < lu_max && lv < lv_max && lw < lw_max) {
-            int u = tu * 4 + lu;
-            int v = tv * 4 + lv;
-            int w = tw * 4 + lw;
-            int ip = (O.istep == 1) ? u : (P.nx - 1 - u);
-            int jp = (O.jstep == 1) ? v : (P.ny - 1 - v);
-            int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
-            uint g_cell = (uint(kp) * uint(P.ny) + uint(jp)) * uint(P.nx) + uint(ip);
-            tg_solid[c_lin] = solid_mask[g_cell];
-        } else {
-            tg_solid[c_lin] = 1;
-        }
-    }
-
-    // Coalesced load: adjacent threads (c_lin & 3 == lu) read adjacent physical X cells!
-    const uint total_tile_band = n_bands * 64u;
-    for (uint idx = tid; idx < total_tile_band; idx += tg_size) {
-        uint b     = idx >> 6;
-        uint c_lin = idx & 63u;
-        int lu = int(c_lin & 3u);
-        int lv = int((c_lin >> 2) & 3u);
-        int lw = int(c_lin >> 4);
-        tg_uiid[idx] = 0.0f;
-        if (lu < lu_max && lv < lv_max && lw < lw_max) {
-            int u = tu * 4 + lu;
-            int v = tv * 4 + lv;
-            int w = tw * 4 + lw;
-            int ip = (O.istep == 1) ? u : (P.nx - 1 - u);
-            int jp = (O.jstep == 1) ? v : (P.ny - 1 - v);
-            int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
-            uint g_idx = b * n_cells + (uint(kp) * uint(P.ny) + uint(jp)) * uint(P.nx) + uint(ip);
-            tg_ext[idx] = extcoe[g_idx];
-            tg_src[idx] = rte_source[g_idx];
-        } else {
-            tg_ext[idx] = 0.0f;
-            tg_src[idx] = 0.0f;
-        }
-    }
-
-    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     const bool active = (tid < n_streams);
     uint band_idx = 0u;
@@ -308,6 +265,7 @@ kernel void metal_swg10_wavefront_sweep(
     float adlx = 0.0f, adly = 0.0f, adlz = 0.0f, rsa = 0.0f;
     float bnd_x = 0.0f, bnd_y = 0.0f, bnd_z = 0.0f;
     float x_up[4][4];
+    float z_carry[4][4];
 
     if (active) {
         band_idx = tid / n_oct_angles;
@@ -322,204 +280,275 @@ kernel void metal_swg10_wavefront_sweep(
         bnd_y = bnd_intensity[band_idx * 6u + uint(O.y_bnd_face)];
         bnd_z = bnd_intensity[band_idx * 6u + uint(O.z_bnd_face)];
 
-        for (int lv = 0; lv < lv_max; ++lv) {
-            int v = tv * 4 + lv;
-            for (int lw = 0; lw < lw_max; ++lw) {
-                int w = tw * 4 + lw;
-                x_up[lv][lw] = (tu == 0)
-                    ? bnd_x
-                    : face_x[((uint(v) * uint(P.nz) + uint(w)) * n_streams) + tid];
+        for (int lu = 0; lu < lu_max; ++lu) {
+            int u = tu * 4 + lu;
+            for (int lv = 0; lv < lv_max; ++lv) {
+                int v = tv * 4 + lv;
+                z_carry[lu][lv] = (tw == 0)
+                    ? bnd_z
+                    : face_z[((uint(u) * uint(P.ny) + uint(v)) * n_streams) + tid];
             }
         }
     }
 
     const bool use_simd_shuffle = (n_oct_angles <= 32u) && ((32u % n_oct_angles) == 0u);
+    const uint total_tile_band = n_bands * 64u;
 
-    if (use_simd_shuffle) {
-        for (int lu = 0; lu < lu_max; ++lu) {
-            const int u  = tu * 4 + lu;
-            const float dx_val = tg_dx[lu];
+    for (int sub_tw = 0; sub_tw < n_sub_tw; ++sub_tw) {
+        const int w_base = tw * 16 + sub_tw * 4;
+        const int lw_max = min(4, P.nz - w_base);
 
-            float y_up[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            if (active) {
-                for (int lw = 0; lw < lw_max; ++lw) {
-                    int w = tw * 4 + lw;
-                    y_up[lw] = (tv == 0)
-                        ? bnd_y
-                        : face_y[((uint(u) * uint(P.nz) + uint(w)) * n_streams) + tid];
-                }
-            }
+        if (sub_tw > 0) {
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
 
-            for (int lv = 0; lv < lv_max; ++lv) {
-                const int v  = tv * 4 + lv;
-                const float dy_val = tg_dy[lv];
-                float z_up = 0.0f;
-                if (active) {
-                    z_up = (tw == 0)
-                        ? bnd_z
-                        : face_z[((uint(u) * uint(P.ny) + uint(v)) * n_streams) + tid];
-                }
+        if (tid < 4u) {
+            int w = w_base + int(tid);
+            int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
+            tg_dz[tid] = (int(tid) < lw_max) ? dz_arr[kp] : 0.0f;
+        }
 
-                for (int lw = 0; lw < lw_max; ++lw) {
-                    const float dz_val = tg_dz[lw];
-                    const uint c_lin = uint((lw * 4 + lv) * 4 + lu);
-                    const int is_solid = tg_solid[c_lin];
-                    float contrib = 0.0f;
-
-                    if (active) {
-                        uint sb_idx = band_idx * 64u + c_lin;
-                        float il_new;
-                        if (is_solid != 0) {
-                            il_new = tg_src[sb_idx];
-                        } else {
-                            float vc = dx_val * dy_val * dz_val;
-                            float ax = dy_val * dz_val * adlx;
-                            float ay = dx_val * dz_val * adly;
-                            float az = dx_val * dy_val * adlz;
-                            float a_sum = ax + ay + az;
-                            float aiu_sum = ax * x_up[lv][lw] + ay * y_up[lw] + az * z_up;
-                            float ext = tg_ext[sb_idx];
-                            float src = tg_src[sb_idx];
-                            float rap = 1.0f / (a_sum + ext * vc * rsa);
-                            il_new = max(0.0f, rap * (aiu_sum + vc * rsa * RFPI_F * src));
-                            contrib = rsa * il_new;
-                        }
-                        x_up[lv][lw] = il_new;
-                        y_up[lw]     = il_new;
-                        z_up         = il_new;
-                    }
-
-                    for (uint offset = n_oct_angles >> 1; offset > 0u; offset >>= 1) {
-                        contrib += simd_shuffle_down(contrib, ushort(offset));
-                    }
-
-                    // Store into fast on-chip SRAM instead of uncoalesced global DRAM atomics!
-                    if (active && ang_idx == 0u && is_solid == 0) {
-                        tg_uiid[band_idx * 64u + c_lin] = contrib;
-                    }
-                }
-
-                if (active && (tw + 1 < P.ntz)) {
-                    face_z[((uint(u) * uint(P.ny) + uint(v)) * n_streams) + tid] = z_up;
-                }
-            }
-
-            if (active && (tv + 1 < P.nty)) {
-                for (int lw = 0; lw < lw_max; ++lw) {
-                    int w = tw * 4 + lw;
-                    face_y[((uint(u) * uint(P.nz) + uint(w)) * n_streams) + tid] = y_up[lw];
-                }
+        for (uint c_lin = tid; c_lin < 64u; c_lin += tg_size) {
+            int lu = int(c_lin & 3u);
+            int lv = int((c_lin >> 2) & 3u);
+            int lw = int(c_lin >> 4);
+            if (lu < lu_max && lv < lv_max && lw < lw_max) {
+                int u = tu * 4 + lu;
+                int v = tv * 4 + lv;
+                int w = w_base + lw;
+                int ip = (O.istep == 1) ? u : (P.nx - 1 - u);
+                int jp = (O.jstep == 1) ? v : (P.ny - 1 - v);
+                int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
+                uint g_cell = (uint(kp) * uint(P.ny) + uint(jp)) * uint(P.nx) + uint(ip);
+                tg_solid[c_lin] = solid_mask[g_cell];
+            } else {
+                tg_solid[c_lin] = 1;
             }
         }
 
-        // Single barrier then coalesced flush of tg_uiid (adjacent threads -> adjacent ip!)
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // Coalesced load: adjacent threads (c_lin & 3 == lu) read adjacent physical X cells!
         for (uint idx = tid; idx < total_tile_band; idx += tg_size) {
             uint b     = idx >> 6;
             uint c_lin = idx & 63u;
             int lu = int(c_lin & 3u);
             int lv = int((c_lin >> 2) & 3u);
             int lw = int(c_lin >> 4);
-            if (lu < lu_max && lv < lv_max && lw < lw_max && tg_solid[c_lin] == 0) {
-                float val = tg_uiid[idx];
+            if (lu < lu_max && lv < lv_max && lw < lw_max) {
                 int u = tu * 4 + lu;
                 int v = tv * 4 + lv;
-                int w = tw * 4 + lw;
+                int w = w_base + lw;
                 int ip = (O.istep == 1) ? u : (P.nx - 1 - u);
                 int jp = (O.jstep == 1) ? v : (P.ny - 1 - v);
                 int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
-                uint g_cell = (uint(kp) * uint(P.ny) + uint(jp)) * uint(P.nx) + uint(ip);
-                atomic_fetch_add_explicit(&uiid_atomic[b * n_cells + g_cell],
-                                          val, memory_order_relaxed);
+                uint g_idx = b * n_cells + (uint(kp) * uint(P.ny) + uint(jp)) * uint(P.nx) + uint(ip);
+                tg_ext[idx] = extcoe[g_idx];
+                tg_src[idx] = rte_source[g_idx];
+            } else {
+                tg_ext[idx] = 0.0f;
+                tg_src[idx] = 0.0f;
             }
         }
-    } else {
-        for (int lu = 0; lu < lu_max; ++lu) {
-            const int u  = tu * 4 + lu;
-            const int ip = (O.istep == 1) ? u : (P.nx - 1 - u);
-            if (active) {
-                float dx_val = tg_dx[lu];
-                float y_up[4];
+
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (active) {
+            for (int lv = 0; lv < lv_max; ++lv) {
+                int v = tv * 4 + lv;
                 for (int lw = 0; lw < lw_max; ++lw) {
-                    int w = tw * 4 + lw;
-                    y_up[lw] = (tv == 0)
-                        ? bnd_y
-                        : face_y[((uint(u) * uint(P.nz) + uint(w)) * n_streams) + tid];
+                    int w = w_base + lw;
+                    x_up[lv][lw] = (tu == 0)
+                        ? bnd_x
+                        : face_x[((uint(v) * uint(P.nz) + uint(w)) * n_streams) + tid];
                 }
+            }
+        }
+
+        if (use_simd_shuffle) {
+            for (int lu = 0; lu < lu_max; ++lu) {
+                const int u  = tu * 4 + lu;
+                const float dx_val = tg_dx[lu];
+
+                float y_up[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                if (active) {
+                    for (int lw = 0; lw < lw_max; ++lw) {
+                        int w = w_base + lw;
+                        y_up[lw] = (tv == 0)
+                            ? bnd_y
+                            : face_y[((uint(u) * uint(P.nz) + uint(w)) * n_streams) + tid];
+                    }
+                }
+
                 for (int lv = 0; lv < lv_max; ++lv) {
-                    int v = tv * 4 + lv;
-                    float dy_val = tg_dy[lv];
-                    float z_up = (tw == 0)
-                        ? bnd_z
-                        : face_z[((uint(u) * uint(P.ny) + uint(v)) * n_streams) + tid];
+                    const float dy_val = tg_dy[lv];
+                    float z_up = active ? z_carry[lu][lv] : 0.0f;
+
                     for (int lw = 0; lw < lw_max; ++lw) {
-                        float dz_val = tg_dz[lw];
-                        uint c_lin = uint((lw * 4 + lv) * 4 + lu);
-                        uint c16 = uint(lv * 4 + lw);
-                        uint sb_idx = band_idx * 64u + c_lin;
-                        float il_new;
-                        if (tg_solid[c_lin] != 0) {
-                            il_new = tg_src[sb_idx];
-                            tg_slice[c16 * n_streams + tid] = 0.0f;
-                        } else {
-                            float vc = dx_val * dy_val * dz_val;
-                            float ax = dy_val * dz_val * adlx;
-                            float ay = dx_val * dz_val * adly;
-                            float az = dx_val * dy_val * adlz;
-                            float a_sum = ax + ay + az;
-                            float aiu_sum = ax * x_up[lv][lw] + ay * y_up[lw] + az * z_up;
-                            float ext = tg_ext[sb_idx];
-                            float src = tg_src[sb_idx];
-                            float rap = 1.0f / (a_sum + ext * vc * rsa);
-                            il_new = max(0.0f, rap * (aiu_sum + vc * rsa * RFPI_F * src));
-                            tg_slice[c16 * n_streams + tid] = rsa * il_new;
+                        const float dz_val = tg_dz[lw];
+                        const uint c_lin = uint((lw * 4 + lv) * 4 + lu);
+                        const int is_solid = tg_solid[c_lin];
+                        float contrib = 0.0f;
+
+                        if (active) {
+                            uint sb_idx = band_idx * 64u + c_lin;
+                            float il_new;
+                            if (is_solid != 0) {
+                                il_new = tg_src[sb_idx];
+                            } else {
+                                float vc = dx_val * dy_val * dz_val;
+                                float ax = dy_val * dz_val * adlx;
+                                float ay = dx_val * dz_val * adly;
+                                float az = dx_val * dy_val * adlz;
+                                float a_sum = ax + ay + az;
+                                float aiu_sum = ax * x_up[lv][lw] + ay * y_up[lw] + az * z_up;
+                                float ext = tg_ext[sb_idx];
+                                float src = tg_src[sb_idx];
+                                float rap = 1.0f / (a_sum + ext * vc * rsa);
+                                il_new = max(0.0f, rap * (aiu_sum + vc * rsa * RFPI_F * src));
+                                contrib = rsa * il_new;
+                            }
+                            x_up[lv][lw] = il_new;
+                            y_up[lw]     = il_new;
+                            z_up         = il_new;
                         }
-                        x_up[lv][lw] = il_new;
-                        y_up[lw]     = il_new;
-                        z_up         = il_new;
+
+                        for (uint offset = n_oct_angles >> 1; offset > 0u; offset >>= 1) {
+                            contrib += simd_shuffle_down(contrib, ushort(offset));
+                        }
+
+                        // All lanes of band_idx lie within one SIMD group and have finished
+                        // reading tg_src[sb_idx]; overwrite tg_src in-place for coalesced flush.
+                        if (active && ang_idx == 0u && is_solid == 0) {
+                            tg_src[band_idx * 64u + c_lin] = contrib;
+                        }
                     }
-                    if (tw + 1 < P.ntz) {
-                        face_z[((uint(u) * uint(P.ny) + uint(v)) * n_streams) + tid] = z_up;
+
+                    if (active) {
+                        z_carry[lu][lv] = z_up;
                     }
                 }
-                if (tv + 1 < P.nty) {
+
+                if (active && (tv + 1 < P.nty)) {
                     for (int lw = 0; lw < lw_max; ++lw) {
-                        int w = tw * 4 + lw;
+                        int w = w_base + lw;
                         face_y[((uint(u) * uint(P.nz) + uint(w)) * n_streams) + tid] = y_up[lw];
                     }
                 }
             }
+
+            // Single barrier then coalesced flush of tg_src (adjacent threads -> adjacent ip!)
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            uint slice_items = uint(lv_max * lw_max) * n_bands;
-            for (uint item = tid; item < slice_items; item += tg_size) {
-                uint b = item % n_bands;
-                uint c_idx = item / n_bands;
-                int lv = int(c_idx) / lw_max;
-                int lw = int(c_idx) % lw_max;
-                uint c16 = uint(lv * 4 + lw);
-                float sum_u = 0.0f;
-                uint base = c16 * n_streams + b * n_oct_angles;
-                for (uint a = 0; a < n_oct_angles; ++a) {
-                    sum_u += tg_slice[base + a];
+            for (uint idx = tid; idx < total_tile_band; idx += tg_size) {
+                uint b     = idx >> 6;
+                uint c_lin = idx & 63u;
+                int lu = int(c_lin & 3u);
+                int lv = int((c_lin >> 2) & 3u);
+                int lw = int(c_lin >> 4);
+                if (lu < lu_max && lv < lv_max && lw < lw_max && tg_solid[c_lin] == 0) {
+                    float val = tg_src[idx];
+                    int u = tu * 4 + lu;
+                    int v = tv * 4 + lv;
+                    int w = w_base + lw;
+                    int ip = (O.istep == 1) ? u : (P.nx - 1 - u);
+                    int jp = (O.jstep == 1) ? v : (P.ny - 1 - v);
+                    int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
+                    uint g_cell = (uint(kp) * uint(P.ny) + uint(jp)) * uint(P.nx) + uint(ip);
+                    atomic_fetch_add_explicit(&uiid_atomic[b * n_cells + g_cell],
+                                              val, memory_order_relaxed);
                 }
-                int v = tv * 4 + lv;
-                int w = tw * 4 + lw;
-                int jp = (O.jstep == 1) ? v : (P.ny - 1 - v);
-                int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
-                uint g_cell = (uint(kp) * uint(P.ny) + uint(jp)) * uint(P.nx) + uint(ip);
-                atomic_fetch_add_explicit(&uiid_atomic[b * n_cells + g_cell],
-                                          sum_u, memory_order_relaxed);
             }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
+        } else {
+            for (int lu = 0; lu < lu_max; ++lu) {
+                const int u  = tu * 4 + lu;
+                const int ip = (O.istep == 1) ? u : (P.nx - 1 - u);
+                if (active) {
+                    float dx_val = tg_dx[lu];
+                    float y_up[4];
+                    for (int lw = 0; lw < lw_max; ++lw) {
+                        int w = w_base + lw;
+                        y_up[lw] = (tv == 0)
+                            ? bnd_y
+                            : face_y[((uint(u) * uint(P.nz) + uint(w)) * n_streams) + tid];
+                    }
+                    for (int lv = 0; lv < lv_max; ++lv) {
+                        float dy_val = tg_dy[lv];
+                        float z_up = z_carry[lu][lv];
+                        for (int lw = 0; lw < lw_max; ++lw) {
+                            float dz_val = tg_dz[lw];
+                            uint c_lin = uint((lw * 4 + lv) * 4 + lu);
+                            uint c16 = uint(lv * 4 + lw);
+                            uint sb_idx = band_idx * 64u + c_lin;
+                            float il_new;
+                            if (tg_solid[c_lin] != 0) {
+                                il_new = tg_src[sb_idx];
+                                tg_slice[c16 * n_streams + tid] = 0.0f;
+                            } else {
+                                float vc = dx_val * dy_val * dz_val;
+                                float ax = dy_val * dz_val * adlx;
+                                float ay = dx_val * dz_val * adly;
+                                float az = dx_val * dy_val * adlz;
+                                float a_sum = ax + ay + az;
+                                float aiu_sum = ax * x_up[lv][lw] + ay * y_up[lw] + az * z_up;
+                                float ext = tg_ext[sb_idx];
+                                float src = tg_src[sb_idx];
+                                float rap = 1.0f / (a_sum + ext * vc * rsa);
+                                il_new = max(0.0f, rap * (aiu_sum + vc * rsa * RFPI_F * src));
+                                tg_slice[c16 * n_streams + tid] = rsa * il_new;
+                            }
+                            x_up[lv][lw] = il_new;
+                            y_up[lw]     = il_new;
+                            z_up         = il_new;
+                        }
+                        z_carry[lu][lv] = z_up;
+                    }
+                    if (tv + 1 < P.nty) {
+                        for (int lw = 0; lw < lw_max; ++lw) {
+                            int w = w_base + lw;
+                            face_y[((uint(u) * uint(P.nz) + uint(w)) * n_streams) + tid] = y_up[lw];
+                        }
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                uint slice_items = uint(lv_max * lw_max) * n_bands;
+                for (uint item = tid; item < slice_items; item += tg_size) {
+                    uint b = item % n_bands;
+                    uint c_idx = item / n_bands;
+                    int lv = int(c_idx) / lw_max;
+                    int lw = int(c_idx) % lw_max;
+                    uint c16 = uint(lv * 4 + lw);
+                    float sum_u = 0.0f;
+                    uint base = c16 * n_streams + b * n_oct_angles;
+                    for (uint a = 0; a < n_oct_angles; ++a) {
+                        sum_u += tg_slice[base + a];
+                    }
+                    int v = tv * 4 + lv;
+                    int w = w_base + lw;
+                    int jp = (O.jstep == 1) ? v : (P.ny - 1 - v);
+                    int kp = (O.kstep == 1) ? w : (P.nz - 1 - w);
+                    uint g_cell = (uint(kp) * uint(P.ny) + uint(jp)) * uint(P.nx) + uint(ip);
+                    atomic_fetch_add_explicit(&uiid_atomic[b * n_cells + g_cell],
+                                              sum_u, memory_order_relaxed);
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+        }
+
+        if (active && (tu + 1 < P.ntx)) {
+            for (int lv = 0; lv < lv_max; ++lv) {
+                int v = tv * 4 + lv;
+                for (int lw = 0; lw < lw_max; ++lw) {
+                    int w = w_base + lw;
+                    face_x[((uint(v) * uint(P.nz) + uint(w)) * n_streams) + tid] = x_up[lv][lw];
+                }
+            }
         }
     }
 
-    if (active && (tu + 1 < P.ntx)) {
-        for (int lv = 0; lv < lv_max; ++lv) {
-            int v = tv * 4 + lv;
-            for (int lw = 0; lw < lw_max; ++lw) {
-                int w = tw * 4 + lw;
-                face_x[((uint(v) * uint(P.nz) + uint(w)) * n_streams) + tid] = x_up[lv][lw];
+    if (active && (tw + 1 < P.ntz)) {
+        for (int lu = 0; lu < lu_max; ++lu) {
+            int u = tu * 4 + lu;
+            for (int lv = 0; lv < lv_max; ++lv) {
+                int v = tv * 4 + lv;
+                face_z[((uint(u) * uint(P.ny) + uint(v)) * n_streams) + tid] = z_carry[lu][lv];
             }
         }
     }
@@ -781,7 +810,7 @@ struct MatlPropGPU {
     float k_s_slope;
     float c_s0;
     float c_s_slope;
-    float a_pyro;
+    float log_a_pyro;
     float e_pyro;
     float n_s_pyro;
     float nu_char;
@@ -842,8 +871,9 @@ kernel void metal_wall_pyrolysis_thomas_soa(
     const int   insulated = (backing_type[iw] == 1) ? 1 : 0;
     const float dt      = P.dt_sub;
 
-    float mdot_last = 0.0f;
+    float mdot_accum = 0.0f;
     float qcon_accum = 0.0f;
+    float qrout_t4_accum = 0.0f;
     float tmp_f = clamp(0.5f * (T[0] + T[1]), P.tmp_min, P.tmp_max);
     float tmp_b = clamp(0.5f * (T[nwp] + T[nwp + 1]), P.tmp_min, P.tmp_max);
 
@@ -862,14 +892,14 @@ kernel void metal_wall_pyrolysis_thomas_soa(
 
             for (int m = 0; m < n_matl; ++m) {
                 float rm = rho[i][m];
-                float a_p = matl[m].a_pyro;
-                if (rm > 1.0e-9f && a_p > 0.0f) {
+                float log_ap = matl[m].log_a_pyro;
+                if (rm > 1.0e-9f && log_ap > -1.0e20f) {
                     float rho_ref = matl[m].rho_ref;
                     float ratio = max(0.0f, rm / rho_ref);
                     float ns = matl[m].n_s_pyro;
                     float pow_term = (abs(ns - 1.0f) < 1.0e-6f) ? ratio : precise::pow(ratio, ns);
-                    float exp_term = precise::exp(-matl[m].e_pyro / (P.r0_gas * Ti));
-                    float rate = a_p * rho_ref * pow_term * exp_term;
+                    float exp_arg = clamp(log_ap - matl[m].e_pyro / (P.r0_gas * Ti), -80.0f, 80.0f);
+                    float rate = rho_ref * pow_term * precise::exp(exp_arg);
                     rate = min(rate, rm / dt);
 
                     rho_dot[m] -= rate;
@@ -902,7 +932,7 @@ kernel void metal_wall_pyrolysis_thomas_soa(
             q_s[i]    = q_pyro;
             mdot_step += mdot_node;
         }
-        mdot_last = mdot_step;
+        mdot_accum += mdot_step;
 
         // 2. Harmonic-mean cell interface conductivities
         float k_face[33]; // 0 .. nwp
@@ -935,7 +965,7 @@ kernel void metal_wall_pyrolysis_thomas_soa(
         float tf3   = tf_old * tf_old * tf_old;
         float rfacf = 0.5f * htcf + 2.0f * eps * P.sigma * tf3;
         float rfacf2 = (kodxf - rfacf) / (kodxf + rfacf);
-        float qdxkf  = (htcf * tg_f + qrad_in + 3.0f * eps * P.sigma * tf3 * tf_old) / (kodxf + rfacf);
+        float qdxkf  = (htcf * tg_f + eps * qrad_in + 3.0f * eps * P.sigma * tf3 * tf_old) / (kodxf + rfacf);
 
         float rfacb2, qdxkb;
         if (insulated != 0) {
@@ -980,6 +1010,8 @@ kernel void metal_wall_pyrolysis_thomas_soa(
         if (tmp_b <= P.tmp_min || tmp_b >= P.tmp_max) T[nwp + 1] = 2.0f * tmp_b - T[nwp];
 
         qcon_accum += htcf * (tg_f - 0.5f * (tf_old + tmp_f));
+        float tf_new2 = tmp_f * tmp_f;
+        qrout_t4_accum += 0.5f * (tf3 * tf_old + tf_new2 * tf_new2);
     }
 
     // Coalesced SoA writeback to unified memory
@@ -992,12 +1024,12 @@ kernel void metal_wall_pyrolysis_thomas_soa(
         }
     }
 
-    float tf2 = tmp_f * tmp_f;
+    float inv_nsub = 1.0f / float(max(1, P.n_substeps));
     tmp_f_out[iw]     = tmp_f;
     tmp_b_out[iw]     = tmp_b;
-    q_rad_out[iw]     = eps * P.sigma * tf2 * tf2;
-    q_con_f_out[iw]   = qcon_accum / float(max(1, P.n_substeps));
-    mdot_pyro_out[iw] = mdot_last;
+    q_rad_out[iw]     = eps * P.sigma * qrout_t4_accum * inv_nsub;
+    q_con_f_out[iw]   = qcon_accum * inv_nsub;
+    mdot_pyro_out[iw] = mdot_accum * inv_nsub;
 }
 )MSL";
 
@@ -1024,8 +1056,10 @@ struct MetalRadWallContext {
     int                                            unified_memory = 0;
     size_t                                         page_size = 16384;
 
-    // Zero-copy shared memory registry (ptr -> MTLBuffer)
+    // Zero-copy shared memory registry (only metal_shared_alloc pointers -> MTLBuffer)
     std::unordered_map<const void*, SharedBufEntry> zero_copy_map;
+    // Host-heap fallback pointers when Metal is unavailable so metal_shared_free never leaks
+    std::unordered_set<void*>                      host_fallback_ptrs;
     // Reusable staging shared buffers (when non-page-aligned host arrays are passed)
     std::vector<id<MTLBuffer>>                     slot_buffers;
     // Cached wavefront tile schedule
@@ -1142,12 +1176,13 @@ static id<MTLBuffer> bind_shared_buffer(MetalRadWallContext& ctx,
 
     uintptr_t addr = reinterpret_cast<uintptr_t>(host_ptr);
     if ((addr % ctx.page_size) == 0 && (nbytes % ctx.page_size) == 0 && nbytes > 0) {
+        // Wrap page-aligned caller buffer transiently without caching in zero_copy_map
+        // (avoids dangling MTLBuffer entries if caller later frees/reallocates host_ptr)
         id<MTLBuffer> zbuf = [ctx.device newBufferWithBytesNoCopy:const_cast<void*>(host_ptr)
                                                            length:nbytes
                                                           options:MTLResourceStorageModeShared
                                                       deallocator:nil];
         if (zbuf != nil) {
-            ctx.zero_copy_map[host_ptr] = {zbuf, nbytes};
             ctx.zero_copy_hits++;
             *out_is_zero_copy = true;
             return zbuf;
@@ -1244,12 +1279,21 @@ void metal_gpu_get_telemetry(int64_t* zero_copy_hits, int64_t* staging_copies, d
 }
 
 // Allocate true zero-copy unified memory backed directly by MTLResourceStorageModeShared
+// (falls back to page-aligned host allocation when Metal is unavailable so metal_shared_free never leaks)
 void* metal_shared_alloc(size_t nbytes) {
     auto& ctx = get_ctx();
     std::lock_guard<std::mutex> lk(ctx.mtx);
-    if (!ensure_initialized(ctx)) return nullptr;
+    size_t req = std::max<size_t>(nbytes, 64);
+    if (!ensure_initialized(ctx)) {
+        void* ptr = nullptr;
+        size_t align = std::max<size_t>(ctx.page_size, 64);
+        if (posix_memalign(&ptr, align, req) != 0) return nullptr;
+        std::memset(ptr, 0, req);
+        ctx.host_fallback_ptrs.insert(ptr);
+        return ptr;
+    }
     @autoreleasepool {
-        size_t aligned = std::max<size_t>(((nbytes + ctx.page_size - 1) / ctx.page_size) * ctx.page_size,
+        size_t aligned = std::max<size_t>(((req + ctx.page_size - 1) / ctx.page_size) * ctx.page_size,
                                           ctx.page_size);
         id<MTLBuffer> buf = [ctx.device newBufferWithLength:aligned
                                                     options:MTLResourceStorageModeShared];
@@ -1264,6 +1308,12 @@ void metal_shared_free(void* ptr) {
     if (!ptr) return;
     auto& ctx = get_ctx();
     std::lock_guard<std::mutex> lk(ctx.mtx);
+    auto fb_it = ctx.host_fallback_ptrs.find(ptr);
+    if (fb_it != ctx.host_fallback_ptrs.end()) {
+        ctx.host_fallback_ptrs.erase(fb_it);
+        std::free(ptr);
+        return;
+    }
     ctx.zero_copy_map.erase(ptr);
 }
 
@@ -1271,6 +1321,10 @@ void metal_gpu_cleanup(void) {
     auto& ctx = get_ctx();
     std::lock_guard<std::mutex> lk(ctx.mtx);
     ctx.zero_copy_map.clear();
+    for (void* p : ctx.host_fallback_ptrs) {
+        std::free(p);
+    }
+    ctx.host_fallback_ptrs.clear();
     ctx.slot_buffers.clear();
     ctx.tile_list_buf = nil;
     ctx.face_x_buf = nil;
@@ -1356,12 +1410,13 @@ int metal_swg10_wavefront_sweep_c(
 
         const int ntx = (nx + 3) / 4;
         const int nty = (ny + 3) / 4;
-        const int ntz = (nz + 3) / 4;
+        const int ntz = (nz + 15) / 16;
         ensure_tile_schedule(ctx, ntx, nty, ntz);
 
         const size_t max_streams = static_cast<size_t>(n_bands) * static_cast<size_t>(max_oct_angles);
+        const NSUInteger max_swg_tg = std::min<NSUInteger>(1024, [ctx.pso_swg10 maxTotalThreadsPerThreadgroup]);
         const NSUInteger tg_threads = std::min<NSUInteger>(
-            1024, std::max<NSUInteger>(32, ((static_cast<NSUInteger>(max_streams) + 31) / 32) * 32));
+            max_swg_tg, std::max<NSUInteger>(32, ((static_cast<NSUInteger>(max_streams) + 31) / 32) * 32));
         if (max_streams > tg_threads) {
             return -3;
         }
@@ -1394,8 +1449,9 @@ int metal_swg10_wavefront_sweep_c(
         [enc setComputePipelineState:ctx.pso_zero];
         [enc setBuffer:buf_uiid offset:0 atIndex:0];
         [enc setBytes:&total_floats length:sizeof(uint32_t) atIndex:1];
-        MTLSize zero_tg = MTLSizeMake(256, 1, 1);
-        MTLSize zero_grid = MTLSizeMake(((total_floats + 255) / 256) * 256, 1, 1);
+        const NSUInteger zero_tg_n = std::min<NSUInteger>(256, [ctx.pso_zero maxTotalThreadsPerThreadgroup]);
+        MTLSize zero_tg = MTLSizeMake(zero_tg_n, 1, 1);
+        MTLSize zero_grid = MTLSizeMake(((total_floats + zero_tg_n - 1) / zero_tg_n) * zero_tg_n, 1, 1);
         [enc dispatchThreads:zero_grid threadsPerThreadgroup:zero_tg];
         [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
@@ -1418,9 +1474,15 @@ int metal_swg10_wavefront_sweep_c(
         [enc setBuffer:buf_uiid          offset:0 atIndex:12];
         [enc setBytes:oct_infos          length:sizeof(oct_infos) atIndex:14];
 
-        NSUInteger tg_mem_bytes = all_simd_shuffle
-            ? 16
-            : (16 * static_cast<NSUInteger>(max_streams) * sizeof(float));
+        const NSUInteger base_sram_floats = 2 * static_cast<NSUInteger>(n_bands) * 64;
+        const NSUInteger slice_floats = all_simd_shuffle
+            ? 0
+            : (16 * static_cast<NSUInteger>(max_streams));
+        const NSUInteger tg_mem_bytes = std::max<NSUInteger>(
+            16, (base_sram_floats + slice_floats) * sizeof(float));
+        if (tg_mem_bytes + 304 > 32768) {
+            return -3;
+        }
         [enc setThreadgroupMemoryLength:tg_mem_bytes atIndex:0];
 
         SwgSweepParams P{};
@@ -1546,9 +1608,12 @@ int metal_target_reverse_pmc_c(
         [enc setBuffer:buf_qrad  offset:0 atIndex:11];
         [enc setBytes:&P length:sizeof(RpmcParams) atIndex:12];
 
-        NSUInteger tg_threads = 256;
-        if (n_rays < 256) {
-            tg_threads = std::max<NSUInteger>(32, ((static_cast<NSUInteger>(n_rays) + 31) / 32) * 32);
+        const NSUInteger max_rpmc_tg = std::min<NSUInteger>(256, [ctx.pso_rpmc maxTotalThreadsPerThreadgroup]);
+        NSUInteger tg_threads = max_rpmc_tg;
+        if (static_cast<NSUInteger>(n_rays) < max_rpmc_tg) {
+            tg_threads = std::min<NSUInteger>(
+                max_rpmc_tg,
+                std::max<NSUInteger>(32, ((static_cast<NSUInteger>(n_rays) + 31) / 32) * 32));
         }
         [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(n_targets), 1, 1)
             threadsPerThreadgroup:MTLSizeMake(tg_threads, 1, 1)];
@@ -1627,7 +1692,7 @@ int metal_wall_pyrolysis_thomas_soa_c(
             matls[m].k_s_slope     = mp[2];
             matls[m].c_s0          = mp[3];
             matls[m].c_s_slope     = mp[4];
-            matls[m].a_pyro        = mp[5];
+            matls[m].log_a_pyro    = mp[5];
             matls[m].e_pyro        = mp[6];
             matls[m].n_s_pyro      = mp[7];
             matls[m].nu_char       = mp[8];

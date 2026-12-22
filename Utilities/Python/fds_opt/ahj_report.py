@@ -21,6 +21,16 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+# Configure publication-grade Type-1 PostScript / serif fonts matching FDS manuals
+try:
+    import fdsplotlib as _fdsplot
+    _fdsplot.configure_fds_fonts()
+except Exception:
+    matplotlib.rcParams["pdf.fonttype"] = 3
+    matplotlib.rcParams["ps.fonttype"] = 3
+    matplotlib.rcParams["font.family"] = "serif"
+    matplotlib.rcParams["font.serif"] = ["Nimbus Roman", "Times New Roman", "Times", "DejaVu Serif"]
+
 from .multifidelity_bo import MFOptimizationSummary, SobolSensitivityResult
 from .study import SimulationResult, StudyManifest
 
@@ -190,26 +200,32 @@ def plot_pareto_and_convergence(
     ax1.legend(loc="best", fontsize=8.0, frameon=True)
 
     # Right panel: Convergence vs cumulative FDS CPU / Wall time
-    # Reconstruct sequential cumulative wall-clock trace for MF-BO
-    mf_times: List[float] = []
-    mf_best: List[float] = []
-    cur_best = float("inf")
+    # Track Stage-1 coarse incumbent and Stage-2 fine verified incumbent separately
+    coarse_times: List[float] = []
+    coarse_best: List[float] = []
+    fine_times: List[float] = []
+    fine_best: List[float] = []
+    cur_c = float("inf")
+    cur_f = float("inf")
     for step in summary.convergence_history:
         t_el = float(step["elapsed_wall_s"])
-        cand_obj = (
-            step["best_fine_objective"]
-            if (step["best_fine_feasible"] and step["best_fine_objective"] is not None)
-            else (step["best_coarse_objective"] if step["best_coarse_feasible"] else None)
-        )
-        if cand_obj is not None:
-            cur_best = min(cur_best, float(cand_obj))
-        if math.isfinite(cur_best):
-            mf_times.append(t_el)
-            mf_best.append(cur_best)
+        if step["best_coarse_feasible"] and step["best_coarse_objective"] is not None:
+            cur_c = min(cur_c, float(step["best_coarse_objective"]))
+        if math.isfinite(cur_c):
+            coarse_times.append(t_el)
+            coarse_best.append(cur_c)
+        if step["best_fine_feasible"] and step["best_fine_objective"] is not None:
+            cur_f = min(cur_f, float(step["best_fine_objective"]))
+        if math.isfinite(cur_f):
+            fine_times.append(t_el)
+            fine_best.append(cur_f)
 
-    if mf_times:
-        ax2.step(mf_times, mf_best, where="post", color="#1f4e79", linewidth=2.4, marker="o", markersize=5,
-                 label=f"Multi-Fidelity BO (Total={summary.total_wall_time_s:.1f} s, "
+    if coarse_times:
+        ax2.step(coarse_times, coarse_best, where="post", color="#6c91bf", linestyle=":", linewidth=1.8, marker="o",
+                 markersize=4, label="MF-BO Stage 1 Coarse (2dx) Incumbent")
+    if fine_times:
+        ax2.step(fine_times, fine_best, where="post", color="#1f4e79", linewidth=2.4, marker="s", markersize=5,
+                 label=f"MF-BO Stage 2 Verified Fine (dx) (Total={summary.total_wall_time_s:.1f} s, "
                        f"rho={summary.learned_rho_objective:.2f})")
 
     if baseline_fine_results:

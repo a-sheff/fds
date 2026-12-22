@@ -81,9 +81,9 @@ REAL(EB), INTENT(IN) :: T,DT
 INTEGER, INTENT(IN) :: NM
 LOGICAL :: CALL_HT_1D
 REAL(EB) :: DT_BC,SLIP_COEF,DN_CELL,Q_FLAME_W,Q_FLAME_NBR,DELTA_F,BETA_SGS,Q_SGS_FLAME,Q_PREHEAT,Q_PRE_NBR,&
-            CELL_SPAN,M_DOT_NBR,DIR_FAC,PYRO_FAC,SCALE_PREHEAT,GAS_AVAIL_FAC
+            CELL_SPAN,CELL_SPAN_MIN,M_DOT_NBR,DIR_FAC,PYRO_FAC,SCALE_PREHEAT,GAS_AVAIL_FAC,V_SPREAD_EST
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: Q_SGS_WALL
-INTEGER :: IW,IP,ICF,ITW,IDIR,I_NBR,J_NBR,K_NBR,IC_NBR,IW_NBR
+INTEGER :: IW,IP,ICF,ITW,IDIR,I_NBR,J_NBR,K_NBR,IC_NBR,IW_NBR,NS,NR
 TYPE(WALL_TYPE), POINTER :: WC,WC_NBR
 TYPE(THIN_WALL_TYPE), POINTER :: TW
 TYPE(SURFACE_TYPE), POINTER :: SF
@@ -92,7 +92,7 @@ TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
 TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC,BC_NBR
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1,B1_NBR
-TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
+TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2,B2_NBR
 
 IF (LEVEL_SET_MODE==1) RETURN  ! No need for boundary conditions if the simulation is uncoupled fire spread only
 
@@ -147,9 +147,10 @@ ENDIF
 
 ! For OpenMP, spin up threads so that they run through all the routines
 
-!$OMP PARALLEL PRIVATE(IW,ITW,WC,WC_NBR,TW,SF,BC,BC_NBR,B1,B1_NBR,B2,LP,LPC,CFA,IP,ICF,SLIP_COEF,&
-!$OMP&                 IDIR,I_NBR,J_NBR,K_NBR,IC_NBR,IW_NBR,DN_CELL,Q_FLAME_W,Q_FLAME_NBR,DELTA_F,BETA_SGS,&
-!$OMP&                 Q_SGS_FLAME,Q_PREHEAT,Q_PRE_NBR,CELL_SPAN,M_DOT_NBR,DIR_FAC,PYRO_FAC,SCALE_PREHEAT,GAS_AVAIL_FAC) &
+!$OMP PARALLEL PRIVATE(IW,ITW,WC,WC_NBR,TW,SF,BC,BC_NBR,B1,B1_NBR,B2,B2_NBR,LP,LPC,CFA,IP,ICF,SLIP_COEF,&
+!$OMP&                 IDIR,I_NBR,J_NBR,K_NBR,IC_NBR,IW_NBR,NS,NR,DN_CELL,Q_FLAME_W,Q_FLAME_NBR,DELTA_F,BETA_SGS,&
+!$OMP&                 Q_SGS_FLAME,Q_PREHEAT,Q_PRE_NBR,CELL_SPAN,CELL_SPAN_MIN,M_DOT_NBR,DIR_FAC,PYRO_FAC,&
+!$OMP&                 SCALE_PREHEAT,GAS_AVAIL_FAC,V_SPREAD_EST) &
 !$OMP& IF(N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS+N_INTERNAL_CFACE_CELLS+NLP>=128)
 
 ! Run through thermally-thick WALL and THIN_WALL cells and set gas phase near-surface values and heat transfer coefficient. 
@@ -185,9 +186,10 @@ IF (CALL_HT_1D .AND. ANY(SURFACE%SGS_FLAME_SPREAD)) THEN
       B1 => BOUNDARY_PROP1(WC%B1_INDEX)
       IF (B1%BURNAWAY) CYCLE WALL_SGS_LOOP
 
-      DN_CELL = 1._EB / MAX(B1%RDN, TWENTY_EPSILON_EB)
-      Q_FLAME_NBR = 0._EB
-      Q_PREHEAT   = 0._EB
+      DN_CELL       = 1._EB / MAX(B1%RDN, TWENTY_EPSILON_EB)
+      Q_FLAME_NBR   = 0._EB
+      Q_PREHEAT     = 0._EB
+      CELL_SPAN_MIN = HUGE_EB
 
       ! Inspect 4 orthogonal in-plane neighbor wall cells on the same mesh face
       NBR_DIR_LOOP: DO IDIR=1,4
@@ -231,9 +233,24 @@ IF (CALL_HT_1D .AND. ANY(SURFACE%SGS_FLAME_SPREAD)) THEN
          BC_NBR => BOUNDARY_COORD(WC_NBR%BC_INDEX)
          IF (BC_NBR%IOR/=BC%IOR) CYCLE NBR_DIR_LOOP
          B1_NBR => BOUNDARY_PROP1(WC_NBR%B1_INDEX)
+         CELL_SPAN_MIN = MIN(CELL_SPAN_MIN, CELL_SPAN)
 
+         ! Sum only combustible fuel pyrolysis mass flux (exclude moisture/inert outgassing)
          M_DOT_NBR = 0._EB
-         IF (ALLOCATED(B1_NBR%M_DOT_G_PP_ACTUAL)) M_DOT_NBR = SUM(MAX(0._EB,B1_NBR%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES)))
+         IF (ALLOCATED(B1_NBR%M_DOT_G_PP_ACTUAL)) THEN
+            IF (N_REACTIONS > 0) THEN
+               DO NS=1,N_TRACKED_SPECIES
+                  DO NR=1,N_REACTIONS
+                     IF (REACTION(NR)%FUEL_SMIX_INDEX == NS) THEN
+                        M_DOT_NBR = M_DOT_NBR + MAX(0._EB,B1_NBR%M_DOT_G_PP_ACTUAL(NS))
+                        EXIT
+                     ENDIF
+                  ENDDO
+               ENDDO
+            ELSE
+               M_DOT_NBR = SUM(MAX(0._EB,B1_NBR%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES)))
+            ENDIF
+         ENDIF
 
          ! Upward/lateral flame-sheet heat release coupling from adjacent burning wall cell
          IF (B1_NBR%TMP_F > 520._EB .OR. B1_NBR%Q_DOT_G_PP > 0._EB .OR. M_DOT_NBR > 1.E-5_EB) THEN
@@ -244,14 +261,29 @@ IF (CALL_HT_1D .AND. ANY(SURFACE%SGS_FLAME_SPREAD)) THEN
             ENDIF
          ENDIF
 
-         ! de Ris leading-edge preheat flux from actively pyrolyzing neighbor wall cell
-         IF (M_DOT_NBR > 1.E-5_EB) THEN
+         ! de Ris leading-edge preheat flux from actively burning neighbor cell (requires active gas flame)
+         IF (M_DOT_NBR > 1.E-5_EB .AND. Q(I_NBR,J_NBR,K_NBR) > 1.E3_EB) THEN
+            IF (WC_NBR%B2_INDEX > 0) THEN
+               B2_NBR => BOUNDARY_PROP2(WC_NBR%B2_INDEX)
+               IF (B2_NBR%SGS_FRONT_FRAC < 0.99_EB .AND. B1_NBR%TMP_F < 550._EB) CYCLE NBR_DIR_LOOP
+            ENDIF
             SCALE_PREHEAT = MIN(1._EB, SQRT(MAX(SF%SGS_PREHEAT_LENGTH, 1.E-3_EB) / MAX(CELL_SPAN, 1.E-4_EB)))
             PYRO_FAC      = 1._EB - EXP(-MAX(0._EB, M_DOT_NBR - 1.E-5_EB) / 2.E-3_EB)
             Q_PRE_NBR     = (SF%SGS_FLAME_FLUX_MAX * 1000._EB) * DIR_FAC * PYRO_FAC * SCALE_PREHEAT
             Q_PREHEAT     = MAX(Q_PREHEAT, Q_PRE_NBR)
          ENDIF
       ENDDO NBR_DIR_LOOP
+
+      ! Advance progressive subgrid flame-front fraction across coarse cell to prevent cell-hop acceleration
+      IF (WC%B2_INDEX > 0) THEN
+         B2 => BOUNDARY_PROP2(WC%B2_INDEX)
+         IF (B1%TMP_F >= 550._EB .OR. Q(BC%IIG,BC%JJG,BC%KKG) > 1.E4_EB) THEN
+            B2%SGS_FRONT_FRAC = 1._EB
+         ELSEIF (Q_PREHEAT > 1.E2_EB .AND. CELL_SPAN_MIN < 0.5_EB*HUGE_EB) THEN
+            V_SPREAD_EST = MIN(0.15_EB, 2.E-3_EB * (Q_PREHEAT / 1.E4_EB)**2)
+            B2%SGS_FRONT_FRAC = MIN(1._EB, B2%SGS_FRONT_FRAC + DT_BC * V_SPREAD_EST / MAX(CELL_SPAN_MIN, 1.E-3_EB))
+         ENDIF
+      ENDIF
 
       Q_FLAME_W   = MAX(0._EB, Q(BC%IIG,BC%JJG,BC%KKG)) * DN_CELL + Q_FLAME_NBR
       DELTA_F     = MAX(0.012_EB, 0.08_EB * (Q_FLAME_W / 1.E5_EB)**0.4_EB)
@@ -3352,7 +3384,7 @@ SUB_TIMESTEP_LOOP: DO
    ONE_D%TMP(NWP+1) = ONE_D%TMP(NWP+1) + DELTA_TMP(NWP+1)
    ONE_D%DELTA_TMP(0:NWP+1) = ONE_D%DELTA_TMP(0:NWP+1) + DELTA_TMP(0:NWP+1)
 
-   B1%Q_CON_F = B1%Q_CON_F + (HTCF*(B1%TMP_G-0.5_EB*B1%TMP_F) + Q_SGS_LOC)*DT_BC_SUB
+   B1%Q_CON_F = B1%Q_CON_F + HTCF*(B1%TMP_G-0.5_EB*B1%TMP_F)*DT_BC_SUB
    B1%TMP_F_OLD = B1%TMP_F  ! Save this value for output of effective HTC
 
    B1%TMP_F  = 0.5_EB*(ONE_D%TMP(0)+ONE_D%TMP(1))

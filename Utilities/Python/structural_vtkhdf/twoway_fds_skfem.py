@@ -159,7 +159,7 @@ def generate_compartment_breach_fds_deck(
     lines.extend(
         [
             "",
-            "! Compartment fuel burner (1.0 m x 0.8 m = 0.8 m^2 -> 1250 kW fuel demand)",
+            "! Compartment fuel burner (1.0 m x 0.8 m = 0.8 m^2 -> 1800 kW fuel demand)",
             "&OBST XB=0.6,1.6, 0.6,1.4, 0.0,0.20, SURF_IDS='BURNER','WALL_LINING','WALL_LINING' /",
             "",
             "! Overhead 3D structural steel glazing-header beam mounted flush against ceiling soffit (z = 2.00..2.20 m)",
@@ -276,16 +276,16 @@ def run_twoway_vs_oneway_study(
     env["PATH"] = f"/opt/homebrew/bin:{env.get('PATH', '')}"
     env["OMP_NUM_THREADS"] = "1"
 
-    # Build identical 3D light-gauge steel ceiling-soffit glazing-header I-beam (L=2.8 m, z=2.06..2.20 m)
+    # Build identical 3D light-gauge steel ceiling-soffit glazing-header I-beam (L=2.8 m, z=2.00..2.20 m)
     def make_header_solver() -> Tuple[Any, Skfem3DThermomechanicalSolver]:
         beam = build_3d_structural_beam_mesh(
             span_L=2.8,
             x_origin=0.2,
             y_center=1.0,
-            z_bottom=2.06,
+            z_bottom=2.00,
             flange_width=0.10,
             flange_thick=0.0018,
-            web_height=0.1364,
+            web_height=0.1964,
             web_thick=0.0016,
             nx=24,
             include_concrete_slab=False,

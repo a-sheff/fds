@@ -108,7 +108,7 @@ def _looks_like_fds_units_row(row0: List[str], row1: List[str]) -> bool:
     t1 = _clean_token(row1[0]).lower()
     if t0 in _KNOWN_UNIT_TOKENS or t1 in ("time", "f", "temp"):
         return True
-    return True
+    return False
 
 
 def parse_fds_csv(csv_path: str | Path) -> FDSCSVData:

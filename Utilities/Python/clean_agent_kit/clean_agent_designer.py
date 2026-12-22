@@ -362,7 +362,13 @@ class CleanAgentDesigner:
         s_agent = (R_UNIV * self.ambient_temp_k) / (P_ATM * (spec.mw_g_mol * 1.0e-3))
 
         # Positive volumetric displacement rate [m3/s]
-        q_disp_pos = m_dot_peak * s_agent
+        if spec.mechanism == "condensed_aerosol":
+            # Solid K2CO3 particulate occupies negligible volume; only carrier/propellant gas (~15 wt%) expands
+            q_disp_pos = 0.15 * m_dot_peak * (
+                (R_UNIV * (self.ambient_temp_k + 150.0)) / (P_ATM * (MW_AIR * 1.0e-3))
+            )
+        else:
+            q_disp_pos = m_dot_peak * s_agent
 
         # Evaporative / cold-discharge thermal contraction rate [m3/s]:
         # dV/dt_cool = - (m_dot * H_vap) / (rho_air * cp_air * T_0)
@@ -370,13 +376,17 @@ class CleanAgentDesigner:
         q_cool_neg = 0.0
         if spec.mechanism in ("flashing_liquid", "halocarbon_gas"):
             q_cool_neg = (m_dot_peak * (spec.h_vap_kj_kg * 1000.0)) / (cp_air_j * P_ATM / ((R_UNIV / (MW_AIR * 1e-3))))
-            # Initial 1-3 s flash cooling precedes full vapor accumulation -> transient negative surge
+            # Initial 1-3 s flash cooling precedes full vapor accumulation -> transient negative surge;
+            # per FSSA PRG-01, size positive relief conservatively without crediting non-simultaneous flash cooling
             peak_neg_flow = max(0.35 * q_cool_neg, max(0.0, q_cool_neg - 0.55 * q_disp_pos))
-            peak_pos_flow = max(0.25 * q_disp_pos, q_disp_pos - 0.35 * q_cool_neg)
+            peak_pos_flow = q_disp_pos
         elif spec.mechanism == "water_mist":
             # Fine mist cools hot fire plume gases rapidly (-dP) and expands steam in flame (+dP)
             peak_neg_flow = 0.12 * self.volume_m3 / 10.0
             peak_pos_flow = 0.10 * self.volume_m3 / 10.0
+        elif spec.mechanism == "condensed_aerosol":
+            peak_pos_flow = q_disp_pos
+            peak_neg_flow = 0.05 * q_disp_pos
         else:
             peak_pos_flow = q_disp_pos
             peak_neg_flow = 0.05 * q_disp_pos
@@ -432,23 +442,31 @@ class CleanAgentDesigner:
             f"Blowdown = {spec.discharge_time_s:.1f} s",
         ]
 
-        # 1. &SPEC definition(s)
+        # 1. &SPEC definition(s) — emit prerequisite lumped component &SPEC lines for standalone decks
         if spec.key == "IG-541":
             lines.extend([
-                "&SPEC ID='ARGON' /",
+                "&SPEC ID='NITROGEN', LUMPED_COMPONENT_ONLY=.TRUE. /",
+                "&SPEC ID='ARGON', LUMPED_COMPONENT_ONLY=.TRUE. /",
+                "&SPEC ID='CARBON DIOXIDE', LUMPED_COMPONENT_ONLY=.TRUE. /",
                 "&SPEC ID='IG541_AGENT', SPEC_ID(1)='NITROGEN', VOLUME_FRACTION(1)=0.52,",
                 "      SPEC_ID(2)='ARGON', VOLUME_FRACTION(2)=0.40,",
                 "      SPEC_ID(3)='CARBON DIOXIDE', VOLUME_FRACTION(3)=0.08 /",
             ])
         elif spec.key == "N2":
-            lines.append("&SPEC ID='NITROGEN_AGENT', SPEC_ID(1)='NITROGEN', MASS_FRACTION(1)=1.0 /")
+            lines.extend([
+                "&SPEC ID='NITROGEN', LUMPED_COMPONENT_ONLY=.TRUE. /",
+                "&SPEC ID='NITROGEN_AGENT', SPEC_ID(1)='NITROGEN', MASS_FRACTION(1)=1.0 /",
+            ])
         elif spec.key == "Ar":
             lines.extend([
-                "&SPEC ID='ARGON' /",
+                "&SPEC ID='ARGON', LUMPED_COMPONENT_ONLY=.TRUE. /",
                 "&SPEC ID='ARGON_AGENT', SPEC_ID(1)='ARGON', MASS_FRACTION(1)=1.0 /",
             ])
         elif spec.key == "CO2":
-            lines.append("&SPEC ID='CO2_AGENT', SPEC_ID(1)='CARBON DIOXIDE', MASS_FRACTION(1)=1.0 /")
+            lines.extend([
+                "&SPEC ID='CARBON DIOXIDE', LUMPED_COMPONENT_ONLY=.TRUE. /",
+                "&SPEC ID='CO2_AGENT', SPEC_ID(1)='CARBON DIOXIDE', MASS_FRACTION(1)=1.0 /",
+            ])
         elif spec.mechanism == "flashing_liquid":
             cp_id = f"CP_{spec.key}"
             lines.append(
