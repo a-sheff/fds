@@ -4533,7 +4533,7 @@ START_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
                   RMW%MB_KFST4_BUF(I,J,K,IB) = A_WSGG_5(IB)*RMW%MB_KAPPA_BUF(I,J,K,IB)*FST4_LOC
                ENDDO
                IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                  VOL = R(I)*DX(I)*DY(J)*DZ(K)
+                  VOL = RC(I)*DX(I)*DY(J)*DZ(K)
                   DO IB=1,5
                      RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + &
                         (A_WSGG_5(IB)*CHI_R(I,J,K)*Q(I,J,K) + RMW%MB_KAPPA_BUF(I,J,K,IB)*UIID(I,J,K,IB))*VOL
@@ -4587,7 +4587,7 @@ START_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
                   RMW%MB_KFST4_BUF(I,J,K,IB) = BBF_TMP(IB)*KAPPA_TMP(IB)*FST4_LOC
                ENDDO
                IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                  VOL = R(I)*DX(I)*DY(J)*DZ(K)
+                  VOL = RC(I)*DX(I)*DY(J)*DZ(K)
                   DO IB=1,NSB_MB
                      KAPPA_VAL = KAPPA_TMP(IB)
                      RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + &
