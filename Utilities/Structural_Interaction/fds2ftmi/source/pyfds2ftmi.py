@@ -538,38 +538,11 @@ def create_nomaster_nodes(elements, nos, nnode, highnode, n_or, numel):
         nomaster[i, 0] = highnode
         nomaster[i, 1:4] = centroid
         
-        # Calculate normal vector using cross product
+        # Calculate normal vector using cross product (or direct orientation for FTMI)
         if config['code']=='ftmi':
-            if nos[i,5]==1:
-                n[i, 0] = highnode
-                n[i, 1] = 1
-                n[i, 2] = 0
-                n[i, 3] = 0
-            elif nos[i,5]==-1:
-                n[i, 0] = highnode
-                n[i, 1] = -1
-                n[i, 2] = 0
-                n[i, 3] = 0                
-            elif nos[i,5]==2:
-                n[i, 0] = highnode
-                n[i, 1] = 0
-                n[i, 2] = 1
-                n[i, 3] = 0
-            elif nos[i,5]==-2:
-                n[i, 0] = highnode
-                n[i, 1] = 0
-                n[i, 2] = -1
-                n[i, 3] = 0
-            elif nos[i,5]==3:
-                n[i, 0] = highnode
-                n[i, 1] = 0
-                n[i, 2] = 0
-                n[i, 3] = 1
-            elif nos[i,5]==-3:
-                n[i, 0] = highnode
-                n[i, 1] = 0
-                n[i, 2] = 0
-                n[i, 3] = -1                
+            ior_val = int(nos[i, 4])
+            ior_map = {1: (1, 0, 0), -1: (-1, 0, 0), 2: (0, 1, 0), -2: (0, -1, 0), 3: (0, 0, 1), -3: (0, 0, -1)}
+            normal = np.array(ior_map.get(ior_val, (0, 0, 0)), dtype=float)
         else:
             # Normal = (B-A) × (C-A)
             vec_ab = b - a
@@ -586,33 +559,10 @@ def create_nomaster_nodes(elements, nos, nnode, highnode, n_or, numel):
     
     return nomaster, n
 
-def average_results_by_orientation(data_list):
+def average_results_by_orientation(data_list, is_ast=False):
     """
     Average results from multiple dictionaries considering their orientations.
-    
-    For surfaces with the same orientation: simple average
-    For surfaces with different orientations: vector composition method (FTMI approach)
-    
-    Parameters:
-    -----------
-    data_list : list of dict
-        Each dictionary contains:
-        - 'time': numpy array of time values
-        - 'result': numpy array of result values (e.g., TAST, heat flux)
-        - 'orientation': integer representing orientation
-          (1=+x, -1=-x, 2=+y, -2=-y, 3=+z, -3=-z)
-    
-    Returns:
-    --------
-    time_avg : numpy array
-        Time array (same as input)
-    result_avg : numpy array
-        Averaged result values
-    
-    Reference:
-    ----------
-    Silva et al. (2016), Fire Safety Journal 83:66-78
-    Equations 10-13 for vector composition method
+    For AST (is_ast=True), uses radiative-flux-preserving Kelvin T^4 averaging.
     """
     
     if not data_list:
@@ -626,40 +576,28 @@ def average_results_by_orientation(data_list):
     unique_orientations = set(orientations)
     
     if len(unique_orientations) == 1:
-        # Case 1: All same orientation - simple average
-        result_sum = np.zeros_like(data_list[0]['time_series'], dtype=float)
-        
-        for data in data_list:
-            result_sum += data['time_series']
-        
-        result_avg = result_sum / len(data_list)
+        if is_ast:
+            t4_sum = np.zeros_like(data_list[0]['time_series'], dtype=float)
+            for data in data_list:
+                t4_sum += np.power(np.maximum(1.0, np.asarray(data['time_series'], dtype=float) + 273.15), 4.0)
+            result_avg = np.power(t4_sum / len(data_list), 0.25) - 273.15
+        else:
+            result_sum = np.zeros_like(data_list[0]['time_series'], dtype=float)
+            for data in data_list:
+                result_sum += data['time_series']
+            result_avg = result_sum / len(data_list)
         
     else:
         # Case 2: Different orientations - vector composition method
-        result_avg = vector_composition_average(data_list, time_avg)
+        result_avg = vector_composition_average(data_list, time_avg, is_ast=is_ast)
     
     return time_avg, result_avg
 
 
-def vector_composition_average(data_list, time_array):
+def vector_composition_average(data_list, time_array, is_ast=False):
     """
     Average results using vector composition for different orientations.
-    
-    Based on FTMI methodology (Silva et al., 2016):
-    - Create vectors for each orientation contribution
-    - Project onto the target normal direction
-    
-    Parameters:
-    -----------
-    data_list : list of dict
-        List of dictionaries with 'time', 'result', 'orientation'
-    time_array : numpy array
-        Common time array
-    
-    Returns:
-    --------
-    result_avg : numpy array
-        Averaged result using vector composition
+    When is_ast=True, operates on radiative flux proxy T_K^4 and converts back to degC.
     """
     
     # Initialize contribution vectors for each direction
@@ -685,7 +623,9 @@ def vector_composition_average(data_list, time_array):
     # Accumulate contributions from each orientation
     for data in data_list:
         orientation = data['orientation']
-        result = data['time_series']
+        result = np.asarray(data['time_series'], dtype=float)
+        if is_ast:
+            result = np.power(np.maximum(1.0, result + 273.15), 4.0)
         
         # Get unit vector for this orientation
         unit_vec = orientation_vectors[orientation]
@@ -707,34 +647,20 @@ def vector_composition_average(data_list, time_array):
     norm_magnitude = np.linalg.norm(normal_sum)
     if norm_magnitude < 1e-10:
         # Opposite orientations - use magnitude of result vector
-        result_avg = np.linalg.norm(v_result, axis=0)
+        result_avg = np.linalg.norm(v_result, axis=0) / max(1, len(data_list))
     else:
         normal_avg = normal_sum / norm_magnitude
         
         # Project result vector onto average normal direction (Eq. 12-13 in Silva et al., 2016)
-        # result_avg = |v_result · normal_avg|
-        result_avg = np.abs(np.dot(normal_avg, v_result))
+        result_avg = np.abs(np.dot(normal_avg, v_result)) / norm_magnitude
     
+    if is_ast:
+        result_avg = np.power(np.maximum(1.0, result_avg), 0.25) - 273.15
     return result_avg
 
-def average_multiple_results(data_list):
+def average_multiple_results(data_list, is_ast=False):
     """
-    Simple average of results from multiple dictionaries.
-    Used when multiple FDS results are found within the same FEM cell_size (for GEOMs).
-    
-    Parameters:
-    -----------
-    data_list : list of dict
-        Each dictionary contains:
-        - 'time': numpy array of time values
-        - 'result': numpy array of result values (e.g., TAST, heat flux)
-    
-    Returns:
-    --------
-    time_avg : numpy array
-        Time array (same as input)
-    result_avg : numpy array
-        Averaged result values (simple arithmetic mean)
+    Average results from multiple dictionaries (radiative Kelvin T^4 mean when is_ast=True).
     """
     
     if not data_list:
@@ -747,13 +673,16 @@ def average_multiple_results(data_list):
     # Get time array (should be same for all)
     time_avg = data_list[0]['times']
     
-    # Simple arithmetic average
-    result_sum = np.zeros_like(data_list[0]['time_series'], dtype=float)
-    
-    for data in data_list:
-        result_sum += data['time_series']
-    
-    result_avg = result_sum / len(data_list)
+    if is_ast:
+        t4_sum = np.zeros_like(data_list[0]['time_series'], dtype=float)
+        for data in data_list:
+            t4_sum += np.power(np.maximum(1.0, np.asarray(data['time_series'], dtype=float) + 273.15), 4.0)
+        result_avg = np.power(t4_sum / len(data_list), 0.25) - 273.15
+    else:
+        result_sum = np.zeros_like(data_list[0]['time_series'], dtype=float)
+        for data in data_list:
+            result_sum += data['time_series']
+        result_avg = result_sum / len(data_list)
     
     return time_avg, result_avg
 
@@ -1463,33 +1392,44 @@ if __name__ == "__main__":
                                                 # 'all_vertices': vertices,              # Include all vertices for reference
                                                 # 'all_faces': faces                     # Include all faces for reference
                                             })
-                        # Process AST Data
+                        # Process AST Data (Kelvin T^4 radiative averaging; avoid duplicate t=0.0)
                         if curve_geom_ast and curve_ast:
                             if len(curve_ast) > 1: 
-                                time_avg, tast_avg = average_results_by_orientation(curve_ast)
+                                time_avg, tast_avg = average_results_by_orientation(curve_ast, is_ast=True)
                             else:
                                 time_avg = curve_ast[0]['times']
                                 tast_avg = curve_ast[0]['time_series']
                             
-                            time_avg = np.concatenate([[0.0], time_avg])
-                            tast_avg = np.concatenate([[20.0], tast_avg])
+                            if len(time_avg) == 0 or time_avg[0] > 1e-9:
+                                time_avg = np.concatenate([[0.0], time_avg])
+                                tast_avg = np.concatenate([[20.0], tast_avg])
                             
-                            time_geom_avg, tast_geom_avg = average_multiple_results(curve_geom_ast)
-                            curve = [{'times': time_avg, 'time_series': (tast_avg + tast_geom_avg) / 2}]
+                            time_geom_avg, tast_geom_avg = average_multiple_results(curve_geom_ast, is_ast=True)
+                            tast_geom_interp = np.interp(time_avg, time_geom_avg, tast_geom_avg)
+                            tast_comb = np.power(
+                                0.5 * (np.power(np.maximum(1.0, tast_avg + 273.15), 4.0) +
+                                       np.power(np.maximum(1.0, tast_geom_interp + 273.15), 4.0)),
+                                0.25,
+                            ) - 273.15
+                            curve = [{'times': time_avg, 'time_series': tast_comb}]
                             
                         elif curve_geom_ast:
-                            time_geom_avg, tast_geom_avg = average_multiple_results(curve_geom_ast)
+                            time_geom_avg, tast_geom_avg = average_multiple_results(curve_geom_ast, is_ast=True)
+                            if len(time_geom_avg) == 0 or time_geom_avg[0] > 1e-9:
+                                time_geom_avg = np.concatenate([[0.0], time_geom_avg])
+                                tast_geom_avg = np.concatenate([[20.0], tast_geom_avg])
                             curve = [{'times': time_geom_avg, 'time_series': tast_geom_avg}]
                             
                         elif curve_ast:
                             if len(curve_ast) > 1: 
-                                time_avg, tast_avg = average_results_by_orientation(curve_ast)
+                                time_avg, tast_avg = average_results_by_orientation(curve_ast, is_ast=True)
                             else:
                                 time_avg = curve_ast[0]['times']
                                 tast_avg = curve_ast[0]['time_series']
                                 
-                            time_avg = np.concatenate([[0.0], time_avg])
-                            tast_avg = np.concatenate([[20.0], tast_avg])
+                            if len(time_avg) == 0 or time_avg[0] > 1e-9:
+                                time_avg = np.concatenate([[0.0], time_avg])
+                                tast_avg = np.concatenate([[20.0], tast_avg])
                             curve = [{'times': time_avg, 'time_series': tast_avg, 'orientation': 0}]
                             
                         else:
@@ -1505,14 +1445,19 @@ if __name__ == "__main__":
                                 time_avg = curve_h[0]['times']
                                 h_avg = curve_h[0]['time_series']
                                 
-                            time_avg = np.concatenate([[0.0], time_avg])
-                            h_avg = np.concatenate([[0.0], h_avg])
+                            if len(time_avg) == 0 or time_avg[0] > 1e-9:
+                                time_avg = np.concatenate([[0.0], time_avg])
+                                h_avg = np.concatenate([[0.0], h_avg])
                             
                             time_geom_avg, h_geom_avg = average_multiple_results(curve_geom_h)
-                            curve2 = [{'times': time_avg, 'time_series': (h_avg + h_geom_avg) / 2}]
+                            h_geom_interp = np.interp(time_avg, time_geom_avg, h_geom_avg)
+                            curve2 = [{'times': time_avg, 'time_series': 0.5 * (h_avg + h_geom_interp)}]
                             
                         elif curve_geom_h:
                             time_geom_avg, h_geom_avg = average_multiple_results(curve_geom_h)
+                            if len(time_geom_avg) == 0 or time_geom_avg[0] > 1e-9:
+                                time_geom_avg = np.concatenate([[0.0], time_geom_avg])
+                                h_geom_avg = np.concatenate([[0.0], h_geom_avg])
                             curve2 = [{'times': time_geom_avg, 'time_series': h_geom_avg}]
                             
                         elif curve_h:
@@ -1522,8 +1467,9 @@ if __name__ == "__main__":
                                 time_avg = curve_h[0]['times']
                                 h_avg = curve_h[0]['time_series']
                                 
-                            time_avg = np.concatenate([[0.0], time_avg])
-                            h_avg = np.concatenate([[0.0], h_avg])
+                            if len(time_avg) == 0 or time_avg[0] > 1e-9:
+                                time_avg = np.concatenate([[0.0], time_avg])
+                                h_avg = np.concatenate([[0.0], h_avg])
                             curve2 = [{'times': time_avg, 'time_series': h_avg, 'orientation': 0}]
                             
                         else:
@@ -1638,7 +1584,7 @@ if __name__ == "__main__":
                         file71.write(f"SFE,{intfile3:8d},1,CONV,0,{hc:7.3f}\n")
                 
                 
-                file70.write(f'/input,{config["file"].stem}_loads,dat')
+                file70.write(f'/input,{config["file"].stem}_loads,dat\n')
 ####################################################
 ### NEW CASE - FTMI #############
         case 'ftmi':
@@ -1809,27 +1755,32 @@ if __name__ == "__main__":
                 final_times = None
                 
                 try:
-                    # Combine GEOM and regular results for AST
+                    # Combine GEOM and regular results for AST (Kelvin T^4 radiative averaging)
                     if curve_geom_ast and curve_ast:
                         if len(curve_ast) > 1:
-                            time_avg, tast_avg = average_results_by_orientation(curve_ast)
+                            time_avg, tast_avg = average_results_by_orientation(curve_ast, is_ast=True)
                         else:
                             time_avg = curve_ast[0]['times']
                             tast_avg = curve_ast[0]['time_series']
                         
-                        time_geom_avg, tast_geom_avg = average_multiple_results(curve_geom_ast)
+                        time_geom_avg, tast_geom_avg = average_multiple_results(curve_geom_ast, is_ast=True)
+                        tast_geom_interp = np.interp(time_avg, time_geom_avg, tast_geom_avg)
                         
                         final_times = time_avg
-                        final_ast = (tast_avg + tast_geom_avg) / 2
+                        final_ast = np.power(
+                            0.5 * (np.power(np.maximum(1.0, tast_avg + 273.15), 4.0) +
+                                   np.power(np.maximum(1.0, tast_geom_interp + 273.15), 4.0)),
+                            0.25,
+                        ) - 273.15
                     
                     elif curve_geom_ast:
-                        time_geom_avg, tast_geom_avg = average_multiple_results(curve_geom_ast)
+                        time_geom_avg, tast_geom_avg = average_multiple_results(curve_geom_ast, is_ast=True)
                         final_times = time_geom_avg
                         final_ast = tast_geom_avg
                     
                     elif curve_ast:
                         if len(curve_ast) > 1:
-                            time_avg, tast_avg = average_results_by_orientation(curve_ast)
+                            time_avg, tast_avg = average_results_by_orientation(curve_ast, is_ast=True)
                         else:
                             time_avg = curve_ast[0]['times']
                             tast_avg = curve_ast[0]['time_series']
@@ -1837,10 +1788,12 @@ if __name__ == "__main__":
                         final_times = time_avg
                         final_ast = tast_avg
                     
-                    # Add initial conditions
-                    if final_ast is not None:
+                    # Add initial conditions only if t=0.0 is not already present
+                    prepended_t0 = False
+                    if final_ast is not None and (len(final_times) == 0 or final_times[0] > 1e-9):
                         final_times = np.concatenate([[0.0], final_times])
                         final_ast = np.concatenate([[20.0], final_ast])
+                        prepended_t0 = True
                     
                 except Exception as e:
                     print(f"  Error processing AST: {e}")
@@ -1855,7 +1808,8 @@ if __name__ == "__main__":
                             h_avg = curve_h[0]['time_series']
                         
                         time_geom_avg, h_geom_avg = average_multiple_results(curve_geom_h)
-                        final_h = (h_avg + h_geom_avg) / 2
+                        h_geom_interp = np.interp(time_avg, time_geom_avg, h_geom_avg)
+                        final_h = 0.5 * (h_avg + h_geom_interp)
                     
                     elif curve_geom_h:
                         time_geom_avg, h_geom_avg = average_multiple_results(curve_geom_h)
@@ -1870,28 +1824,29 @@ if __name__ == "__main__":
                         
                         final_h = h_avg
                     
-                    # Add initial conditions
-                    if final_h is not None:
+                    # Add initial conditions matching AST time grid
+                    if final_h is not None and prepended_t0:
                         final_h = np.concatenate([[0.0], final_h])
                 
                 except Exception as e:
                     print(f"  Error processing h: {e}")
                 
-                # Apply time window averaging if requested
+                # Apply time window averaging if requested (preserve orig_times before overwriting!)
                 if config['average']['mode'] == 'time_window' and final_times is not None:
                     start_time = config['average']['t0']
                     end_time = config['average']['t1']
+                    orig_times = final_times.copy()
                     
                     if final_ast is not None:
                         ast_avg = apply_time_window_average(
-                            final_times, final_ast, start_time, end_time)
-                        final_times = np.array([0.0, 18000.0])
+                            orig_times, final_ast, start_time, end_time)
                         final_ast = np.array([ast_avg, ast_avg])
                     
                     if final_h is not None:
                         h_avg = apply_time_window_average(
-                            final_times, final_h, start_time, end_time)
+                            orig_times, final_h, start_time, end_time)
                         final_h = np.array([h_avg, h_avg])
+                    final_times = np.array([0.0, 18000.0])
                 
                 # Apply mean last N averaging if requested
                 elif config['average']['mode'] == 'mean_last_n' and final_times is not None:

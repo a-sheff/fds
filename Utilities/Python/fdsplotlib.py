@@ -164,18 +164,18 @@ def _compute_metrics_block(
             return np.array([]), [], []
 
         yj = Y_sel[:, j].reshape(-1)
+        yj_fin = yj[np.isfinite(yj)]
 
-        if base == "max":
-            out = np.nanmax(yj) - initial_value
+        if yj_fin.size == 0:
+            out = np.nan
+        elif base == "max":
+            out = np.max(yj_fin) - initial_value
         elif base == "mean":
-            out = abs(np.nanmean(yj) - initial_value)
+            out = abs(np.mean(yj_fin) - initial_value)
         elif base == "end":
-            out = yj[-1] - initial_value
+            out = yj_fin[-1] - initial_value
         else:
             out = np.nan
-
-        if out == 0.0:
-            out = 1e-12
 
         return np.array([out]), [f"curve{idx_use}"], []
 
@@ -191,35 +191,37 @@ def _compute_metrics_block(
         return vals_flat, titles, per_curve_series
 
     # --- scalar per-curve metrics ---
+    _trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
     for j in range(ncols):
         yj = Y_sel[:, j].reshape(-1)
-        if metric_str == "max":
-            out = np.nanmax(yj) - initial_value
+        yj_fin = yj[np.isfinite(yj)]
+        if yj_fin.size == 0:
+            out = np.nan
+        elif metric_str == "max":
+            out = np.max(yj_fin) - initial_value
         elif metric_str == "min":
-            out = initial_value - np.nanmin(yj)
+            out = initial_value - np.min(yj_fin)
         elif metric_str == "maxabs":
-            out = np.nanmax(np.abs(yj - initial_value))
+            out = np.max(np.abs(yj_fin - initial_value))
         elif metric_str == "slope":
             msk = np.isfinite(x_sel) & np.isfinite(yj)
-            out = np.polyfit(x_sel[msk], yj[msk], 1)[0] if msk.sum() >= 2 else 0.0
+            out = np.polyfit(x_sel[msk], yj[msk], 1)[0] if msk.sum() >= 2 else np.nan
         elif metric_str == "mean":
-            out = abs(np.nanmean(yj) - initial_value)
+            out = abs(np.mean(yj_fin) - initial_value)
         elif metric_str == "threshold":
-            out = np.nanmin(yj) - initial_value
+            out = np.min(yj_fin) - initial_value
         elif metric_str == "tolerance":
-            out = np.nanmax(np.abs(yj - initial_value))
+            out = np.max(np.abs(yj_fin - initial_value))
         elif metric_str == "area":
-            out = np.trapz(yj, x_sel) - initial_value
+            msk = np.isfinite(x_sel) & np.isfinite(yj)
+            out = (_trapz(yj[msk], x_sel[msk]) - initial_value) if (msk.sum() >= 2 and _trapz is not None) else np.nan
         elif metric_str == "end":
-            out = yj[-1] - initial_value
+            out = yj_fin[-1] - initial_value
         elif metric_str == "start":
-            out = yj[0]
+            out = yj_fin[0]
         elif metric_str == "ipct":
             out = 1e-12  # placeholder for parity
         else:
-            out = 1e-12
-
-        if out == 0.0:
             out = 1e-12
 
         vals.append(out)
@@ -345,7 +347,7 @@ def dataplot(config_filename, **kwargs):
 
     usecols_by_path = {}
     for pos in range(len(C)):
-        pp = define_plot_parameters(C, pos, lightweight=fast_mode)
+        pp = define_plot_parameters(C, pos, lightweight=fast_mode, col_idx=col_idx)
         if pp.switch_id == 's':
             continue
         if otest_active and pp.switch_id != 'o':
@@ -365,7 +367,7 @@ def dataplot(config_filename, **kwargs):
     for pos, row in enumerate(C.itertuples(index=False, name=None)):
 
         csv_rownum = int(row[col_orig_idx]) + header_rows + 1
-        pp = define_plot_parameters(C, pos, lightweight=fast_mode)
+        pp = define_plot_parameters(C, pos, lightweight=fast_mode, col_idx=col_idx)
 
         if pp.switch_id == 's':
             continue
@@ -414,7 +416,8 @@ def dataplot(config_filename, **kwargs):
 
         flip_axis = str(pp.Flip_Axis).strip().lower() in ['yes', 'true', '1']
 
-        x_scaled = np.asarray(x, dtype=float).copy()+pp.d1_Ind_Offset
+        x_exp_offset = np.asarray(x, dtype=float).copy() + pp.d1_Ind_Offset
+        x_scaled = x_exp_offset.copy()
         y_scaled = np.asarray(y, dtype=float).copy()
 
         # ------------------------------------------------------------
@@ -514,9 +517,9 @@ def dataplot(config_filename, **kwargs):
 
                 vals_meas_list = []
                 qty_meas_list = []
-                if y.ndim == 2 and x.ndim == 2 and y.shape[1] == x.shape[1]:
+                if y.ndim == 2 and x_exp_offset.ndim == 2 and y.shape[1] == x_exp_offset.shape[1]:
                     for j in range(y.shape[1]):
-                        xj = np.ravel(x[:, j])
+                        xj = np.ravel(x_exp_offset[:, j])
                         yj = np.ravel(y[:, j])
                         mask = np.isfinite(xj) & np.isfinite(yj)
                         xj, yj = xj[mask], yj[mask]
@@ -534,7 +537,7 @@ def dataplot(config_filename, **kwargs):
                             qty_meas_list.append(qty_meas)
                 else:
                     vals_meas, qty_meas, _ = _compute_metrics_block(
-                        x=x, Y=y, metric=metric_for_exp_block,
+                        x=x_exp_offset, Y=y, metric=metric_for_exp_block,
                         initial_value=float(pp.d1_Initial_Value or 0.0),
                         comp_start=float(pp.d1_Comp_Start or np.nan),
                         comp_end=float(pp.d1_Comp_End or np.nan),
@@ -582,7 +585,8 @@ def dataplot(config_filename, **kwargs):
         x, _ = get_data(M, pp.d2_Ind_Col_Name, start_idx)
         y, _ = get_data(M, pp.d2_Dep_Col_Name, start_idx)
 
-        x_scaled = np.asarray(x, dtype=float).copy()+pp.d2_Ind_Offset
+        x_mod_offset = np.asarray(x, dtype=float).copy() + pp.d2_Ind_Offset
+        x_scaled = x_mod_offset.copy()
         y_scaled = np.asarray(y, dtype=float).copy()
 
         # ------------------------------------------------------------
@@ -672,8 +676,9 @@ def dataplot(config_filename, **kwargs):
                 start_idx_exp = int(pp.d1_Data_Row - pp.d1_Col_Name_Row - 1)
                 x_exp_raw, _ = get_data(E, pp.d1_Ind_Col_Name, start_idx_exp)
                 y_exp_raw, _ = get_data(E, pp.d1_Dep_Col_Name, start_idx_exp)
+                x_exp_raw = np.asarray(x_exp_raw, dtype=float) + pp.d1_Ind_Offset
 
-                x_mod_raw = x
+                x_mod_raw = x_mod_offset
                 y_mod_raw = y
 
                 # --- CASE 1: stat pair metrics (max_2_3, mean_2_3, end_2_3) ---
@@ -1303,9 +1308,10 @@ def plot_to_fig(x_data,y_data,**kwargs):
 
     # if y fill range is passed, add it to the plot
     if kwargs.get('y_error_fill_absolute') and not kwargs.get('y_error_fill_relative'):
-        if kwargs.get('y_error_fill_absolute')>0.:
-            ax.fill_between(x_data,y_data-kwargs.get('y_fill_absolute'),y_data+kwargs.get('y_fill_absolute'),
-                alpha=0.1,color=error_fill_color)
+        y_err_abs = kwargs.get('y_error_fill_absolute')
+        if y_err_abs > 0.:
+            ax.fill_between(x_data, y_data - y_err_abs, y_data + y_err_abs,
+                alpha=0.1, color=error_fill_color)
 
     if kwargs.get('y_error_fill_relative') and not kwargs.get('y_error_fill_absolute'):
         if kwargs.get('y_error_fill_relative')>0.:
@@ -1751,8 +1757,22 @@ def matlab_legend_to_matplotlib(position):
 
 
 
-def define_plot_parameters(D, irow, lightweight=False):
+def define_plot_parameters(D, irow, lightweight=False, col_idx=None):
     import numpy as np
+
+    def _safe_offset(val):
+        if val is None:
+            return 0.0
+        if isinstance(val, str):
+            s = val.strip()
+            if not s:
+                return 0.0
+            val = s
+        try:
+            fval = float(val)
+            return 0.0 if not np.isfinite(fval) else fval
+        except (TypeError, ValueError):
+            return 0.0
 
     class plot_parameters:
         def __init__(self):
@@ -1763,7 +1783,8 @@ def define_plot_parameters(D, irow, lightweight=False):
 
     # --- FAST PATH ----------------------------------------------------------
     if lightweight:
-        col_idx = {col: i for i, col in enumerate(D.columns)}
+        if col_idx is None:
+            col_idx = {col: i for i, col in enumerate(D.columns)}
         row = D.iloc[irow].values
 
         def get(col, default=None):
@@ -1787,7 +1808,7 @@ def define_plot_parameters(D, irow, lightweight=False):
         d.d1_Col_Name_Row   = get('d1_Col_Name_Row', 1)
         d.d1_Data_Row       = get('d1_Data_Row', 2)
         d.d1_Ind_Col_Name   = get('d1_Ind_Col_Name')
-        d.d1_Ind_Offset   = get('d1_Ind_Offset',0.0)
+        d.d1_Ind_Offset     = _safe_offset(get('d1_Ind_Offset', 0.0))
         d.d1_Dep_Col_Name   = get('d1_Dep_Col_Name')
         d.d1_Key            = get('d1_Key', '')
         d.d1_Style          = get('d1_Style', '')
@@ -1804,7 +1825,7 @@ def define_plot_parameters(D, irow, lightweight=False):
         d.d2_Col_Name_Row   = get('d2_Col_Name_Row', 1)
         d.d2_Data_Row       = get('d2_Data_Row', 2)
         d.d2_Ind_Col_Name   = get('d2_Ind_Col_Name')
-        d.d2_Ind_Offset   = get('d2_Ind_Offset',0.0)
+        d.d2_Ind_Offset     = _safe_offset(get('d2_Ind_Offset', 0.0))
         d.d2_Dep_Col_Name   = get('d2_Dep_Col_Name')
         d.d2_Key            = get('d2_Key', '')
         d.d2_Style          = get('d2_Style', '')
@@ -1915,7 +1936,9 @@ def define_plot_parameters(D, irow, lightweight=False):
 
     d = plot_parameters_full()
 
-    # --- sanitization block (unchanged) ---
+    # --- sanitization block ---
+    d.d1_Ind_Offset   = _safe_offset(d.d1_Ind_Offset)
+    d.d2_Ind_Offset   = _safe_offset(d.d2_Ind_Offset)
     d.Plot_Title      = safe_strip(d.Plot_Title)
     d.Ind_Title       = safe_strip(d.Ind_Title)
     d.Dep_Title       = safe_strip(d.Dep_Title)
@@ -1923,7 +1946,7 @@ def define_plot_parameters(D, irow, lightweight=False):
     d.Metric          = safe_strip(d.Metric)
     d.Group_Key_Label = safe_strip(d.Group_Key_Label)
     d.d1_Key          = safe_strip(d.d1_Key)
-    d.d2_Key          = safe_strip(d.d2Key)
+    d.d2_Key          = safe_strip(d.d2_Key)
 
     return d
 
@@ -2136,8 +2159,28 @@ def scatplot(saved_data, drange, **kwargs):
                 err_type  = str(Save_Quantity[idx] or "")
                 plot_file = Save_Plot_Filename[idx]
 
-                # --- Generate one row per point ---
-                for k in range(min(len(mvals), len(pvals))):
+                csv_line  = Save_csv_rownum[idx] if (idx < len(Save_csv_rownum) and Save_csv_rownum[idx] is not None) else (idx + 1)
+
+                # --- Generate one row per point (fail-closed if empty/all-NaN) ---
+                n_pairs = min(len(mvals), len(pvals))
+                if n_pairs == 0:
+                    output_stats.append([
+                        csv_line,
+                        group,
+                        case_name,
+                        metric,
+                        _label_at(0, meas_labels),
+                        np.nan,
+                        _label_at(0, pred_labels),
+                        np.nan,
+                        depvar,
+                        err_type,
+                        "nan",
+                        f"{err_tol:1.2e}",
+                        "Out of Tolerance",
+                        plot_file,
+                    ])
+                for k in range(n_pairs):
 
                     m = float(mvals[k])
                     p = float(pvals[k])
@@ -2146,7 +2189,7 @@ def scatplot(saved_data, drange, **kwargs):
 
                     # Compute error (Relative or Absolute)
                     if err_type.lower().startswith("relative"):
-                        err = abs((p - m) / m) if m != 0 else np.nan
+                        err = 0.0 if (m == 0.0 and p == 0.0) else (abs((p - m) / m) if m != 0 else np.nan)
                     else:
                         err = abs(p - m)
 
@@ -2154,7 +2197,7 @@ def scatplot(saved_data, drange, **kwargs):
 
                     # Order MUST match MATLAB exactly
                     output_stats.append([
-                        idx + 1,           # Dataplot line number
+                        csv_line,          # Dataplot line number
                         group,             # Verification group
                         case_name,         # Case name (string)
                         metric,            # Metric type (e.g. "end")
@@ -2232,7 +2275,7 @@ def scatplot(saved_data, drange, **kwargs):
             # Compute bin weights (n_pts / points in bin)
             for ib in range(10):
                 lo = ib * bin_size
-                hi = (ib + 1) * bin_size
+                hi = max_meas if ib == 9 else (ib + 1) * bin_size
                 idx = np.where((Measured_Values > lo) & (Measured_Values <= hi))[0]
                 if len(idx) > 0:
                     bin_weight[ib] = n_pts / len(idx)
@@ -2243,7 +2286,7 @@ def scatplot(saved_data, drange, **kwargs):
             for iv in range(n_pts):
                 for ib in range(10):
                     lo = ib * bin_size
-                    hi = (ib + 1) * bin_size
+                    hi = max_meas if ib == 9 else (ib + 1) * bin_size
                     if Measured_Values[iv] > lo and Measured_Values[iv] <= hi:
                         weight[iv] = bin_weight[ib]
                         break
@@ -2722,6 +2765,7 @@ def statistics_histogram(Measured_Values, Predicted_Values,
     n, xout = np.histogram(ln_M_E, bins=10)
     xcenters = 0.5 * (xout[:-1] + xout[1:])
 
+    configure_fds_fonts()
     fig, ax = plt.subplots(figsize=(5, 3))
     ax.bar(xcenters, n, width=(xout[1]-xout[0]), linewidth=1,
            edgecolor='k', color=(0.7, 0.7, 0.7))
@@ -2735,8 +2779,9 @@ def statistics_histogram(Measured_Values, Predicted_Values,
         # Degenerate distribution: all mass at mu
         ax.axvline(mu, color='k', linewidth=2)
     else:
+        _trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
         iy = (1 / (sd * np.sqrt(2 * np.pi))) * np.exp(-(ix - mu) ** 2 / (2 * sd ** 2))
-        ax.plot(ix, iy * np.trapz(n, xcenters), 'k', linewidth=2)
+        ax.plot(ix, iy * _trapz(n, xcenters), 'k', linewidth=2)
 
     ax.set_xlim(x_lim)
     y0, y1 = ax.get_ylim()

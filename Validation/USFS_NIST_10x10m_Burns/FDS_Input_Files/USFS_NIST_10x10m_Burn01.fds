@@ -1,6 +1,6 @@
 ! USFS / NIST 35 Replicated 10 m x 10 m Field Prescribed Burns (Skowronski, Mueller, Di Cristina, Mell et al., ESSD 2026)
 ! USFS Research Data Archive DOIs: 10.2737/RDS-2022-0076..0084 & RDS-2017-0061 (CC BY 4.0).
-! Run: Burn 24 — Heading fire, 0.96 kg/m2 pine litter load, 3.6 m/s ambient wind (Peak TC 635.1 C, Peak KB_RF 143.9 kW/m2).
+! Run: Burn 24 -- Heading fire, 0.96 kg/m2 pine litter load, 3.6 m/s ambient wind (Peak TC 635.1 C, Peak KB_RF 143.9 kW/m2).
 ! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, clean RAMP precision, diagnostic SLCFs.
 
 &HEAD CHID='USFS_NIST_10x10m_Burn01', TITLE='USFS/NIST 10x10m Field Prescribed Burn - Multiphase Vegetation' /

@@ -15,6 +15,7 @@ cd Droplet_Evaporation; ./Run_All.sh $OPTIONS; cd ..
 cd FAA_Polymers; ./Run_All.sh $OPTIONS; cd ..
 cd Fleury_Heat_Flux; ./Run_All.sh $OPTIONS; cd ..
 cd FM_Parallel_Panels; ./Run_All.sh $OPTIONS; cd ..
+cd FM_Wet_Parallel_Panels; ./Run_All.sh $OPTIONS; cd ..
 cd Frankman_Vegetation; ./Run_All.sh $OPTIONS; cd ..
 cd Hamins_Gas_Burners; ./Run_All.sh $OPTIONS; cd ..
 cd Heskestad_Flame_Height; ./Run_All.sh $OPTIONS; cd ..
@@ -25,6 +26,7 @@ cd LLNL_Enclosure; ./Run_All.sh $OPTIONS; cd ..
 cd NIST_He_2009; ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Polymers; ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Smoke_Alarms; ./Run_All.sh $OPTIONS; cd ..
+cd NISTIR_6439_GroupA_Plastic; ./Run_All.sh $OPTIONS; cd ..
 cd NRCC_Facade; ./Run_All.sh $OPTIONS; cd ..
 cd NRL_HAI; ./Run_All.sh $OPTIONS; cd ..
 cd PRISME; ./Run_All.sh $OPTIONS; cd ..
@@ -43,4 +45,5 @@ cd Utiskul_Compartment; ./Run_All.sh $OPTIONS; cd ..
 cd Vettori_Flat_Ceiling; ./Run_All.sh $OPTIONS; cd ..
 cd Vettori_Sloped_Ceiling; ./Run_All.sh $OPTIONS; cd ..
 cd VTT_Sprays; ./Run_All.sh $OPTIONS; cd ..
+cd Water_Suppression_Bench; ./Run_All.sh $OPTIONS; cd ..
 cd WTC; ./Run_All.sh $OPTIONS; cd ..

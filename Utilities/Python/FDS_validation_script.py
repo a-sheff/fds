@@ -63,6 +63,7 @@ print("SNL_Walls...");                    safe_run("./scripts/SNL_Walls.py")
 print("TAMU_Jet_Fires...");               safe_run("./scripts/TAMU_Jet_Fires.py")
 print("umd_line_burner_process...");      safe_run("./scripts/umd_line_burner_process.py")
 print("UWO_Wind_Tunnel...");              safe_run("./scripts/UWO_Wind_Tunnel.py")
+print("water_suppression_process...");    safe_run("./scripts/water_suppression_process.py")
 
 # Dataplot and scatplot options
 

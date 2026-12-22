@@ -1,5 +1,5 @@
 ! U.S. NRC CHRISTIFIRE Phase 1 (NUREG/CR-7010 Vol. 1, McGrattan et al., 2012)
-! Run: MT-1 — 5-tier horizontal ladder-back multi-tray cable array (2.4 m long x 0.45 m wide, 0.30 m vertical pitch),
+! Run: MT-1 -- 5-tier horizontal ladder-back multi-tray cable array (2.4 m long x 0.45 m wide, 0.30 m vertical pitch),
 ! 40 kW propane burner ignition at bottom center, capturing V-shaped upward/lateral flame spread (~200 kW -> >1,200 kW).
 ! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, clean RAMPs, diagnostic SLCFs.
 

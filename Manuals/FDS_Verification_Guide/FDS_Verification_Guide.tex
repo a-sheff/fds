@@ -7000,6 +7000,158 @@ This test case is a modified version of \ct{cascade} (see FDS User's Guide \cite
 
 \FloatBarrier
 
+\subsection{2-Node Glass-Bulb versus 1-Node Fusible-Link Sprinkler Activation}
+\label{glass_bulb_vs_link_activation}
+
+The verification case \ct{Sprinklers_and_Sprays/glass_bulb_vs_link_activation.fds} verifies the radiative, free-convective, and phase-change response of thermal sprinkler elements exposed to a \SI{650}{\degreeCelsius} radiant panel in quiescent transparent air (\ct{TMPA=22.0}). Four elements are compared against analytical solid-angle and governing ODE solutions in Fig.~\ref{glass_bulb_vs_link_activation_fig}:
+(1) a \SI{74}{\degreeCelsius} quick-response \ct{FUSIBLE_LINK} ($\hbox{RTI}=24~\unit{(m.s)\tothe{1/2}}$, \ct{LINK_EMISSIVITY=0.867}), verifying two-sided flat-plate radiative absorption and the isothermal eutectic solder melting plateau at \SI{74.0}{\degreeCelsius};
+(2--3) a \SI{68}{\degreeCelsius} quick-response \SI{3}{mm} cylindrical \ct{GLASS_BULB} ($\hbox{RTI}=63~\unit{(m.s)\tothe{1/2}}$) at $0^\circ$ (\ct{FRAME_SHADOW_FACTOR=0.95}) and $90^\circ$ (\ct{FRAME_SHADOW_FACTOR=0.45}), verifying 2-node shell-to-core thermal lag, Kirchhoff two-band semi-transparent radiation without an isothermal solder plateau, and frame-arm shadowing delay; and
+(4) a \SI{141}{\degreeCelsius} standard-response \SI{5}{mm} \ct{GLASS_BULB} ($\hbox{RTI}=153~\unit{(m.s)\tothe{1/2}}$), verifying steady mixed natural-convection and radiative equilibrium below \SI{141}{\degreeCelsius} without false activation.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/glass_bulb_vs_link_activation}
+\caption[Results of the \ct{glass_bulb_vs_link_activation} test case]{Comparison of FDS and analytical thermal-element temperatures for the \ct{glass_bulb_vs_link_activation} verification case.}
+\label{glass_bulb_vs_link_activation_fig}
+\end{figure}
+
+\subsection{2-D Eulerian Wall-Film Corner Cascade, MPI Seam Runoff, and Drip Conservation}
+\label{eulerian_film_corner_drip}
+
+The 2-mesh MPI case \ct{Sprinklers_and_Sprays/eulerian_film_corner_drip.fds} verifies conservative 2-D Eulerian shallow-film transport (\ct{WALL_WATER_TRANSPORT_MODEL='EULERIAN_FILM'}) across an elevated stainless-steel block spanning a horizontal MPI mesh boundary at $z=\SI{0.50}{m}$ above a lower collector pan.
+Water fed at \SI{3.6}{L/min} (\SI{60}{cm^3/s}) onto the top face ($z=\SI{0.70}{m}$) spreads hydrostatically, wraps around the four convex top perimeter corners via Coand\u{a} attachment ($\hbox{We}_{\rm corner} \le 4$) onto the upper vertical side walls ($z=\SIrange{0.50}{0.70}{m}$ in Mesh~2), crosses the $z=\SI{0.50}{m}$ MPI boundary onto the lower vertical side walls ($z=\SIrange{0.25}{0.50}{m}$ in Mesh~1), and drips from the overhanging bottom edge ($z=\SI{0.25}{m}$) onto the collector pan below ($z=\SI{0.05}{m}$).
+Figure~\ref{eulerian_film_corner_drip_fig} compares the steady collector-pan accumulation slope against the exact nozzle inflow rate alongside the steady upper and lower film holdup volumes.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/eulerian_film_corner_drip}
+\caption[Results of the \ct{eulerian_film_corner_drip} test case]{Water film holdup and collector-pan volume accumulation compared with the exact steady inflow slope for \ct{eulerian_film_corner_drip}.}
+\label{eulerian_film_corner_drip_fig}
+\end{figure}
+
+\subsection{Yamanouchi Sub-Grid Quench-Front Progression and LWIR Brightness Temperature}
+\label{subgrid_quench_front_ir}
+\label{subgrid_quench_grid_quartet}
+
+The case \ct{Sprinklers_and_Sprays/subgrid_quench_front_ir.fds} (together with the four-resolution vertical mesh-convergence quartet \ct{subgrid_quench_dx025mm.fds} through \ct{subgrid_quench_dx100mm.fds}) verifies top-down rewetting of a \SI{1.5}{mm} thick vertical stainless-steel plate initialized at \SI{400}{\degreeCelsius} above the dynamic Henry/Baumeister Leidenfrost threshold and fed from an overhead weir at $\Gamma = \SI{0.10}{kg/(m.s)}$.
+It verifies arrest of the descending film at the sub-grid quench front (\ct{QUENCH FRONT FRACTION}), Hartley--Murgatroyd rivulet coverage (\ct{WET AREA FRACTION}), and 4th-power radiometric brightness temperature (\ct{WALL IR TEMPERATURE}) transitioning from the analytical radiative-convective dry-zone cooling trajectory ahead of the front to $\le \SI{100}{\degreeCelsius}$ in the upper quenched zone (Fig.~\ref{subgrid_quench_front_ir_fig}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/subgrid_quench_front_ir}
+\caption[Results of the \ct{subgrid_quench_front_ir} test case]{Radiometric LWIR brightness temperatures in the unquenched lower and quenched upper zones compared with analytical dry-zone cooling for \ct{subgrid_quench_front_ir}.}
+\label{subgrid_quench_front_ir_fig}
+\end{figure}
+
+\subsection{SFPE Handbook TRP Thermal Quench and Conserved Fuel-Budget Clock}
+\label{thermal_quench_fuel_budget}
+
+The case \ct{Sprinklers_and_Sprays/thermal_quench_fuel_budget.fds} verifies a prescribed-\ct{HRRPUA} cellulosic fuel bed ($A = \SI{0.04}{m^2}$, \ct{HRRPUA=400.0}, \ct{BURN_DURATION=6.0}) without a \ct{MATL} line, parameterized by SFPE Handbook properties (\ct{THERMAL_RESPONSE_PARAMETER=310.0}, \ct{CRITICAL_HEAT_FLUX=13.0}, \ct{HEAT_OF_GASIFICATION=1800.0}).
+Initialized at \ct{TMP_FRONT_INITIAL=310.0}, the 2-node thermal substrate heats above \SI{325}{\degreeCelsius} during free burning (\ct{SUPPRESSION STATE} $= 2$), cools below extinction under a finite spray pulse from a datasheet \ct{K_FACTOR=80.0}, \SI{1.2}{bar} pendent sprinkler at $t=\SI{3.0}{s}$ (\ct{SUPPRESSION STATE} $= 4$), holds $\dot{Q}=\SI{0}{kW}$ past $t=\SI{6.0}{s}$ while arresting the conserved fuel clock $\tau_{\rm burn}$, and re-ignites upon film dry-out under radiant heating (\ct{SUPPRESSION STATE} $= 5$) to consume the exact \SI{96}{kJ} conserved fuel budget (Fig.~\ref{thermal_quench_fuel_budget_fig}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/thermal_quench_fuel_budget}
+\caption[Results of the \ct{thermal_quench_fuel_budget} test case]{Heat release rate across free burn, spray quench, film dry-out, and re-ignition compared with the \SI{96}{kJ} dry conserved fuel budget for \ct{thermal_quench_fuel_budget}.}
+\label{thermal_quench_fuel_budget_fig}
+\end{figure}
+
+\subsection{Multi-Regime Liquid Pool Suppression}
+\label{liquid_pool_suppression_regimes}
+
+The case \ct{Sprinklers_and_Sprays/liquid_pool_suppression_regimes.fds} tests three grid-aligned side-by-side 1-D \ct{MATL} liquid fuel pans exposed to identical water sprays at $t=\SI{2.0}{s}$ (Fig.~\ref{liquid_pool_suppression_regimes_fig}):
+Regime~L1 volatile light hydrocarbon ($n$-heptane, $T_{\rm boil}=\SI{98.4}{\degreeCelsius}$, where water droplets sink without forming a surface blanket),
+Regime~L2 high-boiling oil ($T_{\rm boil}=\SI{260}{\degreeCelsius}$, \ct{FIRE_POINT=190.0}, initialized at \SI{215.0}{\degreeCelsius} and quenched to zero vapor mass flux once subsurface water boiling cools the surface below the fire point), and
+Regime~L3 water-miscible polar fuel (\ct{WATER_MISCIBLE=.TRUE.}, \ct{SPEC_ID='METHANOL'}, $W=\SI{32.04}{g/mol}$, exhibiting Raoult mole-fraction vapor-pressure dilution and sensible mixing cooling).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/liquid_pool_suppression_regimes}
+\caption[Results of the \ct{liquid_pool_suppression_regimes} test case]{Fuel vapor mass flux across volatile hydrocarbon (L1), high-boiling oil (L2), and water-miscible methanol (L3) pools under water spray in \ct{liquid_pool_suppression_regimes}.}
+\label{liquid_pool_suppression_regimes_fig}
+\end{figure}
+
+\subsection{Aerodynamic Secondary Droplet Breakup, Collision Coalescence, and Under-Deck Splash}
+\label{spray_plume_breakup_coalescence}
+
+The 3-mesh verification case \ct{Sprinklers_and_Sprays/spray_plume_breakup_coalescence.fds} verifies post-atomization spray aerodynamics and 3-D pallet under-deck splash wetting under \ct{WATER_SUPPRESSION=.TRUE.} (\ct{SPRAY_SECONDARY_BREAKUP=.TRUE.}, \ct{SPRAY_COALESCENCE=.TRUE.}):
+(1) in Mesh~1 (\ct{ZONE_BRK}), \SI{1400}{\micro\meter} water droplets descending into a counter-flowing \SI{150}{\degreeCelsius} upward gas jet exceed the Pilch--Erdman critical Weber threshold and relax to the analytical stable Sauter mean diameter while conserving parcel water mass (Fig.~\ref{spray_plume_breakup_coalescence_fig});
+(2) in Mesh~2 (\ct{ZONE_COAL}), intersecting dense polydisperse sprays inside a sealed isothermal chamber undergo O'Rourke / Brazier-Smith collision coalescence while conserving chamber water mass; and
+(3) in Mesh~3 (\ct{ZONE_PALLET}), overhead spray entering through lateral pallet flues strikes the lower upward-facing deckboard ($z=\SI{0.10}{m}$, \ct{IOR=3}) and ejects Mundo corona-splash daughters at $25^\circ\text{--}55^\circ$ elevation onto the overhanging upper deck underside ($z=\SI{0.25}{m}$, \ct{IOR=-3}), wetting the shielded underside and feeding capillary pore sorption.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/spray_plume_breakup_coalescence}
+\caption[Results of the \ct{spray_plume_breakup_coalescence} test case]{Sauter mean droplet diameter evolution across the Pilch--Erdman secondary breakup jet and O'Rourke collision-coalescence chamber in \ct{spray_plume_breakup_coalescence}.}
+\label{spray_plume_breakup_coalescence_fig}
+\end{figure}
+
+\subsection{Anisotropic Corrugated Carton Wet Delamination on Group A Plastics}
+\label{carton_wet_delamination_cup_cep}
+
+The verification case \ct{Sprinklers_and_Sprays/carton_wet_delamination_cup_cep.fds} tests orientation-dependent wet mechanical liner delamination (\ct{CARTON WET DAMAGE}) and combined thermal/peeling carton breach (\ct{CARTON BREACH FRACTION}) across Group~A Cartoned Unexpanded Plastic (\ct{SURFACE_MATERIAL_CLASS='CARTONED_PLASTIC'}) and Cartoned Expanded Plastic (\ct{SURFACE_MATERIAL_CLASS='CARTONED_EXPANDED_PLASTIC'}).
+Under warm soaking ($S_{\rm pore} > 0.55$, $T_{\rm liner} > \SI{70}{\degreeCelsius}$), vertical rack-flue faces ($\phi_{\rm orient}=1.00$) accumulate substantially higher wet delamination damage and breach than upward horizontal tops ($\phi_{\rm orient}=0.30$), while an unheated wet control panel ($T_{\rm liner} < \SI{70}{\degreeCelsius}$) maintains zero carton breach (Fig.~\ref{carton_wet_delamination_cup_cep_fig}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/carton_wet_delamination_cup_cep}
+\caption[Results of the \ct{carton_wet_delamination_cup_cep} test case]{Anisotropic vertical versus horizontal carton wet-delamination damage and unheated control breach fraction in \ct{carton_wet_delamination_cup_cep}.}
+\label{carton_wet_delamination_cup_cep_fig}
+\end{figure}
+
+\subsection{Oxygen-Diffusive Char Oxidation and Autonomous Smoldering-to-Flaming Re-Ignition}
+\label{char_oxidation_smoldering_reignition}
+
+The verification case \ct{Sprinklers_and_Sprays/char_oxidation_smoldering_reignition.fds} tests sub-grid oxygen-diffusive heterogeneous char oxidation (\ct{CHAR_OXIDATION_COUPLING=.TRUE.}, \ct{CHAR OXIDATION HRRPUA}) on two isolated cellulosic fuel beds with zero external radiant flux (\ct{EXTERNAL_FLUX=0.0}):
+(1) under a marginal short-pulse water spray, flaming volatiles temporarily quench (\ct{SUPPRESSION STATE} $= 4$), after which glowing char oxidation matches the analytical boundary-layer/Arrhenius oxygen-diffusion rate (Fig.~\ref{char_oxidation_smoldering_reignition_fig}), evaporates residual pore moisture, self-heats the thermal substrate above $T_{\rm ign}$, and triggers autonomous smoldering-to-flaming re-ignition (\ct{SUPPRESSION STATE} $= 5$); whereas
+(2) under sustained deluge, pore saturation reaches the analytical sorption limit ($\SI{0.675}{kg/m^2}$), plugging oxygen diffusion via Millington--Quirk tortuosity (\ct{CHAR OXIDATION HRRPUA} $\to \SI{0}{kW/m^2}$) and permanently extinguishing combustion (\ct{SUPPRESSION STATE} $= 4$).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/char_oxidation_smoldering_reignition}
+\caption[Results of the \ct{char_oxidation_smoldering_reignition} test case]{Char oxidation heat release rate per unit area under marginal short-pulse spray versus pore-saturating deluge compared with analytical limits in \ct{char_oxidation_smoldering_reignition}.}
+\label{char_oxidation_smoldering_reignition_fig}
+\end{figure}
+
+\subsection{Counter-Current Plume Flooding Slowdown of Vertical Quench Fronts}
+\label{countercurrent_quench_flooding}
+
+The verification case \ct{Sprinklers_and_Sprays/countercurrent_quench_flooding.fds} tests the Nada--Wallis counter-current flooding slowdown (\ct{COUNTERCURRENT_QUENCH_SLOWDOWN=.TRUE.}) of top-down falling-film Yamanouchi quench fronts on twin \SI{400}{\degreeCelsius} vertical AISI~304 stainless-steel panels inside parallel \SI{0.15}{m} wide flue channels. Under identical top-weir liquid-film feed, upward counter-current gas flow ($\sim \SI{4.5}{m/s}$) in the flooded channel retards vertical film runoff and quench-front progression relative to the quiescent control channel in agreement with the analytical Wallis $J_g^*$ flooding factor $\Phi_{\rm CCFL}$~\cite{Nada:CNS1996} (Fig.~\ref{countercurrent_quench_flooding_fig}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/countercurrent_quench_flooding}
+\caption[Results of the \ct{countercurrent_quench_flooding} test case]{Quench-front fraction progression on twin superheated vertical stainless-steel panels under quiescent gas flow versus counter-current upward flue gas flow compared with the analytical Nada--Wallis slowdown factor in \ct{countercurrent_quench_flooding}.}
+\label{countercurrent_quench_flooding_fig}
+\end{figure}
+
+\subsection{Element-Conserving Spray-Quenched Cold-Smoke Carbon Monoxide Enhancement}
+\label{spray_quenched_cold_smoke_co}
+
+The two-mesh verification case \ct{Sprinklers_and_Sprays/spray_quenched_cold_smoke_co.fds} tests element-conserving incomplete $\rm CO \to CO_2$ oxidation in mist-cooled reaction zones (\ct{SPRAY_CO_QUENCH_ENHANCEMENT=.TRUE.}) across twin sealed chambers burning identical prescribed methane mass fluxes. In the dry free-burn chamber, combustion proceeds cleanly to $\rm CO_2$, whereas sub-extinction fine water-mist cooling in the twin chamber shifts product selectivity toward carbon monoxide while conserving total elemental carbon and oxygen mass across the domain to machine precision (Fig.~\ref{spray_quenched_cold_smoke_co_fig}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/spray_quenched_cold_smoke_co}
+\caption[Results of the \ct{spray_quenched_cold_smoke_co} test case]{Chamber carbon monoxide and carbon dioxide mass accumulation across dry free-burn versus mist-cooled sub-extinction combustion and elemental carbon balance in \ct{spray_quenched_cold_smoke_co}.}
+\label{spray_quenched_cold_smoke_co_fig}
+\end{figure}
+
+\subsection{Single-Drop Impingement Cooling on Superheated Stainless Steel}
+\label{droplet_impingement_castanet_ir}
+
+The verification case \ct{Sprinklers_and_Sprays/droplet_impingement_castanet_ir.fds} tests the Breitenbach--Roisman--Tropea~\cite{Breitenbach:IJHMT2017} and Castanet et~al.~\cite{Castanet:IJHMT2015} Rayleigh-period vapor-cushion and solid-effusivity single-drop impingement cooling formulation on superheated thin AISI~304 stainless-steel foils maintained at \SI{200}{\degreeCelsius} (transition boiling) and \SI{300}{\degreeCelsius} (film-boiling rebound). Predicted cumulative per-drop thermal energy extraction across sequential monodisperse droplet impacts reproduces the experimental high-speed infrared thermography cooling measurements across both boiling regimes (Fig.~\ref{droplet_impingement_castanet_ir_fig}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/droplet_impingement_castanet_ir}
+\caption[Results of the \ct{droplet_impingement_castanet_ir} test case]{Cumulative single-drop impingement cooling energy extracted from \SI{200}{\degreeCelsius} and \SI{300}{\degreeCelsius} stainless-steel foils compared with infrared thermography measurements in \ct{droplet_impingement_castanet_ir}.}
+\label{droplet_impingement_castanet_ir_fig}
+\end{figure}
+
+\FloatBarrier
+
+
 \section{Flow Rate and Pipe Networks}
 \label{flow_rate_2}
 

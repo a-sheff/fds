@@ -1,4 +1,4 @@
-! RISE Report 2021:40 & 2021:63 (Brandon et al., 2021) — Mass Timber Compartment Auto-Extinction
+! RISE Report 2021:40 & 2021:63 (Brandon et al., 2021) -- Mass Timber Compartment Auto-Extinction
 ! Run: RISE CLT Test 1 (7.0 m x 6.85 m x 2.73 m compartment, 8.0 m2 front opening, 560 MJ/m2 fuel load,
 ! non-delaminating exposed CLT ceiling/walls with char oxidation and post-flashover flaming auto-extinction).
 ! Hasenheide protocol: IDEAL=.TRUE., DT_DEVC=10., NFRAMES=90, 1 cm extended HOLE, 2-3 decimal RAMPs, diagnostic SLCFs.

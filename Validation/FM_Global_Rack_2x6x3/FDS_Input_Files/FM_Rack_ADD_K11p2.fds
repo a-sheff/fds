@@ -1,5 +1,5 @@
 ! FM Global 2x6x3 Rack Storage Suppression Series (Wang et al., 11th IAFSS 2014; Zhou et al., 2012 / p15169)
-! Run: Stage 2 Actual Delivered Density (ADD) Plume Penetration — K11.2 upright sprinkler @ 1.31 bar opposing a 2 MW
+! Run: Stage 2 Actual Delivered Density (ADD) Plume Penetration -- K11.2 upright sprinkler @ 1.31 bar opposing a 2 MW
 ! convective heptane plume under 7.62 m ceiling (experimental ADD: 5.85 L/min/m2 inner, 6.41 L/min/m2 intermediate).
 ! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, clean RAMP precision, diagnostic SLCFs.
 

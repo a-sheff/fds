@@ -114,9 +114,12 @@ PROCESS FHWA_Tunnel
 PROCESS Fleury_Heat_Flux
 PROCESS FM_Burner
 PROCESS FM_FPRF_Datacenter
+PROCESS FM_Global_Rack_2x6x3
+PROCESS FM_Global_RAS
 PROCESS FM_Parallel_Panels
 PROCESS FM_SNL
 PROCESS FM_Vertical_Wall_Flames
+PROCESS FM_Wet_Parallel_Panels
 PROCESS Frankman_Vegetation
 PROCESS Hamins_Gas_Burners
 PROCESS Harrison_Spill_Plumes
@@ -139,6 +142,7 @@ PROCESS Montoir_LNG_Fires
 PROCESS Moody_Chart
 PROCESS MPI_Scaling_Tests
 PROCESS NBS_Multi-Room
+PROCESS NIST_CLT_Suppression
 PROCESS NIST_Composite_Beam
 PROCESS NIST_Deposition_Gauge
 PROCESS NIST_Douglas_Firs
@@ -157,6 +161,9 @@ PROCESS NIST_RSE_2007
 PROCESS NIST_Smoke_Alarms
 PROCESS NIST_Structure_Separation
 PROCESS NIST_Vent_Study
+PROCESS NISTIR_4833_Suppression
+PROCESS NISTIR_6439_GroupA_Plastic
+PROCESS NRC_Shielded_Office
 PROCESS NRCC_Facade
 PROCESS NRCC_Smoke_Tower
 PROCESS NRL_HAI
@@ -167,6 +174,8 @@ PROCESS PRISME
 PROCESS Purdue_Flames
 PROCESS Ranz_Marshall
 PROCESS Restivo_Experiment
+PROCESS RISE_Battery_Vehicle_Deluge
+PROCESS Runehamar_2013_Deluge
 PROCESS Sandia_Fireballs
 PROCESS Sandia_Jet_Fires
 PROCESS Sandia_Methane_Burner
@@ -188,6 +197,7 @@ PROCESS TUS_Facade
 PROCESS UL_NFPRF
 PROCESS UL_NIJ_Houses
 PROCESS UL_NIST_Vents
+PROCESS ULRI_FSRI_Sofa_Offset
 PROCESS Ulster_SBI
 PROCESS UMD_Burning_Rate_Emulator
 PROCESS UMD_Line_Burner
@@ -203,7 +213,9 @@ PROCESS Vettori_Flat_Ceiling
 PROCESS Vettori_Sloped_Ceiling
 PROCESS VTT
 PROCESS VTT_Sprays
+PROCESS VTT_T54_VINNOVA_Mist
 PROCESS Wasson_Impinging_Plumes
+PROCESS Water_Suppression_Bench
 PROCESS Waterloo_Methanol
 PROCESS WTC
 PROCESS Wu_Bakar_Tunnels

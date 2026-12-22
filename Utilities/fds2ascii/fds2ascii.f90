@@ -18,8 +18,8 @@ EXTERNAL USAGE2, VERSION2, SEARCH, TOUPPER, PARSE, SEARCH2
 
 CHARACTER(255), PARAMETER :: f2aversion='2.1.0'
 INTEGER, PARAMETER :: FB = SELECTED_REAL_KIND(6)
-INTEGER, PARAMETER :: FILE_DIM = 500000
-INTEGER :: IERR, NMESHES, NM, NOC, I, J, K, L
+INTEGER :: FILE_DIM = 1024
+INTEGER :: IERR, NMESHES, NM, NOC, I, J, K, L, N_PL3D, N_SLCF, N_BNDF
 INTEGER :: IDUM, IFILE, NSAM, NV, MV
 INTEGER :: I1, I2, J1, J2, K1, K2, I3, J3, K3
 INTEGER :: I10, I20, J10, J20, K10, K20
@@ -31,8 +31,8 @@ CHARACTER(256) :: AUTO_SLICE_LABEL
 INTEGER :: AUTO_SLICE_FLAG, N_AUTO_SLICES, IAUTO, IZTEMP
 INTEGER, DIMENSION(1) :: IZMIN1
 INTEGER :: IZMIN
-INTEGER, DIMENSION(FILE_DIM) :: AUTO_SLICE_LISTS
-REAL(FB), DIMENSION(FILE_DIM) :: AUTO_SLICE_Z
+INTEGER, ALLOCATABLE, DIMENSION(:) :: AUTO_SLICE_LISTS
+REAL(FB), ALLOCATABLE, DIMENSION(:) :: AUTO_SLICE_Z
 REAL(FB) :: AX1, AY1, AZ1, AZ2
 REAL(FB) :: EPS, ZMIN
  
@@ -55,17 +55,18 @@ INTEGER IOR_SLCF
 CHARACTER(2) :: ANS
 CHARACTER(4) :: CHOICE
 CHARACTER(30) :: UNITJUNK
-CHARACTER(256) GRIDFILE,CHID,QFILE,JUNK,FRMT,OUTFILE,SLCF_LABEL_DUMMY
-CHARACTER(256), DIMENSION(FILE_DIM) :: PL3D_FILE,SLCF_FILE,BNDF_FILE,SLCF_TEXT,BNDF_TEXT,SLCF_UNIT,BNDF_UNIT,SLCF_LABEL
-CHARACTER(256), DIMENSION(FILE_DIM) :: SLICE_LABELS
-CHARACTER(20), DIMENSION(FILE_DIM) :: BNDF_TYPE
+CHARACTER(256) GRIDFILE,CHID,QFILE,JUNK,FRMT,OUTFILE,SLCF_LABEL_DUMMY,INPUT_FILE
+CHARACTER(256), ALLOCATABLE, DIMENSION(:) :: PL3D_FILE,SLCF_FILE,BNDF_FILE,SLCF_TEXT,BNDF_TEXT,SLCF_UNIT,BNDF_UNIT,SLCF_LABEL
+CHARACTER(256), ALLOCATABLE, DIMENSION(:,:) :: PL3D_TEXT,PL3D_UNIT
+CHARACTER(256), ALLOCATABLE, DIMENSION(:) :: SLICE_LABELS
+CHARACTER(20), ALLOCATABLE, DIMENSION(:) :: BNDF_TYPE
 CHARACTER(20) :: BNDF_TYPE_CHOSEN
-INTEGER :: NSLICE_LABELS, SLICE_EXIST
-REAL(FB), DIMENSION(FILE_DIM) :: X1, X2, Y1, Y2, Z1, Z2
+INTEGER :: NSLICE_LABELS, SLICE_EXIST, J_OFF, K_OFF, I_OFF
+REAL(FB), ALLOCATABLE, DIMENSION(:) :: X1, X2, Y1, Y2, Z1, Z2
 INTEGER,  DIMENSION(60) :: IB,IS
-INTEGER,  DIMENSION(FILE_DIM) :: PL3D_MESH,SLCF_MESH,BNDF_MESH
-REAL(FB), DIMENSION(FILE_DIM) :: PL3D_TIME
-LOGICAL, DIMENSION(FILE_DIM) :: FILE_EXISTS
+INTEGER, ALLOCATABLE, DIMENSION(:) :: PL3D_MESH,SLCF_MESH,BNDF_MESH
+REAL(FB), ALLOCATABLE, DIMENSION(:) :: PL3D_TIME
+LOGICAL, ALLOCATABLE, DIMENSION(:) :: FILE_EXISTS
 INTEGER :: RCODE
 INTEGER :: NFILES_EXIST
 REAL(FB) :: ZOFFSET
@@ -80,6 +81,14 @@ CHARACTER(256) :: ARG
 
 character(len=100) :: io_emsg
 
+! Set a few default values
+
+ZOFFSET=0.0
+ZOFFSET_FLAG=0
+EPS=0.001
+LU_IN=5
+INPUT_FILE=' '
+
 ! Optional arguments in the call sequence
 
 NARGS = IARGC()
@@ -89,20 +98,24 @@ IF(NARGS.GT.0)THEN
     IF(ARG.EQ."-h".OR.ARG.EQ."-H")THEN
       CALL USAGE2(f2aversion)
       STOP
-    ENDIF
-    IF(ARG.EQ."-v".OR.ARG.EQ."-V")THEN
+    ELSEIF(ARG.EQ."-v".OR.ARG.EQ."-V")THEN
       CALL VERSION2(f2aversion)
       STOP
+    ELSE
+      INPUT_FILE = TRIM(ARG)
     ENDIF
   END DO
 ENDIF
 
-! Set a few default values
-
-ZOFFSET=0.0
-ZOFFSET_FLAG=0
-EPS=0.001
-LU_IN=5
+IF (LEN_TRIM(INPUT_FILE) > 0) THEN
+   INQUIRE(FILE=TRIM(INPUT_FILE),EXIST=EXISTS)
+   IF (.NOT.EXISTS) THEN
+      WRITE(6,*) '*** Fatal error: The input file: ',TRIM(INPUT_FILE),' does not exist'
+      STOP
+   ENDIF
+   LU_IN = 15
+   OPEN(LU_IN,FILE=TRIM(INPUT_FILE),STATUS='OLD',FORM='FORMATTED')
+ENDIF
 
 ! Parse command line arguments
       
@@ -122,6 +135,28 @@ ENDIF
 ! Open the .smv file
 
 OPEN(11,FILE=GRIDFILE,STATUS='OLD',FORM='FORMATTED')
+
+! Count PL3D/SLCF/SLCC/BNDF/BNDC entries to size arrays dynamically without huge static BSS
+N_PL3D = 0 ; N_SLCF = 0 ; N_BNDF = 0
+REWIND(11)
+COUNT_ENTRIES: DO
+   READ(11,'(A)',END=115) BUFFER
+   IF (BUFFER(1:4)=='PL3D') N_PL3D = N_PL3D + 1
+   IF (BUFFER(1:4)=='SLCF' .OR. BUFFER(1:4)=='SLCC') N_SLCF = N_SLCF + 1
+   IF (BUFFER(1:4)=='BNDF' .OR. BUFFER(1:4)=='BNDC') N_BNDF = N_BNDF + 1
+ENDDO COUNT_ENTRIES
+115 CONTINUE
+FILE_DIM = MAX(64, N_PL3D, N_SLCF, N_BNDF)
+ALLOCATE(AUTO_SLICE_LISTS(FILE_DIM), AUTO_SLICE_Z(FILE_DIM))
+ALLOCATE(PL3D_FILE(FILE_DIM), SLCF_FILE(FILE_DIM), BNDF_FILE(FILE_DIM))
+ALLOCATE(SLCF_TEXT(FILE_DIM), BNDF_TEXT(FILE_DIM), SLCF_UNIT(FILE_DIM), BNDF_UNIT(FILE_DIM), SLCF_LABEL(FILE_DIM))
+ALLOCATE(PL3D_TEXT(FILE_DIM,5), PL3D_UNIT(FILE_DIM,5))
+ALLOCATE(SLICE_LABELS(FILE_DIM), BNDF_TYPE(FILE_DIM))
+ALLOCATE(X1(FILE_DIM), X2(FILE_DIM), Y1(FILE_DIM), Y2(FILE_DIM), Z1(FILE_DIM), Z2(FILE_DIM))
+ALLOCATE(PL3D_MESH(FILE_DIM), SLCF_MESH(FILE_DIM), BNDF_MESH(FILE_DIM), PL3D_TIME(FILE_DIM))
+ALLOCATE(FILE_EXISTS(FILE_DIM))
+FILE_EXISTS = .FALSE.
+PL3D_TEXT = ' ' ; PL3D_UNIT = ' ' ; SLCF_TEXT = ' ' ; SLCF_UNIT = ' ' ; SLCF_LABEL = 'null'
  
  
 ! Determine the number of meshes
@@ -258,9 +293,9 @@ EXTRA_PLOT3D_FILES: DO
           PL3D_FILE(I)=TRIM(ADJUSTL(PL3D_FILE(I)))
       DO II=1,5
       IS(II) = II
-      READ(11,'(A)') SLCF_TEXT(II)
+      READ(11,'(A)') PL3D_TEXT(I,II)
       READ(11,*)
-      READ(11,'(A)') SLCF_UNIT(II)
+      READ(11,'(A)') PL3D_UNIT(I,II)
       ENDDO
       OPEN(12,FILE=TRIM(PL3D_FILE(I)),FORM='UNFORMATTED',STATUS='OLD',IOSTAT=RCODE,iomsg=io_emsg)
       CLOSE(12)
@@ -282,8 +317,8 @@ EXTRA_PLOT3D_FILES: DO
       WRITE(6,'(/A)') ' Choose PLOT3D .q file by its index: (0 to end)'
       READ(LU_IN,*) I
       IF(I.NE.0)THEN
-        IF(.NOT.FILE_EXISTS(I))THEN
-          WRITE(6,*)"The file, ",TRIM(PL3D_FILE(I)),", does not exist"
+        IF(I.LT.1 .OR. I.GT.FILE_DIM .OR. .NOT.FILE_EXISTS(I))THEN
+          WRITE(6,*)"The file, ",I,", does not exist"
           CYCLE
         ENDIF
       ENDIF
@@ -292,6 +327,12 @@ EXTRA_PLOT3D_FILES: DO
       QFILE = PL3D_FILE(I)
       NM = PL3D_MESH(I)
       M=>MESH(NM)
+      DO II=1,5
+         IS(II) = II
+         SLCF_LABEL(II) = ADJUSTL(PL3D_TEXT(I,II))
+         SLCF_TEXT(II)  = ADJUSTL(PL3D_TEXT(I,II))
+         SLCF_UNIT(II)  = ADJUSTL(PL3D_UNIT(I,II))
+      ENDDO
  
       I1 = 0
       I2 = M%IBAR
@@ -300,7 +341,8 @@ EXTRA_PLOT3D_FILES: DO
       K1 = 0
       K2 = M%KBAR
       NV = 5
-      IF (NEW_PLOT3D) ALLOCATE(Q(0:M%IBAR,0:M%JBAR,0:M%KBAR,5))
+      IF (ALLOCATED(Q)) DEALLOCATE(Q)
+      ALLOCATE(Q(0:M%IBAR,0:M%JBAR,0:M%KBAR,5))
  
       OPEN(12,FILE=QFILE,FORM='UNFORMATTED',STATUS='OLD')
       WRITE(6,*) ' Reading PLOT3D data file...'
@@ -328,6 +370,7 @@ EXTRA_PLOT3D_FILES: DO
 
          REWIND(11)
          NFILES_EXIST=0
+         FILE_EXISTS = .FALSE.
 
          SEARCH_SLCF: DO I=1,FILE_DIM
             CALL SEARCH2('SLCF',4,'SLCC',4,11,IERR,CHOICE)
@@ -359,6 +402,7 @@ EXTRA_PLOT3D_FILES: DO
                CYCLE
             ENDIF
    
+            FILE_EXISTS(I)=.TRUE.
             NFILES_EXIST=NFILES_EXIST+1
    
             READ(12) UNITJUNK
@@ -405,7 +449,8 @@ EXTRA_PLOT3D_FILES: DO
             READ(LU_IN,'(I3)')II
 
             AUTO_SLICE_LABEL=TRIM(SLICE_LABELS(II))
-            boundloop: DO II=1,NFILES_EXIST
+            boundloop: DO II=1,N_SLCF
+               IF(.NOT.FILE_EXISTS(II)) CYCLE boundloop
                IF(TRIM(AUTO_SLICE_LABEL).NE.TRIM(SLCF_TEXT(II))) CYCLE boundloop
                IF(X2(II)-X1(II).GT.EPS)CYCLE boundloop
                IF(Y2(II)-Y1(II).GT.EPS)CYCLE boundloop
@@ -419,7 +464,8 @@ EXTRA_PLOT3D_FILES: DO
             ! Create list of slices that match requested type and location also record the elevation (z) of each 
             ! slice so that they may be later output in increasing order
 
-            AUTO_LOOP1: DO I=1,NFILES_EXIST
+            AUTO_LOOP1: DO I=1,N_SLCF
+               IF(.NOT.FILE_EXISTS(I)) CYCLE AUTO_LOOP1
                IF (TRIM(SLCF_TEXT(I)).EQ.TRIM(AUTO_SLICE_LABEL))THEN
                   IF(X2(I)-X1(I).GT.EPS)CYCLE
                   IF(Y2(I)-Y1(I).GT.EPS)CYCLE
@@ -484,6 +530,7 @@ EXTRA_PLOT3D_FILES: DO
          IF (SLCF_LABEL(I)=='null' .OR. SLCF_LABEL(I)==' ') SLCF_LABEL(I) = SLCF_TEXT(I)
       ELSE
          I=AUTO_SLICE_LISTS(IAUTO)
+         SLCF_LABEL(I) = SLCF_TEXT(I)
       ENDIF
 
       IS(MV) = I
@@ -720,7 +767,7 @@ EXTRA_PLOT3D_FILES: DO
             IF (MV.EQ.1) THEN
                IJBAR = MAX(M%IBAR,M%JBAR)
                JKBAR = MAX(M%JBAR,M%KBAR)
-               ALLOCATE(F(0:IJBAR,0:JKBAR,NPATCH))
+               ALLOCATE(F(0:IJBAR+1,0:JKBAR+1,NPATCH))
             ENDIF
             F = 0.
     
@@ -745,13 +792,16 @@ EXTRA_PLOT3D_FILES: DO
        
                NCOUNT = NCOUNT + 1
                ALREADY_USED = .FALSE.
+               I_OFF = MERGE(1, 0, BNDF_TYPE_CHOSEN=='CENTERED')
+               J_OFF = I_OFF
+               K_OFF = I_OFF
     
                REC_PATCH: DO II=1,NPATCH
                   IF (IOR(II).NE.IOR_INPUT) CYCLE REC_PATCH
                   SELECT CASE(ABS(IOR(II)))
                      CASE(1)
-                        DO K=K1B(II),K2B(II)
-                           DO J=J1B(II),J2B(II)
+                        DO K=K1B(II)+K_OFF,K2B(II)
+                           DO J=J1B(II)+J_OFF,J2B(II)
                               IF (.NOT.ALREADY_USED(I1B(II),J,K)) THEN
                                  Q(I1B(II),J,K,MV) = Q(I1B(II),J,K,MV) + F(J,K,II)
                                  ALREADY_USED(I1B(II),J,K) = .TRUE.
@@ -759,8 +809,8 @@ EXTRA_PLOT3D_FILES: DO
                            ENDDO
                         ENDDO
                      CASE(2)
-                        DO K=K1B(II),K2B(II)
-                           DO I=I1B(II),I2B(II)
+                        DO K=K1B(II)+K_OFF,K2B(II)
+                           DO I=I1B(II)+I_OFF,I2B(II)
                               IF (.NOT.ALREADY_USED(I,J1B(II),K)) THEN
                                  Q(I,J1B(II),K,MV) = Q(I,J1B(II),K,MV) + F(I,K,II)
                                  ALREADY_USED(I,J1B(II),K) = .TRUE.
@@ -768,8 +818,8 @@ EXTRA_PLOT3D_FILES: DO
                            ENDDO
                         ENDDO
                      CASE(3)
-                        DO J=J1B(II),J2B(II)
-                           DO I=I1B(II),I2B(II)
+                        DO J=J1B(II)+J_OFF,J2B(II)
+                           DO I=I1B(II)+I_OFF,I2B(II)
                               IF (.NOT.ALREADY_USED(I,J,K1B(II))) THEN
                                  Q(I,J,K1B(II),MV) = Q(I,J,K1B(II),MV) + F(I,J,II)
                                  ALREADY_USED(I,J,K1B(II)) = .TRUE.
@@ -782,6 +832,7 @@ EXTRA_PLOT3D_FILES: DO
             ENDDO READ_BLOOP
       
                199 CLOSE(12)
+               IF (NCOUNT.EQ.0) NCOUNT=1
     
                DO K=0,M%KBAR
                   DO J=0,M%JBAR
@@ -941,12 +992,13 @@ EXTRA_PLOT3D_FILES: DO
                   ENDDO
                ENDDO
             ELSE
-               IF (ABS(IOR_INPUT)==1) I1B(II) = I1B(II)-1
-               IF (ABS(IOR_INPUT)==2) J1B(II) = J1B(II)-1
-               IF (ABS(IOR_INPUT)==3) K1B(II) = K1B(II)-1
-               DO K=K1B(II)+1,K2B(II),NSAM
-                  DO J=J1B(II)+1,J2B(II),NSAM
-                     DO I=I1B(II)+1,I2B(II),NSAM
+               I1 = I1B(II) ; J1 = J1B(II) ; K1 = K1B(II)
+               IF (ABS(IOR_INPUT)==1) I1 = I1 - 1
+               IF (ABS(IOR_INPUT)==2) J1 = J1 - 1
+               IF (ABS(IOR_INPUT)==3) K1 = K1 - 1
+               DO K=K1+1,K2B(II),NSAM
+                  DO J=J1+1,J2B(II),NSAM
+                     DO I=I1+1,I2B(II),NSAM
                         IF (M%X(I).GT.XF .OR. M%X(I).LT.XS) CYCLE
                         IF (M%Y(J).GT.YF .OR. M%Y(J).LT.YS) CYCLE
                         IF (M%Z(K).GT.ZF .OR. M%Z(K).LT.ZS) CYCLE
@@ -1088,8 +1140,7 @@ DO I = 1, LENBUF
            INTOK=0
            INQUOTE=0
         ENDIF
-     ENDIF
-     IF(BUFFER(I:I).EQ.' ')THEN
+     ELSEIF(BUFFER(I:I).EQ.' ')THEN
        SE_TOKS(N_TOKS)=I-1       ! previous char was in a token, this one is not
        INTOK=0                   ! so previous char is end of token
      ENDIF

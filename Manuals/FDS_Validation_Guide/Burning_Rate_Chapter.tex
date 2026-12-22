@@ -3117,46 +3117,6 @@ Snapshots of the simulation of the 2~m tall, 14~\% moisture tree are shown in Fi
 \label{RoS_Summary}
 \end{figure}
 
-\clearpage
-
-\section{Validation Expansion: Charring Wood, Mass Timber Burnout, Cable Spread, Parallel Panels, and Thin-Film Spills}
-\label{Expansion_Burning_Rate_Section}
-
-To establish quantitative validation metrics for \ct{Flame Spread Velocity} and \ct{Predicted Peak HRR} alongside thin-film liquid spill physics, six burning-rate and fire-spread campaigns were evaluated across \ct{master}, \ct{tier012}, and \ct{proto-physics}: MaCFP-4 Eastern White Pine (Sec.~\ref{MaCFP_4_Wood_Description}), NIST CLT Compartments (Sec.~\ref{NIST_CLT_Compartments_Description}), RISE Visible Mass Timber Report 2021:40 (Sec.~\ref{RISE_CLT_2021_40_Description}), U.S.~NRC CHRISTIFIRE cable trays (Sec.~\ref{NRC_CHRISTIFIRE_Description}), NIST FCD Parallel Panels (Sec.~\ref{NIST_FCD_Parallel_Panels_Description}), and Mealy--Benfer--Gottuk thin-film unconfined liquid spills (Sec.~\ref{Mealy_Gottuk_Spills_Description}).
-
-Table~\ref{Expansion_Burning_Rate_Table} and Fig.~\ref{Expansion_Timber_Cable_Fig} present the three-way quantitative comparisons, clearly distinguishing full-fidelity 1D solid-phase evaluations from preliminary local coarse-mesh full-scale benchmarks:
-\begin{itemize}
-\item \textbf{MaCFP-4 Wood (Full-Fidelity 1D):} All three builds reproduce the multi-laboratory N$_2$ TGA char residue within $-1.6~\%$ (0.1767 vs.~0.1795 measured) and the 50~\unit{kW/m^2} anaerobic gasification peak mass loss flux within $-4.8~\%$ (0.01143 vs.~0.0120~\unit{kg/(m^2.s)}).
-\item \textbf{Mass Timber Compartments \& Cable Trays (Prelim Coarse-Mesh):} During the early flashover ramp, NIST CLT Test~1-1 (2792~kW vs.~2850~kW Exp at 140~s) and RISE CLT Test~1 (2963~kW vs.~3000~kW Exp at 160~s) track measured growth closely across all builds. In NRC CHRISTIFIRE, using an oxygenated cable surrogate (\ct{C3.0H5.0O1.2}) produces active Tier-1 ignition in \ct{MT-1} ($40 \to 61.2$~kW) and corridor spread HRR in \ct{HW-1} of 179.9~kW (\ct{master}/\ct{proto-physics}) and 171.8~kW (\ct{tier012}) versus 175~kW measured (upper-tray pyrolysis front advancing 1.47~m to 1.65~m within 200~s). Preliminary 15~s early-burner exposures for NIST FCD PMMA and cardboard parallel panels confirm identical burner initialization (13.8~kW vs.~16~kW nominal 15~s ramp) prior to full-resolution upward-spread cluster runs.
-\item \textbf{Mealy--Benfer--Gottuk Thin-Film Spills (P3~v2, Prelim Coarse-Mesh):} Without in-depth radiative transmission or lateral spreading, \ct{master} (thin/deep ratio 0.437; glass HRR 352.8~kW) and \ct{tier012} (ratio 0.596; 527.0~kW) over-predict thin-film burning by 2.2$\times$ to 3.3$\times$. Enabling opt-in P3~v2 (\ct{THIN_FILM_TRANSMISSION=.TRUE.}, \ct{SPILL_SPREADING=.TRUE.}, with calibrated Table~D.1 two-pass absorption $\kappa = 192~\unit{m^{-1}}$ and optional two-band C--H IR surface absorption \ct{THIN_FILM_SURFACE_BAND}) aligns the heptane-on-glass thin-to-deep HRR ratio to 0.202 (versus 0.200 experimental rule, $+1.0~\%$) and peak glass HRR to 162.8~kW (vs.~160~kW, $+1.8~\%$), while predicting an unconfined gasoline-on-concrete peak HRR of 449.3~kW (vs.~452~kW in \ct{SFD136}, $-0.6~\%$) and an equilibrium film thickness of 0.683~mm matching the $0.72 \pm 0.34$~mm experimental mean (see also Fig.~\ref{Expansion_Physics_6Panel_Fig}).
-\end{itemize}
-
-\begin{table}[!ht]
-\centering
-\caption[Three-way burning-rate, timber, cable spread, and thin-film spill benchmark summary]{Three-way burning-rate and flame-spread benchmark summary across upstream \ct{master}, \ct{tier012}, and \ct{proto-physics} v2.2 (enabling P3~v2 two-band thin-film spill transmission and spreading) versus experiment.}
-\label{Expansion_Burning_Rate_Table}
-\begin{tabular}{|l|c|c|c|c|c|}
-\hline
-Campaign / Metric (Fidelity)                          & Exp.   & \ct{master} & \ct{tier012} & \ct{proto-physics} & Notes \\ \hline \hline
-MaCFP-4 Wood TGA Char (Full 1D, frac.)                & 0.1795 & 0.1767 & 0.1767 & 0.1767 & $-1.6~\%$ \\ \hline
-MaCFP-4 Wood 50~kW MLR (Full 1D, \unit{kg/(m^2.s)})   & 0.0120 & 0.01143 & 0.01144 & 0.01143 & $-4.8~\%$ \\ \hline
-NIST CLT 1-1 140~s HRR (Prelim, kW)                   & 2850   & 2792   & 3061   & 2792   & Early ramp \\ \hline
-RISE CLT T1 160~s HRR (Prelim, kW)                    & 3000   & 2963   & 3011   & 2963   & Early ramp \\ \hline
-CHRISTIFIRE HW-1 HRR (Prelim, kW)                     & 175.0  & 179.9  & 171.8  & 179.9  & Front 1.47~m \\ \hline
-Mealy Thin/Deep Ratio (Prelim, P3~v2)                 & 0.200  & 0.437  & 0.596  & 0.202  & $+1.0~\%$ \\ \hline
-Mealy Glass Peak HRR (Prelim, P3~v2, kW)              & 160.0  & 352.8  & 527.0  & 162.8  & $+1.8~\%$ \\ \hline
-Mealy Gasoline Concrete HRR (Prelim, P3~v2, kW)       & 452.0  & N/A    & N/A    & 449.3  & $-0.6~\%$ \\ \hline
-Mealy Gasoline Film $h$ (Prelim, P3~v2, mm)           & 0.72   & N/A    & N/A    & 0.683  & $\pm 0.34$~mm Exp \\ \hline
-\end{tabular}
-\end{table}
-
-\begin{figure}[!ht]
-\centering
-\includegraphics[width=\textwidth]{SCRIPT_FIGURES/Expansion_Timber_Cable_Spread}
-\caption[Four-panel wood pyrolysis, radiation, mass timber, cable spread, and WUI comparison]{Four-panel benchmark comparison across MaCFP-4 Eastern White Pine TGA/gasification (full-fidelity 1D), UL FSRI / MaCFP-4 radiation, NIST/RISE mass timber compartments and CHRISTIFIRE HW-1 cable spread, and NIST Dragon / USFS 10~m $\times$ 10~m wildland burns.}
-\label{Expansion_Timber_Cable_Fig}
-\end{figure}
-
 
 
 

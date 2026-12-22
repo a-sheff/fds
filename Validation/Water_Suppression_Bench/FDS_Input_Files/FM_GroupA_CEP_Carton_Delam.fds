@@ -1,0 +1,96 @@
+! FM Global Group A Plastics (CUP vs CEP) Calorimeter Suppression & Anisotropic Wet Carton Delamination Benchmark
+! Primary References:
+!   - Xin & Tamanini (Fire Safety Science 9, 2008, pp. 527-538, Table 1 & Figs. 7-9): Cartoned Meat Trays (Group A CEP)
+!     Q_be = 10,828 kW & SDF = 26.9 mm/min > SPC (Group A CUP) Q_be = 6,465 kW & SDF = 25.6 mm/min; Fig. 7 12.2 mm/min
+!     marginal-flux breach surge to 13.9-14.5 MW vs. 26.5 mm/min high-flux suppression.
+!   - Yu, Lee & Kung (Fire Safety Science 4, 1994, pp. 901-912, Table 1 p. 904): High flux (>=26 g/m2/s, k > 0, dQa/dQa0 <= 0.34)
+!     vs. marginal flue water flux (12.9-20.4 g/m2/s, k < 0, dQa/dQa0 = 1.08-2.66 post-breach fire regrowth).
+! Compares 3 side-by-side Group A cartoned plastic modules (0.40 m x 0.40 m x 0.40 m):
+!   1. CEP_EARLY_ESFR    (X in [-1.10,-0.70]): Early high-flux ESFR discharge preventing carton breach & delamination
+!   2. CEP_MARGINAL_FLUE (X in [-0.20, 0.20]): Marginal flue wetting causing vertical liner peeling (CARTON WET DAMAGE) & EPS surge
+!   3. CUP_MARGINAL_FLUE (X in [ 0.70, 1.10]): Identical marginal flue wetting on CUP (rigid PS surge < CEP foam surge)
+
+&HEAD CHID='FM_GroupA_CEP_Carton_Delam', TITLE='FM Global Group A CUP vs CEP Early ESFR Suppression & Anisotropic Wet Carton Delamination' /
+
+&MESH IJK=27,10,12, XB=-1.20,1.50,-0.50,0.50,0.00,1.20 /
+&TIME T_END=55.0 /
+&DUMP DT_DEVC=0.25, DT_HRR=0.50 /
+&MISC TMPA=20.0, WATER_SUPPRESSION=.TRUE., WALL_WATER_TRANSPORT_MODEL='EULERIAN_FILM' /
+
+&SPEC ID='WATER VAPOR' /
+&REAC FUEL='POLYSTYRENE', FORMULA='C8H8', HEAT_OF_COMBUSTION=39800.0, SOOT_YIELD=0.16, RADIATIVE_FRACTION=0.45 /
+
+&PART ID='W_CAL', SPEC_ID='WATER VAPOR', DIAMETER=850.0, SAMPLING_FACTOR=1 /
+
+! Module 1: CEP under early ESFR top + flue wetting (pre-flashover radiant environment, cooled < 65 C)
+&SURF ID='CEP_ESFR_SURF',
+      SURFACE_MATERIAL_CLASS='CARTONED_EXPANDED_PLASTIC',
+      HRRPUA=320.0,
+      BURN_DURATION=240.0,
+      OUTER_CARTON_THICKNESS=0.0018,
+      CARTON_DELAMINATION_TIME=24.0,
+      EXTERNAL_FLUX=12.0,
+      COLOR='GOLD' /
+
+! Module 2: CEP in hot irradiated rack flue (38 kW/m2 cross-flue radiation) under marginal flue soaking -> trickle
+&SURF ID='CEP_FLUE_SURF',
+      SURFACE_MATERIAL_CLASS='CARTONED_EXPANDED_PLASTIC',
+      HRRPUA=320.0,
+      BURN_DURATION=240.0,
+      OUTER_CARTON_THICKNESS=0.0018,
+      CARTON_DELAMINATION_TIME=10.0,
+      EXTERNAL_FLUX=38.0,
+      COLOR='ORANGE RED' /
+
+! Module 3: CUP in identical hot irradiated rack flue (38 kW/m2) under identical marginal flue soaking -> trickle
+&SURF ID='CUP_FLUE_SURF',
+      SURFACE_MATERIAL_CLASS='CARTONED_PLASTIC',
+      HRRPUA=320.0,
+      BURN_DURATION=240.0,
+      OUTER_CARTON_THICKNESS=0.0018,
+      CARTON_DELAMINATION_TIME=10.0,
+      EXTERNAL_FLUX=38.0,
+      COLOR='TAN' /
+
+&OBST XB=-1.10,-0.70,-0.20,0.20,0.00,0.40, SURF_ID='CEP_ESFR_SURF' /
+&OBST XB=-0.20, 0.20,-0.20,0.20,0.00,0.40, SURF_ID='CEP_FLUE_SURF' /
+&OBST XB= 0.70, 1.10,-0.20,0.20,0.00,0.40, SURF_ID='CUP_FLUE_SURF' /
+
+&VENT MB='XMIN', SURF_ID='OPEN' /
+&VENT MB='XMAX', SURF_ID='OPEN' /
+&VENT MB='YMIN', SURF_ID='OPEN' /
+&VENT MB='YMAX', SURF_ID='OPEN' /
+&VENT MB='ZMAX', SURF_ID='OPEN' /
+
+! Marginal flue wetting schedule: 18 s warm steaming pore-soaking rundown (S_pore > 0.55 at 85-100 C) then light trickle
+&RAMP ID='R_MARG_FLUE', T= 0.0, F=1.00 /
+&RAMP ID='R_MARG_FLUE', T=18.0, F=1.00 /
+&RAMP ID='R_MARG_FLUE', T=19.0, F=0.03 /
+&RAMP ID='R_MARG_FLUE', T=55.0, F=0.03 /
+
+&PROP ID='NOZ_ESFR_CEP',  PART_ID='W_CAL', FLOW_RATE=2.000, PARTICLE_VELOCITY=5.0, SPRAY_ANGLE=0.0,50.0,
+      SPRAY_PATTERN_SHAPE='UNIFORM', PARTICLES_PER_SECOND=1200 /
+&PROP ID='NOZ_MARG_FLUE', PART_ID='W_CAL', FLOW_RATE=0.950, FLOW_RAMP='R_MARG_FLUE', PARTICLE_VELOCITY=2.4, SPRAY_ANGLE=0.0,36.0,
+      SPRAY_PATTERN_SHAPE='UNIFORM', PARTICLES_PER_SECOND=1000 /
+
+&DEVC ID='SP_CEP_ESFR', XYZ=-0.90,0.00,0.88, PROP_ID='NOZ_ESFR_CEP',  QUANTITY='TIME', SETPOINT=1.0 /
+&DEVC ID='SP_CEP_MARG', XYZ= 0.38,0.00,0.34, PROP_ID='NOZ_MARG_FLUE', ORIENTATION=-0.88,0.0,-0.475, QUANTITY='TIME', SETPOINT=1.2 /
+&DEVC ID='SP_CUP_MARG', XYZ= 1.28,0.00,0.34, PROP_ID='NOZ_MARG_FLUE', ORIENTATION=-0.88,0.0,-0.475, QUANTITY='TIME', SETPOINT=1.2 /
+
+! Module 1 (Early ESFR on CEP): Breach, Wet Damage, and Burning Rate
+&DEVC ID='BREACH_CEP_ESFR', XB=-1.10,-0.70,-0.20,0.20,0.00,0.40, SURF_ID='CEP_ESFR_SURF', QUANTITY='CARTON BREACH FRACTION', SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='WETDAM_CEP_ESFR', XB=-1.10,-0.70,-0.20,0.20,0.00,0.40, SURF_ID='CEP_ESFR_SURF', QUANTITY='CARTON WET DAMAGE',      SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='MLR_CEP_ESFR',    XB=-1.10,-0.70,-0.20,0.20,0.00,0.40, SURF_ID='CEP_ESFR_SURF', QUANTITY='BURNING RATE',           SPATIAL_STATISTIC='MEAN' /
+
+! Module 2 (Marginal Flue Wetting on CEP): Anisotropic Vertical Flue vs Horizontal Top Wet Damage, Breach, & Surge MLR
+&DEVC ID='WETDAM_CEP_VERT', XB= 0.20, 0.20,-0.20,0.20,0.00,0.40, IOR=1, QUANTITY='CARTON WET DAMAGE',      SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='WETDAM_CEP_TOP',  XB=-0.20, 0.20,-0.20,0.20,0.40,0.40, IOR=3, QUANTITY='CARTON WET DAMAGE',      SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='BREACH_CEP_VERT', XB= 0.20, 0.20,-0.20,0.20,0.00,0.40, IOR=1, QUANTITY='CARTON BREACH FRACTION', SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='MLR_CEP_FLUE',    XB= 0.20, 0.20,-0.20,0.20,0.00,0.40, IOR=1, QUANTITY='BURNING RATE',           SPATIAL_STATISTIC='MEAN' /
+
+! Module 3 (Marginal Flue Wetting on CUP): Vertical Flue Wet Damage, Breach, & Surge MLR (< CEP)
+&DEVC ID='WETDAM_CUP_VERT', XB= 1.10, 1.10,-0.20,0.20,0.00,0.40, IOR=1, QUANTITY='CARTON WET DAMAGE',      SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='BREACH_CUP_VERT', XB= 1.10, 1.10,-0.20,0.20,0.00,0.40, IOR=1, QUANTITY='CARTON BREACH FRACTION', SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='MLR_CUP_FLUE',    XB= 1.10, 1.10,-0.20,0.20,0.00,0.40, IOR=1, QUANTITY='BURNING RATE',           SPATIAL_STATISTIC='MEAN' /
+
+&TAIL /

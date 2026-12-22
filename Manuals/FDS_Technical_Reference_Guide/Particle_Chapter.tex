@@ -248,7 +248,7 @@ where $n$ represents the sub-time step in the integration of the droplet mass an
 
 \subsection{Lagrangian Contribution to the Velocity Divergence}
 
-In practice, the filtered mass and energy source term contributions to the velocity divergence constraint are collected in a single term denoted \ct{D\_SOURCE} within the code,
+In practice, the filtered mass and energy source term contributions to the velocity divergence constraint are collected in a single term denoted \ct{D_SOURCE} within the code,
 \begin{equation}
 D_{\unit{\tiny SOURCE}} = \frac{1}{\rho} \sum_\alpha \frac{\overline{W}}{W_\alpha} \, \dot{m}_{{\rm b},\alpha}^{\ppp} + \frac{1}{\rho c_p T} \left( \dot{q}_{\rm b}^{\ppp} - \sum_\alpha \dot{m}_{{\rm b},\alpha}^{\ppp} \, \int_{T_{\rm b}}^T c_{p,\alpha} \d T'  \right)
 \label{eq:D_SOURCE_vap}
@@ -365,6 +365,152 @@ For massive particles, a random walk model is not used.  Instead, the fluid velo
 \mathbf{u} = \tilde{\mathbf{u}} + u^\prime \, {\bm \zeta}
 \ee
 where $\tilde{\mathbf{u}}$ is the resolved LES velocity, $u^\prime = \sqrt{\frac{2}{3}\,k_{sgs}}$, and the components of $\bm \zeta$ are independent standardized Gaussian random variables (zero mean and unit variance) generated from a Box-Muller transform \cite{Box-Muller:1958}.  The subgrid kinetic energy is estimated from the turbulent viscosity as $k_{sgs} = (\mu_t/(\rho C_{\nu} \Delta))^2$; $C_\nu = 0.1$ is the Deardorff eddy viscosity coefficient.
+
+
+\section{Physics-Based Water Suppression Sub-Models}
+\label{sec:tech_unified_water_suppression}
+
+When \ct{WATER_SUPPRESSION=.TRUE.} is specified on \ct{MISC} (or \ct{SURF_WATER_SUPPRESSION=.TRUE.} on individual \ct{SURF} lines), FDS replaces empirical \ct{E_COEFFICIENT} burning-rate decay and uncoupled constant-velocity wall-droplet heuristics with a coupled chain of datasheet- and handbook-parameterized sub-models.
+
+\subsection{Datasheet Weber Atomization and Two-Zone Deflector Distribution}
+
+When a water spray \ct{PROP} supplies hydraulic datasheet specifications (\ct{K_FACTOR} $K$ in \unit{L/(min.bar^{1/2})} and \ct{OPERATING_PRESSURE} $\Delta P$ in \unit{bar}, or either paired with \ct{FLOW_RATE}), FDS derives the effective orifice diameter $D_o = [4(K/60000)/\allowbreak(c_d \pi \sqrt{2 \times 10^5 / \rho_w})]^{1/2}$ ($c_d = 0.92$) and orifice breakup sheet velocity $U_s = c_v \sqrt{2 (\SI{e5}{Pa/bar})\Delta P / \rho_w}$, with $c_v = 0.90$ for \ct{ESFR} and \ct{WATER_MIST} heads and $c_v = 0.80$ for standard deflectors~\cite{SFPE:Fleming2016,Zhou:FSJ2012}. Accounting for deflector-plate momentum loss, the post-deflector parcel launch speed when \ct{PARTICLE_VELOCITY} is omitted is $U_{\rm launch} = c_{\rm launch}\sqrt{2(\SI{e5}{Pa/bar})\Delta P / \rho_w}$ with $c_{\rm launch} = 0.53$ (\ct{UPRIGHT_SSP}), $0.65$ (\ct{PENDENT_SSP}, \ct{SIDEWALL}, \ct{DELUGE}), $0.85$ (\ct{ESFR}), and $0.90$ (\ct{WATER_MIST}). For standard impact-deflector sprinklers (\ct{PENDENT_SSP}, \ct{UPRIGHT_SSP}, \ct{SIDEWALL}, \ct{ESFR}, \ct{DELUGE}), the volume-median droplet diameter follows the Yu/Sheppard orifice Weber scaling~\cite{Sheppard:2,Zhou:FSJ2012}:
+\be
+   d_{v,50} = C_{\rm We} \, D_o \, \hbox{We}_o^{-1/3} \quad ; \quad
+   \hbox{We}_o = \frac{\rho_w \, U_s^2 \, D_o}{\sigma_w}
+\ee
+with $C_{\rm We} = 1.55$ for \ct{ESFR} heads and $C_{\rm We} = 1.85$ for standard deflectors, paired with a Rosin--Rammler/lognormal spread $\gamma_d = 2.4$ and $\sigma_d = 0.60$. For high-pressure \ct{WATER_MIST} nozzles ($\Delta P \ge \SI{12}{bar}$, $K \le 15$), aerodynamic secondary breakup scales with the gas-phase Weber number $\hbox{We}_g = \max(1,\; \rho_{g,0} U_s^2 D_{\rm sub}/\sigma_w)$ ($\rho_{g,0} = \SI{1.20}{kg/m^3}$) over the sub-orifice ligament scale $D_{\rm sub} = \min(D_o, \max(\SI{0.55}{mm}, 0.42 D_o))$ as $d_{v,50} = 1.04 D_{\rm sub} \hbox{We}_g^{-0.42}$~\cite{SFPE:Mawhinney2016,Vaari:2012}. Deflector sprays partition injected parcels between an inner central-core plume-penetration zone ($0 \le \theta \le \theta_{\rm core}$, carrying mass fraction $f_{\rm core}$) and an outer umbrella sheet ($\theta_{\rm min} \le \theta \le \theta_{\rm max}$).
+
+\subsection{Aerodynamic Secondary Droplet Breakup and Cell-Local Collision Coalescence}
+
+Post-atomization airborne water parcels traversing high-velocity buoyant fire plumes or intersecting dense sprays evolve dynamically when \ct{WATER_SUPPRESSION=.TRUE.}:
+\begin{itemize}
+\item \textbf{Pilch--Erdman / Hsiang--Faeth Aerodynamic Secondary Breakup (\ct{SPRAY_SECONDARY_BREAKUP}, default \ct{.TRUE.}):} For airborne water parcels ($d_p > \SI{40}{\micro\meter}$, past primary sheet breakup) experiencing gas--droplet slip speed $|\bu_{\rm rel}| = |\bu_g - \bu_p|$, FDS evaluates temperature-dependent water surface tension $\sigma_w(T_d) = \max[\SI{0.040}{N/m},\; 0.0756 - 1.45\times 10^{-4}(T_d - 273.15)]$ (when default surface tension is used) and dynamic viscosity $\mu_w(T_d) = \max[\SI{2.8e-4}{Pa.s},\; 2.414\times 10^{-5}\times 10^{247.8/\max(40, T_d - 140)}]$, together with the droplet Ohnesorge number $\hbox{Oh}_p = \mu_w/\sqrt{\rho_w \sigma_w d_p}$, gas Weber number $\hbox{We}_g = \rho_g |\bu_{\rm rel}|^2 d_p/\sigma_w$, and viscous-corrected critical Weber threshold~\cite{Pilch:1987,Hsiang:1992}:
+\be
+   \hbox{We}_{\rm crit} = 12 \left(1 + 1.077\,\hbox{Oh}_p^{1.6}\right)
+\ee
+Whenever $\hbox{We}_g > \hbox{We}_{\rm crit}$, defining $\Delta\hbox{We} = \max(0.25,\; \hbox{We}_g - \hbox{We}_{\rm crit})$, the dimensionless Pilch--Erdman total breakup time $T^*$ spans vibrational/bag, bag--stamen, sheet-stripping, and catastrophic regimes:
+\be
+   T^*(\Delta\hbox{We}) =
+   \begin{cases}
+      6.0\,\Delta\hbox{We}^{-1/4},  & \Delta\hbox{We} \le 6 \\
+      2.45\,\Delta\hbox{We}^{1/4},  & 6 < \Delta\hbox{We} \le 33 \\
+      14.1\,\Delta\hbox{We}^{-1/4}, & 33 < \Delta\hbox{We} \le 338 \\
+      0.766\,\Delta\hbox{We}^{1/4}, & \Delta\hbox{We} > 338
+   \end{cases}
+   \quad ; \quad
+   \tau_{\rm brk} = \max\!\left(\delta t,\; T^*\frac{d_p}{\max(\SI{0.1}{m/s},|\bu_{\rm rel}|)}\sqrt{\frac{\rho_w}{\max(\SI{0.05}{kg/m^3},\rho_g)}}\left(1 + 2.2\,\hbox{Oh}_p^{1.6}\right)\right)
+\ee
+Once accumulated super-critical residence time $t_{\rm brk}$ exceeds the initiation delay $0.15\,\tau_{\rm brk}$, droplet radius relaxes exponentially toward the stable fragment radius $r_{\rm stable} = \frac{1}{2}\max[\SI{35}{\micro\meter},\; 0.55\,\hbox{We}_{\rm crit}\sigma_w/\max(\SI{1e-6}{Pa},\; \rho_g|\bu_{\rm rel}|^2)]$ via $r_{\rm new} = \max[r_{\rm stable},\; r_{\rm old} - (1 - \mathrm{e}^{-\delta t/\tau_{\rm brk}})(r_{\rm old} - r_{\rm stable})]$, rescaling parcel weight $N_p^{\rm new} = N_p^{\rm old}(r_{\rm old}/r_{\rm new})^3$ so parcel water mass is conserved identically. When $\hbox{We}_g \le \hbox{We}_{\rm crit}$, deformation relaxes via $t_{\rm brk} \leftarrow \max(0, t_{\rm brk} - \delta t)$.
+\item \textbf{O'Rourke / Brazier-Smith Cell-Local Droplet Collision Coalescence (\ct{SPRAY_COALESCENCE}, default \ct{.TRUE.}):} Outside OpenMP loops, airborne water parcels ($r_p > \SI{10}{\micro\meter}$) are bucketed into gas cells in $O(N_{\rm LP})$ time (evaluating all pairs with $s_{\rm pair}=1$ when cell occupancy $N_c \le 8$, and deterministic No-Time-Counter shuffled adjacent pairs with $s_{\rm pair}=N_c/2$ when $N_c > 8$)~\cite{ORourke:1981}. For colliding same-class parcel pairs $(1,2)$ with $r_1 \ge r_2$, $2r_1 < \SI{3.5}{mm}$, and relative speed $u_{12} = |\bu_1 - \bu_2| \ge \SI{0.05}{m/s}$, FDS computes collision frequency $\nu_{12}$, collision Weber number $\hbox{We}_{\rm coll}$, and Brazier-Smith coalescence efficiency $E_{\rm coal}$~\cite{BrazierSmith:1972}:
+\be
+   \nu_{12} = s_{\rm pair}\frac{\pi(r_1 + r_2)^2 u_{12} N_2}{V_{\rm cell}}
+   \quad ; \quad
+   \hbox{We}_{\rm coll} = \frac{2\rho_w u_{12}^2 r_2}{\sigma_w}
+   \quad ; \quad
+   E_{\rm coal} = \min\!\left(1,\; \frac{2.4(\gamma^3 - 2.4\gamma^2 + 2.7\gamma)}{\max(0.1,\; \hbox{We}_{\rm coll})}\right)
+\ee
+with $\gamma = \min(10, r_1/r_2)$. When the coalesced fraction $f_{\rm merge} = \min(0.50,\; 1 - \mathrm{e}^{-\nu_{12} E_{\rm coal}\delta t}) > 0.01$, liquid mass $\Delta M = f_{\rm merge} N_2 m_2$ transfers from parcel~2 ($N_2^{\rm new} = (1 - f_{\rm merge})N_2$) into parcel~1 ($r_1^{\rm new} = \min[\SI{1.75}{mm}, (r_1^3 + f_{\rm merge}(N_2/N_1)r_2^3)^{1/3}]$, $N_1^{\rm new} = (M_1 + \Delta M)/m_1^{\rm new}$), conserving total liquid mass, momentum, and sensible enthalpy via mass-weighted averaging.
+\end{itemize}
+
+\subsection{Droplet-Wall Impact, Cossali Roughness Splash, Secondary Daughter Breakup, and Leidenfrost Rebound}
+
+Upon striking a solid boundary of normal orientation \ct{IOR}, an impinging water parcel of diameter $d_p$ and normal speed $u_n$ is characterized by its normal Weber number $\hbox{We}_n = \rho_w u_n^2 d_p / \sigma_w$, Reynolds number $\hbox{Re}_n = \rho_w u_n d_p / \mu_w$, and Mundo--Sommerfeld parameter $K_M = \hbox{We}_n^{1/2} \hbox{Re}_n^{1/4}$~\cite{Mundo:1995}. The dynamic droplet-impact Leidenfrost rebound temperature $T_{L,\rm dyn}$ scales with the liquid-to-solid thermal effusivity ratio following Henry~\cite{Henry:1974}:
+\be
+   T_{L,\rm dyn} = \max\!\left(\SI{488.15}{K},\; \min\!\left(\SI{558.15}{K},\; \SI{503.15}{K} + 0.16 \max(0, \SI{503.15}{K} - T_d) \left(\frac{e_w}{e_s}\right)^{0.35} \right)\right)
+\ee
+where $e_w = \sqrt{k_w \rho_w c_{p,w}} \approx \SI{1580}{J/(m^2.K.s^{1/2})}$ and $e_s = \sqrt{k_s \rho_s c_{p,s}}$ is derived automatically from the first \ct{MATL} layer, from the SFPE Handbook Thermal Response Parameter $\hbox{TRP} = 10^{-3}\sqrt{\frac{\pi}{4}}\, e_s (T_{\rm ign} - T_\infty)$~\cite{SFPE:Tewarson}, or from \ct{SURFACE_MATERIAL_CLASS}. On non-upward-facing dry superheated walls ($T_{\rm dry} > T_{L,\rm dyn}$, \ct{IOR} $\neq 3$), rebounding droplets extract single-drop transition/film-boiling energy $E_{\rm drop,BRT}$ over the Rayleigh capillary contact period $\tau_{\rm Ray} = \frac{\pi}{4}\sqrt{\rho_w d_p^3/\sigma_w}$ and maximum impact spread $\beta_{\max} = \max(1,\; 0.87\,\hbox{We}_n^{0.40})$ ($A_{\rm cont} = \frac{\pi}{4}(0.68\,\beta_{\max}d_p)^2$) following Breitenbach, Roisman, and Tropea~\cite{Breitenbach:IJHMT2017} and Castanet et~al.~\cite{Castanet:IJHMT2015}:
+\be
+   E_{\rm drop,BRT} = A_{\rm cont}\left[ \frac{2.15\,k_v\,\Delta T_{\rm sat}\,\tau_{\rm Ray}}{\delta_{v,\rm St}} + \frac{2}{\sqrt{\pi}}\,\frac{e_s\,e_w}{e_s + e_w}\,(T_{\rm dry} - T_d)\sqrt{\tau_{\rm Ray}}\,\exp\!\left(-\frac{T_{\rm dry} - T_{L,\rm dyn}}{\SI{55}{K}}\right) \right]
+\ee
+with Stefan vapor-cushion scale $\delta_{v,\rm St} = \max[\SI{1.5e-6}{m},\; (k_v \Delta T_{\rm sat} \tau_{\rm Ray}/(\rho_v h_{fg,\rm eff}))^{1/2} \max(0.35, (20/\max(1,\hbox{We}_n))^{0.20})]$, evaporated/quenched drop mass fraction $f_{\rm imp,cool} = \text{clamp}[E_{\rm drop,BRT}/(m_p h_{fg,\rm eff}),\; 0.005,\; 0.35]$ ($h_{fg,\rm eff} = c_{p,w}\max(0, \SI{373.15}{K} - T_d) + h_{fg}$), and rebound fraction $f_{\rm reb} = (1 - f_{\rm wet})(1 - f_{\rm imp,cool})$. Surface texture roughness $k_{s,\rm eff}$ (\ct{SURFACE_ROUGHNESS}) lowers the corona-splash inception threshold following Cossali, Coghe, and Marengo~\cite{Cossali:1997}:
+\be
+   K_{M,\rm crit}(k_{s,\rm eff}/d_p) = 57.7 \left[0.62 + 0.38 \exp\!\left(-12\,\frac{k_{s,\rm eff}}{d_p}\right)\right]
+\ee
+Above $K_M > K_{M,\rm crit}$, aerodynamic splash ejects $f_{\rm splash} = (1 - f_{\rm reb}) \min[0.55, 0.25(1 - K_{M,\rm crit}/K_M)]$, depositing $f_{\rm dep} = 1 - f_{\rm reb} - f_{\rm splash}$ into the surface liquid inventory. Ejected splash parcels undergo Mundo--Tropea--Sommerfeld secondary daughter breakup~\cite{Mundo:1995} with median daughter-to-parent ratio $d_{50,\rm sec}/d_p = \text{clamp}(8.72\, K_M^{-0.62},\; 0.14,\; 0.75)$ sampled from a Rosin--Rammler spread ($\gamma_d = 2.4$), updating parcel weight $N_p' = M_{\rm eject}/m_p'$ so total ejected liquid mass is conserved to machine precision. On upward-facing horizontal deckboards (\ct{IOR=3}), corona-splash daughters launch at elevation angles $\alpha_{\rm cor} \in [25^\circ, 55^\circ]$ above the deck plane with speed restitution $e_{\rm cor} = \text{clamp}[0.46 + 0.24(1 - 40/\max(40, K_M)),\; 0.45,\; 0.72]$ (kinetic energy capped at $|\bu_{\rm out}|^2 \le 0.72|\bu_{\rm in}|^2$), enabling upward splash wetting of overhanging pallet under-decks (\ct{IOR=-3}) up to a Wenzel--Furmidge pendant capillary retention thickness $h_{\rm ret,pend} = (\SI{0.15}{mm})\max[0.25,\; (1 - \cos\theta_e) + 0.55\Delta_{\rm pin}]\sqrt{r_W}$ before excess liquid drips.
+
+\subsection{Conservative 2-D Eulerian Wall-Film Transport, Wenzel--Furmidge Pinning, Pore Sorption, and Crib Throughfall}
+
+In the default \ct{WALL_WATER_TRANSPORT_MODEL='EULERIAN_FILM'} formulation, each wall cell evolves mobile surface film mass per unit area $m_f''$ (\unit{kg/m^2}), film temperature $T_f$, and immobilized capillary pore moisture $m_p''$ (bounded by $m_{p,\max}'' = (1 - f_{\rm breach})\rho_w \phi_p \delta_{\rm sorp}$ from \ct{OPEN_POROSITY} and \ct{PORE_SORPTION_DEPTH} via Washburn sorption gated to rewetted pores). On homogenized porous fuel assemblies (\ct{ASSEMBLY_VOID_FRACTION} $\phi_v > 0.05$, \ct{IOR=3}), the un-intercepted open vertical shaft fraction $f_{\rm thru} = \min(0.75,\; \phi_v^{1.6})$~\cite{Noaki:FSJ2018} is routed conservatively into the falling drip accumulator \ct{M_DRIP_ACCUM}. Surface texture roughness $k_s$ (\ct{SURFACE_ROUGHNESS}) and contact-angle hysteresis $\Delta\theta_{\rm hyst}$ (\ct{CONTACT_ANGLE_HYSTERESIS}) introduce a Wenzel roughness factor $r_W = \min[2.5,\; 1 + 1.8(k_s/\ell_{\rm cap})^{0.65}]$ ($\ell_{\rm cap} = \sqrt{\sigma_w/(\rho_w g)}$) and Furmidge--Dussan contact-line pinning $\Delta_{\rm pin} = \max(0,\; \cos\theta_{\rm rec} - \cos\theta_{\rm adv})$ with $\theta_{\rm adv/rec} = \theta_e \pm \frac{1}{2} r_W \Delta\theta_{\rm hyst}$~\cite{Furmidge:1962}, augmenting capillary retention thickness $h_{\rm ret}(\theta_e, \Delta_{\rm pin}, r_W)$ and effective thin-film viscous drag $\mu_{w,\rm eff} = \mu_w [1 + 0.45(k_s/h_f)^{0.65}]$. Defining film thickness $h_f = m_f''/\rho_w$ and mobile thickness $h_{\rm mob} = \max(0, h_f - h_{\rm ret})$, FDS substeps conservative 2-D shallow-film fluxes:
+\begin{itemize}
+\item \textbf{Horizontal and sloped upward-facing surfaces (\ct{IOR=3}):} Coplanar neighbors exchange film mass driven by both hydrostatic thickness gradients and tangential roadway slope acceleration $g_{\rm slope} = \mathbf{g} \cdot \hat{\mathbf{t}}_{\rm edge}$:
+\be
+   \Gamma_{\rm horiz} = \min\!\left( \frac{1}{2}\rho_w h_{\rm mob}\sqrt{\Delta \Phi},\; \frac{\rho_w^2 h_{\rm mob}^3}{3 \mu_{w,\rm eff}}\frac{\Delta \Phi}{\Delta s_{\rm eff}} \right)
+   \quad ; \quad \Delta \Phi = \max\!\left(0,\; g_n (h_f - h_{f,N}) + g_{\rm slope}\Delta s_{\rm eff}\right)
+\ee
+At convex obstruction perimeter edges, the film wraps onto the adjacent vertical side wall via Coand\u{a} attachment whenever the corner Weber number $\hbox{We}_{\rm corner} = \Gamma^2 / (\rho_w h_{\rm mob} \sigma_w) \le 4.0$, and otherwise detaches into \ct{M_DRIP_ACCUM} for Lagrangian drip re-injection.
+\item \textbf{Vertical walls (\ct{IOR} $= \pm 1, \pm 2$):} Downward Nusselt gravity-viscous runoff $\Gamma_{\rm vert} = \Phi_{\rm CCFL}\,\rho_w^2 g_n h_{\rm mob}^3 / (3 \mu_{w,\rm eff})$ advances across vertical neighbors and horizontal MPI mesh seams, arresting at the sub-grid quench front whenever $T_{\rm dry} > T_{\rm MFB}$ and $f_q < 0.98$, where $\Phi_{\rm CCFL} \in [0.05, 1]$ accounts for counter-current upward fire-plume gas shear (\ct{COUNTERCURRENT_QUENCH_SLOWDOWN}).
+\item \textbf{Downward-facing undersides (\ct{IOR=-3}):} Excess liquid above capillary pendant retention drains via Rayleigh--Taylor dripping into \ct{M_DRIP_ACCUM}, preserving dry undersides on geometrically shielded commodities without requiring \ct{ALLOW_UNDERSIDE_PARTICLES=.FALSE.} overrides.
+\end{itemize}
+
+\subsection{Rivulet Coverage, Yamanouchi Sub-Grid Quench Front, and LWIR Brightness Temperature}
+
+Thin water films on hydrophobic polymers and partially charred cellulosics break into rivulets below the Hartley--Murgatroyd / El-Genk--Saber minimum wetting rate evaluated at the pinned advancing angle $\theta_{\rm pin} = \frac{1}{2}(\theta_e + \theta_{\rm adv})$~\cite{Hartley:1964,ElGenk:2001,Meredith:PCI2013}:
+\be
+   \Gamma_{\min} = 1.38 \left(\frac{\mu_w \rho_w}{g}\right)^{1/5} \left[\sigma_w (1 - \cos\theta_{\rm pin})\right]^{3/5}
+   \quad ; \quad f_{\rm riv} = \min\!\left(1,\; \left(\frac{\Gamma}{\Gamma_{\min}}\right)^{2/3}\right)
+\ee
+On superheated LES cells ($\Delta z \sim \SI{2.5}{cm}\text{--}\SI{20}{cm}$), applying a single cell-averaged Nukiyama boiling curve or an isothermal Leidenfrost-free conductance causes severe grid-size dependence because real quench fronts have millimetric thermal thickness ($\sim \SI{1}{mm}\text{--}\SI{3}{mm}$). FDS therefore resolves an explicit sub-grid quench-front state $f_q \in [0,1]$ governed by the Yamanouchi / Duffey--Porthouse rewetting velocity~\cite{Yamanouchi:1968,Duffey:1973}:
+\be
+   v_q = \frac{\alpha_s}{\delta_{\rm eff}} \, \frac{\sqrt{\hbox{Bi}_q}}{\sqrt{\Theta^*(1 + 1.50 \Theta^*)}}
+   \quad ; \quad \Theta^* = \frac{T_{\rm dry} - T_{\rm MFB}}{T_{\rm MFB} - T_{\rm boil}}
+   \quad ; \quad \frac{\d f_q}{\d t} = \min\!\left(\frac{v_q}{\Delta s_{\rm cell}},\; \dot{f}_{q,\rm enth}\right)
+\ee
+where $\alpha_s = k_s/(\rho_s c_{p,s})$, $\delta_{\rm eff} = \min(\delta_s, \allowbreak \max(\SI{0.35}{mm}, 2\sqrt{0.5\alpha_s}))$ is the active Fourier rewetting skin depth, $T_{\rm MFB} = \text{clamp}[\SI{503.15}{K} + \allowbreak 0.16\max(0,\SI{503.15}{K} - T_f)(e_w/e_s)^{0.35},\allowbreak\; \SI{488.15}{K},\allowbreak\; \SI{558.15}{K}]$ is the quasi-static advancing film-front rewetting threshold, $\hbox{Bi}_q = h_{\rm sp,eff}\delta_{\rm eff}/k_s$ includes series solid-skin conduction resistance, and $\dot{f}_{q,\rm enth}$ enforces strict latent-enthalpy conservation against available water mass. When \ct{COUNTERCURRENT_QUENCH_SLOWDOWN=.TRUE.} on \ct{MISC} (default), vertical surfaces ($|\hbox{IOR}|\in\{1,2\}$) subject to rising buoyant plume velocity $w_{g,\rm up} > 0$ across local flue gap $L_{\rm CCFL}$ (opposing solid/symmetry wall distance $\le \SI{0.305}{m}$, or open-face boundary-layer scale $\min[\SI{0.1524}{m},\; \max(\SI{0.025}{m}, \dz)]$) evaluate the Wallis dimensionless upward gas flux $J_g^*$ and Nada--Shoukri--Abdul-Razzak counter-current flooding slowdown factor~\cite{Nada:CNS1996}:
+\be
+   J_g^* = w_{g,\rm up}\sqrt{\frac{\rho_g}{g_z L_{\rm CCFL}\max(\SI{100}{kg/m^3},\; \rho_w - \rho_g)}}
+   \quad ; \quad
+   \Phi_{\rm CCFL} = \text{clamp}\!\left[\left(\max\!\left(0,\; 1 - \frac{\sqrt{J_g^*}}{0.88}\right)\right)^2,\; 0.05,\; 1\right]
+\ee
+multiplying both downward vertical film runoff and vertical quench velocity ($v_{q,\rm eff} = \Phi_{\rm CCFL}\,v_q$). For homogenized sub-grid porous fuel assemblies (\ct{ASSEMBLY_VOID_FRACTION} $\phi_v > 0$ and \ct{ASSEMBLY_AREA_RATIO} $A_{\rm ratio} \ge 1$, e.g., wood cribs or pallet stacks), geometric interior penetration scales effective wetting by $\eta_{\rm pen} = \phi_v \exp[-\frac{1}{4}(1 - \phi_v)A_{\rm ratio}]$ ($\eta_{\rm pen}=1$ for $\phi_v=0$). The effective wet area fraction is $f_{\rm wet} = f_q \, f_{\rm riv} \, \eta_{\rm pen}$.
+
+To enable direct cross-validation against long-wave infrared (LWIR, \SI{8}{\micro\meter}--\SI{14}{\micro\meter}) thermal imaging cameras without linear temperature-averaging bias, FDS computes the 4th-power radiometric brightness temperature (\ct{QUANTITY='WALL IR TEMPERATURE'}):
+\be
+   T_{\rm IR} = \left[ \frac{f_{\rm wet}\,\varepsilon_w\,T_{\rm wet}^4 + (1 - f_{\rm wet})\,\varepsilon_s\,T_{\rm dry}^4}{f_{\rm wet}\,\varepsilon_w + (1 - f_{\rm wet})\,\varepsilon_s} \right]^{1/4}
+\ee
+
+\subsection{Hale--Querry 3-Band NIR Water-Film Transmittance and Dual-Planck Polydisperse Mie Spray Radiation}
+
+Liquid water exhibits strong spectral selectivity across near-infrared luminous flame wavelengths (\SIrange{0.8}{2.5}{\micro\meter}) compared to long-wave smoke/droplet emission~\cite{Hale:1}:
+\begin{itemize}
+\item \textbf{Semi-Transparent 3-Band NIR Water-Film Transmission (\ct{WATER_FILM_NIR_TRANSMISSION}):} Rather than treating sub-millimeter surface water films as 100\,\% radiatively opaque at the solid interface, FDS evaluates the diffuse-hemispherical ($\bar{\mu}_{\rm refr} \approx 0.78$, air--water Fresnel transmission $1 - r_F \approx 0.935$) 3-band Hale--Querry slab transmittance across a luminous flame Planck spectrum (\ct{QUANTITY='FILM NIR TRANSMITTANCE'}):
+\be
+   \tau_{\rm slab}(h_f) = 0.935 \left( 0.14\,\mathrm{e}^{-420\,h_f/0.78} + 0.22\,\mathrm{e}^{-2400\,h_f/0.78} + 0.64\,\mathrm{e}^{-45000\,h_f/0.78} \right)
+   \quad ; \quad \tau_{\rm NIR} = (1 - f_{\rm wet}) + f_{\rm wet}\tau_{\rm slab}(h_f)
+\ee
+Direct in-film radiative absorption $\dq_{\rm rad,film}'' = \min[\dq_{w,\rm avail}'',\; f_{\rm wet}(1 - \tau_{\rm slab})\dq_{\rm SW,exc}'']$ heats and evaporates the water film directly while transmitting the unabsorbed near-infrared fraction to the underlying solid.
+\item \textbf{Dual-Planck (\SI{450}{K} / \SI{1450}{K}) Polydisperse Mie Spray Attenuation:} Under \ct{WATER_SUPPRESSION=.TRUE.}, \ct{MEAN_CROSS_SECTIONS} integrates a 5-point area-weighted Rosin--Rammler ($\gamma_d = 2.4$) polydisperse quadrature across two reference Planck spectra: $T_{\rm cold} = \SI{450}{K}$ (LWIR smoke/wall/droplet band) and $T_{\rm flame} = \SI{1450}{K}$ (luminous flame NIR band). In each RTE cell of local radiation temperature $T_{\rm rad} = [U_{ijk}/(4\sigma)]^{1/4}$, droplet absorption and forward-corrected scattering efficiencies blend smoothly via $w_{\rm flame} = \text{clamp}[(T_{\rm rad} - \SI{450}{K})/\SI{1000}{K},\; 0,\; 1]$ while droplet self-emission remains Kirchhoff-anchored to $Q_{\rm abs,cold}(\SI{450}{K})$.
+\end{itemize}
+
+\subsection{Cavity-Coupled Pyrolysis Balance, Group A Carton Wet Delamination, Char Oxidation, and Liquid Pool Regimes}
+
+\begin{itemize}
+\item \textbf{1-D \ct{MATL} Pyrolysis, In-Depth Pore-Water Capacitance, and \ct{REFERENCE_HEAT_FLUX} (S-Pyro):} On 1-D thermally thick solids, the water-film heat sink $\dq_w'' = \dq_{\rm rad,film}'' + h_{\rm wfilm}(T_s - T_{\rm sink})$ enters the front-face boundary condition while immobilized pore moisture $m_p''$ within the sorption skin $\delta_{\rm sorp}$ augments solid volumetric heat capacity $(\Delta(\rho c_p)_s = c_{p,w} m_p''/\delta_{\rm sorp})$ and thermal conductivity $(\Delta k_s = 0.60 \min[0.95,\; m_p''/(\rho_w \delta_{\rm sorp})])$, retarding thermal penetration into wet corrugated board and timber.
+\item \textbf{Unified Cavity-Coupled Pyrolysis Energy Balance (\ct{THERMAL_QUENCH_BUDGET}, \ct{ANALYTICAL_EW}, \ct{QUASI_STEADY_FLUX}):} Using handbook Heat of Gasification $L_g$ (\ct{HEAT_OF_GASIFICATION}) and Critical Heat Flux $\dq_{\rm cr}''$ (\ct{CRITICAL_HEAT_FLUX})~\cite{Magee:1975,Tamanini:1976,Noaki:FSJ2018,SFPE:Tewarson}, FDS unifies open planar-slab flame-feedback coupling with 3-D crib cavity radiation trapping:
+\be
+   \dq_{\rm drive}'' = \max\!\left(\SI{2.5}{kW/m^2},\; C_{\rm self}\max\!\left(0,\; \dm_{f,\rm dry}'' L_g - \dq_{\rm ext,net}''\right) + \dq_{\rm ext,net}''\right)
+   \quad ; \quad \dq_{\rm ext,net}'' = \max\!\left(0,\; \varepsilon_s \dq_{\rm ext}'' - 0.85\,\dq_{\rm cr}''\right)
+\ee
+where $C_{\rm self} = 0.20 + 0.80\,F_{\rm cav}$ transitions from open planar slabs ($F_{\rm cav} = 0 \Rightarrow C_{\rm self} = 1 - \gamma_{\rm fl} = 0.20$, where self-flame heat feedback weakens with burning rate~\cite{Magee:1975}) to multi-layer 3-D crib cavities ($\phi_v > 0.05$, $A_{\rm ratio} > 1.5 \Rightarrow F_{\rm cav} = \min[1,\; 1.25(1 - \eta_{\rm pen})]$, capturing glowing char-cavity radiation trapping~\cite{Noaki:FSJ2018}). Under \ct{THERMAL_QUENCH_BUDGET}, FDS integrates an effective conserved fuel-consumption clock $\d\tau_{\rm burn} / \d t = \dm_f'' / \dm_{f,\rm dry}''$ across a 6-state machine (\ct{SUPPRESSION STATE} $= 0..5$).
+\item \textbf{Group A Plastics (\ct{GROUP_A_CUP}, \ct{GROUP_A_CEP}, \ct{GROUP_A_UEP}) and Anisotropic Wet Carton Delamination:} Corrugated outer cartons on unexpanded (\ct{CARTONED_PLASTIC} / \ct{GROUP_A_CUP}) and expanded (\ct{CARTONED_EXPANDED_PLASTIC} / \ct{GROUP_A_CEP}) Group~A plastics protect inner polymers via hydrophilic wetting ($\theta_e = 35^\circ$) and pore sorption ($m_{p,\max 0}'' = \rho_w \phi_p \delta_{\rm sorp}$). When liner pore saturation $S_{\rm pore} = \min[1,\; m_p''/\max(0.05 m_{p,\max 0}'', (1 - f_{\rm breach})m_{p,\max 0}'')]$ exceeds $0.55$ and liner temperature $T_{\rm liner} = \max(T_f, T_s)$ exceeds \SI{343.15}{K} (\SI{70}{\degreeCelsius} starch-adhesive hydrolysis), wet mechanical delamination damage $D_{\rm wet} \in [0,1]$ (\ct{QUANTITY='CARTON WET DAMAGE'}) evolves over characteristic timescale $\tau_{\rm delam}$ (\ct{CARTON_DELAMINATION_TIME}, default \SI{45}{s}):
+\be
+   \frac{\d D_{\rm wet}}{\d t} = \frac{\phi_{\rm orient}}{\tau_{\rm delam}} \left(\frac{S_{\rm pore} - 0.55}{0.45}\right) \left[0.25 + 0.75\,\text{clamp}\!\left(\frac{T_{\rm liner} - \SI{343.15}{K}}{\SI{55}{K}},\; 0,\; 1\right)\right]
+\ee
+with gravity orientation factor $\phi_{\rm orient} = 1.00$ on vertical flue walls ($|\hbox{IOR}|\in\{1,2\}$), $1.35$ on overhanging undersides ($\hbox{IOR}=-3$), and $0.30$ on upward horizontal tops ($\hbox{IOR}=3$). Thermal burn-through $F_{\rm burn} = m_{\rm carton,used}'' / m_{\rm carton,0}''$ (or Layer-1 mass depletion on 1-D multi-layer laminates) and wet peeling combine into the monotonic carton breach fraction (\ct{QUANTITY='CARTON BREACH FRACTION'}):
+\be
+   f_{\rm breach} = \max\!\left(f_{\rm breach},\; \text{clamp}\!\left[\max\!\left(\frac{F_{\rm burn} - 0.50}{0.35},\; \frac{0.65\,F_{\rm burn} + 0.90\,D_{\rm wet} - 0.35}{0.45}\right),\; 0,\; 1\right]\right)
+\ee
+As $f_{\rm breach} \to 1$, pore capacity sheds back into the surface film, contact angle transitions from hydrophilic char ($20^\circ$) toward hydrophobic plastic ($85^\circ$ for CUP; $92^\circ$ for CEP and uncartoned \ct{EXPANDED_PLASTIC} / \ct{GROUP_A_UEP}), burning transitions to the inner payload (\ct{INNER_PLASTIC_HRRPUA}, defaulting to $2.4\times$ for CUP and $3.6\times$ for CEP), and the local surface-coupled flame radiative fraction transitions from cellulosic corrugated liner ($0.20$) toward sooty exposed polymer ($0.44$) via $\chi_{R,\rm surf} = (1 - f_{\rm breach})(0.20) + f_{\rm breach}(0.44)$~\cite{Hamins:NISTIR6439}. In enclosed narrow vertical rack flues ($w_{\rm flue} \le \SI{0.25}{m}$) bounded by wet-delaminating carton walls ($D_{\rm wet} > 0.05$), exfoliating liner flaps protrude into the flue and intercept descending airborne spray droplets ($w_p < -\SI{0.10}{m/s}$) with per-step fraction $f_{\rm pinch} = \min[0.55,\; (0.042\,D_{\rm wet}/\max(\SI{0.05}{m}, w_{\rm flue}))\min(1,\; |w_p|\delta t/\max(\SI{0.02}{m}, \dz))]$, depositing the intercepted parcel mass and sensible enthalpy conservatively into the vertical flue wall film while scaling airborne parcel weight $N_p \leftarrow (1 - f_{\rm pinch})N_p$.
+\item \textbf{Oxygen-Diffusive Heterogeneous Char Oxidation and Smoldering-to-Flaming Re-Ignition (\ct{CHAR_OXIDATION_COUPLING}):} In 1-D \ct{MATL} \ct{PYROLYSIS}, anaerobic pyrolysis reactions ($n_{\rm O_2} = 0$) scale by dry area $(1 - f_{\rm wet})$, whereas heterogeneous oxidative reactions ($n_{\rm O_2} > 0$, including \ct{PYROLYSIS_SURFACE_OXIDATION} evaluated at dry-zone temperature) require oxygen diffusion through open pores and scale by $(1 - f_{\rm wet})\max(0,\; 1 - 0.92\,S_{\rm pore})^{4/3}$ following Millington--Quirk porous tortuosity~\cite{Millington:1961}. On \ct{CELLULOSIC} surfaces (and unbreached CUP/CEP carton liners) without an explicit 1-D oxidative reaction, FDS tracks conserved sub-grid char inventory $\d m_{\rm char}''/\d t = 0.22(1 - f_{\rm breach})\dm_f'' - \dm_{\rm char,ox}''$ and series boundary-layer/Arrhenius oxidation ($\hbox{C} + \hbox{O}_2 \to \hbox{CO}_2$, $\nu_{\rm O_2} = 2.664$, $\Delta H_{\rm char} = \SI{28.5}{MJ/kg}$, \ct{QUANTITY='CHAR OXIDATION HRRPUA'}):
+\be
+   \dm_{\rm char,ox}'' = \min\!\left(\frac{m_{\rm char}''}{\delta t},\; \Phi_{\rm pore,O_2}\,\frac{h_m Y_{\rm O_2}}{2.664}\,\frac{k_{\rm kin}}{h_m + k_{\rm kin}}\right)
+   \quad ; \quad
+   \Phi_{\rm pore,O_2} = (1 - f_{\rm wet})\max(0,\; 1 - 0.92\,S_{\rm pore})^{4/3}
+\ee
+with $h_m = \max[\SI{2e-3}{kg/(m^2.s)},\; \max(h_c, 2.2(T_{\rm char} - T_g)^{1/3})/\SI{1050}{J/(kg.K)}]$, $T_{\rm char} = \max(T_s, T_{\rm dry})$, $k_{\rm kin} = (\SI{420}{kg/(m^2.s)})\exp(-\SI{8900}{K}/T_{\rm char})$, and $\dq_{\rm char,ox}'' = \Delta H_{\rm char}\dm_{\rm char,ox}''$, retaining $65\,\%$ in the solid bed against pore-moisture evaporative cooling ($\SI{2200}{W/(m^2.K)}\,S_{\rm pore}^2\max(0, T_{\rm dry} - T_{\rm boil})$) so glowing char dries residual pore water after marginal sprays and triggers autonomous re-ignition (\ct{SUPPRESSION STATE} $= 5$).
+\item \textbf{Four-Regime Liquid Pool Suppression:} Liquid fuels (\ct{BOILING_TEMPERATURE} on \ct{MATL}) are classified automatically by density $\rho_f$, boiling point $T_{\rm boil,f}$, fire point (\ct{FIRE_POINT}), and water miscibility (\ct{WATER_MISCIBLE})~\cite{SFPE:Beyler,SFPE:Mawhinney2016}: (L1) immiscible volatile hydrocarbons ($\rho_f < \rho_w$, $T_{\rm boil,f} \le \SI{385}{K}$, e.g., heptane) where droplets sink with sensible transit cooling only; (L2) immiscible high-boiling oils ($\rho_f < \rho_w$, $T_{\rm boil,f} > \SI{385}{K}$) exhibiting transient subsurface steam-agitation flare-up when superheated above \SI{102}{\degreeCelsius} followed by sub-fire-point quenching once $T_s < T_{\rm fire}$; (L3) water-miscible polar liquids (\ct{WATER_MISCIBLE=.TRUE.}, e.g., methanol/ethanol) undergoing Raoult vapor-pressure dilution and sensible mixing cooling; and (L4) heavy liquids ($\rho_f \ge \SI{995}{kg/m^3}$) or submerged thin spills supporting a floating water blanket.
+\end{itemize}
+
 
 
 
