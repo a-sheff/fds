@@ -164,18 +164,18 @@ def _compute_metrics_block(
             return np.array([]), [], []
 
         yj = Y_sel[:, j].reshape(-1)
+        yj_fin = yj[np.isfinite(yj)]
 
-        if base == "max":
-            out = np.nanmax(yj) - initial_value
+        if yj_fin.size == 0:
+            out = np.nan
+        elif base == "max":
+            out = np.max(yj_fin) - initial_value
         elif base == "mean":
-            out = abs(np.nanmean(yj) - initial_value)
+            out = abs(np.mean(yj_fin) - initial_value)
         elif base == "end":
-            out = yj[-1] - initial_value
+            out = yj_fin[-1] - initial_value
         else:
             out = np.nan
-
-        if out == 0.0:
-            out = 1e-12
 
         return np.array([out]), [f"curve{idx_use}"], []
 
@@ -191,35 +191,37 @@ def _compute_metrics_block(
         return vals_flat, titles, per_curve_series
 
     # --- scalar per-curve metrics ---
+    _trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
     for j in range(ncols):
         yj = Y_sel[:, j].reshape(-1)
-        if metric_str == "max":
-            out = np.nanmax(yj) - initial_value
+        yj_fin = yj[np.isfinite(yj)]
+        if yj_fin.size == 0:
+            out = np.nan
+        elif metric_str == "max":
+            out = np.max(yj_fin) - initial_value
         elif metric_str == "min":
-            out = initial_value - np.nanmin(yj)
+            out = initial_value - np.min(yj_fin)
         elif metric_str == "maxabs":
-            out = np.nanmax(np.abs(yj - initial_value))
+            out = np.max(np.abs(yj_fin - initial_value))
         elif metric_str == "slope":
             msk = np.isfinite(x_sel) & np.isfinite(yj)
-            out = np.polyfit(x_sel[msk], yj[msk], 1)[0] if msk.sum() >= 2 else 0.0
+            out = np.polyfit(x_sel[msk], yj[msk], 1)[0] if msk.sum() >= 2 else np.nan
         elif metric_str == "mean":
-            out = abs(np.nanmean(yj) - initial_value)
+            out = abs(np.mean(yj_fin) - initial_value)
         elif metric_str == "threshold":
-            out = np.nanmin(yj) - initial_value
+            out = np.min(yj_fin) - initial_value
         elif metric_str == "tolerance":
-            out = np.nanmax(np.abs(yj - initial_value))
+            out = np.max(np.abs(yj_fin - initial_value))
         elif metric_str == "area":
-            out = np.trapz(yj, x_sel) - initial_value
+            msk = np.isfinite(x_sel) & np.isfinite(yj)
+            out = (_trapz(yj[msk], x_sel[msk]) - initial_value) if (msk.sum() >= 2 and _trapz is not None) else np.nan
         elif metric_str == "end":
-            out = yj[-1] - initial_value
+            out = yj_fin[-1] - initial_value
         elif metric_str == "start":
-            out = yj[0]
+            out = yj_fin[0]
         elif metric_str == "ipct":
             out = 1e-12  # placeholder for parity
         else:
-            out = 1e-12
-
-        if out == 0.0:
             out = 1e-12
 
         vals.append(out)

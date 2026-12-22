@@ -1,5 +1,5 @@
 ! UL FSRI E-Mobility Devices on Passenger Railcars Dataset (Sept 2026, Figshare DOI 10.60752/102376.33968386)
-! Run: Exp 1 — Folding e-scooter thermal runaway in overhead luggage rack of 25.0 m x 2.83 m passenger railcar interior.
+! Run: Exp 1 -- Folding e-scooter thermal runaway in overhead luggage rack of 25.0 m x 2.83 m passenger railcar interior.
 ! Synced to channel_list.csv: 4 aisle TC trees (1.5 m, 3.0 m, Midpoint, Endpoint at 0.30..2.41 m, +/-15%),
 ! 4 Schmidt-Boelter HFGs (1HF1/2 at 1.5 m, 2HF1/2 at 3.0 m; z=0.91 & 1.52 m, +/-8%), 6 O2/CO2/CO ports (+/-12% env / +/-1% sensor).
 ! Exp 1 targets: peak TC 1328.5 C, peak HF 10.65 kW/m2, min O2 17.54%.

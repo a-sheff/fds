@@ -16,7 +16,56 @@ The temperature of the sensing element (or ``link'') of an automatic fire sprink
 \ee
 where $\bu$ is the gas velocity, RTI is the response time index, $T_l$ is the link temperature, $T_g$ is the gas temperature in the neighborhood of the link, $T_m$ is the temperature of the sprinkler mount (assumed ambient), and $\beta$ is the volume fraction of (liquid) water in the gas stream. The sensitivity of the sprinkler link is characterized by its RTI value. The amount of heat conducted away from the link by the mount is indicated by the ``C-Factor'', $C$. The RTI and C-Factor are determined experimentally. The constant $C_2$ has been empirically determined based on work of DiMarzo and co-workers~\cite{Ruffino:1,Ruffino:2,Gavelli:1} to be \SI{2.23e5}{(m s)^{-1/2}}, and its value is relatively constant for different types of sprinklers.
 
-The algorithm for heat detector activation is exactly the same as for sprinkler activation, except there is no accounting for conductive losses or droplet cooling. Note that neither the sprinkler nor heat detector models account for thermal radiation.
+The algorithm for heat detector activation is exactly the same as for sprinkler activation, except there is no accounting for conductive losses or droplet cooling. By default, neither the sprinkler nor heat detector models account for thermal radiation or distinguish between metallic fusible links and frangible glass bulbs.
+
+\subsection{Fusible Metallic Links versus Frangible Glass Bulbs}
+\label{sec:tech_glass_bulb_vs_link}
+
+When \ct{WATER_SUPPRESSION=.TRUE.} on \ct{MISC} (or \ct{LINK_EMISSIVITY>0} / \ct{THERMAL_ELEMENT_TYPE} is set on \ct{PROP}), FDS augments Eq.~(\ref{actode}) to account for thermal radiation, buoyant natural convection in quiescent environments, and the distinct thermophysical response of flat metallic fusible links versus cylindrical frangible glass bulbs~\cite{deVries:FM_RAS2017,SFPE:Fleming2016}.
+
+In slow or purely radiant heating scenarios where the resolved ceiling-jet speed $|\bu| \to 0$, Eq.~(\ref{actode}) vanishes artificially unless buoyant free convection around the heated thermal element is retained. FDS defines an effective mixed-convection velocity with Churchill--Chu viscous boundary-layer damping at millimetric Rayleigh numbers ($\hbox{Ra}_D \sim 30\text{--}150$):
+\be
+   u_{\rm eff} = \sqrt{|\bu|^2 + u_{\rm free}^2} \quad ; \quad
+   u_{\rm free} = 0.35 \sqrt{g \, \frac{|T_e - T_g|}{\overline{T}} \, L_{\rm char}}
+\ee
+where $T_e$ is the outer surface temperature of the thermal element, $\overline{T} = \max(\SI{250}{K},\; \frac{1}{2}(T_e + T_g))$, and $L_{\rm char}$ is its characteristic vertical dimension ($\max(\SI{2}{mm}, D_b)$ for a glass bulb, \SI{5}{mm} for a flat link).
+
+\paragraph{1-Node Fusible Metallic Link (\ct{THERMAL_ELEMENT_TYPE='FUSIBLE_LINK'}).}
+A soldered metallic link consists of two thin flat copper/bronze plates joined by a low-melting eutectic alloy (e.g., Indalloy~158 for \SI{74}{\degreeCelsius} heads). By Cauchy's surface theorem for a thin two-sided flat plate of planar face mass per unit area $m_l''$ (\ct{LINK_MASS_PER_AREA}), the exterior convective and radiative exchange area is $A_{\rm surf} = 2 A_{\rm plate}$, yielding
+\be
+   \frac{\d T_l}{\d t} = \frac{\sqrt{u_{\rm eff}}}{\hbox{RTI}} (T_g - T_l)
+   - \frac{C}{\hbox{RTI}} (T_l - T_m)
+   - \frac{C_2}{\hbox{RTI}} (T_l - T_w) \beta |\bu|
+   + \frac{2 \, \dq_{\rm rad,net}''}{m_l'' \, c_{p,l}}
+   \label{eq:fusible_link_ode}
+\ee
+where $T_w$ is the local liquid droplet temperature, and the net grey-body radiative flux is $\dq_{\rm rad,net}'' = F_{\rm shadow} \, \varepsilon_l (U/4 - \sigma T_l^4)$, with $U$ denoting the local integrated radiant intensity and $F_{\rm shadow} \in (0,1]$ the unshadowed frame-arm view factor (\ct{FRAME_SHADOW_FACTOR}). Once $T_l$ reaches the eutectic melting point $T_{\rm act}$, $T_l$ arrests isothermally on a phase-change plateau while accumulating the latent heat of fusion $f_{\rm solder} h_{\rm fus}$ (\ct{SOLDER_MASS_FRACTION}, \ct{SOLDER_MELT_LATENT_HEAT}), releasing only after the solder layer melts completely~\cite{deVries:FM_RAS2017,SFPE:Fleming2016}.
+
+\paragraph{2-Node Cylindrical Frangible Glass Bulb (\ct{THERMAL_ELEMENT_TYPE='GLASS_BULB'}).}
+A glass-bulb sprinkler employs a sealed borosilicate glass cylinder of outer diameter $D_b$ (\SI{3}{mm} for quick-response heads, \SI{5}{mm} to \SI{8}{mm} for standard-response heads) containing a dyed organic working fluid and a small vapor bubble~\cite{SFPE:Fleming2016}. Glass bulbs differ fundamentally from metallic links in three physical respects:
+\begin{enumerate}
+\item \emph{Cylindrical volume-to-area inertia:} For a cylinder of diameter $D_b$ and effective volumetric heat capacity $\overline{\rho c_p}_b \approx \SI{2.10e6}{J/(m^3.K)}$, the exterior capacitance per unit surface area is $(M c_p / A_{\rm surf})_b = \frac{1}{4}\overline{\rho c_p}_b D_b$ (\SI{1575}{J/(m^2.K)} for a \SI{3}{mm} bulb and \SI{2625}{J/(m^2.K)} for a \SI{5}{mm} bulb---$3\times$ to $5\times$ larger than a thin metallic link), with no two-sided $2\times$ flat-plate multiplier.
+\item \emph{Kirchhoff-consistent two-band semi-transparent cylindrical radiation:} Borosilicate glass is nearly opaque in the long-wave infrared ($\lambda > \SI{2.7}{\micro\meter}$, $\varepsilon_{\rm emit} \approx 0.88$), but partially transmits short-wave flame and radiant-panel emission ($\lambda < \SI{2.7}{\micro\meter}$) so that the broadband flame absorptivity is lower ($\alpha_{\rm abs} \approx 0.58$). Decomposing the integrated radiant intensity $U$ into local isotropic long-wave background radiation $U_{\rm bg} = 4 \sigma [\max(T_m, T_g)]^4$ (which projects with exact Kirchhoff factor $1/4$ on the outer glass shell at $\varepsilon_{\rm emit}$, guaranteeing exact Second-Law equilibrium in isothermal enclosures and hot smoke layers at any $T_g$) and directional short-wave excess fire/panel irradiance $\Delta U = \max(0, U - U_{\rm bg}) \approx \dq_{\rm rad}''$ (which intercepts projected cylinder area $D_b L$ over exterior area $\pi D_b L$, giving exact geometric projection factor $1/\pi \approx 0.3183$, partitioned $75~\%$ to the outer glass shell and $25~\%$ directly into the dyed liquid core) prevents unphysical radiative drift while capturing elevated radiant activation thresholds~\cite{deVries:FM_RAS2017}:
+\be
+   \dq_{\rm rad,s}'' = \frac{1}{4}\,\varepsilon_{\rm emit}\min(U, U_{\rm bg}) + \frac{3}{4\pi}\,F_{\rm shadow}\,\alpha_{\rm abs}\max(0, U - U_{\rm bg}) - \varepsilon_{\rm emit}\,\sigma T_s^4
+   \quad ; \quad
+   \dq_{\rm rad,c}'' = \frac{1}{4\pi}\,F_{\rm shadow}\,\alpha_{\rm abs}\max(0, U - U_{\rm bg})
+\ee
+\item \emph{2-node radial shell-to-core thermal lag without a solder melt plateau:} Rather than undergoing an isothermal phase-change plateau at $T_{\rm act}$, fracture occurs when internal liquid thermal expansion collapses the vapor bubble and pressurizes the glass shell beyond its tensile strength~\cite{SFPE:Fleming2016}. FDS evolves a coupled 2-node implicit Schur-complement ODE for the outer glass shell temperature $T_s$ (capacitance fraction $f_s = 0.42$, receiving gas convection, frame conduction $C$, and DiMarzo spray-droplet cooling at $T_w$) and the working-fluid core temperature $T_c$ (capacitance fraction $f_c = 0.58$, governing activation at $T_c \ge T_{\rm act}$):
+\be
+   f_s \frac{\d T_s}{\d t} = \frac{\sqrt{u_{\rm eff}}}{\hbox{RTI}_s}(T_g - T_s)
+   - \frac{C}{\hbox{RTI}_s}(T_s - T_m)
+   - \frac{C_2}{\hbox{RTI}_s}(T_s - T_w)\beta|\bu|
+   + \frac{\dq_{\rm rad,s}''}{(M c_p / A_{\rm surf})_b}
+   - \frac{f_c}{\tau_c}(T_s - T_c)
+\ee
+\be
+   f_c \frac{\d T_c}{\d t} = \frac{f_c}{\tau_c}(T_s - T_c)
+   + \frac{\dq_{\rm rad,c}''}{(M c_p / A_{\rm surf})_b}
+   \quad ; \quad \tau_c = \frac{D_b^2}{18 \, \alpha_{\rm eff}}
+\ee
+where $\alpha_{\rm eff} = \SI{2.5e-7}{m^2/s}$ is the effective radial shell-to-core thermal diffusivity, and $\hbox{RTI}_s = \max(0.35\,\hbox{RTI},\; \hbox{RTI} - \tau_c\sqrt{u_{\rm ref}})$ is plunge-calibrated via exact first-moment Laplace matching at the standard UL/FM tunnel reference speed ($u_{\rm ref} = \SI{1.8}{m/s}$) so that the 2-node bulb reproduces the datasheet plunge-test $\hbox{RTI}$ in pure forced convection while capturing shell-to-core thermal buffering under high-flux radiation and water-spray impingement (sprinkler skipping).
+\end{enumerate}
 
 \section{Heat Detectors}
 

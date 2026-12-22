@@ -84,7 +84,7 @@ spec_MW = {
    }
 
 if (a==0 and b==0):
-   print('Fuel is C',m,'H',n,'with MW=',f'{spec_MW['Fuel']:.5f}','g/mol')
+   print('Fuel is C',m,'H',n,'with MW=',f'{spec_MW["Fuel"]:.5f}','g/mol')
 elif (a==0 and b!=0):
    print('Fuel is C',m,'H',n,'N',b,'with MW=',spec_MW['Fuel'],'g/mol')
 else:
@@ -261,24 +261,21 @@ if (HoC > 0):
    if (Ideal):
       iHoC = HoC
       rHoC = (HoC*spec_MW['Fuel']/1000+nu_reac_T[i_CO]*(spec_H_F['CO2']-spec_H_F['CO'])+ \
-                                       nu_reac_T[i_Soot]*(spec_H_F['CO2']-spec_H_F['Soot'])+ \
-                                       nu_reac_T[i_HCN]*(spec_H_F['CO2']-spec_H_F['HCN'])+ \
-                                       nu_reac_T[i_HCN]*(spec_H_F['H2O']/2-spec_H_F['HCN']))/spec_MW['Fuel']*1000
+                                       nu_reac_T[i_Soot]*((1-Soot_H_fraction)*spec_H_F['CO2']+0.5*Soot_H_fraction*spec_H_F['H2O']-spec_H_F['Soot'])+ \
+                                       nu_reac_T[i_HCN]*(spec_H_F['CO2']+0.5*spec_H_F['H2O']-spec_H_F['HCN']))/spec_MW['Fuel']*1000
    else:
       rHoC = HoC
       iHoC = (rHoC*spec_MW['Fuel']/1000-nu_reac_T[i_CO]*(spec_H_F['CO2']-spec_H_F['CO'])- \
-                                        nu_reac_T[i_Soot]*(spec_H_F['CO2']-spec_H_F['Soot'])- \
-                                        nu_reac_T[i_HCN]*(spec_H_F['CO2']-spec_H_F['HCN'])- \
-                                        nu_reac_T[i_HCN]*(spec_H_F['H2O']/2-spec_H_F['HCN']))/spec_MW['Fuel']*1000
+                                        nu_reac_T[i_Soot]*((1-Soot_H_fraction)*spec_H_F['CO2']+0.5*Soot_H_fraction*spec_H_F['H2O']-spec_H_F['Soot'])- \
+                                        nu_reac_T[i_HCN]*(spec_H_F['CO2']+0.5*spec_H_F['H2O']-spec_H_F['HCN']))/spec_MW['Fuel']*1000
 
    EPUMO2 = rHoC*nu_reac_T[i_Fuel]/nu_reac_T[i_O2]*spec_MW['Fuel']/spec_MW['O2']
 
 else:
    rHoC = EPUMO2*nu_reac_T[i_O2]/nu_reac_T[i_Fuel]*spec_MW['O2']/spec_MW['Fuel']
    iHoC = (rHoC*spec_MW['Fuel']/1000-nu_reac_T[i_CO]*(spec_H_F['CO2']-spec_H_F['CO'])- \
-                                     nu_reac_T[i_Soot]*(spec_H_F['CO2']-spec_H_F['Soot'])- \
-                                     nu_reac_T[i_HCN]*(spec_H_F['CO2']-spec_H_F['HCN'])- \
-                                     nu_reac_T[i_HCN]*(spec_H_F['H2O']/2-spec_H_F['HCN']))/spec_MW['Fuel']*1000
+                                     nu_reac_T[i_Soot]*((1-Soot_H_fraction)*spec_H_F['CO2']+0.5*Soot_H_fraction*spec_H_F['H2O']-spec_H_F['Soot'])- \
+                                     nu_reac_T[i_HCN]*(spec_H_F['CO2']+0.5*spec_H_F['H2O']-spec_H_F['HCN']))/spec_MW['Fuel']*1000
 
 spec_H_F['Fuel'] = iHoC*spec_MW['Fuel']/1000+m*spec_H_F['CO2']+n/2*spec_H_F['H2O']
 nu_fuel = -1
@@ -293,10 +290,6 @@ if (soot_separate):
    nu_prod = -(nu_fuel*spec_MW['Fuel']+nu_air*mw_air -nu_reac_T[i_Soot]*spec_MW['Soot'] )/mw_prod
 else:
    nu_prod = -(nu_fuel*spec_MW['Fuel']+nu_air*mw_air)/mw_prod
-
-fuel_C_to_CO = 2./3.
-fuel_H_to_H2 = 0.
-fuel_N_to_HCN = 0.
 
 if (chem_steps==2):
    nu_reac_1 = np.zeros(9)
@@ -316,6 +309,7 @@ if (chem_steps==2):
    x_int[i_CO2]= -x_air[i_CO2]  / x_air[i_O2] * nu_reac_1[i_O2]
    x_int[i_CO] = nu_reac_1[i_CO]
    x_int[i_Soot] = nu_reac_1[i_Soot]
+   x_int[i_H2] = nu_reac_1[i_H2]
    x_int[i_HCN] = nu_reac_1[i_HCN]
    s_x_int = sum(x_int)
    s_x_int_2 = s_x_int
@@ -426,7 +420,7 @@ if (soot_separate):
    print('Soot\t\t',f'{nu_prod_s:.5f}','\t',f'{m_prod_s:.5f}')
 
 print('')
-print('Fuel H_F:    ',f'{spec_H_F['Fuel']:.3f}',' kJ/mol')
+print('Fuel H_F:    ',f'{spec_H_F["Fuel"]:.3f}',' kJ/mol')
 print('Ideal HoC:   ',f'{iHoC:.2f}',' kJ/kg')
 print('Reazlied HoC:',f'{rHoC:.2f}',' kJ/kg')
 print('Fuel EPUMO2: ',f'{EPUMO2:.2f}',' kJ/kg')
@@ -452,10 +446,10 @@ if (chem_steps==1):
    print('Lumped Species Properties')
    print('Species\t\t MW(g/mol)\tHeat of Formation (kJ/mol)')
    print('Air\t\t',f'{mw_air:.2f}','\t\t',f'{h_f_air:.4f}')
-   print('Fuel\t\t',f'{spec_MW['Fuel']:.2f}','\t\t',f'{spec_H_F['Fuel']:.4f}')
+   print('Fuel\t\t',f'{spec_MW["Fuel"]:.2f}','\t\t',f'{spec_H_F["Fuel"]:.4f}')
    print('Products\t',f'{mw_prod:.2f}','\t\t',f'{h_f_prod:.4f}')
    if (soot_separate):
-      print('Soot\t\t',f'{spec_MW['Soot']:.2f}','\t\t',f'{spec_H_F['Soot']:.4f}')
+      print('Soot\t\t',f'{spec_MW["Soot"]:.2f}','\t\t',f'{spec_H_F["Soot"]:.4f}')
 
 else: #chem_steps==2
    print('')
@@ -476,9 +470,9 @@ else: #chem_steps==2
    print('Lumped Species Properties')
    print('Species\t\t MW(g/mol)\tHeat of Formation (kJ/mol)')
    print('Air\t\t',f'{mw_air:.4f}','\t',f'{h_f_air:.4f}')
-   print('Fuel\t\t',f'{spec_MW['Fuel']:.4f}','\t',f'{spec_H_F['Fuel']:.4f}')
+   print('Fuel\t\t',f'{spec_MW["Fuel"]:.4f}','\t',f'{spec_H_F["Fuel"]:.4f}')
    print('Int. Prod.\t',f'{mw_int:.4f}','\t',f'{h_f_int:.4f}')
    print('Products\t',f'{mw_prod:.4f}','\t',f'{h_f_prod:.4f}')
    if (soot_separate):
-      print('Soot\t\t',f'{spec_MW['Soot']:.4f}','\t',f'{spec_H_F['Soot']:.4f}')
+      print('Soot\t\t',f'{spec_MW["Soot"]:.4f}','\t',f'{spec_H_F["Soot"]:.4f}')
 

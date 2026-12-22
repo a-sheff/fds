@@ -1,5 +1,5 @@
 ! U.S. NRC CHRISTIFIRE Phase 2 (NUREG/CR-7010 Vol. 2, McGrattan et al., 2013)
-! Run: HW-1 — Multiple Horizontal Tray Corridor (7.32 m x 2.44 m x 2.44 m open-ended corridor with 0.30 m end soffits).
+! Run: HW-1 -- Multiple Horizontal Tray Corridor (7.32 m x 2.44 m x 2.44 m open-ended corridor with 0.30 m end soffits).
 ! Soffit-trapped HGL pre-heating accelerates horizontal spread up to ~11 m/h (~0.0031 m/s) along upper tray.
 ! Hasenheide protocol: IDEAL=.TRUE., DT_DEVC=10., NFRAMES=90, 1 cm extended HOLEs, clean RAMPs, diagnostic SLCFs.
 

@@ -26,6 +26,8 @@ cd Edinburgh_Vegetation_Drag; ./Run_All.sh $OPTIONS; cd..
 cd FAA_Cargo_Compartments;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_Burner;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_FPRF_Datacenter;  ./Run_All.sh $OPTIONS; cd ..
+cd FM_Global_Rack_2x6x3;  ./Run_All.sh $OPTIONS; cd ..
+cd FM_Global_RAS;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_NBS;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_SNL;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_Vertical_Wall_Flames;  ./Run_All.sh $OPTIONS; cd ..
@@ -44,6 +46,7 @@ cd Memorial_Tunnel;  ./Run_All.sh $OPTIONS; cd ..
 cd Montoir_LNG_Fires;  ./Run_All.sh $OPTIONS; cd ..
 cd Moody_Chart; ./Run_All.sh $OPTIONS; cd ..
 cd NBS_Multi-Room;  ./Run_All.sh $OPTIONS; cd ..
+cd NIST_CLT_Suppression;  ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Composite_Beam;  ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Deposition_Gauge;  ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Douglas_Firs;  ./Run_All.sh $OPTIONS; cd ..
@@ -59,11 +62,15 @@ cd NIST_RSE_1994;  ./Run_All.sh $OPTIONS; cd ..
 cd NIST_RSE_2007;  ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Structure_Separation;  ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Vent_Study;  ./Run_All.sh $OPTIONS; cd ..
+cd NISTIR_4833_Suppression;  ./Run_All.sh $OPTIONS; cd ..
+cd NRC_Shielded_Office;  ./Run_All.sh $OPTIONS; cd ..
 cd NRCC_Smoke_Tower;  ./Run_All.sh $OPTIONS; cd ..
 cd OMP_Scaling_Tests;  ./Run_All.sh $OPTIONS; cd ..
 cd Phoenix_LNG_Fires;  ./Run_All.sh $OPTIONS; cd ..
 cd Pool_Fires;  ./Run_All.sh $OPTIONS; cd ..
 cd Purdue_Flames;  ./Run_All.sh $OPTIONS; cd ..
+cd RISE_Battery_Vehicle_Deluge;  ./Run_All.sh $OPTIONS; cd ..
+cd Runehamar_2013_Deluge;  ./Run_All.sh $OPTIONS; cd ..
 cd Sandia_Fireballs;  ./Run_All.sh $OPTIONS; cd ..
 cd Sandia_Jet_Fires;  ./Run_All.sh $OPTIONS; cd ..
 cd Sandia_Methane_Burner;  ./Run_All.sh $OPTIONS; cd ..
@@ -80,6 +87,7 @@ cd Turbulent_Jet;  ./Run_All.sh $OPTIONS; cd ..
 cd TUS_Facade;  ./Run_All.sh $OPTIONS; cd ..
 cd UL_NFPRF;  ./Run_All.sh $OPTIONS; cd ..
 cd UL_NIJ_Houses;  ./Run_All.sh $OPTIONS; cd ..
+cd ULRI_FSRI_Sofa_Offset;  ./Run_All.sh $OPTIONS; cd ..
 cd UMD_Line_Burner;  ./Run_All.sh $OPTIONS; cd ..
 cd UMD_SBI;  ./Run_All.sh $OPTIONS; cd ..
 cd USFS_Catchpole;  ./Run_All.sh $OPTIONS; cd ..
@@ -87,6 +95,7 @@ cd USFS_Corsica;  ./Run_All.sh $OPTIONS; cd ..
 cd USN_Hangars;  ./Run_All.sh $OPTIONS; cd ..
 cd UWO_Wind_Tunnel;  ./Run_All.sh $OPTIONS; cd ..
 cd VTT;  ./Run_All.sh $OPTIONS; cd ..
+cd VTT_T54_VINNOVA_Mist;  ./Run_All.sh $OPTIONS; cd ..
 cd Wasson_Impinging_Plumes;  ./Run_All.sh $OPTIONS; cd ..
 cd Waterloo_Methanol;  ./Run_All.sh $OPTIONS; cd ..
 cd Wu_Bakar_Tunnels;  ./Run_All.sh $OPTIONS; cd ..

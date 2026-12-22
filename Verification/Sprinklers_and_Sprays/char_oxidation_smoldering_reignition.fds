@@ -1,0 +1,88 @@
+! Verification of First-Principles Oxygen-Diffusive Heterogeneous Char Oxidation &
+! Autonomous Smoldering-to-Flaming Re-Ignition Coupling (Zero External Radiant Heater).
+! Compares two isolated exposed wood/CLT char beds (EXTERNAL_FLUX=0.0):
+!   1. Bay 1 (X < -0.10): Marginal short-pulse spray knocks down flaming to SUPPRESSION STATE = 4,
+!      after which glowing CHAR OXIDATION HRRPUA in ambient O2 boils off residual pore moisture,
+!      self-heats the char surface above T_ign, and triggers autonomous re-ignition (STATE = 5).
+!   2. Bay 2 (X > +0.10): Heavy deluge saturates char pores (S_pore -> 1, Millington-Quirk O2
+!      plugging) and cools T_char < 500 K, quenching CHAR OXIDATION HRRPUA -> 0 (permanent STATE = 4).
+
+&HEAD CHID='char_oxidation_smoldering_reignition',
+      TITLE='Oxygen-Diffusive Char Oxidation Pore Dry-Out and Autonomous Smoldering-to-Flaming Re-Ignition' /
+
+&MESH IJK=18,8,10, XB=-0.90,0.90,-0.40,0.40,0.00,1.00 /
+&TIME T_END=44.0, DT=0.04 /
+&DUMP DT_DEVC=0.50, DT_HRR=0.50 /
+&MISC TMPA=20.0, WATER_SUPPRESSION=.TRUE., CHAR_OXIDATION_COUPLING=.TRUE.,
+      WALL_WATER_TRANSPORT_MODEL='EULERIAN_FILM',
+      HRRPUA_SUPPRESSION_MODEL='THERMAL_QUENCH_BUDGET' /
+
+&SPEC ID='WATER VAPOR' /
+&REAC FUEL='WOOD_VOLATILES', FORMULA='C1.0H1.7O0.72', HEAT_OF_COMBUSTION=17500.0, SOOT_YIELD=0.015 /
+
+&PART ID='WATER_DROP', SPEC_ID='WATER VAPOR', DIAMETER=650.0, SAMPLING_FACTOR=1 /
+
+! Zero external radiant heater (EXTERNAL_FLUX=0.0): re-ignition must come strictly from glowing O2 char oxidation
+&SURF ID='WOOD_CHAR_BED',
+      SURFACE_MATERIAL_CLASS='CELLULOSIC',
+      CHAR_OXIDATION_COUPLING=.TRUE.,
+      HRRPUA=420.0,
+      BURN_DURATION=180.0,
+      TMP_FRONT_INITIAL=620.0,
+      IGNITION_TEMPERATURE=325.0,
+      HEAT_OF_GASIFICATION=1800.0,
+      CRITICAL_HEAT_FLUX=11.0,
+      EXTERNAL_FLUX=0.0,
+      COLOR='SIENNA' /
+
+! Full-height center baffle isolating Bay 1 (marginal short pulse) from Bay 2 (heavy deluge)
+&OBST XB=-0.10, 0.10,-0.40,0.40,0.00,0.90, SURF_ID='INERT' /
+
+! Bay 1 (Marginal Short-Pulse Spray) and Bay 2 (Heavy Deluge Quench) Wood/CLT Beds
+&OBST XB=-0.70,-0.30,-0.20,0.20,0.00,0.20, SURF_IDS='WOOD_CHAR_BED','INERT','INERT' /
+&OBST XB= 0.30, 0.70,-0.20,0.20,0.00,0.20, SURF_IDS='WOOD_CHAR_BED','INERT','INERT' /
+
+&VENT MB='XMIN', SURF_ID='OPEN' /
+&VENT MB='XMAX', SURF_ID='OPEN' /
+&VENT MB='YMIN', SURF_ID='OPEN' /
+&VENT MB='YMAX', SURF_ID='OPEN' /
+&VENT MB='ZMAX', SURF_ID='OPEN' /
+
+! Bay 1: 1.2 s marginal pulse knocks down flaming into STATE=4 without saturating deep glowing char
+&RAMP ID='R_SHORT_PULSE', T= 0.00, F=1.00 /
+&RAMP ID='R_SHORT_PULSE', T= 1.20, F=1.00 /
+&RAMP ID='R_SHORT_PULSE', T= 1.25, F=0.00 /
+&RAMP ID='R_SHORT_PULSE', T=50.00, F=0.00 /
+
+! Bay 2: 13.0 s heavy deluge saturates pores & cools char < 400 K, then shuts off to verify permanent quench
+&RAMP ID='R_HEAVY_DELUGE', T= 0.00, F=1.00 /
+&RAMP ID='R_HEAVY_DELUGE', T=13.00, F=1.00 /
+&RAMP ID='R_HEAVY_DELUGE', T=13.10, F=0.00 /
+&RAMP ID='R_HEAVY_DELUGE', T=50.00, F=0.00 /
+
+&PROP ID='NOZ_MARGINAL', PART_ID='WATER_DROP', FLOW_RATE=1.65, FLOW_RAMP='R_SHORT_PULSE',
+      PARTICLE_VELOCITY=3.0, SPRAY_ANGLE=0.0,24.0, SPRAY_PATTERN_SHAPE='UNIFORM',
+      PARTICLES_PER_SECOND=900 /
+
+&PROP ID='NOZ_DELUGE',   PART_ID='WATER_DROP', FLOW_RATE=4.20, FLOW_RAMP='R_HEAVY_DELUGE',
+      PARTICLE_VELOCITY=3.5, SPRAY_ANGLE=0.0,25.0, SPRAY_PATTERN_SHAPE='UNIFORM',
+      PARTICLES_PER_SECOND=900 /
+
+&DEVC ID='SP_MARG',   XYZ=-0.50,0.00,0.80, PROP_ID='NOZ_MARGINAL', QUANTITY='TIME', SETPOINT=3.0 /
+&DEVC ID='SP_DELUGE', XYZ= 0.50,0.00,0.80, PROP_ID='NOZ_DELUGE',   QUANTITY='TIME', SETPOINT=3.0 /
+
+! Bay 1 Diagnostics: Glowing CHAR OXIDATION HRRPUA -> Pore Dry-Out -> Autonomous Re-Ignition (STATE = 5)
+&DEVC ID='QCHAR_MARG',  XB=-0.70,-0.30,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='CHAR OXIDATION HRRPUA', SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='MPORE_MARG',  XB=-0.70,-0.30,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='ABSORBED WATER MPUA',   SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='TSURF_MARG',  XB=-0.70,-0.30,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='WALL TEMPERATURE',      SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='MLR_MARG',    XB=-0.70,-0.30,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='BURNING RATE',          SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='STATE_MARG',  XB=-0.70,-0.30,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='SUPPRESSION STATE',     SPATIAL_STATISTIC='MAX' /
+
+! Bay 2 Diagnostics: Pore Saturation -> CHAR OXIDATION HRRPUA -> 0 -> Permanent Quench (STATE = 4)
+&DEVC ID='QCHAR_DELUGE', XB= 0.30, 0.70,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='CHAR OXIDATION HRRPUA', SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='MPORE_DELUGE', XB= 0.30, 0.70,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='ABSORBED WATER MPUA',   SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='TSURF_DELUGE', XB= 0.30, 0.70,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='WALL TEMPERATURE',      SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='MLR_DELUGE',   XB= 0.30, 0.70,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='BURNING RATE',          SPATIAL_STATISTIC='MEAN' /
+&DEVC ID='STATE_DELUGE', XB= 0.30, 0.70,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='SUPPRESSION STATE',     SPATIAL_STATISTIC='MAX' /
+
+&TAIL /

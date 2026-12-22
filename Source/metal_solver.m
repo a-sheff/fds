@@ -23,7 +23,7 @@
 #define APPLE_PAGE_ALIGN FDS_APPLE_PAGE_ALIGN
 #define MAX_OCT_ANGLES   32
 
-static int g_backend_mode = FDS_BACKEND_METAL;
+static int g_backend_mode = FDS_BACKEND_CPU;
 static int g_backend_explicit = 0;
 static const char *g_backend_source = "default";
 static int g_metal_checked = 0;

@@ -366,7 +366,7 @@ SUBROUTINE MEAN_CROSS_SECTIONS(PARTICLE_CLASS,SMIX_INDEX)
 
 USE TYPES, ONLY: LAGRANGIAN_PARTICLE_CLASS_TYPE, LAGRANGIAN_PARTICLE_CLASS, TABLES_TYPE, TABLES, SPECIES_MIXTURE, SPECIES, &
                  SPECIES_MIXTURE_TYPE
-USE GLOBAL_CONSTANTS, ONLY: H2O_INDEX
+USE GLOBAL_CONSTANTS, ONLY: H2O_INDEX, I_WATER, WATER_SUPPRESSION
 USE MATH_FUNCTIONS, ONLY : INTERPOLATE1D
 
 INTEGER, INTENT(IN), OPTIONAL :: PARTICLE_CLASS,SMIX_INDEX
@@ -581,6 +581,44 @@ BANDLOOP: DO IBND = 1,NSB
 
       WQSCA(ND,IBND)  = WQSCA(ND,IBND)/IBSUM
       WQABS(ND,IBND)  = WQABS(ND,IBND)/IBSUM
+
+      IF (PRESENT(PARTICLE_CLASS) .AND. WATER_SUPPRESSION .AND. NSB == 1) THEN
+         IF (ALLOCATED(LPC%WQABS_FLAME) .AND. LPC%LIQUID_DROPLET .AND. &
+             ((I_WATER > 0 .AND. LPC%Z_INDEX == I_WATER) .OR. (H2O_INDEX > 0 .AND. LPC%Y_INDEX == H2O_INDEX))) THEN
+            DUAL_MIE: BLOCK
+               INTEGER :: IQ
+               REAL(EB), PARAMETER :: RQ_MULT(5) = (/ 0.52_EB, 0.78_EB, 1.00_EB, 1.26_EB, 1.62_EB /)
+               REAL(EB), PARAMETER :: WQ_AREA(5) = (/ 0.14_EB, 0.24_EB, 0.28_EB, 0.21_EB, 0.13_EB /)
+               REAL(EB) :: IB_C,IB_H,IBS_C,IBS_H,QA_POLY,QS_POLY,RQ_LOC,AV_Q,BV_Q,CF_Q
+               IBS_C = 0._EB ; IBS_H = 0._EB
+               LPC%WQABS_COLD(ND,IBND)  = 0._EB ; LPC%WQSCA_COLD(ND,IBND)  = 0._EB
+               LPC%WQABS_FLAME(ND,IBND) = 0._EB ; LPC%WQSCA_FLAME(ND,IBND) = 0._EB
+               DO J = NLAMBDALOW(1),NLAMBDAHIGH(1)
+                  IB_C  = PLANCK(450._EB,  LMBDMIE(J)*1.0E6_EB)
+                  IB_H  = PLANCK(1450._EB, LMBDMIE(J)*1.0E6_EB)
+                  IBS_C = IBS_C + LMBDWGHT(J)*IB_C
+                  IBS_H = IBS_H + LMBDWGHT(J)*IB_H
+                  QA_POLY = 0._EB ; QS_POLY = 0._EB
+                  DO IQ = 1,5
+                     RQ_LOC = MAX(RDMIE(1), MIN(RDMIE(UBOUND(RDMIE,1)), R50(ND)*RQ_MULT(IQ)))
+                     CALL INTERPOLATE1D(RDMIE,QSCA(:,J),RQ_LOC,AV_Q)
+                     CALL INTERPOLATE1D(RDMIE,CHI_F(:,J),RQ_LOC,CF_Q)
+                     CALL INTERPOLATE1D(RDMIE,QABS(:,J),RQ_LOC,BV_Q)
+                     QS_POLY = QS_POLY + WQ_AREA(IQ)*AV_Q*(1._EB - CF_Q)
+                     QA_POLY = QA_POLY + WQ_AREA(IQ)*BV_Q
+                  ENDDO
+                  LPC%WQSCA_COLD(ND,IBND)  = LPC%WQSCA_COLD(ND,IBND)  + QS_POLY*LMBDWGHT(J)*IB_C
+                  LPC%WQABS_COLD(ND,IBND)  = LPC%WQABS_COLD(ND,IBND)  + QA_POLY*LMBDWGHT(J)*IB_C
+                  LPC%WQSCA_FLAME(ND,IBND) = LPC%WQSCA_FLAME(ND,IBND) + QS_POLY*LMBDWGHT(J)*IB_H
+                  LPC%WQABS_FLAME(ND,IBND) = LPC%WQABS_FLAME(ND,IBND) + QA_POLY*LMBDWGHT(J)*IB_H
+               ENDDO
+               LPC%WQSCA_COLD(ND,IBND)  = LPC%WQSCA_COLD(ND,IBND)  / MAX(IBS_C, 1.E-30_EB)
+               LPC%WQABS_COLD(ND,IBND)  = LPC%WQABS_COLD(ND,IBND)  / MAX(IBS_C, 1.E-30_EB)
+               LPC%WQSCA_FLAME(ND,IBND) = LPC%WQSCA_FLAME(ND,IBND) / MAX(IBS_H, 1.E-30_EB)
+               LPC%WQABS_FLAME(ND,IBND) = LPC%WQABS_FLAME(ND,IBND) / MAX(IBS_H, 1.E-30_EB)
+            END BLOCK DUAL_MIE
+         ENDIF
+      ENDIF
 
 ENDDO DRGROUPLOOP
 ENDDO BANDLOOP
@@ -4550,6 +4588,34 @@ T_USED(9)=T_USED(9)+CURRENT_TIME()-TNOW
 END SUBROUTINE INTERPOLATE_IL
 
 
+!> \brief Evaluate spectral band fraction at an OPEN boundary exterior temperature (falls back to BBFA near TMPA)
+
+REAL(EB) FUNCTION OPEN_BOUNDARY_BBF(TMP_EXT, IBND, BBFA_IN)
+
+USE PHYSICAL_FUNCTIONS, ONLY: GET_VOLUME_FRACTION
+REAL(EB), INTENT(IN) :: TMP_EXT, BBFA_IN
+INTEGER, INTENT(IN) :: IBND
+REAL(EB) :: Z_AMB(1:N_TRACKED_SPECIES), MR_AMB
+
+OPEN_BOUNDARY_BBF = BBFA_IN
+IF (NUMBER_SPECTRAL_BANDS <= 1 .OR. ABS(TMP_EXT - TMPA) <= 0.1_EB) RETURN
+IF (WSGG_MODEL) THEN
+   Z_AMB(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0
+   MR_AMB = GET_VOLUME_FRACTION(H2O_INDEX,Z_AMB,RSUM0) / &
+            (GET_VOLUME_FRACTION(CO2_INDEX,Z_AMB,RSUM0) + TWENTY_EPSILON_EB)
+   OPEN_BOUNDARY_BBF = A_WSGG(TMP_EXT, MR_AMB, IBND)
+ELSEIF (FSK_MODEL) THEN
+   Z_AMB(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0
+   MR_AMB = GET_VOLUME_FRACTION(H2O_INDEX,Z_AMB,RSUM0) / &
+            (GET_VOLUME_FRACTION(CO2_INDEX,Z_AMB,RSUM0) + TWENTY_EPSILON_EB)
+   OPEN_BOUNDARY_BBF = A_FSK(TMP_EXT, MR_AMB, IBND)
+ELSEIF (WIDE_BAND_MODEL) THEN
+   OPEN_BOUNDARY_BBF = BLACKBODY_FRACTION(WL_LOW(IBND), WL_HIGH(IBND), TMP_EXT)
+ENDIF
+
+END FUNCTION OPEN_BOUNDARY_BBF
+
+
 !> \brief Set up the KBA sweep: sweep stage of each mesh for each angle sign class, and the links to the neighbours.
 !> Falls back to the standard exchange for periodic boundaries, circular mesh chains, or opt-in per-mesh solver modes.
 
@@ -6103,7 +6169,7 @@ START_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
                   ENDDO
                ENDIF
                IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                  VOL = R(I)*DX(I)*DY(J)*DZ(K)
+                  VOL = RC(I)*DX(I)*DY(J)*DZ(K)
                   DO IB=1,5
                      RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + &
                         (A_WSGG_5(IB)*CHI_R(I,J,K)*Q(I,J,K) + RMW%MB_KAPPA_BUF(I,J,K,IB)*UIID(I,J,K,IB))*VOL
@@ -6177,7 +6243,7 @@ START_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
                   RMW%MB_KFST4_BUF(I,J,K,IB) = BBF_TMP(IB)*KAPPA_TMP(IB)*FST4_LOC
                ENDDO
                IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                  VOL = R(I)*DX(I)*DY(J)*DZ(K)
+                  VOL = RC(I)*DX(I)*DY(J)*DZ(K)
                   DO IB=1,NSB_MB
                      KAPPA_VAL = KAPPA_TMP(IB)
                      RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + &
@@ -6238,7 +6304,7 @@ START_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
                   RMW%MB_KFST4_BUF(I,J,K,IB) = BBF_TMP(IB)*KAPPA_TMP(IB)*FST4_LOC
                ENDDO
                IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                  VOL = R(I)*DX(I)*DY(J)*DZ(K)
+                  VOL = RC(I)*DX(I)*DY(J)*DZ(K)
                   DO IB=1,NSB_MB
                      RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + &
                         (BBF_TMP(IB)*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_TMP(IB)*UIID(I,J,K,IB))*VOL
@@ -6405,29 +6471,91 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         ELSE
                            BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),DROP_TMP)
                         ENDIF
-                        IF (INV_DLOG_R50 > 0._EB) THEN
-                           IF (DROP_RAD <= R50_MIN) THEN
-                              FRAC_MIE = MAX(0._EB, DROP_RAD / R50_MIN)
-                              QABS_VAL = LPC%WQABS(0,IBND) + FRAC_MIE*(LPC%WQABS(1,IBND) - LPC%WQABS(0,IBND))
-                              QSCA_VAL = LPC%WQSCA(0,IBND) + FRAC_MIE*(LPC%WQSCA(1,IBND) - LPC%WQSCA(0,IBND))
-                           ELSEIF (DROP_RAD >= R50_MAX) THEN
-                              QABS_VAL = LPC%WQABS(MIE_N,IBND)
-                              QSCA_VAL = LPC%WQSCA(MIE_N,IBND)
-                           ELSE
-                              MIE_IDX = MAX(1, MIN(MIE_N - 1, INT(1._EB + (LOG(DROP_RAD) - LOG_R50_MIN)*INV_DLOG_R50)))
-                              IF (DROP_RAD > LPC%R50(MIE_IDX+1) .AND. MIE_IDX < MIE_N - 1) MIE_IDX = MIE_IDX + 1
-                              IF (DROP_RAD < LPC%R50(MIE_IDX)   .AND. MIE_IDX > 1)         MIE_IDX = MIE_IDX - 1
-                              FRAC_MIE = (DROP_RAD - LPC%R50(MIE_IDX)) / MAX(LPC%R50(MIE_IDX+1) - LPC%R50(MIE_IDX), TINY_EB)
-                              QABS_VAL = LPC%WQABS(MIE_IDX,IBND) + FRAC_MIE*(LPC%WQABS(MIE_IDX+1,IBND) - LPC%WQABS(MIE_IDX,IBND))
-                              QSCA_VAL = LPC%WQSCA(MIE_IDX,IBND) + FRAC_MIE*(LPC%WQSCA(MIE_IDX+1,IBND) - LPC%WQSCA(MIE_IDX,IBND))
-                           ENDIF
+                        IF (WATER_SUPPRESSION .AND. NUMBER_SPECTRAL_BANDS==1 .AND. ALLOCATED(LPC%WQABS_FLAME) .AND. &
+                            LPC%LIQUID_DROPLET .AND. ((I_WATER>0 .AND. LPC%Z_INDEX==I_WATER) .OR. &
+                            (H2O_INDEX>0 .AND. LPC%Y_INDEX==H2O_INDEX))) THEN
+                           DUAL_RAD_EVAL: BLOCK
+                              REAL(EB) :: QA_C,QS_C,QA_H,QS_H,T_RAD_CELL,W_FLAME
+                              IF (INV_DLOG_R50 > 0._EB) THEN
+                                 IF (DROP_RAD <= R50_MIN) THEN
+                                    FRAC_MIE = MAX(0._EB, DROP_RAD / R50_MIN)
+                                    QA_C = LPC%WQABS_COLD(0,IBND)  + &
+                                           FRAC_MIE*(LPC%WQABS_COLD(1,IBND)  - LPC%WQABS_COLD(0,IBND))
+                                    QS_C = LPC%WQSCA_COLD(0,IBND)  + &
+                                           FRAC_MIE*(LPC%WQSCA_COLD(1,IBND)  - LPC%WQSCA_COLD(0,IBND))
+                                    QA_H = LPC%WQABS_FLAME(0,IBND) + &
+                                           FRAC_MIE*(LPC%WQABS_FLAME(1,IBND) - LPC%WQABS_FLAME(0,IBND))
+                                    QS_H = LPC%WQSCA_FLAME(0,IBND) + &
+                                           FRAC_MIE*(LPC%WQSCA_FLAME(1,IBND) - LPC%WQSCA_FLAME(0,IBND))
+                                 ELSEIF (DROP_RAD >= R50_MAX) THEN
+                                    QA_C = LPC%WQABS_COLD(MIE_N,IBND)
+                                    QS_C = LPC%WQSCA_COLD(MIE_N,IBND)
+                                    QA_H = LPC%WQABS_FLAME(MIE_N,IBND)
+                                    QS_H = LPC%WQSCA_FLAME(MIE_N,IBND)
+                                 ELSE
+                                    MIE_IDX = MAX(1, MIN(MIE_N - 1, &
+                                       INT(1._EB + (LOG(DROP_RAD) - LOG_R50_MIN)*INV_DLOG_R50)))
+                                    IF (DROP_RAD > LPC%R50(MIE_IDX+1) .AND. MIE_IDX < MIE_N - 1) &
+                                       MIE_IDX = MIE_IDX + 1
+                                    IF (DROP_RAD < LPC%R50(MIE_IDX) .AND. MIE_IDX > 1) &
+                                       MIE_IDX = MIE_IDX - 1
+                                    FRAC_MIE = (DROP_RAD - LPC%R50(MIE_IDX)) / &
+                                       MAX(LPC%R50(MIE_IDX+1) - LPC%R50(MIE_IDX), TINY_EB)
+                                    QA_C = LPC%WQABS_COLD(MIE_IDX,IBND)  + &
+                                           FRAC_MIE*(LPC%WQABS_COLD(MIE_IDX+1,IBND)  - LPC%WQABS_COLD(MIE_IDX,IBND))
+                                    QS_C = LPC%WQSCA_COLD(MIE_IDX,IBND)  + &
+                                           FRAC_MIE*(LPC%WQSCA_COLD(MIE_IDX+1,IBND)  - LPC%WQSCA_COLD(MIE_IDX,IBND))
+                                    QA_H = LPC%WQABS_FLAME(MIE_IDX,IBND) + &
+                                           FRAC_MIE*(LPC%WQABS_FLAME(MIE_IDX+1,IBND) - LPC%WQABS_FLAME(MIE_IDX,IBND))
+                                    QS_H = LPC%WQSCA_FLAME(MIE_IDX,IBND) + &
+                                           FRAC_MIE*(LPC%WQSCA_FLAME(MIE_IDX+1,IBND) - LPC%WQSCA_FLAME(MIE_IDX,IBND))
+                                 ENDIF
+                              ELSE
+                                 CALL INTERPOLATE1D(LPC%R50,LPC%WQABS_COLD(:,IBND),DROP_RAD,QA_C)
+                                 CALL INTERPOLATE1D(LPC%R50,LPC%WQSCA_COLD(:,IBND),DROP_RAD,QS_C)
+                                 CALL INTERPOLATE1D(LPC%R50,LPC%WQABS_FLAME(:,IBND),DROP_RAD,QA_H)
+                                 CALL INTERPOLATE1D(LPC%R50,LPC%WQSCA_FLAME(:,IBND),DROP_RAD,QS_H)
+                              ENDIF
+                              T_RAD_CELL = (MAX(UII(I,J,K), FOUR_SIGMA*TMPA**4) / FOUR_SIGMA)**0.25_EB
+                              W_FLAME    = MAX(0._EB, MIN(1._EB, (T_RAD_CELL - 450._EB) / 1000._EB))
+                              QABS_VAL   = (1._EB - W_FLAME)*QA_C + W_FLAME*QA_H
+                              QSCA_VAL   = (1._EB - W_FLAME)*QS_C + W_FLAME*QS_H
+                              KAPPA_PART(I,J,K) = KAPPA_PART(I,J,K) + NCSDROP*QABS_VAL
+                              ! Kirchhoff-consistent LWIR droplet self-emission at cold/warm droplet Planck band
+                              KFST4_PART(I,J,K) = KFST4_PART(I,J,K) + BBF*NCSDROP*QA_C*FOUR_SIGMA*DROP_TMP**4
+                              SCAEFF(I,J,K)     = SCAEFF(I,J,K) + NCSDROP*QSCA_VAL
+                           END BLOCK DUAL_RAD_EVAL
                         ELSE
-                           CALL INTERPOLATE1D(LPC%R50,LPC%WQABS(:,IBND),DROP_RAD,QABS_VAL)
-                           CALL INTERPOLATE1D(LPC%R50,LPC%WQSCA(:,IBND),DROP_RAD,QSCA_VAL)
+                           IF (INV_DLOG_R50 > 0._EB) THEN
+                              IF (DROP_RAD <= R50_MIN) THEN
+                                 FRAC_MIE = MAX(0._EB, DROP_RAD / R50_MIN)
+                                 QABS_VAL = LPC%WQABS(0,IBND) + FRAC_MIE*(LPC%WQABS(1,IBND) - LPC%WQABS(0,IBND))
+                                 QSCA_VAL = LPC%WQSCA(0,IBND) + FRAC_MIE*(LPC%WQSCA(1,IBND) - LPC%WQSCA(0,IBND))
+                              ELSEIF (DROP_RAD >= R50_MAX) THEN
+                                 QABS_VAL = LPC%WQABS(MIE_N,IBND)
+                                 QSCA_VAL = LPC%WQSCA(MIE_N,IBND)
+                              ELSE
+                                 MIE_IDX = MAX(1, MIN(MIE_N - 1, &
+                                    INT(1._EB + (LOG(DROP_RAD) - LOG_R50_MIN)*INV_DLOG_R50)))
+                                 IF (DROP_RAD > LPC%R50(MIE_IDX+1) .AND. MIE_IDX < MIE_N - 1) &
+                                    MIE_IDX = MIE_IDX + 1
+                                 IF (DROP_RAD < LPC%R50(MIE_IDX) .AND. MIE_IDX > 1) &
+                                    MIE_IDX = MIE_IDX - 1
+                                 FRAC_MIE = (DROP_RAD - LPC%R50(MIE_IDX)) / &
+                                    MAX(LPC%R50(MIE_IDX+1) - LPC%R50(MIE_IDX), TINY_EB)
+                                 QABS_VAL = LPC%WQABS(MIE_IDX,IBND) + &
+                                    FRAC_MIE*(LPC%WQABS(MIE_IDX+1,IBND) - LPC%WQABS(MIE_IDX,IBND))
+                                 QSCA_VAL = LPC%WQSCA(MIE_IDX,IBND) + &
+                                    FRAC_MIE*(LPC%WQSCA(MIE_IDX+1,IBND) - LPC%WQSCA(MIE_IDX,IBND))
+                              ENDIF
+                           ELSE
+                              CALL INTERPOLATE1D(LPC%R50,LPC%WQABS(:,IBND),DROP_RAD,QABS_VAL)
+                              CALL INTERPOLATE1D(LPC%R50,LPC%WQSCA(:,IBND),DROP_RAD,QSCA_VAL)
+                           ENDIF
+                           KAPPA_PART(I,J,K) = KAPPA_PART(I,J,K) + NCSDROP*QABS_VAL
+                           KFST4_PART(I,J,K) = KFST4_PART(I,J,K) + BBF*NCSDROP*QABS_VAL*FOUR_SIGMA*DROP_TMP**4
+                           SCAEFF(I,J,K)     = SCAEFF(I,J,K) + NCSDROP*QSCA_VAL
                         ENDIF
-                        KAPPA_PART(I,J,K) = KAPPA_PART(I,J,K) + NCSDROP*QABS_VAL
-                        KFST4_PART(I,J,K) = KFST4_PART(I,J,K) + BBF*NCSDROP*QABS_VAL*FOUR_SIGMA*DROP_TMP**4
-                        SCAEFF(I,J,K)     = SCAEFF(I,J,K) + NCSDROP*QSCA_VAL
                      ENDDO
                   ENDDO
                ENDDO
@@ -6671,7 +6799,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TMP(I,J,K))
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                   IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                     VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                     VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                      RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
                      KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
                   ENDIF
@@ -6722,7 +6850,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      KAPPA_GAS(I,J,K) = KAPPA_WSGG_5(IBND) + KAPPA_SOOT_LOC
                      KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                      IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                        VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                        VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                         RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
                         KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
                      ENDIF
@@ -6770,7 +6898,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   KAPPA_GAS(I,J,K) = KAPPA_FSK(X_H2O,X_CO2,X_CO_LOC,X_FUEL_LOC,FV_SOOT_LOC,MOL_RAT,TOTAL_P,TMP(I,J,K),IBND)
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                   IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                     VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                     VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                      RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
                      KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
                   ENDIF
@@ -6807,7 +6935,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      ENDIF
                      KFST4_GAS(I,J,K) = KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                      IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                        VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                        VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                         RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + (CHI_R(I,J,K)*Q(I,J,K)+KAPPA_GAS(I,J,K)*G_ABS(I,J,K))*VOL
                         KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_GAS(I,J,K)*VOL
                      ENDIF
@@ -7578,7 +7706,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         IF (VT%TMP_EXTERIOR>0._EB) THEN
                            TSI = T - T_BEGIN
                            TMP_EXTERIOR = TMP_0(KK)+EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(KK))
-                           IL(II,JJ,KK) = BBFA*RPI_SIGMA*TMP_EXTERIOR**4
+                           IL(II,JJ,KK) = OPEN_BOUNDARY_BBF(TMP_EXTERIOR,IBND,BBFA)*RPI_SIGMA*TMP_EXTERIOR**4
                         ELSE
                            IL(II,JJ,KK) = IL_AMB
                         ENDIF
@@ -8471,7 +8599,8 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                            EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR - TMP_0(BC%KK))
                      ENDIF
                   ENDIF
-                  MESHES(NM)%RT_WALL_LEAVE(IW,IBND) = BBFA*RPI_SIGMA*TMP_EXTERIOR**4
+                  MESHES(NM)%RT_WALL_LEAVE(IW,IBND) = &
+                     OPEN_BOUNDARY_BBF(TMP_EXTERIOR,IBND,BBFA)*RPI_SIGMA*TMP_EXTERIOR**4
                ELSE
                   MESHES(NM)%RT_WALL_LEAVE(IW,IBND) = 0._EB
                ENDIF
@@ -9030,7 +9159,7 @@ BATCH_LOOP: DO WHILE (POS <= NA_GRP)
                   IF (VT%TMP_EXTERIOR>0._EB) THEN
                      TSI = T - T_BEGIN
                      TMP_EXTERIOR = TMP_0(KK)+EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(KK))
-                     VAL_EB = BBFA_L*RPI_SIGMA*TMP_EXTERIOR**4
+                     VAL_EB = OPEN_BOUNDARY_BBF(TMP_EXTERIOR,IBND,BBFA_L)*RPI_SIGMA*TMP_EXTERIOR**4
                      IF (ABS(IOR)==1 .AND. II==I_BASE .AND. JJ>=1 .AND. JJ<=JBAR .AND. KK>=1 .AND. KK<=KBAR) &
                         GX_FB(1:BMAX,JJ,KK) = REAL(VAL_EB,FB)
                      IF (ABS(IOR)==2 .AND. JJ==J_BASE .AND. II>=1 .AND. II<=IBAR .AND. KK>=1 .AND. KK<=KBAR) &
@@ -9290,7 +9419,7 @@ BATCH_LOOP: DO WHILE (POS <= NA_GRP)
                   IF (VT%TMP_EXTERIOR>0._EB) THEN
                      TSI = T - T_BEGIN
                      TMP_EXTERIOR = TMP_0(KK)+EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(KK))
-                     VAL_EB = BBFA_L*RPI_SIGMA*TMP_EXTERIOR**4
+                     VAL_EB = OPEN_BOUNDARY_BBF(TMP_EXTERIOR,IBND,BBFA_L)*RPI_SIGMA*TMP_EXTERIOR**4
                      IF (ABS(IOR)==1 .AND. II==I_BASE .AND. JJ>=1 .AND. JJ<=JBAR .AND. KK>=1 .AND. KK<=KBAR) &
                         GX_EB(1:4,JJ,KK) = VAL_EB
                      IF (ABS(IOR)==2 .AND. JJ==J_BASE .AND. II>=1 .AND. II<=IBAR .AND. KK>=1 .AND. KK<=KBAR) &
@@ -10275,7 +10404,7 @@ IF (INIT_HRRPUV) THEN
                KAPPA_LOC = KAPPA_GAS(I,J,K)
                KFST4_LOC = KAPPA_LOC*FOUR_SIGMA*TMP(I,J,K)**4
                IF (Q_RAD_LOC>QR_CLIP) THEN
-                  VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                  VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                   RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + (Q_RAD_LOC+KAPPA_LOC*UII(I,J,K))*VOL
                   KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_LOC*VOL
                   KFST4_LOC = KFST4_LOC*RTE_SOURCE_CORRECTION_FACTOR
@@ -10366,7 +10495,7 @@ ELSE
                UII_LOC   = UII(I,J,K)
                KFST4_LOC = KAPPA_LOC*FOUR_SIGMA*TMP(I,J,K)**4
                IF (Q_RAD_LOC>QR_CLIP) THEN
-                  VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                  VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
                   RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + (Q_RAD_LOC+KAPPA_LOC*UII_LOC)*VOL
                   KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_LOC*VOL
                   KFST4_LOC = KFST4_LOC*RTE_SOURCE_CORRECTION_FACTOR

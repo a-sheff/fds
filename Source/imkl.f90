@@ -205,7 +205,7 @@ MODULE HYPRE_INTERFACE
    INTEGER, PARAMETER :: HYPRE_SOLVER_ID = 1                 ! Preconditioned Conjugate Gradient (PCG) solver
    INTEGER, PARAMETER :: HYPRE_PRECOND_ID = 2                ! Algebraic Multi-Grid (AMG) preconditioner
    INTEGER, PARAMETER :: HYPRE_SOLVER_MAXIT = 1000           ! Max iterations of PCG solver
-   REAL(KIND=8), PARAMETER :: HYPRE_SOLVER_TOL = 1.D-12      ! Solver tolerance
+   REAL(KIND=8), PARAMETER :: HYPRE_SOLVER_TOL = 1.D-14      ! Solver tolerance
    INTEGER, PARAMETER :: HYPRE_SOLVER_SETTWONORM = 1         ! 0=use L_Infty norm (max error) for convergence, 1=use L2 norm
    INTEGER, PARAMETER :: HYPRE_SOLVER_SETPRINTLEVEL = 0      ! 0=no output, 1=minimal, 2=verbose
    INTEGER, PARAMETER :: HYPRE_SOLVER_SETLOGGING = 0         ! 0=no logging, 1=solver stores intermediate info, norms, etc.
@@ -232,7 +232,7 @@ MODULE HYPRE_INTERFACE
    REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_STRONG_THRES_2D = 0.25D0 ! 2D Poisson strong threshold
    REAL(KIND=8), PARAMETER :: HYPRE_PRECOND_TRUNC_FACTOR    = 0.3D0  ! Interpolation truncation factor
    INTEGER, PARAMETER :: HYPRE_PRECOND_PMAXELMTS            = 4      ! Max interpolation elements per row
-   INTEGER, PARAMETER :: HYPRE_PRECOND_AGG_MIN_UNKH         = 100000 ! Min unknowns to enable 1-level aggressive coarsening (non-CC_IBM 3D)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_AGG_MIN_UNKH         = 100000 ! Min unknowns for 1-level agg. coarsening (non-CC_IBM 3D)
 #ifdef WITH_HYPRE_GPU
    INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE_ACTIVE = 8     ! PMIS coarsening (GPU-friendly)
    INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE_ACTIVE   = 18    ! L1-Jacobi smoother (GPU-friendly)

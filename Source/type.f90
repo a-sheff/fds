@@ -112,6 +112,10 @@ TYPE LAGRANGIAN_PARTICLE_CLASS_TYPE
 
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WQABS       !< Absorption efficiency factor array
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WQSCA       !< Scattering efficiency factor array
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WQABS_COLD  !< Polydisperse Mie absorption at 450 K LWIR smoke/droplet spectrum
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WQSCA_COLD  !< Polydisperse Mie scattering at 450 K LWIR smoke/droplet spectrum
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WQABS_FLAME !< Polydisperse Mie absorption at 1450 K luminous flame NIR spectrum
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: WQSCA_FLAME !< Polydisperse Mie scattering at 1450 K luminous flame NIR spectrum
 
    INTEGER :: SAMPLING_FACTOR             !< Reduce particle output by this factor
    INTEGER :: N_QUANTITIES                !< Number of output quantities for this class of particles
@@ -396,6 +400,36 @@ TYPE BOUNDARY_PROP2_TYPE
    REAL(EB) :: GLASS_T_CRACK=-1._EB  !< Time of crack initiation (s)
    INTEGER  :: GLASS_STATE=0         !< 0=intact, 1=cracked, 2=fallen out
 
+   ! Unified Test-Free Water Suppression boundary state
+
+   REAL(EB) :: M_WATER_FILM=0._EB    !< Conservative Eulerian free water film mass per unit area (kg/m2)
+   REAL(EB) :: TMP_WATER_FILM=293.15_EB !< Free water film temperature (K)
+   REAL(EB) :: M_PORE_WATER=0._EB    !< Immobilized capillary pore/char absorbed moisture MPUA (kg/m2)
+   REAL(EB) :: M_POOL_WATER=0._EB    !< Mixed/subsurface water mass in liquid pool upper layer (kg/m2)
+   REAL(EB) :: M_DEP_STEP=0._EB      !< Impinging droplet deposited mass per unit area in current step (kg/m2)
+   REAL(EB) :: H_DEP_STEP=0._EB      !< Impinging droplet deposited mass*temperature accumulator (kg*K/m2)
+   REAL(EB) :: M_DRIP_ACCUM=0._EB    !< Bottom-edge runoff mass awaiting drip particle re-injection (kg)
+   REAL(EB) :: QUENCH_FRACTION=0._EB !< Sub-grid axial quenched fraction f_q in [0,1]
+   REAL(EB) :: WET_FRACTION=0._EB    !< Effective wetted surface area fraction f_wet = f_q * f_riv in [0,1]
+   REAL(EB) :: GAMMA_FILM=0._EB      !< Local falling/spreading film mass flow per unit width (kg/m/s)
+   REAL(EB) :: MDOT_W_IMP=0._EB      !< Smoothed delivered/rundown water mass flux on boundary cell (kg/m2/s)
+   REAL(EB) :: MDOT_W_DIRECT=0._EB   !< Direct spray droplet impingement mass flux on boundary cell (kg/m2/s)
+   REAL(EB) :: TAU_BURN_EFF=0._EB    !< Conserved effective burning elapsed time on prescribed-HRRPUA surface (s)
+   REAL(EB) :: TMP_SUB_SUPP=0._EB    !< Fallback 2-node substrate interior temperature (K)
+   REAL(EB) :: TMP_DRY_SUPP=0._EB    !< Sub-grid unquenched dry-zone surface temperature (K)
+   REAL(EB) :: TMP_IR_EFF=-1._EB     !< 4th-power radiometric LWIR brightness temperature (K); <0 uses B1%TMP_F
+   REAL(EB) :: CARTON_MASS_USED=0._EB !< Cumulative consumed outer corrugated carton MPUA on CUP commodity (kg/m2)
+   REAL(EB) :: CARTON_BREACH=0._EB   !< Outer carton burn-through / delamination breach fraction in [0,1]
+   REAL(EB) :: CARTON_WET_DAMAGE=0._EB !< Anisotropic wet corrugated carton delamination damage in [0,1]
+   REAL(EB) :: CHAR_MPUA_AVAIL=0._EB !< Available oxidizable char mass per unit area (kg/m2)
+   REAL(EB) :: Q_CHAR_OX=0._EB       !< Heterogeneous oxygen-diffusive char oxidation heat flux (W/m2)
+   REAL(EB) :: TAU_FILM_NIR=1._EB    !< Hale-Querry 3-band NIR flame radiative transmittance through surface water film
+   REAL(EB) :: CHI_R_SURF=-1._EB     !< Post-breach local radiative fraction override (-1 = reaction default)
+   REAL(EB) :: PHI_CCFL=1._EB        !< Nada (1996) / Wallis counter-current flooding vertical quench factor in [0.05,1]
+   REAL(EB) :: Q_WFILM_1D=0._EB      !< Cached 1-D SOLID_HEAT_TRANSFER water film cooling flux across WALL_INCREMENT steps (W/m2)
+   LOGICAL  :: CHAR_SEEDED=.FALSE.   !< Whether initial thin char skin has been seeded on cellulosic bed
+   INTEGER  :: SUPP_STATE=0          !< 0=dry-unignited, 1=prewetted, 2=burning, 3=partial-quench, 4=quenched, 5=regrowth
+
 END TYPE BOUNDARY_PROP2_TYPE
 
 
@@ -449,6 +483,7 @@ TYPE LAGRANGIAN_PARTICLE_TYPE
    REAL(EB) :: ACCEL_Y=0._EB       !< Acceleration in y direction (m/s2)
    REAL(EB) :: ACCEL_Z=0._EB       !< Acceleration in z direction (m/s2)
    REAL(EB) :: RVC=-1._EB           !< Reciprocal of cell volume containing particle (1/m3)
+   REAL(EB) :: T_BREAKUP=0._EB     !< Elapsed aerodynamic deformation time above critical Weber number (s)
 
 END TYPE LAGRANGIAN_PARTICLE_TYPE
 
@@ -857,6 +892,8 @@ TYPE REACTION_TYPE
    REAL(EB) :: RT1_TROE                     !< TROE reaction 1/T1
    REAL(EB) :: T2_TROE                      !< TROE reaction T2
    REAL(EB) :: RT3_TROE                     !< TROE reaction 1/T3
+   REAL(EB) :: LAMINAR_FLAME_SPEED=0.40_EB  !< Handbook unstretched laminar flame speed S_L,0 (m/s)
+   REAL(EB) :: TAU_CHEM_DAMK=1.375E-3_EB    !< Chemical timescale alpha_th/S_L,0^2 for Damkohler extinction (s)
 
 END TYPE REACTION_TYPE
 
@@ -915,6 +952,8 @@ TYPE MATERIAL_TYPE
    LOGICAL :: ALLOW_SHRINKING                           !< The material can shrink as a result of reactions
    LOGICAL :: ALLOW_SWELLING                            !< The material can swell as a result of reactions
    LOGICAL :: ADJUST_H = .TRUE.                         !< Flag indicating whether the enthalpy needs to be adjusted
+   LOGICAL :: WATER_MISCIBLE = .FALSE.                  !< Polar liquid miscible with water (Raoult's-law dilution)
+   REAL(EB) :: TMP_FIRE_POINT = -1._EB                  !< Liquid fire point temperature (K); <0 auto-derived from TMP_BOIL
    CHARACTER(LABEL_LENGTH), DIMENSION(MAX_MATERIALS,MAX_REACTIONS) :: RESIDUE_MATL_NAME !< MATL_IDs of solid residues
    CHARACTER(LABEL_LENGTH), DIMENSION(MAX_SPECIES,MAX_REACTIONS) :: SPEC_ID !< SPEC_IDs of pyrolyzing gas species
    CHARACTER(MESSAGE_LENGTH) :: FYI='null'
@@ -1117,6 +1156,35 @@ TYPE SURFACE_TYPE
    REAL(EB) :: E_COEFFICIENT_RESIDUAL=0._EB          !< Shielded residual burning asymptote for E_COEFFICIENT in [0,1)
    REAL(EB) :: E_COEFFICIENT_DECAY_TAU=-1._EB        !< Optional dry-out recovery time constant for K_SUPPRESSION (s)
    REAL(EB) :: E_COEFFICIENT_MPUA_CRIT=0._EB         !< Critical minimum water MPUA before K_SUPPRESSION accumulates (kg/m2)
+   LOGICAL  :: WATER_SUPPRESSION_ACTIVE=.FALSE.      !< Active unified test-free water suppression on this surface
+   INTEGER  :: WALL_WATER_MODEL=0                    !< 0=legacy, 1=Eulerian film+pore, 2=upgraded Lagrangian+pore
+   INTEGER  :: HRRPUA_SUPP_MODEL=1                   !< 0=legacy, 1=thermal quench budget, 2=analytical E_w, 3=quasi-steady flux
+   INTEGER  :: MATERIAL_CLASS=0                      !< Handbook material preset class (MATL_CLASS_*)
+   REAL(EB) :: CONTACT_ANGLE_RAD=0.9599_EB           !< Virgin equilibrium water contact angle (rad)
+   REAL(EB) :: CONTACT_ANGLE_CHAR_RAD=0.3491_EB      !< Charred equilibrium water contact angle (rad)
+   REAL(EB) :: OPEN_POROSITY=0._EB                   !< Accessible surface open porosity for water uptake in [0,0.95]
+   REAL(EB) :: PORE_SORPTION_DEPTH=0._EB             !< Effective capillary water wicking depth (m)
+   REAL(EB) :: PORE_CAPACITY_MPUA=0._EB              !< Maximum immobilized pore moisture capacity (kg/m2)
+   REAL(EB) :: L_GASIFICATION=1.8E6_EB               !< Effective heat of gasification (J/kg)
+   REAL(EB) :: Q_CRIT_SUPP=1.2E4_EB                  !< Critical heat flux for sustained pyrolysis (W/m2)
+   REAL(EB) :: TMP_EXT_SUPP=550._EB                  !< Surface pyrolysis quench temperature threshold (K)
+   REAL(EB) :: TRP_SUPP=-1._EB                       !< Optional SFPE Handbook Thermal Response Parameter (kW*s^0.5/m2)
+   REAL(EB) :: EFFUSIVITY_SOLID=500._EB              !< Thermal effusivity sqrt(k*rho*c_p) (J/m2/K/s^0.5)
+   REAL(EB) :: K_SUPP_SUB=0.15_EB                    !< Fallback substrate conductivity (W/m/K)
+   REAL(EB) :: RHO_SUPP_SUB=500._EB                  !< Fallback substrate density (kg/m3)
+   REAL(EB) :: CP_SUPP_SUB=1400._EB                  !< Fallback substrate specific heat (J/kg/K)
+   REAL(EB) :: THICK_SUPP_SUB=0.004_EB               !< Fallback substrate thermal thickness (m)
+   REAL(EB) :: ASSEMBLY_VOID_FRACTION=0._EB          !< Open plan-view void fraction of homogenized crib/pallet in [0,1)
+   REAL(EB) :: ASSEMBLY_AREA_RATIO=1._EB             !< Exposed internal-to-plan area ratio of homogenized crib/pallet
+   REAL(EB) :: ASSEMBLY_PENETRATION=1._EB            !< Derived geometric internal water penetration factor in (0,1]
+   REAL(EB) :: SURFACE_ROUGHNESS_WET=-1._EB          !< Surface texture roughness k_s for Wenzel pinning & film drag (m)
+   REAL(EB) :: CONTACT_ANGLE_HYST_RAD=-1._EB         !< Contact-angle pinning hysteresis theta_adv - theta_rec (rad)
+   REAL(EB) :: OUTER_CARTON_MPUA=0._EB               !< Outer corrugated carton areal mass on CUP/CEP commodity (kg/m2)
+   REAL(EB) :: INNER_PLASTIC_HRR_MULT=1._EB          !< Post-breach inner Group A plastic HRRPUA multiplier (>=1)
+   REAL(EB) :: CARTON_DELAMINATION_TIME=45._EB       !< Characteristic wet corrugated starch delamination time (s)
+   LOGICAL  :: WATER_FILM_NIR_TRANSMISSION=.TRUE.    !< Hale-Querry 3-band NIR flame radiation transmission through film
+   LOGICAL  :: CHAR_OXIDATION_COUPLING=.TRUE.        !< Sub-grid O2-diffusive char oxidation & smoldering re-ignition
+   LOGICAL  :: HAS_EXPLICIT_O2_PYRO=.FALSE.          !< True when 1D MATL already defines an N_O2>0 oxidation reaction
    INTEGER :: GEOMETRY,BACKING,PROFILE,HEAT_TRANSFER_MODEL=0,NEAR_WALL_TURB_MODEL=5
    CHARACTER(LABEL_LENGTH) :: PART_ID
    CHARACTER(LABEL_LENGTH) :: ID,TEXTURE_MAP,LEAK_PATH_ID(2)
@@ -1195,7 +1263,7 @@ TYPE OMESH_TYPE
    TYPE (STORAGE_TYPE) :: CFACE_SEND_BUFFER,CFACE_RECV_BUFFER
    INTEGER :: N_CFACE_QUERY=0,N_CFACE_QUERY_DIM=0
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CFACE_QUERY_XYZ   !< Back-face intersection points (3,N) that NM needs NOM to resolve
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CFACE_QUERY_NBACK !< Back GEOMETRY triangle normal (3,N) used to orient the back CFACE search
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CFACE_QUERY_NBACK !< Back GEOMETRY triangle normal (3,N) to orient back CFACE search
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFACE_QUERY_FRONT !< Front CFACE index (in NM) associated with each query
 
    ! CC_IBM data exchange arrays:
@@ -2233,6 +2301,7 @@ TYPE DUCT_TYPE
    REAL(EB) :: RSUM_D_OLD                                 !< Prior timestep upstream specific gas constant (J/kg/K)
    REAL(EB) :: TAU=-1._EB                                 !< TANH or t2 ramp for flow
    REAL(EB) :: TMP_D=273.15_EB                            !< Upstream duct temperature (K)
+   REAL(EB) :: TMP_D_OLD=273.15_EB                        !< Prior timestep upstream duct temperature (K)
    REAL(EB) :: TOTAL_LOSS=0._EB                           !< Current flow loss in duct
    REAL(EB) :: VEL(4)=0._EB                               !< Velocity in duct (old,new,guess,previous) (m/s)
    REAL(EB) :: VOLUME_FLOW=1.E6_EB                        !< Current duct volume flow (m3/s)

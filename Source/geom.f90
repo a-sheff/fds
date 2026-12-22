@@ -5454,7 +5454,7 @@ INTEGER :: RESULT
 
 INTEGER :: MID, I, I1, I2, IP1, IP2, N, N1, N2
 
-IF (FIRST .GE. LAST) RETURN  ! only one element in list so don't need to sort
+IF (FIRST >= LAST) RETURN  ! only one element in list so don't need to sort
 
 ! FIRST .... LAST         original list
 ! FIRST ...  MID          first half of list

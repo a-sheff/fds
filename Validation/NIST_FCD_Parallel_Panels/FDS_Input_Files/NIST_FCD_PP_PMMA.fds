@@ -1,5 +1,5 @@
-! NIST Fire Calorimetry Database (FCD, DOI 10.18434/mds2-2314) — Vertical Upward Flame Spread on Parallel Panels
-! Run: 2.44 m tall FM 4910 parallel panels (0.60 m wide, 0.30 m spacing, 60 kW propane sand burner) — Cast Black PMMA.
+! NIST Fire Calorimetry Database (FCD, DOI 10.18434/mds2-2314) -- Vertical Upward Flame Spread on Parallel Panels
+! Run: 2.44 m tall FM 4910 parallel panels (0.60 m wide, 0.30 m spacing, 60 kW propane sand burner) -- Cast Black PMMA.
 ! Validates upward flame spread velocity, peak HRR, and wall heat flux for Burning_Rate_Chapter scatterplots.
 ! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, clean RAMPs, diagnostic SLCFs.
 

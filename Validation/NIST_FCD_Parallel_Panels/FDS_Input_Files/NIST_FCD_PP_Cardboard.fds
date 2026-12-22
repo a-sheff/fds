@@ -1,5 +1,5 @@
 ! NIST Fire Calorimetry Database (FCD, DOI 10.18434/mds2-2314) & FM Global Corrugated Cardboard Parallel Panels
-! Run: 2.44 m tall parallel panels (0.60 m wide, 0.30 m spacing, 60 kW propane burner) — Double-wall corrugated cardboard.
+! Run: 2.44 m tall parallel panels (0.60 m wide, 0.30 m spacing, 60 kW propane burner) -- Double-wall corrugated cardboard.
 ! Connects cellulosic pyrolysis kinetics to warehouse commodity flame spread for Burning_Rate_Chapter scatterplots.
 ! Hasenheide protocol: IDEAL=.TRUE., NFRAMES=90, clean RAMPs, diagnostic SLCFs.
 

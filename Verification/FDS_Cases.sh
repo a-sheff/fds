@@ -816,6 +816,21 @@ $QFDS -d Sprinklers_and_Sprays screen_drag_1.fds
 $QFDS -d Sprinklers_and_Sprays screen_drag_2.fds
 $QFDS -d Sprinklers_and_Sprays porous_media.fds
 $QFDS -d Sprinklers_and_Sprays water_evap_1_const_gamma.fds
+$QFDS -d Sprinklers_and_Sprays glass_bulb_vs_link_activation.fds
+$QFDS -p 2 -d Sprinklers_and_Sprays eulerian_film_corner_drip.fds
+$QFDS -d Sprinklers_and_Sprays subgrid_quench_front_ir.fds
+$QFDS -d Sprinklers_and_Sprays subgrid_quench_dx100mm.fds
+$QFDS -d Sprinklers_and_Sprays subgrid_quench_dx075mm.fds
+$QFDS -d Sprinklers_and_Sprays subgrid_quench_dx050mm.fds
+$QFDS -d Sprinklers_and_Sprays subgrid_quench_dx025mm.fds
+$QFDS -d Sprinklers_and_Sprays thermal_quench_fuel_budget.fds
+$QFDS -d Sprinklers_and_Sprays liquid_pool_suppression_regimes.fds
+$QFDS -p 3 -d Sprinklers_and_Sprays spray_plume_breakup_coalescence.fds
+$QFDS -d Sprinklers_and_Sprays carton_wet_delamination_cup_cep.fds
+$QFDS -d Sprinklers_and_Sprays char_oxidation_smoldering_reignition.fds
+$QFDS -d Sprinklers_and_Sprays countercurrent_quench_flooding.fds
+$QFDS -d Sprinklers_and_Sprays spray_quenched_cold_smoke_co.fds
+$QFDS -d Sprinklers_and_Sprays droplet_impingement_castanet_ir.fds
 
 $QFDS -d Scalar_Analytical_Solution pulsating_FL0_16.fds
 $QFDS -d Scalar_Analytical_Solution pulsating_FL0_32.fds

@@ -1078,7 +1078,7 @@ ENDIF K_DNS_OR_LES
 
 ! Compute k*dT/dx, etc
 
-IF (.NOT.TENSOR_DIFFUSIVITY .AND. .NOT.CYLINDRICAL .AND. DIVG_USE_ZSLAB_FUSION()) THEN
+IF (.NOT.TENSOR_DIFFUSIVITY .AND. .NOT.CYLINDRICAL .AND. .NOT.CC_IBM .AND. DIVG_USE_ZSLAB_FUSION()) THEN
 
    CALL DIVG_THERM_CONDUCTION_ZSLAB(M_CUR)
 
@@ -1608,7 +1608,18 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
          CASE(-3); RHO_H_S_F = FZ_H_S(BC%II  ,BC%JJ  ,BC%KK-1)
       END SELECT
       DU = (RHO_H_S_F - RHO_H_S_P(BC%IIG,BC%JJG,BC%KKG))*UVW_SAVE(IW)
-      U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) - SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+      IF (CYLINDRICAL .AND. ABS(BC%IOR)==1) THEN
+         IF (BC%IOR==1) THEN
+            U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) - &
+                                                      DU*R(BC%IIG-1)*RRN(BC%IIG)*B1%RDN
+         ELSE
+            U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) + &
+                                                      DU*R(BC%IIG)*RRN(BC%IIG)*B1%RDN
+         ENDIF
+      ELSE
+         U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) - &
+                                                   SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+      ENDIF
       CYCLE WALL_LOOP
    ENDIF
 
@@ -1710,7 +1721,18 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
    END SELECT
 
    DU = (B1%RHO_F*H_S - RHO_H_S_P(BC%IIG,BC%JJG,BC%KKG))*UN
-   U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) - SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+   IF (CYLINDRICAL .AND. ABS(BC%IOR)==1) THEN
+      IF (BC%IOR==1) THEN
+         U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) - &
+                                                   DU*R(BC%IIG-1)*RRN(BC%IIG)*B1%RDN
+      ELSE
+         U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) + &
+                                                   DU*R(BC%IIG)*RRN(BC%IIG)*B1%RDN
+      ENDIF
+   ELSE
+      U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_H_S(BC%IIG,BC%JJG,BC%KKG) - &
+                                                SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+   ENDIF
 
 ENDDO WALL_LOOP
 
@@ -1730,13 +1752,14 @@ DO K=1,KBAR
          DV_M = 0._EB
          DW_P = 0._EB
          DW_M = 0._EB
-         IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_H_S(I,J,K)   - RHO_H_S_P(I,J,K))*UU(I,J,K)
-         IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_H_S(I-1,J,K) - RHO_H_S_P(I,J,K))*UU(I-1,J,K)
+         IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_H_S(I,J,K)   - RHO_H_S_P(I,J,K))*UU(I,J,K)*R(I)
+         IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_H_S(I-1,J,K) - RHO_H_S_P(I,J,K))*UU(I-1,J,K)*R(I-1)
          IF (CELL(IC)%WALL_INDEX( 2)==0) DV_P = (FY_H_S(I,J,K)   - RHO_H_S_P(I,J,K))*VV(I,J,K)
          IF (CELL(IC)%WALL_INDEX(-2)==0) DV_M = (FY_H_S(I,J-1,K) - RHO_H_S_P(I,J,K))*VV(I,J-1,K)
          IF (CELL(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_H_S(I,J,K)   - RHO_H_S_P(I,J,K))*WW(I,J,K)
          IF (CELL(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_H_S(I,J,K-1) - RHO_H_S_P(I,J,K))*WW(I,J,K-1)
-         DP(I,J,K) = DP(I,J,K) - (U_DOT_DEL_RHO_H_S(I,J,K) + (DU_P-DU_M)*RDX(I) + (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K))
+         DP(I,J,K) = DP(I,J,K) - (U_DOT_DEL_RHO_H_S(I,J,K) + (DU_P-DU_M)*RDX(I)*RRN(I) + &
+                                  (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K))
       ENDDO
    ENDDO
 ENDDO
@@ -2221,7 +2244,18 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
    END SELECT
 
    DU = (RHO_Z_F - RHOP(BC%IIG,BC%JJG,BC%KKG)*ZZP(BC%IIG,BC%JJG,BC%KKG,N))*UN
-   U_DOT_DEL_RHO_Z(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_Z(BC%IIG,BC%JJG,BC%KKG) - SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+   IF (CYLINDRICAL .AND. ABS(BC%IOR)==1) THEN
+      IF (BC%IOR==1) THEN
+         U_DOT_DEL_RHO_Z(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_Z(BC%IIG,BC%JJG,BC%KKG) - &
+                                                 DU*R(BC%IIG-1)*RRN(BC%IIG)*B1%RDN
+      ELSE
+         U_DOT_DEL_RHO_Z(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_Z(BC%IIG,BC%JJG,BC%KKG) + &
+                                                 DU*R(BC%IIG)*RRN(BC%IIG)*B1%RDN
+      ENDIF
+   ELSE
+      U_DOT_DEL_RHO_Z(BC%IIG,BC%JJG,BC%KKG) = U_DOT_DEL_RHO_Z(BC%IIG,BC%JJG,BC%KKG) - &
+                                              SIGN(1._EB,REAL(BC%IOR,EB))*DU*B1%RDN
+   ENDIF
 
 ENDDO WALL_LOOP
 
@@ -2241,13 +2275,13 @@ DO K=1,KBAR
          DV_M = 0._EB
          DW_P = 0._EB
          DW_M = 0._EB
-         IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_ZZ(I,J,K,N)   - RHO_Z_C)*UU(I,J,K)
-         IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_ZZ(I-1,J,K,N) - RHO_Z_C)*UU(I-1,J,K)
+         IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_ZZ(I,J,K,N)   - RHO_Z_C)*UU(I,J,K)*R(I)
+         IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_ZZ(I-1,J,K,N) - RHO_Z_C)*UU(I-1,J,K)*R(I-1)
          IF (CELL(IC)%WALL_INDEX( 2)==0) DV_P = (FY_ZZ(I,J,K,N)   - RHO_Z_C)*VV(I,J,K)
          IF (CELL(IC)%WALL_INDEX(-2)==0) DV_M = (FY_ZZ(I,J-1,K,N) - RHO_Z_C)*VV(I,J-1,K)
          IF (CELL(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_ZZ(I,J,K,N)   - RHO_Z_C)*WW(I,J,K)
          IF (CELL(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_ZZ(I,J,K-1,N) - RHO_Z_C)*WW(I,J,K-1)
-         U_DEL_Z = U_DOT_DEL_RHO_Z(I,J,K) + (DU_P-DU_M)*RDX(I) + (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K)
+         U_DEL_Z = U_DOT_DEL_RHO_Z(I,J,K) + (DU_P-DU_M)*RDX(I)*RRN(I) + (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K)
          IF (U_DOT_DEL_RHO_Z(I,J,K)/=0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
          CALL GET_SENSIBLE_ENTHALPY_Z(N,TMP(I,J,K),H_S)
          DP(I,J,K) = DP(I,J,K) + (SM%RCON/RSUM(I,J,K) - H_S*R_H_G(I,J,K))* &
@@ -2727,6 +2761,7 @@ INTEGER :: N
 
 DIVG_CAN_USE_ADV_ZSLAB = .FALSE.
 IF (.NOT.DIVG_USE_ZSLAB_FUSION()) RETURN
+IF (CC_IBM .OR. CYLINDRICAL) RETURN
 IF (IBAR < 1 .OR. JBAR < 1 .OR. KBAR < 1) RETURN
 
 SELECT CASE (I_FLUX_LIMITER)

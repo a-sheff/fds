@@ -1736,7 +1736,7 @@ ELSE
    ELSE
      C_BLK  => C_BLK_STK(:,1:N)
      CH_BLK => CH_BLK_STK(:,1:N)
-   END IF
+   ENDIF
    !$OMP DO SCHEDULE(STATIC)
    DO M_START = 1, M, M_BLK
      M_END = MIN(M_START + M_BLK - 1, M)
@@ -3953,7 +3953,7 @@ ELSE
    ELSE
      C_BLK  => C_BLK_STK(:,1:N)
      CH_BLK => CH_BLK_STK(:,1:N)
-   END IF
+   ENDIF
    !$OMP DO SCHEDULE(STATIC)
    DO M_START = 1, M, M_BLK
      M_END = MIN(M_START + M_BLK - 1, M)

@@ -113,6 +113,7 @@ DO K=1,KBAR
          INV_MU = 1._EB/MU_G
          ! Kn=2 lambda/d, lambda has sqrt(1/2). kn_fac has 2*sqrt(1/2)=sqrt(4/2)=sqrt(2)
          KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G
+         K_G = 0._EB
          IF (THERMOPHORETIC_SETTLING) THEN
             DTDN = -(TMP(I+1,J,K)-TMP(I,J,K))*RDXN(I)
             CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
@@ -175,6 +176,7 @@ DO K=1,KBAR
          CALL GET_VISCOSITY(ZZ_GET,MU_G,TMP_G)
          INV_MU = 1._EB/MU_G
          KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G
+         K_G = 0._EB
          IF (THERMOPHORETIC_SETTLING) THEN
             DTDN = -(TMP(I,J+1,K)-TMP(I,J,K))*RDYN(J)
             CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
@@ -237,6 +239,7 @@ DO J=1,JBAR
          CALL GET_VISCOSITY(ZZ_GET,MU_G,TMP_G)
          INV_MU = 1._EB/MU_G
          KN_FAC = SQRT(2._EB*PI/(PRES_G*RHO_G))*MU_G
+         K_G = 0._EB
          IF (THERMOPHORETIC_SETTLING) THEN
             DTDN = -(TMP(I,J,K+1)-TMP(I,J,K))*RDZN(K)
             CALL GET_CONDUCTIVITY(ZZ_GET,K_G,TMP_G)
@@ -684,7 +687,9 @@ VEL = SQRT(LP%U**2 + LP%V**2 + LP%W**2)
 R_D = LP%RADIUS
 VOL = 1._EB/LP%RVC
 FRAC = MIN(1._EB,VEL*DT_P*MIN(VOL**TWTH,LP%PWT*PI*R_D**2)/VOL)
-VREL = SQRT((LP%U - U(IIG,JJG,KKG))**2 + (LP%V - V(IIG,JJG,KKG))**2 + (LP%W - W(IIG,JJG,KKG))**2)
+VREL = SQRT((LP%U - 0.5_EB*(U(IIG,JJG,KKG)+U(IIG-1,JJG,KKG)))**2 + &
+            (LP%V - 0.5_EB*(V(IIG,JJG,KKG)+V(IIG,JJG-1,KKG)))**2 + &
+            (LP%W - 0.5_EB*(W(IIG,JJG,KKG)+W(IIG,JJG,KKG-1)))**2)
 RE  = RHO(IIG,JJG,KKG)*VREL*2._EB*R_D/MU_G
 
 DO NS=1, N_TRACKED_SPECIES
