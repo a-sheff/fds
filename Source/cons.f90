@@ -351,6 +351,7 @@ LOGICAL :: STORE_LS_SPREAD_RATE=.FALSE.             !< Flag for outputting local
 LOGICAL :: TEST_NEW_CHAR_MODEL=.FALSE.              !< Flag to envoke new char model
 LOGICAL :: FLUX_LIMITER_MW_CORRECTION=.TRUE.        !< Flag for MW correction ensure consistent equation of state at face
 LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kinetic energy model from Pope model spectrum
+LOGICAL :: STOP_FILE_READ=.FALSE.                   !< Flag indicating a stop file has been read in
 LOGICAL :: CEILING_JET_TURB_MODEL=.FALSE.           !< P6: Opt-in grid-convergent tunnel ceiling-jet turbulence refinement
 LOGICAL :: WALL_SIMD_BATCH=.FALSE.                  !< Use opt-in SoA SIMD batched Thomas solver for 1D inert wall conduction
 
@@ -458,6 +459,7 @@ REAL(EB), PARAMETER :: K_BOLTZMANN=1.3806488E-23_EB         !< Parameter in soot
 REAL(EB), PARAMETER :: EARTH_OMEGA=7.272205216643040e-05_EB !< Earth rotation rate [radians/s] = 2*pi/(24*3600)
 REAL(EB), PARAMETER :: VON_KARMAN_CONSTANT=0.41_EB          !< von Karman constant
 REAL(EB), PARAMETER :: BTILDE_ROUGH=8.5_EB                  !< Fully rough B(s+) in wall model
+REAL(EB), PARAMETER :: ROUGHNESS_Z0_RATIO=32.62_EB          !< Sand-grain to aerodynamic roughness ratio
 
 ! Parameters associated with parallel mode
 
@@ -558,7 +560,21 @@ CHARACTER(LABEL_LENGTH) :: EXTINCTION_MODEL='null'
 
 LOGICAL, ALLOCATABLE, DIMENSION(:) :: RADIATION_COMPLETED  !< Indicates that the radiation field is completely updated
 
-LOGICAL :: RANDOM_ROTATION=.FALSE.                         !< If TRUE, randomly rotate solid angles each full RTE solve
+LOGICAL :: RANDOM_ROTATION=.TRUE.                           !< If TRUE, randomly rotate solid angles each full RTE solve
+                                                            !< (default, except for 2D and cylindrical cases)
+LOGICAL :: RADIATION_AVERAGE=.FALSE.                        !< Apply filtered sources and matched boundary fluxes
+                                                            !< (default with RANDOM_ROTATION)
+CHARACTER(100) :: RADIATION_AVERAGE_OFF_REASON=''           !< Why the running average is off (written to the .out file)
+REAL(EB) :: RADIATION_SMOOTHING_FACTOR=0.99833_EB !< EXPONENTIAL filter: weight f of the previous mean, M=f*M+(1-f)*x
+REAL(EB) :: RADIATION_SMOOTHING_TIME=-1._EB       !< EXPONENTIAL filter: if >0, f=MAX(0,1-dt/time) (internal seconds)
+                                                   !< and overrides the factor
+LOGICAL :: DYNAMIC_RAD_AVERAGE=.FALSE.             !< EXPONENTIAL filter: keep the averaged total emission within DELTA of
+                                                   !< the current total emission (band), one weight for all meshes
+REAL(EB) :: DYNAMIC_RAD_AVERAGE_DELTA=0.05_EB      !< Allowed relative lag of the averaged total emission (band half-width)
+REAL(EB) :: RAD_DYNAMIC_WGT=-1._EB                 !< Weight of the current radiation update; <0: static weight only
+REAL(EB) :: RAD_DYNAMIC_E_MEAN=-1._EB              !< Averaged total emission (W, gas and solid surfaces); <0: not started
+REAL(EB) :: RAD_DYNAMIC_VAR=1._EB                  !< Sum of the squared sample weights of the average, 1/(effective
+                                                   !< number of radiation solves in the average)
 LOGICAL :: ALLOW_RANDOM_RADIATION_ROTATION=.FALSE.         !< A derived variable, to block random rotation fo cyl and 2d cases
 LOGICAL :: RAY_TRACE_DEVC=.FALSE.                          !< True if any DEVC requests opt-in backward ray-tracing
 
@@ -566,7 +582,10 @@ INTEGER :: NUMBER_SPECTRAL_BANDS=0                         !< Number of waveleng
 INTEGER :: NUMBER_RADIATION_ANGLES=0                       !< Number of solid angles over which radiation is solved
 INTEGER :: ANGLE_INCREMENT=0                               !< Indicates how many radiation angles are updated in one time step
 INTEGER :: RADIATION_ITERATIONS=1                          !< Number of times to repeat radiation solve in a single time step
+LOGICAL :: KBA_SWEEP=.TRUE.                                !< Pipeline each angle's sweep across meshes in upwind order (KBA)
+CHARACTER(100) :: KBA_SWEEP_OFF_REASON=''                  !< Why KBA_SWEEP is off (written to the .out file)
 INTEGER :: INITIAL_RADIATION_ITERATIONS                    !< Number of radiation solves before time stepping starts
+INTEGER :: RAD_DIFF_SCHEME=1                               !< FVM spatial differencing: 1=STEP, 2=DIAMOND, 3=EXPONENTIAL
 INTEGER :: RAY_TRACE_RAYS=512                              !< Number of cosine-weighted QMC rays per ray-traced DEVC
 
 REAL(EB) :: RTE_SOURCE_CORRECTION_FACTOR=1._EB   !< Multiplicative factor used in correcting RTE source term
@@ -1149,6 +1168,7 @@ REAL(EB) :: NRA_ACT_VZ_SUM=0._EB       !< Time-summed volume-weighted z moment o
 REAL(EB) :: NRA_ACT_VZ2_SUM=0._EB      !< Time-summed volume-weighted z^2 moment of active flame (m5)
 
 INTEGER :: TIME_STEP_INCREMENT    !< Frequency of calls to radiation solver
+INTEGER :: BAND_INCREMENT = 1      !< Spectral band cycling increment for multi-band / WSGG models
 INTEGER :: RADIATION_DT_MAX_MULT=4 !< Maximum cadence multiplier on TIME_STEP_INCREMENT for calm/far-field meshes
 INTEGER :: NMIEANG                !< Number of angle bins in forward scattering integration
 INTEGER :: NRDMIE                 !< Number of particle radii in Mie calculations
@@ -1163,6 +1183,7 @@ INTEGER :: RADIATION_BG_ANGLE_INCREMENT=5 !< Background angular stride for sourc
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: AUTO_PATH_LENGTH = .FALSE. !< Parameter-free local absorber-scale multi-table gray RADCAL closure
 LOGICAL :: ADAPTIVE_RADIATION_STEPPING=.FALSE. !< Opt-in fast emission refresh and per-mesh adaptive radiation cadence
 LOGICAL :: QUASI_RANDOM_ROTATION=.FALSE. !< Use low-discrepancy R3 Kronecker sequence for radiation angle rotation
 LOGICAL :: FARFIELD_RADIATION_COARSEN = .FALSE. !< Use 2x2x2 coarsened RTE on eligible far-field meshes

@@ -16,7 +16,7 @@ SUNDIALS_VERSION=v7.5.0
 
 ifeq ($(shell echo "check_quotes"),"check_quotes")
 # windows
-  IS_WINDOWS := 1
+  IS_WINDOWS ?= 1
   GIT_HASH := $(shell ..\Scripts\githash)
   GIT_STAT := $(shell ..\Scripts\gitstat)
   GIT_DATE := $(shell ..\Scripts\gitlog)
@@ -26,7 +26,7 @@ ifeq ($(shell echo "check_quotes"),"check_quotes")
   endif
 else
 # linux/osx
-  IS_WINDOWS := 0
+  IS_WINDOWS ?= 0
   SHELL:=/bin/bash
   ifndef HOST_ARCH
     HOST_ARCH := $(shell uname -m)
@@ -661,7 +661,7 @@ else
 endif
 
 # Portable AVX2+FMA+BMI2 baseline for x86_64 Linux GNU Release builds (gated by HOST_ARCH so ARM64 never breaks)
-ifneq ($(filter x86_64 amd64,$(HOST_ARCH)),)
+ifneq ($(filter x86_64 amd64 AMD64,$(HOST_ARCH)),)
   GNU_LINUX_ARCH ?= -march=x86-64-v3
 else
   GNU_LINUX_ARCH ?=
@@ -900,7 +900,7 @@ pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o m
 pfft_amrex.o : prec.o cons.o type.o mesh.o pois.o pres.o m_fds_accel.o
 init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o m_fds_accel.o
 dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o aio_mod.o
-read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o
+read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o turb.o
 divg.o : func.o prec.o cons.o type.o mesh.o mass.o ccib.o m_apple_gpu.o m_omp_target_gpu.o
 main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pfft_amrex.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o m_fds_accel.o m_mpi_shm.o aio_mod.o m_apple_gpu.o m_omp_target_gpu.o
 
@@ -946,7 +946,7 @@ pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.o
 pfft_amrex.obj : prec.obj cons.obj type.obj mesh.obj pois.obj pres.obj m_fds_accel.obj
 init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj m_fds_accel.obj
 dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj aio_mod.obj
-read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj
+read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj turb.obj
 divg.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj ccib.obj m_apple_gpu.obj m_omp_target_gpu.obj
 main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pfft_amrex.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj m_fds_accel.obj m_mpi_shm.obj aio_mod.obj m_apple_gpu.obj m_omp_target_gpu.obj
 

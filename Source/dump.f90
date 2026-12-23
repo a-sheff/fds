@@ -2852,6 +2852,7 @@ TYPE(SPECIES_MIXTURE_TYPE),POINTER :: SM
 TYPE(PROPERTY_TYPE), POINTER :: PY
 TYPE(ISOSURFACE_FILE_TYPE), POINTER :: IS
 TYPE(BOUNDARY_FILE_TYPE), POINTER :: BF
+TYPE(VENTS_TYPE), POINTER :: VT
 TYPE(DEVICE_TYPE), POINTER :: DV
 TYPE(SLICE_TYPE), POINTER :: SL
 TYPE(MATERIAL_TYPE),POINTER :: ML
@@ -3579,6 +3580,22 @@ PROPERTY_LOOP: DO N=1,N_PROP
    WRITE(LU_OUTPUT,'(A,A   )') '     Smokeview ID                ', TRIM(PY%SMOKEVIEW_ID(1))
 ENDDO PROPERTY_LOOP
 
+! Report the eddy shape in principal-stress coordinates for each turbulent vent section.
+
+IF (SYNTHETIC_EDDY_METHOD) THEN
+   WRITE(LU_OUTPUT,'(//A/)') ' Synthetic Eddy Method'
+   DO NM=1,NMESHES
+      M => MESHES(NM)
+      DO N=1,M%N_VENT
+         VT => M%VENTS(N)
+         IF (VT%N_EDDY==0) CYCLE
+         WRITE(LU_OUTPUT,'(A,I0,2A)') '    Mesh ',NM,', VENT: ',TRIM(VT%ID)
+         WRITE(LU_OUTPUT,'(A,ES13.5)') '    EDDY_GAMMA2: ',VT%EDDY_GAMMA2
+         WRITE(LU_OUTPUT,'(A,3ES13.5)') '    Principal eddy lengths (m): ',VT%L_EDDY
+      ENDDO
+   ENDDO
+ENDIF
+
 ! Write out maximum and minimum density and temperature
 
 WRITE(LU_OUTPUT,'(//A/)')       ' Cut-off Density and Temperature'
@@ -3665,6 +3682,32 @@ WRITE_RADIATION: IF (RADIATION .AND. ALLOCATED(RSA)) THEN
    WRITE(LU_OUTPUT,'(A,I4)')   '   Number of control angles ', NUMBER_RADIATION_ANGLES
    WRITE(LU_OUTPUT,'(A,I4)')   '   Time step increment      ', TIME_STEP_INCREMENT
    WRITE(LU_OUTPUT,'(A,I4)')   '   Angle increment          ', ANGLE_INCREMENT
+   IF (ALLOW_RANDOM_RADIATION_ROTATION) THEN
+      WRITE(LU_OUTPUT,'(A)')   '   Random rotation            on'
+   ELSE
+      WRITE(LU_OUTPUT,'(A)')   '   Random rotation            off'
+   ENDIF
+   SELECT CASE (RAD_DIFF_SCHEME)
+      CASE (1) ; WRITE(LU_OUTPUT,'(A)') '   Spatial differencing       STEP'
+      CASE (2) ; WRITE(LU_OUTPUT,'(A)') '   Spatial differencing       DIAMOND'
+      CASE (3) ; WRITE(LU_OUTPUT,'(A)') '   Spatial differencing       EXPONENTIAL'
+   END SELECT
+   IF (RADIATION_AVERAGE .AND. RADIATION_SMOOTHING_TIME>0._EB) THEN
+      WRITE(LU_OUTPUT,'(A,ES9.2,A)') '   Running average            EXPONENTIAL, smoothing time ', &
+                                     RADIATION_SMOOTHING_TIME*TIME_SHRINK_FACTOR,' s'
+   ELSEIF (RADIATION_AVERAGE) THEN
+      WRITE(LU_OUTPUT,'(A,F8.5)') '   Running average            EXPONENTIAL, smoothing factor ',RADIATION_SMOOTHING_FACTOR
+   ELSE
+      WRITE(LU_OUTPUT,'(3A)')  '   Running average            off (',TRIM(RADIATION_AVERAGE_OFF_REASON),')'
+   ENDIF
+   IF (RADIATION_AVERAGE .AND. DYNAMIC_RAD_AVERAGE) &
+      WRITE(LU_OUTPUT,'(A,F6.3,A)') '   Dynamic smoothing          on, delta ',DYNAMIC_RAD_AVERAGE_DELTA, &
+                                    ' (band on the averaged total emission, restart floor; CHID_rad_tau.csv)'
+   IF (KBA_SWEEP) THEN
+      WRITE(LU_OUTPUT,'(A)')   '   KBA sweep                  on'
+   ELSE
+      WRITE(LU_OUTPUT,'(3A)')  '   KBA sweep                  off (',TRIM(KBA_SWEEP_OFF_REASON),')'
+   ENDIF
    IF (ALLOCATED(THETA_LIMIT)) THEN
       WRITE(LU_OUTPUT,'(A,A)')    '   Angular weighting        ', TRIM(ANGULAR_WEIGHTING)
       WRITE(LU_OUTPUT,'(A,F6.2)') '   Equatorial concentration ', ANGULAR_WEIGHT_ALPHA
@@ -3847,6 +3890,15 @@ WRITE(LU_CORE(NM)) RHO
 WRITE(LU_CORE(NM)) TMP
 WRITE(LU_CORE(NM)) Q
 WRITE(LU_CORE(NM)) QR
+! Radiation running average: a record saying whether the average was on and whether the mean G follows, written either
+! way so that a restart can continue, start again, or skip the average.
+WRITE(LU_CORE(NM)) RADIATION_AVERAGE,ALLOCATED(MESHES(NM)%UII_MEAN)
+IF (RADIATION_AVERAGE) THEN
+   WRITE(LU_CORE(NM)) RADIATION_SMOOTHING_FACTOR,RADIATION_SMOOTHING_TIME,DYNAMIC_RAD_AVERAGE,DYNAMIC_RAD_AVERAGE_DELTA
+   WRITE(LU_CORE(NM)) MESHES(NM)%RAD_AVG_DURATION,MESHES(NM)%RAD_AVG_TIME,RAD_DYNAMIC_E_MEAN,RAD_DYNAMIC_VAR
+   IF (ALLOCATED(MESHES(NM)%UII_MEAN)) WRITE(LU_CORE(NM)) MESHES(NM)%UII_MEAN
+   IF (ALLOCATED(MESHES(NM)%UIID_MEAN)) WRITE(LU_CORE(NM)) MESHES(NM)%UIID_MEAN   ! band models (same input on restart)
+ENDIF
 WRITE(LU_CORE(NM)) CHI_R
 WRITE(LU_CORE(NM)) UII
 IF (RADIATION) WRITE(LU_CORE(NM)) UIID
@@ -4080,20 +4132,16 @@ END SUBROUTINE DUMP_RESTART
 SUBROUTINE READ_RESTART(T,DT,NM)
 
 USE COMP_FUNCTIONS, ONLY: SHUTDOWN
-USE ISO_C_BINDING, ONLY: C_SIZE_T
-USE ASYNC_IO_MODULE, ONLY: AIO_BUFFER_TYPE,AIO_IS_ENABLED,AIO_BUF_INIT,AIO_BUF_APPEND_REC_FB_SCALAR, &
-                           AIO_BUF_APPEND_REC_FB_1D,AIO_BUF_APPEND_REC_FB_2D_SUB,AIO_BUF_APPEND_REC_FB_3D_SUB, &
-                           AIO_BUF_APPEND_REC_FB_CONST,AIO_BUF_APPEND_REC_FB_3VEC,AIO_BUF_APPEND_REC_INT_SCALAR, &
-                           AIO_BUF_APPEND_REC_INT_1D,AIO_SUBMIT_BUFFER
+USE RADCONS, ONLY: WIDE_BAND_MODEL,WSGG_MODEL
 USE MEMORY_FUNCTIONS, ONLY: REALLOCATE,PACK_PARTICLE,PACK_WALL,PACK_THIN_WALL,PACK_CFACE,ALLOCATE_STORAGE
 USE RADCONS, ONLY: QMC_ROT_INDEX
 REAL(EB), INTENT(OUT) :: T,DT
-REAL(EB) :: STIME
+REAL(EB) :: STIME,RAD_SMOOTHING_FACTOR,RAD_SMOOTHING_TIME,RAD_DYNAMIC_DELTA
 INTEGER :: NOM,N,N_T_E_MAX,IP,CLASS_INDEX,IW,ITW,SURF_INDEX,ICF,RC,IC,LC,I_DONE,I_CH,N_CHUNK,RC_TOT,IC_TOT,LC_TOT
 INTEGER, ALLOCATABLE, DIMENSION(:) :: META1
 INTEGER, ALLOCATABLE, DIMENSION(:,:) :: META2
 INTEGER, INTENT(IN) :: NM
-LOGICAL :: EX
+LOGICAL :: EX,RAD_AVG_IN_FILE,RAD_HISTORY,RAD_DYNAMIC
 CHARACTER(MESSAGE_LENGTH) :: MESSAGE
 TYPE(OMESH_TYPE), POINTER :: M2
 TYPE(DUCT_TYPE), POINTER :: DU
@@ -4136,6 +4184,35 @@ READ(LU_RESTART(NM))  RHO
 READ(LU_RESTART(NM))  TMP
 READ(LU_RESTART(NM))  Q
 READ(LU_RESTART(NM))  QR
+! Radiation running average. If the restart file has no average, it starts again at the restart time (the clock is set
+! once T is known, below). If the file has an average but the average is now off, its records are skipped.
+READ(LU_RESTART(NM)) RAD_AVG_IN_FILE,RAD_HISTORY
+IF (RAD_AVG_IN_FILE .AND. .NOT.RADIATION_AVERAGE) THEN
+   READ(LU_RESTART(NM))  ! filter settings
+   READ(LU_RESTART(NM))  ! averaging time
+   IF (RAD_HISTORY) READ(LU_RESTART(NM))   ! mean G
+ELSEIF (.NOT.RAD_AVG_IN_FILE .AND. RADIATION_AVERAGE) THEN
+   IF (NM==1) WRITE(LU_ERR,'(A)') 'WARNING: The restart file has no radiation running average. It starts again at '//&
+                                  'the restart time.'
+ELSEIF (RAD_AVG_IN_FILE) THEN
+   READ(LU_RESTART(NM)) RAD_SMOOTHING_FACTOR,RAD_SMOOTHING_TIME,RAD_DYNAMIC,RAD_DYNAMIC_DELTA
+   IF (RAD_SMOOTHING_FACTOR/=RADIATION_SMOOTHING_FACTOR .OR. &
+       RAD_SMOOTHING_TIME/=RADIATION_SMOOTHING_TIME .OR. (RAD_DYNAMIC.NEQV.DYNAMIC_RAD_AVERAGE) .OR. &
+       (DYNAMIC_RAD_AVERAGE .AND. RAD_DYNAMIC_DELTA/=DYNAMIC_RAD_AVERAGE_DELTA)) THEN
+      CALL SHUTDOWN('ERROR: Keep the radiation averaging settings unchanged on restart.', &
+                    PROCESS_0_ONLY=.FALSE.) ; RETURN
+   ENDIF
+   ! The averaged total emission and the variance of DYNAMIC_RAD_AVERAGE are global: the same in every mesh file
+   READ(LU_RESTART(NM)) MESHES(NM)%RAD_AVG_DURATION,MESHES(NM)%RAD_AVG_TIME,RAD_DYNAMIC_E_MEAN,RAD_DYNAMIC_VAR
+   IF (RAD_HISTORY) THEN
+      ALLOCATE(MESHES(NM)%UII_MEAN, MOLD=QR)
+      READ(LU_RESTART(NM)) MESHES(NM)%UII_MEAN
+      IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
+         ALLOCATE(MESHES(NM)%UIID_MEAN, MOLD=UIID)
+         READ(LU_RESTART(NM)) MESHES(NM)%UIID_MEAN
+      ENDIF
+   ENDIF
+ENDIF
 READ(LU_RESTART(NM))  CHI_R
 READ(LU_RESTART(NM))  UII
 IF (RADIATION) READ(LU_RESTART(NM)) UIID
@@ -4171,6 +4248,7 @@ READ(LU_RESTART(NM)) STIME,ICYC,BC_CLOCK,WALL_COUNTER,DT, &
                      RTE_SOURCE_CORRECTION_FACTOR,RAD_Q_SUM,KFST4_SUM,ENTHALPY_SUM(NM),HT_3D_SWEEP_DIRECTION,HT_3D_SWEEP_STEP
 
 T = (STIME-T_BEGIN)/TIME_SHRINK_FACTOR+T_BEGIN
+IF (RADIATION_AVERAGE .AND. .NOT.RAD_AVG_IN_FILE) MESHES(NM)%RAD_AVG_TIME = T  ! the average starts again here
 
 READ(LU_RESTART(NM)) DT_BNDF,DT_CPU,DT_CTRL,DT_DEVC,DT_FLUSH,DT_GEOM,DT_HRR,DT_ISOF,DT_MASS,DT_PART,DT_PL3D,DT_PROF,DT_RADF,&
                      DT_SLCF,DT_SL3D,DT_SMOKE3D,DT_UVW,DT_TMP,DT_SPEC
@@ -7289,8 +7367,18 @@ DEVICE_LOOP: DO N=1,N_DEVC
 
    SDV%VALUE_1 = 0._EB
    SDV%VALUE_2 = 0._EB
-   IF (DV%SPATIAL_STATISTIC(1:3)=='MAX') SDV%VALUE_1 = -HUGE(0.0_EB) + 1.0_EB
-   IF (DV%SPATIAL_STATISTIC(1:3)=='MIN') SDV%VALUE_1 =  HUGE(0.0_EB) - 1.0_EB
+   IF (DV%SPATIAL_STATISTIC(1:3)=='MAX') THEN
+      SDV%VALUE_1 = -HUGE(0.0_EB) + 1.0_EB
+      SDV%VALUE_2 = REAL(SDV%MESH,EB)
+      IF (DV%SPATIAL_STATISTIC=='MAX X' .OR. DV%SPATIAL_STATISTIC=='MAX Y' .OR. DV%SPATIAL_STATISTIC=='MAX Z') &
+         SDV%VALUE_3 = -HUGE(0.0_EB)
+   ENDIF
+   IF (DV%SPATIAL_STATISTIC(1:3)=='MIN') THEN
+      SDV%VALUE_1 =  HUGE(0.0_EB) - 1.0_EB
+      SDV%VALUE_2 = REAL(SDV%MESH,EB)
+      IF (DV%SPATIAL_STATISTIC=='MIN X' .OR. DV%SPATIAL_STATISTIC=='MIN Y' .OR. DV%SPATIAL_STATISTIC=='MIN Z') &
+         SDV%VALUE_3 = HUGE(0.0_EB)
+   ENDIF
 
    ! Select hvac or gas phase or solid phase output quantity
 
@@ -7470,18 +7558,42 @@ DEVICE_LOOP: DO N=1,N_DEVC
                                     CASE('MAX','MAXLOC X','MAXLOC Y','MAXLOC Z')
                                        IF (VALUE>SDV%VALUE_1) THEN
                                           SDV%VALUE_1 = VALUE
-                                          SDV%VALUE_2 = REAL(SDV%MESH,EB)
                                           IF (DV%SPATIAL_STATISTIC=='MAXLOC X') SDV%VALUE_3 = XC(I)
                                           IF (DV%SPATIAL_STATISTIC=='MAXLOC Y') SDV%VALUE_3 = YC(J)
                                           IF (DV%SPATIAL_STATISTIC=='MAXLOC Z') SDV%VALUE_3 = ZC(K)
                                        ENDIF
+                                    CASE('MAX X','MAX Y','MAX Z')
+                                       IF (DV%SPATIAL_STATISTIC=='MAX X' .AND. XC(I) > SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = XC(I)
+                                       ENDIF
+                                       IF (DV%SPATIAL_STATISTIC=='MAX Y' .AND. YC(J) > SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = YC(J)
+                                       ENDIF
+                                       IF (DV%SPATIAL_STATISTIC=='MAX Z' .AND. ZC(K) > SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = ZC(K)
+                                       ENDIF
                                     CASE('MIN','MINLOC X','MINLOC Y','MINLOC Z')
                                        IF (VALUE<SDV%VALUE_1) THEN
                                           SDV%VALUE_1 = VALUE
-                                          SDV%VALUE_2 = REAL(SDV%MESH,EB)
                                           IF (DV%SPATIAL_STATISTIC=='MINLOC X') SDV%VALUE_3 = XC(I)
                                           IF (DV%SPATIAL_STATISTIC=='MINLOC Y') SDV%VALUE_3 = YC(J)
                                           IF (DV%SPATIAL_STATISTIC=='MINLOC Z') SDV%VALUE_3 = ZC(K)
+                                       ENDIF
+                                    CASE('MIN X','MIN Y','MIN Z')
+                                       IF (DV%SPATIAL_STATISTIC=='MIN X' .AND. XC(I) < SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = XC(I)
+                                       ENDIF
+                                       IF (DV%SPATIAL_STATISTIC=='MIN Y' .AND. YC(J) < SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = YC(J)
+                                       ENDIF
+                                       IF (DV%SPATIAL_STATISTIC=='MIN Z' .AND. ZC(K) < SDV%VALUE_3) THEN
+                                          SDV%VALUE_1 = VALUE
+                                          SDV%VALUE_3 = ZC(K)
                                        ENDIF
                                     CASE('MEAN')
                                        SDV%VALUE_1 = SDV%VALUE_1 + VALUE
@@ -7622,18 +7734,46 @@ IF (DV%SPATIAL_STATISTIC/='null' .AND. (VALUE <= DV%QUANTITY_RANGE(2) .AND. VALU
       CASE('MAX','MAXLOC X','MAXLOC Y','MAXLOC Z')
          IF (VALUE>SDV%VALUE_1) THEN
             SDV%VALUE_1 = VALUE
-            SDV%VALUE_2 = REAL(SDV%MESH,EB)
             IF (DV%SPATIAL_STATISTIC=='MAXLOC X') SDV%VALUE_3 = X_CENTER
             IF (DV%SPATIAL_STATISTIC=='MAXLOC Y') SDV%VALUE_3 = Y_CENTER
             IF (DV%SPATIAL_STATISTIC=='MAXLOC Z') SDV%VALUE_3 = Z_CENTER
          ENDIF
+      CASE('MAX X','MAX Y','MAX Z')
+         SDV%VALUE_1 = VALUE
+         SDV%VALUE_2 = REAL(SDV%MESH,EB)
+         IF (DV%SPATIAL_STATISTIC=='MAX X' .AND. X_CENTER > SDV%VALUE_3) THEN
+            SDV%VALUE_1 = VALUE
+            SDV%VALUE_3 = X_CENTER
+         ENDIF
+         IF (DV%SPATIAL_STATISTIC=='MAX Y' .AND. Y_CENTER > SDV%VALUE_3) THEN
+            SDV%VALUE_1 = VALUE
+            SDV%VALUE_3 = Y_CENTER
+         ENDIF
+         IF (DV%SPATIAL_STATISTIC=='MAX Z' .AND. Z_CENTER > SDV%VALUE_3) THEN
+            SDV%VALUE_1 = VALUE
+            SDV%VALUE_3 = Z_CENTER
+         ENDIF
       CASE('MIN','MINLOC X','MINLOC Y','MINLOC Z')
          IF (VALUE<SDV%VALUE_1) THEN
             SDV%VALUE_1 = VALUE
-            SDV%VALUE_2 = REAL(SDV%MESH,EB)
             IF (DV%SPATIAL_STATISTIC=='MINLOC X') SDV%VALUE_3 = X_CENTER
             IF (DV%SPATIAL_STATISTIC=='MINLOC Y') SDV%VALUE_3 = Y_CENTER
             IF (DV%SPATIAL_STATISTIC=='MINLOC Z') SDV%VALUE_3 = Z_CENTER
+         ENDIF
+      CASE('MIN X','MIN Y','MIN Z')
+         SDV%VALUE_1 = VALUE
+         SDV%VALUE_2 = REAL(SDV%MESH,EB)
+         IF (DV%SPATIAL_STATISTIC=='MIN X' .AND. X_CENTER < SDV%VALUE_3) THEN
+            SDV%VALUE_1 = VALUE
+            SDV%VALUE_3 = X_CENTER
+         ENDIF
+         IF (DV%SPATIAL_STATISTIC=='MIN Y' .AND. Y_CENTER < SDV%VALUE_3) THEN
+            SDV%VALUE_1 = VALUE
+            SDV%VALUE_3 = Y_CENTER
+         ENDIF
+         IF (DV%SPATIAL_STATISTIC=='MIN Z' .AND. Z_CENTER < SDV%VALUE_3) THEN
+            SDV%VALUE_1 = VALUE
+            SDV%VALUE_3 = Z_CENTER
          ENDIF
       CASE('MEAN')
          SDV%VALUE_1 = SDV%VALUE_1 + VALUE*PWT
@@ -8229,7 +8369,7 @@ REAL(EB), INTENT(IN) :: T,DT
 INTEGER, INTENT(IN) :: II,JJ,KK,IND,NM
 INTEGER, INTENT(IN), OPTIONAL :: Y_INDEX,Z_INDEX,ELEM_INDX,PART_INDEX,VELO_INDEX,PIPE_INDEX,PROP_INDEX,REAC_INDEX,DEVC_INDEX,&
                                  ICC_IN,JCC_IN
-REAL(EB) :: H_TC,TMP_TC,RE_D,NUSSELT,VEL,K_G,MU_G,COSTHETA,FAC,&
+REAL(EB) :: H_TC,TMP_TC,G_TC,RE_D,NUSSELT,VEL,K_G,MU_G,COSTHETA,FAC,&
             Q_SUM,TMP_G,UU,VV,WW,VEL2,Y_MF_INT,PATHLENGTH,EXT_COEF,MASS_EXT_COEF,ZZ_FUEL,ZZ_OX,&
             VELSR,WATER_VOL_FRAC,WATER_TEMP,RHS,DT_C,DT_E,T_RATIO,Y_E_LAG, H_G,H_G_SUM,CPBAR,CP,ZZ_GET(1:N_TRACKED_SPECIES),RCON,&
             EXPON,Y_SPECIES,Y_SPECIES2,Y_H2O,R_Y_H2O,R_DN,SGN,Y_ALL(N_SPECIES),H_S,D_Z_N(0:I_MAX_TEMP),&
@@ -8378,6 +8518,7 @@ IND_SELECT: SELECT CASE(IND)
       GAS_PHASE_OUTPUT_RES = MU(II,JJ,KK)
    CASE(18)  ! INTEGRATED INTENSITY
       GAS_PHASE_OUTPUT_RES = UII(II,JJ,KK)*0.001_EB
+      IF (ALLOCATED(MESHES(NM)%UII_MEAN)) GAS_PHASE_OUTPUT_RES = MESHES(NM)%UII_MEAN(II,JJ,KK)*0.001_EB
    CASE(19)  ! RADIATION LOSS
       GAS_PHASE_OUTPUT_RES = QR(II,JJ,KK)*0.001_EB
    CASE(20)  ! PARTICLE RADIATION LOSS
@@ -8643,7 +8784,7 @@ IND_SELECT: SELECT CASE(IND)
       DWDZ = RDZ(KKK)*(W(III,JJJ,KKK)-W(III,JJJ,KM1))
 
       ! Q = 1/2 (tr(Dij)^2 - tr(Dij^2))
-      GAS_PHASE_OUTPUT_RES = 0.5_EB*( (DUDX+DVDY+DWDZ)**2._EB            - &  ! tr(Dij)^2
+      GAS_PHASE_OUTPUT_RES = 0.5_EB*( (DUDX+DVDY+DWDZ)**2            - &  ! tr(Dij)^2
                                       (DUDX*DUDX + DUDY*DVDX + DUDZ*DWDX + &  ! tr(Dij^2) = Dik*Dki
                                        DVDX*DUDY + DVDY*DVDY + DVDZ*DWDY + &
                                        DWDX*DUDZ + DWDY*DVDZ + DWDZ*DWDZ))
@@ -8770,8 +8911,10 @@ IND_SELECT: SELECT CASE(IND)
             H_TC    = PY%HEAT_TRANSFER_COEFFICIENT
          ENDIF
          FAC = 6._EB/(PY%DENSITY*PY%SPECIFIC_HEAT(NINT(DV%TMP_L))*PY%DIAMETER)*DT
+         G_TC = UII(II,JJ,KK)
+         IF (ALLOCATED(MESHES(NM)%UII_MEAN)) G_TC = MESHES(NM)%UII_MEAN(II,JJ,KK)
          DV%TMP_L = (DV%TMP_L + FAC*(H_TC*(TMP_G-0.5_EB*DV%TMP_L) + &
-                     PY%EMISSIVITY*(0.25_EB*UII(II,JJ,KK)+SIGMA*DV%TMP_L**4))) / &
+                     PY%EMISSIVITY*(0.25_EB*G_TC+SIGMA*DV%TMP_L**4))) / &
                     (1._EB + FAC*(0.5_EB*H_TC+2._EB*PY%EMISSIVITY*SIGMA*DV%TMP_L**3))
       ENDIF
       GAS_PHASE_OUTPUT_RES = DV%TMP_L - TMPM
@@ -10544,8 +10687,22 @@ SOLID_PHASE_SELECT: SELECT CASE(INDX)
    CASE(51)  ! ENTHALPY FLUX WALL
       ZZ_GET(1:N_TRACKED_SPECIES) = B1%ZZ_F(1:N_TRACKED_SPECIES)
       CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S,B1%TMP_F)
-      SOLID_PHASE_OUTPUT = (-B1%RHO_F*H_S*B1%U_NORMAL &
-                            -2._EB*B1%K_G*(TMP(BC%IIG,BC%JJG,BC%KKG)-B1%TMP_F)*B1%RDN)*0.001_EB
+      UN = B1%U_NORMAL
+      Q_CON = 2._EB*B1%K_G*(TMP(BC%IIG,BC%JJG,BC%KKG)-B1%TMP_F)*B1%RDN
+      IF (PRESENT(OPT_WALL_INDEX)) THEN
+         IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
+            SELECT CASE(BC%IOR)
+               CASE( 1); UN = -U(BC%IIG-1,BC%JJG  ,BC%KKG  )
+               CASE(-1); UN =  U(BC%IIG  ,BC%JJG  ,BC%KKG  )
+               CASE( 2); UN = -V(BC%IIG  ,BC%JJG-1,BC%KKG  )
+               CASE(-2); UN =  V(BC%IIG  ,BC%JJG  ,BC%KKG  )
+               CASE( 3); UN = -W(BC%IIG  ,BC%JJG  ,BC%KKG-1)
+               CASE(-3); UN =  W(BC%IIG  ,BC%JJG  ,BC%KKG  )
+            END SELECT
+            Q_CON = B1%Q_CON_F
+         ENDIF
+      ENDIF
+      SOLID_PHASE_OUTPUT = (-B1%RHO_F*H_S*UN-Q_CON)*0.001_EB
 
    CASE(60)  ! MASS FLUX WALL
       IF (PRESENT(OPT_WALL_INDEX)) THEN
@@ -11817,7 +11974,7 @@ END SUBROUTINE DUMP_HVAC
 !> Q_DOT(4) = \f$ \int \mathbf{u} \rho h_{\rm s} \cdot \, d\mathbf{S} \f$
 !> Q_DOT(5) = \f$ \int k \nabla T \cdot d\mathbf{S} \f$
 !> Q_DOT(6) = \f$ \int \sum_\alpha h_{{\rm s},\alpha} \rho D_\alpha \nabla Z_\alpha \cdot d\mathbf{S} \f$
-!> Q_DOT(7) = \f$ \int dp/dt \, dV \f$
+!> Q_DOT(7) = \f$ \int D\bar{p}/Dt \, dV \f$
 !> Q_DOT(8) = \f$ \sum \dot{q}_{\rm p} \f$
 !> Q_DOT(9) = \f$ \int d(\rho h_{\rm s})/dt \, dV \f$
 
@@ -11858,6 +12015,7 @@ DO K=1,KBAR
          Q_DOT(1) = Q_DOT(1) + Q(I,J,K)*VC
          Q_DOT(3) = Q_DOT(3) + QR(I,J,K)*VC
          Q_DOT(7) = Q_DOT(7) + 0.5_EB*(D_PBAR_DT_S(PRESSURE_ZONE(I,J,K))+D_PBAR_DT(PRESSURE_ZONE(I,J,K)))*VC
+         IF (STRATIFICATION) Q_DOT(7) = Q_DOT(7) + 0.5_EB*(W(I,J,K)+W(I,J,K-1))*RHO_0(K)*GVEC(3)*VC
          ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
          CALL GET_SENSIBLE_ENTHALPY(ZZ_GET,H_S,TMP(I,J,K))
          ENTHALPY_SUM(NM) = ENTHALPY_SUM(NM) + RHO(I,J,K)*H_S*VC

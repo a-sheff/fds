@@ -3924,11 +3924,18 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
          ! Set up synthetic eddy method
 
          SYNTHETIC_EDDY_METHOD = .FALSE.
-         IF (IWM>0 .AND. IWP>0) THEN
+         IF ((IWM>0 .AND. IWP>0) .OR. NOM(3-ICD)/=0) THEN  ! One wall cell may lie in a neighboring mesh
             IF (WCM%VENT_INDEX==WCP%VENT_INDEX) THEN
                IF (WCM%VENT_INDEX>0) THEN
                   VT=>VENTS(WCM%VENT_INDEX)
                   IF (VT%N_EDDY>0) SYNTHETIC_EDDY_METHOD=.TRUE.
+                  IF (IWM==0 .OR. IWP==0) THEN  ! The cell in the neighboring mesh must also lie within the vent
+                     SELECT CASE(IS2)
+                        CASE(1) ; IF (XC(II)<VT%X1_ORIG .OR. XC(II+1)>VT%X2_ORIG) SYNTHETIC_EDDY_METHOD=.FALSE.
+                        CASE(2) ; IF (YC(JJ)<VT%Y1_ORIG .OR. YC(JJ+1)>VT%Y2_ORIG) SYNTHETIC_EDDY_METHOD=.FALSE.
+                        CASE(3) ; IF (ZC(KK)<VT%Z1_ORIG .OR. ZC(KK+1)>VT%Z2_ORIG) SYNTHETIC_EDDY_METHOD=.FALSE.
+                     END SELECT
+                  ENDIF
                ENDIF
             ENDIF
          ENDIF
@@ -4122,7 +4129,6 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
                IF(VENTS(WCM%VENT_INDEX)%NODE_INDEX>0 .AND. WCM_B1%U_NORMAL_S >= 0._EB) VELOCITY_BC_INDEX=FREE_SLIP_BC
             ENDIF
             IF (SYNTHETIC_EDDY_METHOD)         VELOCITY_BC_INDEX=NO_SLIP_BC
-            IF (SF%ROUGHNESS>2._EB/WCM_B1%RDN) VELOCITY_BC_INDEX=NO_SLIP_BC ! see Basu et al. BLM 2017
 
             ! Compute the viscosity by averaging the two adjacent gas cells
 
@@ -5527,8 +5533,6 @@ ELSE ! Corrector
      END SELECT
 
   ENDDO WALL_CELL_LOOP_2
-
-  DEALLOCATE(UN_WALLS)
 
 ENDIF PREDICTOR_COND
 

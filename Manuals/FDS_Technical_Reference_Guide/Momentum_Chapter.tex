@@ -691,18 +691,106 @@ At the corner edge of a solid obstruction, a no-slip boundary condition is appli
 \subsection{Rough Walls}
 \label{rough_wall_model}
 
-For rough walls FDS employs the log law presented in Pope \cite{Pope:2000},
+The classical rough-wall log law presented in Pope \cite{Pope:2000} is
 \begin{equation}
 \label{eqn_roughwallloglaw}
 u^+ = \frac{1}{\kappa} \ln \left(\frac{y}{s}\right) + \tilde{B}(s^+)
 \end{equation}
-where $s^+ = s/\delta_\nu$ is the roughness length in viscous units and $s$ is the dimensional roughness. The distance to the wall, $y$, is taken as $\delta y/2$ for the first off-wall grid cell.  The parameter $\tilde{B}$ varies with $s^+$ but attains a constant value $B_2=8.5$ in the fully rough limit.  In FDS, we implement $\tilde{B}$ as the following piece-wise function:
+where $s^+ = s/\delta_\nu$ is the roughness length in viscous units and $s$ is the dimensional roughness. Here $y$ is the wall-normal distance from the wall to the velocity sampling point, not a global coordinate direction. Define the local wall-normal sampling width as $\Delta n=2y$. For a Cartesian wall, $\Delta n$ equals the wall-normal cell width; for a cut face, it is determined from the local velocity sampling distance. Figure~\ref{fig:wall_model_sampling} illustrates these distances.  The parameter $\tilde{B}$ varies with $s^+$ but attains a constant value $B_2=8.5$ in the fully rough limit.  In FDS, we implement $\tilde{B}$ as the following piece-wise function:
 \begin{equation}
 \tilde{B} = \left\{ \begin{array}{lll} B + (1/\kappa)\ln(s^+)  & \mbox{for} &          s^+ < 5.83 \\
                                        \tilde{B}_{\rm max}     & \mbox{for} & 5.83 \le s^+ < 30.0 \\
                                        B_2                     & \mbox{for} &          s^+ \ge 30.0 \end{array} \right.
 \end{equation}
 where $\tilde{B}_{\rm max} = 9.5$.
+
+The rough-wall closure uses a shifted logarithm,
+\begin{equation}
+\ell_r = \left\{\begin{array}{ll}
+s\exp[-\kappa\tilde{B}(s^+)] & s^+<30 \\
+s/32.62=z_0 & s^+\geq30
+\end{array}\right. \qquad
+u^+(y)=\frac{1}{\kappa}\ln\left(1+\frac{y}{\ell_r}\right).
+\end{equation}
+The factor $32.62$ is the rounded value of $\exp(8.5\kappa)$. In the fully rough limit, the classical profile reaches zero velocity at $y=z_0$, whereas the shifted profile reaches zero velocity at the wall, $y=0$. Figure~\ref{fig:shifted_rough_wall_profile} shows this translation for a horizontal wall, where $y=z$.
+
+The velocity is sampled at its actual wall-normal distance $h=\Delta n/2$. The shifted coordinate belongs to the modeled profile; it does not move the velocity sampling point. For nonzero sampled speed $|U_1|$, the closure gives
+\begin{equation}
+u_\tau=\frac{\kappa |U_1|}{\ln(1+h/\ell_r)}, \qquad
+\tau_w=\rho u_\tau^2.
+\end{equation}
+The wall stress is applied directly. Because $s^+=s u_\tau/\nu$ depends on the friction velocity, the closure is evaluated iteratively. Zero sampled velocity gives zero wall stress.
+
+The shifted rough-wall profile vanishes at the wall and has a positive logarithmic denominator for every $h>0$. Cartesian walls and cut faces use this closure on both sides of $s=h$. For $h\gg\ell_r$, the logarithmic correction is small, as derived in Appendix~\ref{app:shifted_rough_wall_profile}. The smooth-wall treatment for $s^+<1$, explicit no-slip boundaries, and DNS retain their usual closures. The piecewise transitions in $\tilde B(s^+)$ remain; continuity across all roughness Reynolds numbers is not implied. Extending the log law into the roughness sublayer is a modeling assumption and does not establish the validity of Monin--Obukhov similarity there.
+
+\begin{figure}[!ht]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,>=Stealth,font=\small]
+\fill[gray!20] (0,-0.45) rectangle (6.5,0);
+\draw[->] (0,0) -- (6.6,0) node[right] {Velocity, $u$};
+\draw[->] (0,0) -- (0,4.8) node[above] {Height, $z$};
+\node[left] at (0,0) {$0$};
+\node at (1.1,-0.23) {Physical wall};
+\draw[dashed,thick,domain=0:5.515,samples=80] plot (\x,{0.7*exp(\x/3)});
+\draw[thick,domain=0:5.958,samples=80] plot (\x,{0.7*(exp(\x/3)-1)});
+\fill (0,0.7) circle (2pt) node[left] {$z_0$};
+\fill (0,0) circle (2pt);
+\draw[->,thick] (4.8,{0.7*exp(1.6)}) -- (4.8,{0.7*(exp(1.6)-1)}) node[midway,fill=white,inner sep=1.5pt] {$z_0$};
+\draw[dotted] (0,1.6) node[left] {$h$} -- ({3*ln(1+1.6/0.7)},1.6);
+\draw[dotted] ({3*ln(1+1.6/0.7)},0) -- ({3*ln(1+1.6/0.7)},1.6);
+\fill ({3*ln(1+1.6/0.7)},1.6) circle (2pt) node[below right] {Sample at $(U_1,h)$};
+\node[below] at ({3*ln(1+1.6/0.7)},-0.45) {$U_1$};
+\draw[dashed,thick] (7,4.2) -- (7.8,4.2);
+\node[anchor=west,align=left] at (8,4.2) {Classical profile\\$u=\dfrac{u_\tau}{\kappa}\ln\!\left(\dfrac{z}{z_0}\right)$};
+\draw[thick] (7,2.9) -- (7.8,2.9);
+\node[anchor=west,align=left] at (8,2.9) {Shifted profile\\$u=\dfrac{u_\tau}{\kappa}\ln\!\left(1+\dfrac{z}{z_0}\right)$};
+\end{tikzpicture}
+\caption[Shifted rough-wall velocity profile]{Fully rough velocity profiles at the same friction velocity, $u_\tau$, with $z$ measured from a horizontal wall. The classical profile reaches zero velocity at $z=z_0$. Translating this profile downward by $z_0$ gives the shifted profile, which reaches zero velocity at the physical wall, $z=0$. The sampled velocity remains at its physical height $h$.}
+\label{fig:shifted_rough_wall_profile}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\begin{minipage}[t]{0.48\linewidth}
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,>=Stealth,font=\small]
+\node at (2.3,3.7) {Cartesian wall};
+\draw[gray!60] (0,0) rectangle (4,2.8);
+\draw[gray!60] (2,0) -- (2,2.8);
+\fill[gray!25] (0,-0.4) rectangle (4,0);
+\draw[very thick] (0,0) -- (4,0);
+\node at (2,-0.22) {Solid};
+\draw[dashed,gray] (0,1.4) -- (4,1.4);
+\fill (2,1.4) circle (2pt) node[above left] {$P$};
+\draw[->,thick] (2,1.4) -- (3.3,1.4) node[midway,above] {$u$};
+\draw[<->] (0.6,0) -- (0.6,1.4) node[midway,left] {$y$};
+\draw[thin] (4,0) -- (4.7,0);
+\draw[thin] (4,2.8) -- (4.7,2.8);
+\draw[<->] (4.5,0) -- (4.5,2.8) node[midway,right] {$\Delta n$};
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\linewidth}
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,>=Stealth,font=\small]
+\node at (2.3,3.7) {Cut face};
+\draw[gray!60,step=1] (0,0) grid (4,3);
+\fill[gray!25] (0,-0.4) -- (4,-0.4) -- (4,1) -- (0,0.2) -- cycle;
+\draw[very thick] (0,0.2) -- (4,1);
+\node at (2,0.05) {Solid};
+\draw[dashed] (2.24,0.648) -- (1.76,2.952);
+\fill (2,1.8) circle (2pt) node[above left] {$P$};
+\draw[->,thick] (2,1.8) -- (3,2) node[midway,above] {$u$};
+\draw[thin] (2.24,0.648) -- (1.64,0.528);
+\draw[thin] (2,1.8) -- (1.4,1.68);
+\draw[<->] (1.74,0.548) -- (1.5,1.7) node[midway,left] {$y$};
+\draw[thin] (2.24,0.648) -- (3.94,0.988);
+\draw[thin] (1.76,2.952) -- (3.46,3.292);
+\draw[<->] (3.74,0.948) -- (3.26,3.252) node[midway,right] {$\Delta n$};
+\end{tikzpicture}
+\end{minipage}
+\caption[Wall-model sampling distances]{\label{fig:wall_model_sampling} Schematic wall-model sampling locations. The point $P$ is a distance $y$ from the wall in the wall-normal direction, and $u$ is the sampled tangential velocity. The sampling width is $\Delta n=2y$. For a cut face, $\Delta n$ need not equal a Cartesian grid spacing.}
+\end{figure}
+\FloatBarrier
 
 
 \subsection{Near-Wall Eddy Viscosity Model}

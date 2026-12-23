@@ -116,6 +116,7 @@ PROCESS FM_Burner
 PROCESS FM_FPRF_Datacenter
 PROCESS FM_Global_Rack_2x6x3
 PROCESS FM_Global_RAS
+PROCESS FM_NBS
 PROCESS FM_Parallel_Panels
 PROCESS FM_SNL
 PROCESS FM_Vertical_Wall_Flames

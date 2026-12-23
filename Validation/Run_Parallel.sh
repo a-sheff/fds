@@ -28,6 +28,7 @@ cd FM_Burner;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_FPRF_Datacenter;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_Global_Rack_2x6x3;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_Global_RAS;  ./Run_All.sh $OPTIONS; cd ..
+cd FM_NBS;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_SNL;  ./Run_All.sh $OPTIONS; cd ..
 cd FM_Vertical_Wall_Flames;  ./Run_All.sh $OPTIONS; cd ..
 cd Harrison_Spill_Plumes;  ./Run_All.sh $OPTIONS; cd ..

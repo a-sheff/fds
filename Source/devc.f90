@@ -86,6 +86,10 @@ TYPE DEVICE_TYPE
    !> Physical coordinates for DEVC spanning a line, plane, or volume
    REAL(EB) :: X1,X2,Y1,Y2,Z1,Z2
    !> @}
+   !> @{
+   !> Physical coordinates as input for DEVC spanning a line, plane, or volume
+   REAL(EB) :: XI1,XI2,YI1,YI2,ZI1,ZI2
+   !> @}
    REAL(EB) :: INITIAL_VALUE=-1.E10_EB,INSTANT_VALUE=0._EB,VALUE=0._EB,SMOOTHED_VALUE=-1.E10_EB,PREVIOUS_VALUE=0._EB, &
                DEPTH,TMP_L,TMP_BULB_SHELL=-1._EB,MELT_FRACTION=0._EB,Y_C,OBSCURATION,DELAY,ROTATION, &
                SMOOTHING_FACTOR=0._EB,SMOOTHING_TIME=-1._EB, &

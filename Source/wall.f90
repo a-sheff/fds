@@ -93,9 +93,57 @@ END TYPE WALL_SIMD_MESH_TYPE
 
 TYPE(WALL_SIMD_MESH_TYPE), ALLOCATABLE, TARGET, DIMENSION(:) :: WALL_SIMD_MESH
 
-PUBLIC WALL_BC,TGA_ANALYSIS,HT3D_TEMPERATURE_EXCHANGE,BUILD_SUPERWALL_TILES,INVALIDATE_SUPERWALL_TILES,SYNC_SUPERWALL_ONE_D
+PUBLIC WALL_BC,TGA_ANALYSIS,HT3D_TEMPERATURE_EXCHANGE,OPEN_BOUNDARY_ADVECTION,&
+       BUILD_SUPERWALL_TILES,INVALIDATE_SUPERWALL_TILES,SYNC_SUPERWALL_ONE_D
 
 CONTAINS
+
+
+!> \brief Set OPEN boundary scalars using the velocity field that advects them.
+!> \param T Time (s)
+!> \param NM Mesh index
+
+SUBROUTINE OPEN_BOUNDARY_ADVECTION(T,NM)
+
+REAL(EB), INTENT(IN) :: T
+INTEGER, INTENT(IN) :: NM
+INTEGER :: IW
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(SURFACE_TYPE), POINTER :: SF
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
+
+IF (SOLID_PHASE_ONLY) RETURN
+CALL POINT_TO_MESH(NM)
+IF (PREDICTOR) THEN
+   UU => U
+   VV => V
+   WW => W
+   RHOP => RHO
+   ZZP => ZZ
+   PBAR_P => PBAR
+ELSE
+   UU => US
+   VV => VS
+   WW => WS
+   RHOP => RHOS
+   ZZP => ZZS
+   PBAR_P => PBAR_S
+ENDIF
+!$OMP PARALLEL DO PRIVATE(IW,WC,SF,BC,B1) SCHEDULE(STATIC)
+DO IW=1,N_EXTERNAL_WALL_CELLS
+   WC => WALL(IW)
+   IF (WC%BOUNDARY_TYPE/=OPEN_BOUNDARY) CYCLE
+   SF => SURFACE(WC%SURF_INDEX)
+   BC => BOUNDARY_COORD(WC%BC_INDEX)
+   B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+   CALL NEAR_SURFACE_GAS_VARIABLES(T,SF,BC,B1,WALL_INDEX=IW)
+   CALL SURFACE_HEAT_TRANSFER(NM,T,SF,BC,B1,WALL_INDEX=IW)
+   CALL CALCULATE_RHO_F(BC,B1,WALL_INDEX=IW)
+ENDDO
+!$OMP END PARALLEL DO
+
+END SUBROUTINE OPEN_BOUNDARY_ADVECTION
 
 
 !> \brief Ensure per-thread scratch pool for SOLID_HEAT_TRANSFER is allocated for all OpenMP threads.
@@ -249,28 +297,21 @@ CALL POINT_TO_MESH(NM)
 ! At the PREDICTOR stage of the time step, RHOS and ZZS are the estimated density and species fields, and PBAR_S is the
 ! estimated background pressure. At the CORRECTOR stage, RHO, ZZ, and PBAR are the corrected (final) values.
 ! This routine, WALL_BC, assigns boundary values for these fields.
-! However, at this point in the PREDICTOR stage, (US,VS,WS) has NOT been calculated, nor has (U,V,W) in the CORRECTOR.
-! So why point to them?
-! The reason is that it is not unusual for the components of velocity to change sign from the PREDICTOR to the CORRECTOR stage.
-! If that happens, the INFLOW/OUTFLOW condition at an OPEN boundary becomes inconsistent. That is, what is thought to be an
-! OUFLOW boundary during the PREDICTOR stage, say, might actually be treated as INFLOW during the next advection calculation in the
-! CORRECTOR stage because the velocity field to be used in the advection calculation is not yet known.
-! The pointers used here assume that a velocity component, say US, is less likely to change sign from
-! one time step to the next, especially when U and US have different signs. Thus, the US computed at the end of the PREDICTOR
-! stage of the previous time step is more likely to have the same sign as the US that is to be computed at the end of the
-! PREDICTOR stage of the current time step and used in the advection of the energy/species in the CORRECTOR stage.
+! Boundary calculations use U,V,W in the predictor and US,VS,WS in the corrector, matching the
+! velocity in scalar transport and the divergence calculation. OPEN_BOUNDARY_ADVECTION refreshes the boundary scalars after
+! the velocity update, before the next scalar transport calculation.
 
 IF (PREDICTOR) THEN
-   UU => US
-   VV => VS
-   WW => WS
+   UU => U
+   VV => V
+   WW => W
    RHOP => RHOS
    ZZP  => ZZS
    PBAR_P => PBAR_S
 ELSE
-   UU => U
-   VV => V
-   WW => W
+   UU => US
+   VV => VS
+   WW => WS
    RHOP => RHO
    ZZP  => ZZ
    PBAR_P => PBAR
@@ -1671,6 +1712,12 @@ METHOD_OF_HEAT_TRANSFER: SELECT CASE(SF%THERMAL_BC_INDEX)
 
    CASE (INFLOW_OUTFLOW) METHOD_OF_HEAT_TRANSFER  ! Only for WALL cells
 
+      WC => WALL(WALL_INDEX)
+      IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY .AND. OPEN_WIND_BOUNDARY .AND. STRATIFICATION .AND. &
+          USE_ATMOSPHERIC_INTERPOLATION .AND. ABS(BC%IOR)==3) THEN
+         CALL ATMOSPHERIC_OPEN_BOUNDARY(T,WC,BC,B1)
+         RETURN
+      ENDIF
       ! Base inflow/outflow decision on velocity component with same predictor/corrector attribute
 
       SELECT CASE(BC%IOR)
@@ -3065,7 +3112,7 @@ SUBROUTINE CALCULATE_RHO_F(BC,B1,WALL_INDEX,CFACE_INDEX)
 INTEGER, INTENT(IN), OPTIONAL :: WALL_INDEX,CFACE_INDEX
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
-REAL(EB) :: RSUM_F,UN_P
+REAL(EB) :: PBAR_F,RSUM_F,UN_P
 INTEGER :: BOUNDARY_TYPE,N
 
 IF (PRESENT(WALL_INDEX)) THEN
@@ -3079,7 +3126,14 @@ DO N=1,N_TRACKED_SPECIES
    RSUM_F = RSUM_F + MWR_Z(N)*MAX(0._EB,B1%ZZ_F(N))
 ENDDO
 RSUM_F = R0*RSUM_F
-B1%RHO_F = PBAR_P(BC%KK,B1%PRESSURE_ZONE)/(RSUM_F*B1%TMP_F)
+IF (BOUNDARY_TYPE==OPEN_BOUNDARY .AND. OPEN_WIND_BOUNDARY .AND. STRATIFICATION .AND. &
+    USE_ATMOSPHERIC_INTERPOLATION .AND. ABS(BC%IOR)==3) THEN
+   PBAR_F = (PBAR_P(BC%KK,B1%PRESSURE_ZONE)*DZ(BC%KKG) + PBAR_P(BC%KKG,B1%PRESSURE_ZONE)*DZ(BC%KK)) / &
+            (DZ(BC%KK)+DZ(BC%KKG))
+ELSE
+   PBAR_F = PBAR_P(BC%KK,B1%PRESSURE_ZONE)
+ENDIF
+B1%RHO_F = PBAR_F/(RSUM_F*B1%TMP_F)
 
 ! If the boundary is solid and gas is being drawn in, set surface variables to equal the adjacent gas phase variables
 
@@ -3109,6 +3163,102 @@ IF (PRESENT(WALL_INDEX) .AND. BOUNDARY_TYPE/=OPEN_BOUNDARY) THEN
 ENDIF
 
 END SUBROUTINE CALCULATE_RHO_F
+
+
+!> \brief Reconstruct a common thermodynamic face state at a horizontal atmospheric opening.
+!> \param T Time (s)
+!> \param WC Wall cell
+!> \param BC Boundary coordinates
+!> \param B1 Boundary gas and face properties
+
+SUBROUTINE ATMOSPHERIC_OPEN_BOUNDARY(T,WC,BC,B1)
+
+USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP,GET_SCALAR_FACE_VALUE
+USE PHYSICAL_FUNCTIONS, ONLY: GET_SPECIFIC_GAS_CONSTANT
+REAL(EB), INTENT(IN) :: T
+TYPE(WALL_TYPE), INTENT(IN) :: WC
+TYPE(BOUNDARY_COORD_TYPE), INTENT(IN) :: BC
+TYPE(BOUNDARY_PROP1_TYPE), INTENT(INOUT) :: B1
+TYPE(VENTS_TYPE), POINTER :: VT
+REAL(EB) :: UN,Z_GHOST_2,TMP_GHOST_2,PBAR_GHOST_2,RSUM_GHOST,TEMP_OFFSET,EXTERIOR_FACTOR,ZZ_SUM,STENCIL_SCALE
+REAL(EB), TARGET :: ADVECTING_VELOCITY(0:3,1:1,1:1),SCALAR(0:3,1:1,1:1),FACE_VALUE(0:3,1:1,1:1)
+REAL(EB), POINTER :: A(:,:,:),Q(:,:,:),F(:,:,:)
+INTEGER :: K_FIRST,N
+LOGICAL :: EXTERIOR_INFLOW
+
+UN = WW(BC%IIG,BC%JJG,MIN(BC%KK,BC%KKG))
+EXTERIOR_INFLOW = UN*REAL(BC%IOR,EB)>TWENTY_EPSILON_EB
+IF (DOT_PRODUCT(BC%NVEC,(/U_WIND(BC%KK),V_WIND(BC%KK),W_WIND(BC%KK)/))<-TWENTY_EPSILON_EB) &
+   EXTERIOR_INFLOW = .FALSE.
+
+! Continue the background profile at outflow with the interior temperature perturbation.
+
+TEMP_OFFSET = 0._EB
+IF (.NOT.EXTERIOR_INFLOW) TEMP_OFFSET = B1%TMP_G-TMP_0(BC%KKG)
+Z_GHOST_2 = ZC(BC%KK) + REAL(BC%KK-BC%KKG,EB)*DZ(BC%KK)
+TMP(BC%II,BC%JJ,BC%KK) = MAX(TMPMIN,TMP_0(BC%KK)+TEMP_OFFSET)
+TMP_GHOST_2 = MAX(TMPMIN,TMPA*EVALUATE_RAMP(Z_GHOST_2,I_RAMP_TMP0_Z)+TEMP_OFFSET)
+IF (EXTERIOR_INFLOW .AND. WC%VENT_INDEX>0) THEN
+   VT => VENTS(WC%VENT_INDEX)
+   IF (VT%TMP_EXTERIOR>0._EB) THEN
+      EXTERIOR_FACTOR = EVALUATE_RAMP(T-T_BEGIN,VT%TMP_EXTERIOR_RAMP_INDEX)
+      TMP(BC%II,BC%JJ,BC%KK) = TMP_0(BC%KK) + EXTERIOR_FACTOR*(VT%TMP_EXTERIOR-TMP_0(BC%KK))
+      TMP_GHOST_2 = TMP_GHOST_2 + EXTERIOR_FACTOR*(VT%TMP_EXTERIOR-TMP_GHOST_2)
+   ENDIF
+ENDIF
+TMP(BC%II2,BC%JJ2,BC%KK2) = TMP_GHOST_2
+DO N=1,N_TRACKED_SPECIES
+   IF (EXTERIOR_INFLOW) THEN
+      ZZP(BC%II,BC%JJ,BC%KK,N) = SPECIES_MIXTURE(N)%ZZ0
+   ELSE
+      ZZP(BC%II,BC%JJ,BC%KK,N) = B1%ZZ_G(N)
+   ENDIF
+   ZZP(BC%II2,BC%JJ2,BC%KK2,N) = ZZP(BC%II,BC%JJ,BC%KK,N)
+ENDDO
+CALL GET_SPECIFIC_GAS_CONSTANT(ZZP(BC%II,BC%JJ,BC%KK,1:N_TRACKED_SPECIES),RSUM_GHOST)
+RSUM(BC%II,BC%JJ,BC%KK) = RSUM_GHOST
+RHOP(BC%II,BC%JJ,BC%KK) = PBAR_P(BC%KK,B1%PRESSURE_ZONE)/(RSUM_GHOST*TMP(BC%II,BC%JJ,BC%KK))
+PBAR_GHOST_2 = EVALUATE_RAMP(Z_GHOST_2,I_RAMP_P0_Z) + PBAR_P(BC%KK,B1%PRESSURE_ZONE)-P_0(BC%KK)
+RHOP(BC%II2,BC%JJ2,BC%KK2) = PBAR_GHOST_2/(RSUM_GHOST*TMP_GHOST_2)
+
+! Use the transport limiter and normal velocity for temperature and composition. Mass and enthalpy fluxes
+! then use this same face state; CALCULATE_RHO_F supplies its equation-of-state density at the face pressure.
+
+A => ADVECTING_VELOCITY
+Q => SCALAR
+F => FACE_VALUE
+ADVECTING_VELOCITY = UN
+K_FIRST = MIN(BC%KK,BC%KKG)-1
+IF (BC%IOR<0) THEN
+   STENCIL_SCALE = DZ(BC%KKG)/(ZC(BC%KKG)-ZC(BC%KKG-1))
+ELSE
+   STENCIL_SCALE = DZ(BC%KKG)/(ZC(BC%KKG+1)-ZC(BC%KKG))
+ENDIF
+DO N=0,N_TRACKED_SPECIES
+   IF (N==0) THEN
+      SCALAR(:,1,1) = TMP(BC%IIG,BC%JJG,K_FIRST:K_FIRST+3)
+   ELSE
+      SCALAR(:,1,1) = ZZP(BC%IIG,BC%JJG,K_FIRST:K_FIRST+3,N)
+   ENDIF
+   ! Express the interior upwind slope on the local face spacing for a stretched vertical mesh.
+   IF (BC%IOR<0) THEN
+      SCALAR(0,1,1) = SCALAR(1,1,1) + STENCIL_SCALE*(SCALAR(0,1,1)-SCALAR(1,1,1))
+   ELSE
+      SCALAR(3,1,1) = SCALAR(2,1,1) + STENCIL_SCALE*(SCALAR(3,1,1)-SCALAR(2,1,1))
+   ENDIF
+   CALL GET_SCALAR_FACE_VALUE(A,Q,F,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+   IF (N==0) THEN
+      B1%TMP_F = MAX(TMPMIN,FACE_VALUE(1,1,1))
+   ELSE
+      B1%ZZ_F(N) = MAX(0._EB,MIN(1._EB,FACE_VALUE(1,1,1)))
+   ENDIF
+ENDDO
+ZZ_SUM = SUM(B1%ZZ_F(1:N_TRACKED_SPECIES))
+IF (ZZ_SUM>TWO_EPSILON_EB) B1%ZZ_F(1:N_TRACKED_SPECIES) = B1%ZZ_F(1:N_TRACKED_SPECIES)/ZZ_SUM
+B1%Q_CON_F = 2._EB*B1%K_G*(B1%TMP_G-B1%TMP_F)*B1%RDN
+IF (RADIATION) B1%Q_RAD_OUT = SIGMA*B1%EMISSIVITY*B1%TMP_F**4
+
+END SUBROUTINE ATMOSPHERIC_OPEN_BOUNDARY
 
 
 !> \brief Calculate aerosol deposition onto a solid surface
@@ -8402,8 +8552,8 @@ IF_DO_EVAPORATION: IF (DO_EVAPORATION) THEN
       X_SV(N) = X_L(N)*X_SV(N)*X_RAOULT_W*(1._EB - F_COVER_LIQ) ! Raoult's law + floating water-film barrier
 
       ! Calculate sums to be used to compute B number
-      IF (.NOT.SPEC_ID_ALREADY_USED(SMIX_INDEX(N))) SUM_Y_GAS = SUM_Y_GAS + Y_GAS(N)
-      SPEC_ID_ALREADY_USED(SMIX_INDEX(N)) = .TRUE.
+      IF (.NOT.ANY(SMIX_INDEX(1:N-1)==SMIX_INDEX(N))) SUM_Y_GAS = SUM_Y_GAS + Y_GAS(N)
+      SPEC_ID_ALREADY_USED(N) = .TRUE.
 
    ENDDO MATERIAL_LOOP_0
 
@@ -8665,7 +8815,7 @@ MATERIAL_LOOP: DO N=1,N_MATS  ! Loop over all materials in the cell (alpha subsc
                NU_O2_CHAR = ML%NU_GAS_M(O2_INDEX,J)
                Y_O2_S = 0._EB
                IF (H_MASS>0._EB) THEN
-                  Y_O2_S = (SQRT(4._EB*REACTION_RATE/H_MASS*Y_O2+(REACTION_RATE*NU_O2_CHAR/H_MASS)**2._EB + &
+                  Y_O2_S = (SQRT(4._EB*REACTION_RATE/H_MASS*Y_O2+(REACTION_RATE*NU_O2_CHAR/H_MASS)**2 + &
                      2._EB*REACTION_RATE*NU_O2_CHAR/H_MASS+1._EB)-REACTION_RATE*NU_O2_CHAR/H_MASS-1) / &
                      (2._EB*REACTION_RATE/H_MASS)
                ENDIF

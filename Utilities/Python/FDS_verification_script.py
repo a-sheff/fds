@@ -3,6 +3,7 @@
 # 2 April 2024
 
 import subprocess
+import sys
 import fdsplotlib
 import matplotlib.pyplot as plt
 import runpy
@@ -12,13 +13,18 @@ print("Using:", fdsplotlib.__file__)
 
 # If there is an error in one of the sub-scripts, print the message but do not stop the main script.
 
-def safe_run(script_path):
+def safe_run(script_path, args=None):
+    previous_argv = sys.argv
     try:
+        if args is not None:
+            sys.argv = [script_path, *args]
         runpy.run_path(script_path, run_name="__main__")
         plt.clf()         # Clear the current figure (if any)
         plt.close('all')  # Close all open figure windows
     except Exception as exc:
         print(f"Error in {script_path}: {exc}")
+    finally:
+        sys.argv = previous_argv
 
 # Scripts to run prior to dataplot
 
@@ -118,6 +124,9 @@ print("ribbed_channel...");                 safe_run("./scripts/ribbed_channel.p
 print('rotcube_cc_mms_error...');           safe_run("./scripts/rotcube_cc_mms_error.py")
 print("saad_mms...");                       safe_run("./scripts/saad_mms_temporal_error.py")
 print("scaling_tests...");                  safe_run("./scripts/scaling_tests.py")
+print("sem_eddy_motion...");                 safe_run("./scripts/sem_eddy_motion.py", [
+    "--results", "../../Verification/Turbulence",
+    "--output-dir", "../../Manuals/FDS_Verification_Guide/SCRIPT_FIGURES", "--no-animation"])
 print("shunn_mms...");                      safe_run("./scripts/shunn_mms.py")
 print("soborot_mass_transport...");         safe_run("./scripts/soborot_mass_transport.py")
 print("synthetic_eddy_method...");          safe_run("./scripts/synthetic_eddy_method.py")
@@ -126,6 +135,7 @@ print("tree_shapes...");                    safe_run("./scripts/tree_shapes.py")
 print("turb_model...");                     safe_run("./scripts/turb_model.py")
 print("vort2d...");                         safe_run("./scripts/vort2d.py")
 print("wall_internal_radiation...");        safe_run("./scripts/wall_internal_radiation.py")
+print("wall_model_rough...");               safe_run("./scripts/wall_model_rough.py", ["--results", "../../Verification/Turbulence"])
 print("yplus...");                          safe_run("./scripts/yplus.py")
 print('impinging_jet...');                  safe_run("./scripts/impinging_jet.py")
 print('htc_forced...');                     safe_run("./scripts/htc_forced.py")

@@ -2993,6 +2993,13 @@ CF_LOOP_1 : DO ICF = 1,MESHES(NM)%N_CUTFACE_MESH
 ENDDO CF_LOOP_1
 ENDIF CC_IF_1
 
+! A cell with no open face, such as the only cell of a pocket sealed by solids, has no coupling. Store its diagonal
+! so the row is part of the matrix; the gauge row of an indefinite zone is then set to one.
+DO IROW=1,NUNKH
+   IF (NNZ_H_MAT(IROW)>0) CYCLE
+   NNZ_H_MAT(IROW) = 1
+   JD_H_MAT(1,IROW)= IROW
+ENDDO
 
 ! 3. Finally bring back indexes associated with faces to their JD(:,:) matrix.
 ! Regular Faces, loop is similar to before:
@@ -6715,13 +6722,21 @@ IF (.NOT.CC_IBM) THEN
 ENDIF
 
 ! At this point, if CC_IBM is being used we have SOLID and CUTCELLS from GEOM objects.
-! Now add OBST SOLID cells to CCVAR CGSC array:
+! Now add OBST SOLID cells to CCVAR CGSC array. A regular cell that is SOLID in CCVAR, lies in no OBST and has a face that
+! is not SOLID was covered by an OBST that has been removed: it is a gas cell again.
 SECND_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    CALL POINT_TO_MESH(NM)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CCVAR(I,J,K,CGSC) = IS_SOLID
+            IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+               CCVAR(I,J,K,CGSC) = IS_SOLID
+            ELSEIF (CC_IBM) THEN
+               IF (CCVAR(I,J,K,CGSC)==IS_SOLID .AND. CCVAR(I,J,K,CC_IDCC)==0) THEN
+                  IF (ANY(FCVAR(I-1:I,J,K,CC_FGSC,IAXIS)/=IS_SOLID) .OR. ANY(FCVAR(I,J-1:J,K,CC_FGSC,JAXIS)/=IS_SOLID) .OR. &
+                      ANY(FCVAR(I,J,K-1:K,CC_FGSC,KAXIS)/=IS_SOLID)) CCVAR(I,J,K,CGSC) = IS_GASPHASE
+               ENDIF
+            ENDIF
          ENDDO
       ENDDO
    ENDDO
