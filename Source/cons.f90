@@ -286,7 +286,7 @@ LOGICAL :: STORE_LS_SPREAD_RATE=.FALSE.             !< Flag for outputting local
 LOGICAL :: TEST_NEW_CHAR_MODEL=.FALSE.              !< Flag to envoke new char model
 LOGICAL :: FLUX_LIMITER_MW_CORRECTION=.TRUE.        !< Flag for MW correction ensure consistent equation of state at face
 LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kinetic energy model from Pope model spectrum
-LOGICAL :: STOP_FILE_READ=.FALSE.                    !< Flag indicating a stop file has been read in
+LOGICAL :: STOP_FILE_READ=.FALSE.                   !< Flag indicating a stop file has been read in
 LOGICAL :: CEILING_JET_TURB_MODEL=.FALSE.           !< P6: Opt-in grid-convergent tunnel ceiling-jet turbulence refinement
 
 INTEGER, ALLOCATABLE, DIMENSION(:) :: CHANGE_TIME_STEP_INDEX      !< Flag to indicate if a mesh needs to change time step
