@@ -38,6 +38,7 @@ print("radiation_box...");                       safe_run("./scripts/radiation_b
 print("radiation_plane_layer...");               safe_run("./scripts/radiation_plane_layer.py")
 print("random_walk_soln...");                    safe_run("./scripts/random_walk_soln.py")
 print('rms_cov_corr...');                        safe_run("./scripts/rms_cov_corr.py")
+print('storage_flame_spread_verif...');          safe_run("./scripts/storage_flame_spread_verif.py")
 print('vegetation_absorb...');                   safe_run("./scripts/vegetation_absorb.py")
 print('water_evap_1_const_gamma...');            safe_run("./scripts/water_evap_1_const_gamma.py")
 

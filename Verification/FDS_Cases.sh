@@ -272,6 +272,10 @@ $QFDS -d Fires tunnel_const_gamma.fds
 $QFDS -d Fires tunnel_linear_cp.fds
 $QFDS -p 8 -d Fires circular_burner.fds
 $QFDS -d Fires ftp.fds
+$QFDS -p 4 -d Fires flue_spread_dx025mm.fds
+$QFDS -d Fires flue_spread_dx050mm.fds
+$QFDS -d Fires flue_spread_dx075mm.fds
+$QFDS -d Fires flue_spread_dx150mm.fds
 
 $QFDS -d Flowfields divergence_test_1.fds
 $QFDS -d Flowfields divergence_test_2.fds
@@ -380,6 +384,10 @@ $QFDS -d Heat_Transfer SFPE_Case_9.fds
 $QFDS -d Heat_Transfer SFPE_Case_13.fds
 $QFDS -p 8 -d Heat_Transfer SFPE_Case_16.fds
 $QFDS -d Heat_Transfer thermocouple_time_constant.fds
+$QFDS -d Heat_Transfer corner_ign_dx010mm.fds
+$QFDS -d Heat_Transfer corner_ign_dx025mm.fds
+$QFDS -d Heat_Transfer corner_ign_dx050mm.fds
+$QFDS -d Heat_Transfer corner_ign_dx100mm.fds
 
 $QFDS -d HVAC ashrae7_fixed_flow.fds
 $QFDS -d HVAC ashrae7_quadratic.fds
@@ -594,6 +602,8 @@ $QFDS -d Pyrolysis matl_e_cons_6.fds
 $QFDS -d Pyrolysis matl_e_cons_7.fds
 $QFDS -d Pyrolysis matl_e_cons_8.fds
 $QFDS -d Pyrolysis matl_e_cons_9.fds
+$QFDS -d Pyrolysis spyro_burn_away_slab.fds
+$QFDS -d Pyrolysis carton_breach_surf_interior.fds
 
 $QFDS -d Radiation adiabatic_surface_temperature.fds
 $QFDS -d Radiation droplet_absorption_cart.fds
