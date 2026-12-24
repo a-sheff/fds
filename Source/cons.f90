@@ -281,7 +281,7 @@ LOGICAL :: STORE_LS_SPREAD_RATE=.FALSE.             !< Flag for outputting local
 LOGICAL :: TEST_NEW_CHAR_MODEL=.FALSE.              !< Flag to envoke new char model
 LOGICAL :: FLUX_LIMITER_MW_CORRECTION=.TRUE.        !< Flag for MW correction ensure consistent equation of state at face
 LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kinetic energy model from Pope model spectrum
-LOGICAL :: STOP_FILE_READ=.FALSE.                    !< Flag indicating a stop file has been read in
+LOGICAL :: STOP_FILE_READ=.FALSE.                   !< Flag indicating a stop file has been read in
 LOGICAL :: STRAIN_EXTINCTION=.FALSE.                !< Enable strain / scalar dissipation rate flame extinction
 LOGICAL :: GPU_ACCELERATION=.FALSE.                 !< Enable Metal GPU acceleration bridge
 
