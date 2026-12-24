@@ -827,7 +827,7 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
             ITER = ITER + 1
             H_2 = GET_PARTICLE_ENTHALPY(SF%MATL_PART_INDEX(N_LPC),TMP_GUESS)
             C_S = H_2/TMP_GUESS
-            TMP_PART = TMP_GUESS - (H_1 - H_2)/C_S
+            TMP_PART = TMP_GUESS - (H_2 - H_1)/C_S
             IF (ABS(TMP_PART - TMP_GUESS) < 0.0001_EB) EXIT T_SEARCH
             IF (ITER > 20) THEN
                TMP_PART = 0.5_EB*(TMP_PART+TMP_GUESS)
