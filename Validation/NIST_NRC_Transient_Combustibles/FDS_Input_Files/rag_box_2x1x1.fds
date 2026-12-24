@@ -1,0 +1,10 @@
+&HEAD CHID='rag_box_2x1x1', TITLE='NIST TN 2102 Test 18 Solid-Piled Class III Rag 2x1x1 Boxes (dx = 9 cm)' /
+
+&MESH IJK=24,20,24, XB=-1.08,1.08,-0.90,0.90,0.00,2.16 /
+&TIME T_END=700.0 /
+
+&OBST XB=-0.54,0.54,-0.27,0.27,0.00,0.54, SURF_ID='CLASS3_RAG_BOX' /
+&OBST XB=-0.27,0.27,-0.36,-0.27,0.00,0.09, SURF_IDS='BASE_IGNITER','FLOOR_BOARD','FLOOR_BOARD' /
+
+&CATF OTHER_FILES='rag_props.txt' /
+&TAIL /

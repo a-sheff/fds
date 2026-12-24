@@ -16,5 +16,8 @@ $QFDS -p 10  $DEBUG $QUEUE -d $INDIR SP_Test_9.fds
 $QFDS -p 10  $DEBUG $QUEUE -d $INDIR SP_Test_10.fds
 $QFDS -p 10  $DEBUG $QUEUE -d $INDIR SP_Test_11.fds
 $QFDS -p 10  $DEBUG $QUEUE -d $INDIR SP_Test_12.fds
+$QFDS -p 5   $DEBUG $QUEUE -d $INDIR SP_Test_3_sgs_dx8cm.fds
+$QFDS -p 5   $DEBUG $QUEUE -d $INDIR SP_Test_3_sgs_dx4cm.fds
+$QFDS -p 6   $DEBUG $QUEUE -d $INDIR SP_Test_3_sgs_dx2cm.fds
 
 echo FDS cases submitted

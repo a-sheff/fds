@@ -20,5 +20,20 @@ $QFDS $DEBUG $QUEUE -p 36  -d $INDIR box_2x2x2.fds
 $QFDS $DEBUG $QUEUE -p 16  -d $INDIR pallet_1x1x2.fds
 $QFDS $DEBUG $QUEUE -p 20  -d $INDIR pallet_1x1x4.fds
 $QFDS $DEBUG $QUEUE -p 24  -d $INDIR pallet_1x1x8.fds
+$QFDS $DEBUG $QUEUE -d $INDIR pallet_1x1x4_dx12cm.fds
+$QFDS $DEBUG $QUEUE -p 4  -d $INDIR pallet_1x1x4_sgs_dx6cm.fds
+$QFDS $DEBUG $QUEUE -p 4  -d $INDIR pallet_1x1x4_dx3cm.fds
+
+$QFDS $DEBUG $QUEUE -d $INDIR cup_box_1x1x1.fds
+$QFDS $DEBUG $QUEUE -d $INDIR cup_box_2x1x1.fds
+$QFDS $DEBUG $QUEUE -d $INDIR cup_box_2x2x1.fds
+$QFDS $DEBUG $QUEUE -p 2  -d $INDIR cup_box_2x2x2.fds
+$QFDS $DEBUG $QUEUE -d $INDIR cup_box_2x2x2_dx18cm.fds
+$QFDS $DEBUG $QUEUE -p 4  -d $INDIR cup_box_2x2x2_dx4p5cm.fds
+
+$QFDS $DEBUG $QUEUE -d $INDIR rag_box_1x1x1.fds
+$QFDS $DEBUG $QUEUE -d $INDIR rag_box_2x1x1.fds
+$QFDS $DEBUG $QUEUE -d $INDIR rag_box_2x2x1.fds
+$QFDS $DEBUG $QUEUE -p 2  -d $INDIR rag_box_2x2x2.fds
 
 echo FDS cases submitted

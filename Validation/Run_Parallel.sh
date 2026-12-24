@@ -63,6 +63,7 @@ cd NIST_RSE_2007;  ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Structure_Separation;  ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Vent_Study;  ./Run_All.sh $OPTIONS; cd ..
 cd NISTIR_4833_Suppression;  ./Run_All.sh $OPTIONS; cd ..
+cd NISTIR_6439_GroupA_Plastic;  ./Run_All.sh $OPTIONS; cd ..
 cd NRC_Shielded_Office;  ./Run_All.sh $OPTIONS; cd ..
 cd NRCC_Smoke_Tower;  ./Run_All.sh $OPTIONS; cd ..
 cd OMP_Scaling_Tests;  ./Run_All.sh $OPTIONS; cd ..
