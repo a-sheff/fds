@@ -425,10 +425,13 @@ TYPE BOUNDARY_PROP2_TYPE
    REAL(EB) :: Q_CHAR_OX=0._EB       !< Heterogeneous oxygen-diffusive char oxidation heat flux (W/m2)
    REAL(EB) :: TAU_FILM_NIR=1._EB    !< Hale-Querry 3-band NIR flame radiative transmittance through surface water film
    REAL(EB) :: CHI_R_SURF=-1._EB     !< Post-breach local radiative fraction override (-1 = reaction default)
+   REAL(EB) :: Q_SGS_FLAME=0._EB     !< Subgrid wall/flue flame-sheet heat flux addition (W/m2)
    REAL(EB) :: PHI_CCFL=1._EB        !< Nada (1996) / Wallis counter-current flooding vertical quench factor in [0.05,1]
    REAL(EB) :: Q_WFILM_1D=0._EB      !< Cached 1-D SOLID_HEAT_TRANSFER water film cooling flux across WALL_INCREMENT steps (W/m2)
    LOGICAL  :: CHAR_SEEDED=.FALSE.   !< Whether initial thin char skin has been seeded on cellulosic bed
    INTEGER  :: SUPP_STATE=0          !< 0=dry-unignited, 1=prewetted, 2=burning, 3=partial-quench, 4=quenched, 5=regrowth
+   INTEGER  :: N_CORNER_EXPOSED=1    !< Number of orthogonal exposed faces sharing this solid corner voxel (1..3)
+   INTEGER, DIMENSION(4) :: IW_CORNER_ADJ=0 !< Adjacent orthogonal WALL indices (-A,+A,-B,+B) on this solid corner voxel
 
 END TYPE BOUNDARY_PROP2_TYPE
 
@@ -1182,6 +1185,10 @@ TYPE SURFACE_TYPE
    REAL(EB) :: OUTER_CARTON_MPUA=0._EB               !< Outer corrugated carton areal mass on CUP/CEP commodity (kg/m2)
    REAL(EB) :: INNER_PLASTIC_HRR_MULT=1._EB          !< Post-breach inner Group A plastic HRRPUA multiplier (>=1)
    REAL(EB) :: CARTON_DELAMINATION_TIME=45._EB       !< Characteristic wet corrugated starch delamination time (s)
+   REAL(EB) :: CHI_R_INITIAL=0.20_EB                 !< Pre-breach outer corrugated carton radiative fraction
+   REAL(EB) :: CHI_R_POST_BREACH=0.44_EB             !< Post-breach inner plastic commodity radiative fraction
+   LOGICAL  :: SUBGRID_FLAME_FEEDBACK=.FALSE.        !< Coarse-grid upward wall/flue flame-sheet heat feedback closure
+   LOGICAL  :: SUBGRID_CORNER_IGNITION=.FALSE.       !< 2D/3D box-edge & shelf-lip multidimensional corner ignition closure
    LOGICAL  :: WATER_FILM_NIR_TRANSMISSION=.TRUE.    !< Hale-Querry 3-band NIR flame radiation transmission through film
    LOGICAL  :: CHAR_OXIDATION_COUPLING=.TRUE.        !< Sub-grid O2-diffusive char oxidation & smoldering re-ignition
    LOGICAL  :: HAS_EXPLICIT_O2_PYRO=.FALSE.          !< True when 1D MATL already defines an N_O2>0 oxidation reaction
