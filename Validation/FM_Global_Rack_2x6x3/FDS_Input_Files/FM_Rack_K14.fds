@@ -7,9 +7,11 @@
 
 &HEAD CHID='FM_Rack_K14', TITLE='FM Global 2x6x3 Rack Suppression - K14 ESFR @ 3.45 bar (Unified Test-Free)' /
 
-&TIME T_END=300.0 /
+&TIME T_END=160.0 /
 &DUMP NFRAMES=90, DT_DEVC=5.0, DT_HRR=5.0, SIG_FIGS=4, SIG_FIGS_EXP=2 /
-&MISC SIMULATION_MODE='LES', TMPA=20.0, HUMIDITY=45.0, WATER_SUPPRESSION=.TRUE. /
+&MISC SIMULATION_MODE='LES', TMPA=20.0, HUMIDITY=45.0,
+      SUBGRID_STORAGE_PHYSICS=.TRUE., WATER_SUPPRESSION=.TRUE. /
+&RADI AUTO_PATH_LENGTH=.TRUE. /
 
 ! 0.20 m grid shifted by 0.10 m in X,Y so [-0.10, +0.10] central transverse & longitudinal flues are 1 full 0.20 m cell wide open!
 &MESH ID='M01', IJK=30,20,19, XB=-5.90, 0.10,-3.90, 0.10,0.00,3.80, MPI_PROCESS=0 /
