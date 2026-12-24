@@ -5749,6 +5749,19 @@ A 1~m by 2~m rectangular metal plate ($k=50$~W/(m~K), $\rho=7850$~kg/m$^3$, $c=0
 \end{figure}
 
 
+\section{Sub-Grid Corner and Edge Conduction Ignition}
+\label{subgrid_corner_ignition_quartet}
+
+The four-resolution mesh-convergence quartet \ct{Heat_Transfer/corner_ign_dx010mm.fds} through \ct{corner_ign_dx100mm.fds} verifies grid-invariant 2-D and 3-D corner ignition acceleration under \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.} (\ct{SUBGRID_CORNER_IGNITION=.TRUE.}). Each simulation exposes a \SI{0.20}{m} $\times$ \SI{0.20}{m} corrugated-carton prism (\ct{IGNITION_TEMPERATURE=350.0}) alongside an adjacent flat face to a uniform \SI{25}{kW/m^2} radiative flux at resolutions $\dx = \SI{10}{mm}$, \SI{25}{mm}, \SI{50}{mm}, and \SI{100}{mm}. On exposed geometric corners where orthogonal faces experience simultaneous heating, the Carslaw--Jaeger multi-directional conduction superposition reduces the effective corner thermal inertia relative to a 1-D flat face while remaining invariant across the decade of cell sizes (Fig.~\ref{fig:subgrid_corner_ignition_quartet}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/subgrid_corner_ignition_quartet}
+\caption[Sub-grid corner ignition grid-convergence quartet]{Comparison of 2-D corner and 1-D flat-face ignition times across $\dx = \SIrange{10}{100}{mm}$ for \ct{subgrid_corner_ignition_quartet}.}
+\label{fig:subgrid_corner_ignition_quartet}
+\end{figure}
+
+
 
 
 \chapter{Pyrolysis}
@@ -6622,8 +6635,39 @@ The third case checks the mass loss scaling that occurs when a \ct{MATL HEAT_OF_
         \includegraphics[height=2.2in]{SCRIPT_FIGURES/spyro_hoc_fuel} &
         \includegraphics[height=2.2in]{SCRIPT_FIGURES/spyro_hoc_time}
     \end{tabular*}
-    \caption[Results of\ct{spyro_hoc}]{Results of the \ct{spyro_hoc} case. (Left) Fuel mass (kg). (Right) \ct{OBST} removal time (s).}
+    \caption[Results of \ct{spyro_hoc}]{Results of the \ct{spyro_hoc} case. (Left) Fuel mass (kg). (Right) \ct{OBST} removal time (s).}
     \label{fig:spyro_hoc}
+\end{figure}
+
+\subsection{Scaling Pyrolysis and Carton-Breach \ct{BURN_AWAY} State Continuity}
+\label{spyro_burn_away_slab}
+
+The case \ct{Pyrolysis/spyro_burn_away_slab.fds} verifies continuous \ct{SPyro} burning across obstruction cell removal (\ct{BURN_AWAY=.TRUE.}). A two-cell thick slab driven by a steady \SI{50}{kW/m^2} reference cone ramp burns through the outer solid cell at mid-run and transfers the accumulated cone-energy integral and thermal state to the newly exposed interior face without dropping the burning rate or re-running ignition delay (Fig.~\ref{fig:spyro_burn_away_slab}).
+
+\label{carton_breach_surf_interior}
+
+The paired case \ct{Pyrolysis/carton_breach_surf_interior.fds} verifies \ct{BURN_AWAY} handoff from an outer corrugated-carton shell to a distinct interior polymer surface specified via \ct{SURF_ID_INTERIOR}. Once the outer carton layer consumes its finite fuel mass, the newly uncovered interior face inherits the pre-heated thermal profile and transitions immediately to the interior plastic burning rate (Fig.~\ref{fig:carton_breach_surf_interior}).
+
+\begin{figure}[!ht]
+    \begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+        \includegraphics[height=2.15in]{SCRIPT_FIGURES/spyro_burn_away_slab} &
+        \includegraphics[height=2.15in]{SCRIPT_FIGURES/carton_breach_surf_interior}
+    \end{tabular*}
+    \caption[Results of \ct{spyro_burn_away_slab} and \ct{carton_breach_surf_interior}]{Heat release rate continuity across \ct{BURN_AWAY} cell removal for \ct{spyro_burn_away_slab} (left) and outer-carton to \ct{SURF_ID_INTERIOR} plastic transition in \ct{carton_breach_surf_interior} (right).}
+    \label{fig:spyro_burn_away_slab}
+    \label{fig:carton_breach_surf_interior}
+\end{figure}
+
+\section{Sub-Grid Rack-Flue Flame Spread Grid Convergence}
+\label{subgrid_flue_spread_quartet}
+
+The four-resolution quartet \ct{Fires/flue_spread_dx025mm.fds}, \ct{flue_spread_dx050mm.fds}, \ct{flue_spread_dx075mm.fds}, and \ct{flue_spread_dx150mm.fds} verifies energy-conserving sub-grid wall-flame heat-flux feedback (\ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}) inside a \SI{0.15}{m} wide vertical corrugated-cardboard flue channel heated at its base by a \SI{20}{kW} burner. The four meshes span six cells across the flue ($\dx = \SI{25}{mm}$, reference) down to a single cell across the flue ($\dx = \SI{150}{mm}$). As cell size coarsens, the sub-grid flame feedback closure compensates for under-resolved wall-flame heat transfer while subtracting the identical flux from the adjacent gas cell divergence so global energy conservation is preserved and peak heat release rate converges across all four resolutions (Fig.~\ref{fig:subgrid_flue_spread_quartet}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/subgrid_flue_spread_quartet}
+\caption[Sub-grid rack-flue flame spread grid-convergence quartet]{Heat release rate histories across $\dx = \SIrange{25}{150}{mm}$ (6 to 1 cells across a \SI{0.15}{m} flue) for \ct{subgrid_flue_spread_quartet}.}
+\label{fig:subgrid_flue_spread_quartet}
 \end{figure}
 
 \section{Melting Ice Cube}
