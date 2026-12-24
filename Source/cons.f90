@@ -274,6 +274,9 @@ LOGICAL :: LUMPED_THIN_SOLID=.FALSE.        !< Use lumped-capacitance fast-path 
 
 LOGICAL :: WATER_SUPPRESSION=.FALSE.        !< Master opt-in switch for unified test-free water suppression physics
 LOGICAL :: ANY_WATER_SUPPRESSION_SURF=.FALSE. !< Cached flag: WATER_SUPPRESSION or any SURF has WATER_SUPPRESSION_ACTIVE
+LOGICAL :: SUBGRID_STORAGE_PHYSICS=.FALSE.  !< Master opt-in switch for coarse-grid general storage flame-spread physics
+LOGICAL :: ANY_SUBGRID_STORAGE_SURF=.FALSE. !< Cached flag: SUBGRID_STORAGE_PHYSICS or any SURF has SGS storage closures
+LOGICAL :: ANY_CHI_R_SURF=.FALSE.           !< Cached flag: any SURF tracks dynamic carton-breach radiative fraction CHI_R_SURF
 LOGICAL :: DROPLET_FLAME_QUENCHING=.TRUE.   !< Direct sub-grid droplet evaporation heat sink + Damkohler CFT in EXTINCT_2
 LOGICAL :: SPRAY_SECONDARY_BREAKUP=.TRUE.   !< Pilch-Erdman aerodynamic secondary droplet breakup (when WATER_SUPPRESSION)
 LOGICAL :: SPRAY_COALESCENCE=.TRUE.         !< O'Rourke/Brazier-Smith droplet collision coalescence (when WATER_SUPPRESSION)
