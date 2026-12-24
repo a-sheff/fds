@@ -6919,6 +6919,35 @@ Key handbook and geometric parameters available under \ct{WATER_SUPPRESSION=.TRU
 \end{warning}
 
 
+\subsection{Sub-Grid General Storage Flame Spread and Grid-Resolution Guidance}
+\label{info:subgrid_storage_physics}
+
+Engineering performance-based design (PBD) simulations of general storage fire growth---encompassing open-frame rack storage, solid-shelf storage, palletized arrays, solid-piled commodities, and remote object-to-object radiant gap jump---frequently operate on mesh spacings $\dx \approx \SIrange{5}{20}{cm}$ that under-resolve thin attached wall-flame boundary layers and 2-D/3-D carton corner heating. Setting \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.} on \ct{MISC} (default \ct{.FALSE.}) activates a coupled, energy-conserving sub-grid storage physics suite:
+\begin{itemize}
+    \item \ct{BLOWING_CORRECTION=.TRUE.}, \ct{LOCAL_IMPINGING_JET=.TRUE.}, and \ct{MIXED_CONVECTION=.TRUE.} are enabled by default on \ct{MISC} (unless explicitly overridden by the user).
+    \item \ct{SUBGRID_FLAME_FEEDBACK} (default equal to \ct{SUBGRID_STORAGE_PHYSICS} on thermally-thick combustible \ct{SURF} lines; automatically disabled on inert and prescribed gas-burner surfaces) applies a grid-vanishing wall-flame heat-flux deficit closure (\ct{QUANTITY='SUBGRID FLAME HEAT FLUX'}, \unit{kW/m^2}) across vertical flues, unconfined wall flames, under-shelf overhangs (\ct{IOR=-3}), and upward-facing carton tops (\ct{IOR=3}) while subtracting the identical energy flux from the adjacent gas cell to strictly conserve global energy. Under \ct{WATER_SUPPRESSION=.TRUE.}, the dry-flame deficit vanishes automatically on wetted surfaces and in spray-cooled mist columns so descending Eulerian water films and quench fronts are unimpeded.
+    \item \ct{SUBGRID_CORNER_IGNITION} (default equal to \ct{SUBGRID_STORAGE_PHYSICS} on combustible \ct{SURF} lines) accounts for 2-D and 3-D Carslaw--Jaeger multi-directional corner conduction and flaming-edge wrap-around across orthogonal commodity faces.
+    \item Under \ct{BURN_AWAY=.TRUE.}, newly uncovered interior faces inherit \ct{SPyro} accumulated pyrolysis integrals, pre-heated thermal profiles (including \ct{SURF_ID_INTERIOR} core handoff), and water-film/breach states, while Group~A cartoned plastics dynamically transition $\chi_{\rm r}$ during both dry free burns and sprinklered runs.
+\end{itemize}
+
+The sub-grid wall-flame activation weight $\alpha_{\rm sgs} = \max[0,\; 1 - (\SI{0.022}{m}/\Delta n)^{3/2}]$ depends on wall-to-cell-center distance $\Delta n = \dx/2$ and therefore turns off smoothly as $\dx \to \SI{4.4}{cm}$ ($\Delta n \to \SI{22}{mm}$). Prescribed-\ct{HRRPUA}, \ct{CARTONED_PLASTIC}, and \ct{SPyro} surfaces transition smoothly across this threshold, whereas pure 1-D Arrhenius pyrolysis kinetics require sub-centimeter flame-sheet resolution once $\alpha_{\rm sgs}$ vanishes. Table~\ref{tbl:storage_grid_guidance} summarizes practical PBD grid-resolution requirements validated across all five storage regimes.
+
+\begin{table}[!ht]
+\centering
+\caption[Recommended grid resolution for general storage fire spread]{Recommended cell-size and modeling guidelines for general storage fire spread in PBD applications.}
+\label{tbl:storage_grid_guidance}
+\begin{tabular}{|l|c|c|l|}
+\hline
+\textbf{Storage Arrangement} & \textbf{Recommended $\dx$} & \textbf{Geometric Criterion} & \textbf{Required Model Settings} \\ \hline \hline
+Open-Frame Rack & \SIrange{5}{10}{cm} & $\ge 2\text{--}3$ cells / flue ($W_{\rm flue}$) & \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}, \ct{AUTO_PATH_LENGTH=.TRUE.} \\ \hline
+Solid-Shelf Storage & \SIrange{5}{10}{cm} & $\ge 2$ cells / shelf gap ($H_{\rm gap}$) & \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}, explicit solid shelf \ct{OBST} \\ \hline
+Palletized Storage & $\le \SI{6}{cm}$ & $\ge 2$ cells / \SI{12}{cm} pallet height & Lagrangian slat \ct{PART}, \ct{AUTO_PATH_LENGTH=.TRUE.} \\ \hline
+Solid-Piled Storage & \SIrange{9}{18}{cm} & $\ge 3\text{--}6$ cells / box edge ($D^*/\dx \ge 8$) & \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.} (3-D corner/top wrap) \\ \hline
+Remote Gap Jump & $\le \SI{4}{cm}$ & $\ge 4\text{--}5$ cells / air gap ($L_{\rm gap}$) & \ct{NUMBER_RADIATION_ANGLES} $\ge 300$, \ct{AUTO_PATH_LENGTH=.TRUE.} \\ \hline
+\end{tabular}
+\end{table}
+
+
 
 \chapter{Wind and Atmospheric Stratification}
 
@@ -11900,6 +11929,7 @@ Table~\ref{tab:solidoutputquantities} below lists solid phase output quantities.
 \ct{SOLID ENTHALPY}$^4$                        & Section~\ref{info:DEPTH}                      & \unit{kJ/m^3}      & D,Pr         \\ \hline
 \ct{SOLID MASS FRACTION}$^5$                   & Section~\ref{info:DEPTH}                      & \unit{kg/kg}       & D,Pr         \\ \hline
 \ct{SOLID SPECIFIC HEAT}$^4$                   & Section~\ref{info:DEPTH}                      & \unit{kJ/(kg.K)}   & D,Pr         \\ \hline
+\ct{SUBGRID FLAME HEAT FLUX}                   & Section~\ref{info:subgrid_storage_physics}    & \unit{kW/m^2}      & B,D          \\ \hline
 \ct{SUBSTEPS}                                  & Section~\ref{info:solid_phase_stability}      &                    & B,D          \\ \hline
 \ct{SUPPRESSION STATE}                         & Section~\ref{info:unified_water_suppression}  &                    & B,D          \\ \hline
 \ct{SURFACE DENSITY}$^4$                       & Section~\ref{info:more_wall_outputs}          & \unit{kg/m^2)}     & B,D          \\ \hline
@@ -13092,6 +13122,7 @@ Keyword                                         & Type         & Description    
 \ct{SPRAY_COALESCENCE}                          & Logical      & Section~\ref{info:unified_water_suppression} &        & \ct{T}           \\ \hline
 \ct{SPRAY_CO_QUENCH_ENHANCEMENT}                & Logical      & Section~\ref{info:unified_water_suppression} &        & \ct{T}           \\ \hline
 \ct{SPRAY_SECONDARY_BREAKUP}                    & Logical      & Section~\ref{info:unified_water_suppression} &        & \ct{T}           \\ \hline
+\ct{SUBGRID_STORAGE_PHYSICS}                    & Logical      & Section~\ref{info:subgrid_storage_physics}   &        & \ct{F}           \\ \hline
 \ct{TAU_DEFAULT}                                & Real         & Section~\ref{info:RAMP_Time}            & s           & 1                 \\ \hline
 \ct{TERRAIN_IMAGE}                              & Character    & Section~\ref{info:complex_terrain}      &             &                   \\ \hline
 \ct{TEXTURE_ORIGIN(3)}                          & Real Triplet & Section~\ref{info:texture_map}          & m           & (0,0,0)          \\ \hline
@@ -13997,6 +14028,8 @@ Keyword                                               & Type            & Descri
 \ct{SPEC_ID}                                          & Character       & Section~\ref{info:MASS_FLUX}              &                     &                         \\ \hline
 \ct{SPREAD_RATE}                                      & Real            & Section~\ref{info:spread}                 & m/s                 &                         \\ \hline
 \ct{STRETCH_FACTOR(:)}                                & Real Array      & Section~\ref{info:solid_phase_stability}  &                     & 2                       \\ \hline
+\ct{SUBGRID_CORNER_IGNITION}                          & Logical         & Section~\ref{info:subgrid_storage_physics} &                    & \ct{SUBGRID_STORAGE_PHYSICS} (\ct{MISC}) \\ \hline
+\ct{SUBGRID_FLAME_FEEDBACK}                           & Logical         & Section~\ref{info:subgrid_storage_physics} &                    & \ct{SUBGRID_STORAGE_PHYSICS} (\ct{MISC}) \\ \hline
 \ct{SURFACE_MATERIAL_CLASS}                           & Character       & Section~\ref{info:unified_water_suppression} &                  & \ct{'AUTO'}             \\ \hline
 \ct{SURFACE_ROUGHNESS}                                & Real            & Section~\ref{info:unified_water_suppression} & m                &                         \\ \hline
 \ct{SURFACE_VOLUME_RATIO(:)}                          & Real            & Section~\ref{info:boundary_fuel_model}    & 1/m                 &                         \\ \hline
