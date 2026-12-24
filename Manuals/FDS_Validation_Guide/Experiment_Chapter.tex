@@ -812,7 +812,7 @@ The experimental suite establishes four linked validation stages on a unified ge
 
 \subsubsection{Modeling Notes}
 
-The validation input decks (\ct{FM_Rack_ADD_K11p2.fds}, \ct{FM_Rack_K11p2.fds}, and \ct{FM_Rack_K14.fds}) use handbook corrugated-cardboard flue-surface properties, manufacturer sprinkler parameters (\ct{K_FACTOR}, \ct{OPERATING_PRESSURE}, \ct{RTI}, \ct{C_FACTOR}, \ct{ACTIVATION_TEMPERATURE}), and coupled Eulerian water-film rundown and thermal-quench surface suppression (\ct{WATER_SUPPRESSION=.TRUE.}) across the flue-aligned multi-mesh domain ($D^*/\dx \approx 10\text{--}67$). Across the 2~MW to 23~MW burning window, the non-dimensional parameter range is $\dot{Q}^* = 0.63\text{--}2.90$, $L_{\rm f}/H = 0.41\text{--}1.25$, and $r_{\rm cj}/H = 0.20\text{--}1.20$ (Table~\ref{Test_Parameters}).
+The validation input decks (\ct{FM_Rack_ADD_K11p2.fds}, \ct{FM_Rack_K11p2.fds}, and \ct{FM_Rack_K14.fds}, together with multi-grid $2 \times 4 \times 3$ free-burn sensitivity decks at $\dx = \SI{5}{cm}$, \SI{10}{cm}, and \SI{20}{cm}) use handbook corrugated-cardboard flue-surface properties, manufacturer sprinkler parameters (\ct{K_FACTOR}, \ct{OPERATING_PRESSURE}, \ct{RTI}, \ct{C_FACTOR}, \ct{ACTIVATION_TEMPERATURE}), sub-grid flue flame feedback (\ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}), and coupled Eulerian water-film rundown and thermal-quench surface suppression (\ct{WATER_SUPPRESSION=.TRUE.}) across the flue-aligned multi-mesh domain ($D^*/\dx \approx 6\text{--}67$). Across the 2~MW to 23~MW burning window, the non-dimensional parameter range is $\dot{Q}^* = 0.63\text{--}2.90$, $L_{\rm f}/H = 0.41\text{--}1.25$, and $r_{\rm cj}/H = 0.20\text{--}1.20$ (Table~\ref{Test_Parameters}).
 
 \FloatBarrier
 
@@ -2386,7 +2386,7 @@ Crib        & $16.7\pm0.5$        & $0.023\pm0.001$    & $1.63\pm0.06$  & $0.002
 
 \subsubsection{Modeling Notes}
 
-The combustible items are modeled as collections of Lagrangian particles that undergo a three-step decomposition process consisting of moisture evaporation, pyrolysis, and char oxidation. The moisture content, $M$, of the conditioned materials was less than the 0.05 lower limit of the moisture meter, and this value is used in the calculations.
+The combustible items are modeled as collections of Lagrangian particles that undergo a three-step decomposition process consisting of moisture evaporation, pyrolysis, and char oxidation, supplemented by solid-obstruction storage decks for solid-piled Group~A Cartoned Unexpanded Plastic (Tests~25--28, $\dx = \SI{4.5}{cm}$, \SI{9}{cm}, and \SI{18}{cm}) and Class~III rag boxes (Tests~17--20, $\dx = \SI{9}{cm}$) under \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}, alongside multi-grid four-pallet stacks (Test~6, $\dx = \SI{3}{cm}$, \SI{6}{cm}, and \SI{12}{cm}). The moisture content, $M$, of the conditioned materials was less than the 0.05 lower limit of the moisture meter, and this value is used in the calculations.
 
 In the model, all of the wood and paper materials are assumed to be made up of cellulose, C$_6$H$_{10}$O$_5$, with a net heat of combustion of 16.12~MJ/kg~\cite{SFPE}. It is also assumed that the materials have a char yield of 20~\%, meaning that 20~\% of the dry mass is converted into char that undergoes an exothermic oxidation reaction generating 32.12~MJ/kg of char consumed. The decomposition reactions are as follows:
 
@@ -2666,7 +2666,7 @@ Hamins and McGrattan~\cite{Hamins:NISTIR6439} conducted reduced-scale (one-third
 
 \subsubsection{Modeling Notes}
 
-The single-box (\ct{NISTIR_6439_SingleBox_FreeBurn.fds}) and four-box (\ct{NISTIR_6439_Test_01_FreeBurn.fds}, \ct{NISTIR_6439_Test_03_HighFlux.fds}, and \ct{NISTIR_6439_Test_18_LowFlux.fds}) simulations use $\dx = \SI{0.05}{m}$ ($D^* = \SIrange{0.57}{0.76}{m}$, $D^*/\dx = 11.4\text{--}15.1$, Table~\ref{Test_Parameters}) with \ct{SURFACE_MATERIAL_CLASS='CARTONED_PLASTIC'}, anisotropic wet carton delamination, post-breach surface radiative-fraction coupling, and narrow-flue spray interception (\ct{WATER_SUPPRESSION=.TRUE.}).
+The single-box (\ct{NISTIR_6439_SingleBox_FreeBurn.fds}) and four-box (\ct{NISTIR_6439_Test_01_FreeBurn.fds}, \ct{NISTIR_6439_Test_03_HighFlux.fds}, and \ct{NISTIR_6439_Test_18_LowFlux.fds}, together with Test~1 free-burn multi-grid sensitivity decks across $\dx = \SI{2.5}{cm}$, \SI{5}{cm}, \SI{7.5}{cm}, and \SI{15}{cm}) simulations span $D^* = \SIrange{0.57}{1.04}{m}$ and $D^*/\dx = 5.1\text{--}41.6$ (Table~\ref{Test_Parameters}) with \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}, \ct{SURFACE_MATERIAL_CLASS='CARTONED_PLASTIC'}, anisotropic wet carton delamination, post-breach surface radiative-fraction coupling, and narrow-flue spray interception (\ct{WATER_SUPPRESSION=.TRUE.}).
 
 \FloatBarrier
 
@@ -2692,7 +2692,7 @@ Lougheed~\cite{Lougheed:ASHRAE1997} (NRCC-40106 / ASHRAE~RP-838) conducted full-
 
 \subsubsection{Modeling Notes}
 
-The paired two-mesh simulations (\ct{NRC_Exposed_Sofa_NISTIR_4833.fds} and \ct{NRC_Shielded_Office_Test_30.fds}) run on identical $\dx = \SI{0.20}{m}$ compartment meshes ($D^* = \SIrange{0.58}{0.99}{m}$, $D^*/\dx = 2.9\text{--}5.0$, $H/D^* = 2.7\text{--}4.7$, Table~\ref{Test_Parameters}) with identical \ct{MISC} and two-step \ct{REAC} parameters (\ct{WATER_SUPPRESSION=.TRUE.}, \ct{EULERIAN_FILM}, \ct{SPRAY_CO_QUENCH_ENHANCEMENT=.TRUE.}), isolating geometric desk-overhang spray shielding without empirical parameter retuning.
+The paired two-mesh simulations (\ct{NRC_Exposed_Sofa_NISTIR_4833.fds} and \ct{NRC_Shielded_Office_Test_30.fds}) run on identical $\dx = \SI{0.20}{m}$ compartment meshes ($D^* = \SIrange{0.58}{0.99}{m}$, $D^*/\dx = 2.9\text{--}5.0$, $H/D^* = 2.7\text{--}4.7$, Table~\ref{Test_Parameters}) with identical \ct{MISC} and two-step \ct{REAC} parameters (\ct{WATER_SUPPRESSION=.TRUE.}, \ct{EULERIAN_FILM}, \ct{SPRAY_CO_QUENCH_ENHANCEMENT=.TRUE.}), isolating geometric desk-overhang spray shielding without empirical parameter retuning. Additional free-burn solid-shelf storage decks (\ct{NRC_Shelf_4Box.fds}, \ct{NRC_Shelf_8Box.fds}, and \ct{NRC_Shelf_12Box.fds} at $\dx = \SI{5}{cm}$, plus \SI{2.5}{cm} and \SI{10}{cm} sensitivity grids on the 8-box array; $D^*/\dx = 4.6\text{--}23.0$) evaluate Lougheed's~\cite{Lougheed:ASHRAE1997} 4-, 8-, and 12-box under-shelf peak heat release rates under \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}.
 
 \FloatBarrier
 
@@ -3299,7 +3299,7 @@ Hansen and Ingason burned piles of reduced-scale wood pallets in a reduced-scale
 
 \subsubsection{Modeling Notes}
 
-The FDS simulations of these experiments were originally performed by Janardhan and Hostikka~\cite{Janardhan:FT2019,Janardhan:FSJ2021} using a variety of pyrolysis models in which the pallets are partially resolved. Here, however, the piles of pallets are modeled as an array of Lagrangian particles in lieu of solid obstructions so that a relatively coarse grid of 4~cm can be used. The modeling strategy is very similar to that used for vegetation in wildfire simulations. The wood planks are characterized as a homogeneous collection of flat disks with a surface area to volume ratio $\sigma=460$~m$^{-1}$ and a packing ratio $\beta=0.42$. The packing ratio is the bulk crib mass per unit volume divided by the density of the wood, $m'''/\rho_{\rm wood}$. The average mass of a pile of pallets is 1.7~kg.
+The FDS simulations of these experiments were originally performed by Janardhan and Hostikka~\cite{Janardhan:FT2019,Janardhan:FSJ2021} using a variety of pyrolysis models in which the pallets are partially resolved. Here, however, the piles of pallets are modeled as an array of Lagrangian particles in lieu of solid obstructions so that a relatively coarse grid of 4~cm can be used, supplemented on Test~3 by multi-grid object-to-object gap-jump sensitivity runs at $\dx = \SI{2}{cm}$, \SI{4}{cm}, and \SI{8}{cm} using 300 radiation angles and \ct{AUTO_PATH_LENGTH=.TRUE.}. The modeling strategy is very similar to that used for vegetation in wildfire simulations. The wood planks are characterized as a homogeneous collection of flat disks with a surface area to volume ratio $\sigma=460$~m$^{-1}$ and a packing ratio $\beta=0.42$. The packing ratio is the bulk crib mass per unit volume divided by the density of the wood, $m'''/\rho_{\rm wood}$. The average mass of a pile of pallets is 1.7~kg.
 
 The radiation absorption coefficient is taken as $\kappa=C_{\rm s} \sigma \beta$, where the shape factor, or ratio of plate surface area to projected area, is $C_{\rm s}=0.25$. The absorption coefficient, $\kappa$, also appears in the formula for wind drag, where the pressure drop, $\Delta p$, over a distance, $L$, is given by $\Delta p / L = 0.5 \rho C_{\rm d} \kappa u^2$. The drag coefficient, $C_{\rm d}=2.8$, was measured by Falkenstein-Smith~et~al.~\cite{Falkenstein-Smith:2018} in a study of vegetation. Its application to wood cribs has not been validated.
 
@@ -4548,7 +4548,7 @@ Bryant Doorway      & 0.2 -- 0.7    & 5 -- 14       & 3.4 -- 9.9    \\ \hline
 DelCo Trainers      & 0.7 -- 1.0    & 6.9 -- 10     & 2.3 -- 3.5    \\ \hline
 FAA Cargo           & 0.1           & 5.6           & 12            \\ \hline
 Fleury Heat Flux    & 0.4 -- 0.6    & 8 -- 12       & Open          \\ \hline
-FM Global 2$\times$6$\times$3 Rack & 1.3 -- 3.4 & 10 -- 67 & 2.3 -- 6.0 \\ \hline
+FM Global 2$\times$6$\times$3 Rack & 1.3 -- 3.4 & 6 -- 67 & 2.3 -- 6.0 \\ \hline
 FM Global RAS       & 1.27          & 25.3          & Open          \\ \hline
 FM/NBS Multi-Room   & 0.3 -- 0.7    & 6 -- 7        & 3.3 -- 8.1    \\ \hline
 FM Panels           & 0.2 -- 0.4    & 12 -- 19      & Open          \\ \hline
@@ -4574,9 +4574,9 @@ NIST RSE            & 0.3 -- 0.8    & 12 -- 32      & 1.3 -- 3.5    \\ \hline
 NIST Smoke Alarms   & 0.4 -- 0.6    & 3.8 -- 6.3    & 3.8 -- 6.3    \\ \hline
 NIST Vent Study     & 0.1           & 3.5           & 6.8           \\ \hline
 NISTIR 4833 Supp.   & 0.73 -- 1.13  & 14.5 -- 22.6  & 2.1 -- 3.3    \\ \hline
-NISTIR 6439 Group A & 0.57 -- 0.76  & 11.4 -- 15.1  & Open          \\ \hline
+NISTIR 6439 Group A & 0.57 -- 1.04  & 5.1 -- 41.6   & Open          \\ \hline
 NRC CHRISTIFIRE     & 0.50 -- 1.03  & 12.6 -- 25.8  & 2.4 -- 4.8    \\ \hline
-NRC Shielded Office & 0.58 -- 0.99  & 2.9 -- 5.0    & 2.7 -- 4.7    \\ \hline
+NRC Shielded Office & 0.46 -- 0.99  & 2.9 -- 23.0   & 2.7 -- 4.7    \\ \hline
 NRCC Facade         & 1.8 -- 2.4    & 18 -- 24      & 1.2 -- 1.5    \\ \hline
 NRCC Smoke Tower    & 1.5           & 15            & 18.6          \\ \hline
 NRL/HAI             & 0.3 -- 0.7    & 9 -- 10       & Open          \\ \hline

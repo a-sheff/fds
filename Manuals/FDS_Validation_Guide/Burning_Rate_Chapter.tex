@@ -1051,6 +1051,17 @@ Figure~\ref{NIST_NRC_Transient_Combustibles_pallets} compares measured and predi
 \label{NIST_NRC_Transient_Combustibles_pallets}
 \end{figure}
 
+Figure~\ref{NIST_NRC_Transient_Combustibles_storage_multigrid} compares multi-grid sensitivity predictions for the $2 \times 2 \times 2$ solid-piled Group~A Cartoned Unexpanded Plastic (Test~28, $\dx = \SI{4.5}{cm}$, \SI{9}{cm}, and \SI{18}{cm} under \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}) and the four-high wood pallet stack (Test~6, $\dx = \SI{3}{cm}$, \SI{6}{cm}, and \SI{12}{cm}).
+
+\begin{figure}[!h]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[height=2.15in]{SCRIPT_FIGURES/NIST_NRC_Transient_Combustibles/cup_box_2x2x2_MultiGrid_HRR} &
+\includegraphics[height=2.15in]{SCRIPT_FIGURES/NIST_NRC_Transient_Combustibles/pallet_1x1x4_MultiGrid_HRR}
+\end{tabular*}
+\caption[NIST/NRC Transient Combustibles: solid-piled CUP and palletized wood multi-grid HRR]{Multi-grid heat release rate sensitivity for solid-piled $2 \times 2 \times 2$ Group~A plastic cartons (Test~28, left) and $1 \times 1 \times 4$ wood pallets (Test~6, right).}
+\label{NIST_NRC_Transient_Combustibles_storage_multigrid}
+\end{figure}
+
 
 \clearpage
 
@@ -1085,6 +1096,15 @@ Figures~\ref{SP_Wood_Cribs_HRR_1} and \ref{SP_Wood_Cribs_HRR_2} display the meas
 \end{tabular*}
 \caption[SP Wood Cribs heat release rates, Tests 7-12]{SP Wood Cribs heat release rates, Tests 7-12.}
 \label{SP_Wood_Cribs_HRR_2}
+\end{figure}
+
+Figure~\ref{SP_Wood_Cribs_Test3_MultiGrid} presents the multi-grid object-to-object gap-jump sensitivity for Test~3 across $\dx = \SI{2}{cm}$, \SI{4}{cm}, and \SI{8}{cm} using 300 radiation angles and \ct{AUTO_PATH_LENGTH=.TRUE.}, illustrating convergence at $\dx \le \SI{4}{cm}$ ($\ge 4\text{--}5$ cells across the separation gap) versus geometric failure at $\dx = \SI{8}{cm}$.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.15in]{SCRIPT_FIGURES/SP_Wood_Cribs/SP_Test3_MultiGrid_HRR}
+\caption[SP Wood Cribs Test 3 multi-grid gap-jump sensitivity]{Multi-grid heat release rate sensitivity for remote object-to-object flame spread in SP Wood Cribs Test~3 across $\dx = \SI{2}{cm}$, \SI{4}{cm}, and \SI{8}{cm}.}
+\label{SP_Wood_Cribs_Test3_MultiGrid}
 \end{figure}
 
 
