@@ -3008,6 +3008,7 @@ ALLOCATE(DLM(1:NRA,3),STAT=IZERO)
 CALL ChkMemErr('RADI','DLM',IZERO)
 ALLOCATE(DLANG(3,1:NRA),STAT=IZERO)
 CALL ChkMemErr('RADI','DLANG',IZERO)
+DLANG = 0._EB
 ALLOCATE(DLANG_OLD(3,1:NRA),STAT=IZERO)
 CALL ChkMemErr('RADI','DLANG_OLD',IZERO)
 ALLOCATE(DLANG_LOCAL(3,1:NRA),STAT=IZERO)
@@ -8935,7 +8936,7 @@ ENDDO BATCH_LOOP
 
 END SUBROUTINE SWEEP_CLASS_OCTANT_FAST
 
-!> rief Evaluate per-mesh temperature, heat release, and incoming halo intensity metrics for adaptive radiation stepping
+!> \brief Evaluate per-mesh temperature, heat release, and incoming halo intensity metrics for adaptive radiation stepping
 
 SUBROUTINE COMPUTE_ADAPTIVE_METRICS(TMP_MAX_OUT,TMP_MEAN_OUT,WALL_TMP_MAX_OUT,Q_MAX_OUT,HALO_IL_SUM_OUT,WALL_BC_SUM_OUT)
 
@@ -9087,7 +9088,7 @@ ENDDO
 END SUBROUTINE COMPUTE_ADAPTIVE_METRICS
 
 
-!> rief Lightweight every-step local emission/absorption refresh using cached KAPPA_GAS and UII
+!> \brief Lightweight every-step local emission/absorption refresh using cached KAPPA_GAS and UII
 
 SUBROUTINE FAST_EMISSION_REFRESH
 
@@ -9291,7 +9292,7 @@ ENDIF
 END SUBROUTINE FAST_EMISSION_REFRESH
 
 
-!> rief Isolate bright localized flame emission and sweep across all NRA angles
+!> \brief Isolate bright localized flame emission and sweep across all NRA angles
 !>        restricted strictly to the downwind active sub-box per angle.
 
 SUBROUTINE SWEEP_FLAME_COMPONENT(NRA,N_UPDATES,EXTCOE,RTE_SOURCE,HAS_FLAME_SPLIT,&
