@@ -551,3 +551,42 @@ The layer thickness is updated according to the ratio of the instantaneous mater
    \end{cases}
 \ee
 Correspondingly, the densities are divided by the factor $\delta$ to conserve mass.
+
+
+\section{Sub-Grid Storage Flame Spread and Corner Ignition}
+\label{sec:subgrid_storage_physics}
+
+In practical performance-based design simulations of high-piled rack, solid-shelf, palletized, and solid-piled storage, computational cell sizes ($\dx \approx \SIrange{5}{20}{cm}$) are often comparable to vertical flue widths ($W_{\rm flue} \approx \SIrange{0.10}{0.25}{m}$) and much thicker than attached wall-flame thermal boundary layers ($\delta_{\rm bl} \approx \SI{1}{cm}$). Setting \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.} on \ct{MISC} enables blowing-corrected convection, local impinging-jet heat transfer, mixed convection, energy-conserving sub-grid wall-flame heat-flux feedback (\ct{SUBGRID_FLAME_FEEDBACK}), and multi-directional corner ignition conduction (\ct{SUBGRID_CORNER_IGNITION}).
+
+\subsection{Energy-Conserving Sub-Grid Wall-Flame Feedback}
+\label{sec:sgs_wall_flame}
+
+For each combustible thermally-thick boundary cell (\ct{IOR} $\in \{\pm 1, \pm 2, \pm 3\}$) of normal spacing $\Delta n$, a grid-vanishing sub-grid activation weight turns off smoothly as the boundary layer becomes resolved ($\Delta n \to \SI{22}{mm}$):
+\be
+\alpha_{\rm sgs} = \max\!\left[0,\; 1 - \left(\frac{\SI{0.022}{m}}{\max(\Delta n, \SI{0.022}{m})}\right)^{3/2}\right]
+\ee
+On vertical walls, FDS scans horizontally across fluid cells up to \SI{0.35}{m} to detect an opposing parallel storage face at flue width $W_{\rm flue}$. When an opposing wall is present, the local heat release rate per unit flue width $Q'$ (\unit{W/m}) is integrated across the confined flue width $W_{\rm flue}$ and downward up to \SI{2.5}{m}, halting immediately at any intervening solid obstruction (such as a solid rack shelf or floor). On unconfined vertical walls without an opposing face, normal integration is restricted strictly to the wall-adjacent boundary cell (capped at \SI{0.10}{m} normal width) so detached room plumes do not induce spurious wall-flame feedback, while taking the non-additive maximum over adjacent tangential cells ($\le \SI{0.22}{m}$, weighted by $0.55$) to capture lateral flame-edge spread without double-counting inside uniform flues. On upward-facing horizontal surfaces (\ct{IOR=3}), FDS checks up to \SI{0.25}{m} above for an overhanging tier/shelf and scans horizontally up to \SI{0.40}{m} along the four cardinal directions (including perimeter rim spillover from active vertical flames) to represent buoyant plume necking across carton tops and horizontal tier slots.
+
+Using the Delichatsios--Quintiere wall-flame correlation, the effective flame reach above the active combustion base is $z_{\rm f} = \max\!\left(\SI{0.05}{m},\; 0.0465\,(Q'/1000)^{2/3}\right)$, with spatial persistence factor $\phi_z = 1$ for $d_{\rm fl} \le z_{\rm f}$ and $\phi_z = \exp[-2.5\,(d_{\rm fl}/z_{\rm f} - 1)]$ beyond $z_{\rm f}$. The physical wall-flame target flux is
+\be
+\dot{q}''_{\rm fl,phys} = \left(\SI{26000}{W/m^2} + \SI{24000}{W/m^2}\,\chi_{\rm r,eff}\right) F_{\rm flue}\,\phi_z\,R(Q')
+\ee
+where $R(Q') = \min[1,\,(Q' - 500)/2500]$, $\chi_{\rm r,eff}$ is the local dynamic surface radiative fraction (transitioning from $0.20$ on unbreached corrugated cardboard toward $0.44$--$0.48$ upon carton breach), and the geometric confinement factor is $F_{\rm flue} = 1 + 0.35\,(1 - W_{\rm flue}/0.35)$ inside parallel vertical flues, $F_{\rm flue} = 1.20$ in confined horizontal tier slots, $F_{\rm flue} = 1.15$ beneath horizontal overhangs (\ct{IOR=-3}), $F_{\rm flue} = 0.80$ on open carton tops (\ct{IOR=3}), and $F_{\rm flue} = 0.68$ on unconfined single vertical walls. Only the unresolved deficit above the explicitly resolved radiative and convective heat flux $\dot{q}''_{\rm res,exc}$ is added to the solid surface, attenuated by wet-film/quench coverage, local oxygen starvation $\phi_{\rm O_2}$, and evaporating water-spray steam excess $\phi_{\rm spray} = \exp[-45\,\max(0,\; \Delta Z_{\rm H_2O,spray} - 0.002)]$ (which equals unity in dry fires and vanishes under heavy spray suppression so sub-grid dry-flame feedback never opposes descending water-film quench fronts):
+\be
+\dot{q}''_{\rm sgs} = \min\!\left[\alpha_{\rm sgs}\,\max\!\left(0,\; \dot{q}''_{\rm fl,phys} - \dot{q}''_{\rm res,exc}\right)\,(1 - f_{\rm wet})\,\phi_{\rm O_2}\,\phi_{\rm spray},\; \frac{\dot{q}''_{\rm gas,cap}}{\varepsilon}\right]
+\ee
+where $\dot{q}''_{\rm gas,cap} = 0.15\,\rho c_p \Delta n \max(0, T_{\rm g} - T_\infty)/\delta t$ preserves explicit time-step stability. To strictly conserve global energy, the absorbed flux $\varepsilon\,A_{\rm adj}\,\dot{q}''_{\rm sgs}$ added to the solid boundary condition is simultaneously subtracted from the adjacent gas-cell divergence heat source in \ct{DIVERGENCE_PART_1} and accounted for in the global wall-loss diagnostic $\dot{Q}_{\rm cond}$.
+
+\subsection{Multi-Directional Corner and Edge Conduction Ignition}
+\label{sec:sgs_corner_ignition}
+
+One-dimensional solid conduction neglects simultaneous lateral heating at exposed rectangular commodity edges and 3-D corners, where Carslaw--Jaeger analytical superposition of orthogonal semi-infinite heating waves accelerates surface temperature rise relative to a flat face. At initialization, FDS identifies orthogonal exposed edge neighbors for each combustible boundary cell ($N_{\rm exp} \in \{1, 2, 3\}$). When neighboring exposed faces carry active net positive heating ($\dot{q}''_{{\rm net},m} > \SI{500}{W/m^2}$), an effective Biot-damped heating-rate superposition factor is evaluated:
+\be
+\phi_{\rm edge} = \min\!\left(1,\; \frac{\dot{q}''_{{\rm net},m}}{\max(\dot{q}''_{\rm net}, \SI{500}{W/m^2})}\right), \qquad \eta_{\rm corner} = 1 + \sum_{m} 0.45\,\phi_{{\rm edge},m}\,\exp\!\left(-\frac{\Delta_{\rm corner}}{\ell_{\rm th}}\right)
+\ee
+bounded by $\eta_{\rm corner} \le 1.85$, where the sub-grid thermal penetration scale tracks the heated corner zone independently of the LES grid size $\dx$, yielding grid-invariant corner ignition times while automatically reverting to $\eta_{\rm corner} = 1$ on planar faces and shielded interior edges.
+
+\subsection{\ct{BURN_AWAY} State Continuity and Dynamic Carton Breach}
+\label{sec:burn_away_continuity}
+
+When a burning obstruction cell is removed under \ct{BURN_AWAY=.TRUE.}, newly uncovered interior wall cells inherit the local \ct{SPyro} accumulated pyrolysis integral, preheated solid thermal profile, and wet-film/breach state from the removed cell rather than resetting to ambient conditions. When \ct{SURF_ID_INTERIOR} specifies an inner core commodity behind an outer corrugated carton, cell burn-through transfers the preheated boundary state directly to the exposed interior surface while dry and wet carton breach continuously transition $\chi_{\rm r,eff}(t)$ from outer cellulosic packaging to inner polymer combustion.
