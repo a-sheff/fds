@@ -134,7 +134,7 @@ static int ascii_strcasecmp(const char *a, const char *b) {
  * ============================================================================ */
 
 static int    g_env_ready       = 0;
-static int    g_solver_mode     = CPU_GEOM_SOLVER_OFF;
+static int    g_solver_mode     = CPU_GEOM_SOLVER_FFT_PCG;
 static int    g_stats           = 0;
 static double g_tol             = 1.0e-12;
 static int    g_max_iter        = 400;
@@ -156,9 +156,12 @@ static void resolve_env_locked(void) {
                    strcmp(s, "1") == 0) {
             g_solver_mode = CPU_GEOM_SOLVER_FP32_AMG;
         } else if (ascii_strcasecmp(s, "fft_pcg") == 0 || ascii_strcasecmp(s, "fft") == 0 ||
-                   ascii_strcasecmp(s, "fft_schwarz") == 0 || strcmp(s, "2") == 0) {
+                   ascii_strcasecmp(s, "fft_schwarz") == 0 || ascii_strcasecmp(s, "auto") == 0 ||
+                   strcmp(s, "2") == 0) {
             g_solver_mode = CPU_GEOM_SOLVER_FFT_PCG;
         }
+    } else {
+        g_solver_mode = CPU_GEOM_SOLVER_FFT_PCG;
     }
 
     const char *st = getenv("FDS_CPU_GEOM_STATS");
