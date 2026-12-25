@@ -4710,20 +4710,16 @@ OBST_LOOP: DO N=1,N_OBST
    ENDIF CREATE_REMOVE_IF
 
    ! Declare the obstruction to be hidden or not hidden and create the appropriate label for the .smv file.
-   ! Note that during the initialization of a restarted case, an obstruction that was hidden in the previous run has to be rehidden,
-   ! and an obstruction that was not hidden previously may need to be unhidden again. These actions are necessary because the
-   ! .restart files are read AFTER the basic set-up is done, in which case that basic set-up may need alteration during the
-   ! initialization of a restart case much like it did during the original case.
 
    SV_LABEL  = 'null'
 
-   IF (CREATE_OBST .AND. (OB%HIDDEN .OR. (RESTART.AND.INITIALIZATION_PHASE))) THEN
+   IF (CREATE_OBST .AND. OB%HIDDEN) THEN
       OB%HIDDEN = .FALSE.
       SV_LABEL  = 'SHOW_OBST'
       CALL CREATE_OR_REMOVE_OBST(NM,OB%I1,OB%I2,OB%J1,OB%J2,OB%K1,OB%K2,1,N)
    ENDIF
 
-   IF (REMOVE_OBST .AND. (.NOT.OB%HIDDEN .OR. (RESTART.AND.INITIALIZATION_PHASE))) THEN
+   IF (REMOVE_OBST .AND. (.NOT.OB%HIDDEN)) THEN
       OB%HIDDEN = .TRUE.
       SV_LABEL  = 'HIDE_OBST'
       CALL CREATE_OR_REMOVE_OBST(NM,OB%I1,OB%I2,OB%J1,OB%J2,OB%K1,OB%K2,0,N)
