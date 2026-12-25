@@ -6930,7 +6930,7 @@ Engineering performance-based design (PBD) simulations of general storage fire g
     \item Under \ct{BURN_AWAY=.TRUE.}, newly uncovered interior faces inherit \ct{SPyro} accumulated pyrolysis integrals, pre-heated thermal profiles (including \ct{SURF_ID_INTERIOR} core handoff), and water-film/breach states, while Group~A cartoned plastics dynamically transition $\chi_{\rm r}$ during both dry free burns and sprinklered runs.
 \end{itemize}
 
-The sub-grid wall-flame activation weight $\alpha_{\rm sgs} = \max[0,\; 1 - (\SI{0.022}{m}/\Delta n)^{3/2}]$ depends on wall-to-cell-center distance $\Delta n = \dx/2$ and therefore turns off smoothly as $\dx \to \SI{4.4}{cm}$ ($\Delta n \to \SI{22}{mm}$). Prescribed-\ct{HRRPUA}, \ct{CARTONED_PLASTIC}, and \ct{SPyro} surfaces transition smoothly across this threshold, whereas pure 1-D Arrhenius pyrolysis kinetics require sub-centimeter flame-sheet resolution once $\alpha_{\rm sgs}$ vanishes. Table~\ref{tbl:storage_grid_guidance} summarizes practical PBD grid-resolution requirements validated across all five storage regimes.
+The sub-grid wall-flame activation weight $\alpha_{\rm sgs}(\Delta n) = \max[0,\; 1 - (1 - e^{-\Delta n/\delta_{\rm bl}})/(\Delta n/\delta_{\rm bl})]$ is derived from the 1-D finite-volume cell average of an attached wall-flame thermal boundary layer ($\delta_{\rm bl} = \SI{8}{mm}$) over the wall-to-cell-center distance $\Delta n = \dx/2$, turning off smoothly to zero at DNS wall resolution ($\dx \le \SI{5}{mm}$) while remaining active across intermediate LES meshes ($\dx = \SIrange{2.5}{20}{cm}$). Cross-mesh obstruction ray queries, ghost-cell flue integration, and vertical plume exchange (\ct{EXCHANGE_SGS_VERTICAL_PLUME}) maintain seamless behavior when multi-mesh MPI boundaries split rack flues or tier elevations. Radiation solver choices also influence required grid spacing: enabling \ct{AUTO_PATH_LENGTH=.TRUE.} removes the default global $5\dx$ RadCal path-length grid dependence inside narrow rack flues, while ray-effect mitigation (\ct{SOURCE_ISOLATED_RADIATION=.TRUE.}, \ct{QUASI_RANDOM_ROTATION=.TRUE.}, or \ct{NUMBER_RADIATION_ANGLES} $\ge 300$) decouples cross-aisle target irradiance from coarse angular discretization. Table~\ref{tbl:storage_grid_guidance} summarizes practical PBD grid-resolution requirements validated across all five storage regimes.
 
 \begin{table}[!ht]
 \centering
@@ -6939,11 +6939,11 @@ The sub-grid wall-flame activation weight $\alpha_{\rm sgs} = \max[0,\; 1 - (\SI
 \begin{tabular}{|l|c|c|l|}
 \hline
 \textbf{Storage Arrangement} & \textbf{Recommended $\dx$} & \textbf{Geometric Criterion} & \textbf{Required Model Settings} \\ \hline \hline
-Open-Frame Rack & \SIrange{5}{10}{cm} & $\ge 2\text{--}3$ cells / flue ($W_{\rm flue}$) & \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}, \ct{AUTO_PATH_LENGTH=.TRUE.} \\ \hline
+Open-Frame Rack & \SIrange{5}{10}{cm} (\SI{20}{cm} bay) & $\ge 2$ cells / flue ($W_{\rm flue}$) & \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}, \ct{AUTO_PATH_LENGTH=.TRUE.} \\ \hline
 Solid-Shelf Storage & \SIrange{5}{10}{cm} & $\ge 2$ cells / shelf gap ($H_{\rm gap}$) & \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}, explicit solid shelf \ct{OBST} \\ \hline
-Palletized Storage & $\le \SI{6}{cm}$ & $\ge 2$ cells / \SI{12}{cm} pallet height & Lagrangian slat \ct{PART}, \ct{AUTO_PATH_LENGTH=.TRUE.} \\ \hline
+Palletized Storage & \SIrange{4}{6}{cm} & $\le W_{\rm channel}$ (no igniter snapping) & \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.}, \ct{BURN_AWAY=.TRUE.} \\ \hline
 Solid-Piled Storage & \SIrange{9}{18}{cm} & $\ge 3\text{--}6$ cells / box edge ($D^*/\dx \ge 8$) & \ct{SUBGRID_STORAGE_PHYSICS=.TRUE.} (3-D corner/top wrap) \\ \hline
-Remote Gap Jump & $\le \SI{4}{cm}$ & $\ge 4\text{--}5$ cells / air gap ($L_{\rm gap}$) & \ct{NUMBER_RADIATION_ANGLES} $\ge 300$, \ct{AUTO_PATH_LENGTH=.TRUE.} \\ \hline
+Remote Gap Jump & \SIrange{4}{10}{cm} & $\le W_{\rm aisle}/4$ ($\le L_{\rm gap}/4$) & \ct{NUMBER_RADIATION_ANGLES} $\ge 300$ or \ct{SOURCE_ISOLATED_RADIATION} \\ \hline
 \end{tabular}
 \end{table}
 
