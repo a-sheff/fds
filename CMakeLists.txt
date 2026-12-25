@@ -60,6 +60,7 @@ add_executable(fds
     Source/type.f90
     Source/data.f90
     Source/mesh.f90
+    Source/diag.f90
     Source/func.f90
     Source/m_apple_gpu.f90
     Source/m_omp_target_gpu.f90
