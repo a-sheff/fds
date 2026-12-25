@@ -90,6 +90,7 @@ add_executable(fds
     Source/pres.f90
     Source/pfft_amrex.f90
     Source/init.f90
+    Source/dump_fast.f90
     Source/dump.f90
     Source/read.f90
     Source/divg.f90
