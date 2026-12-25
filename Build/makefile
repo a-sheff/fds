@@ -896,15 +896,15 @@ radi.o : func.o prec.o cons.o type.o mesh.o rcal.o geom.o ccib.o m_apple_gpu.o m
 part.o : func.o prec.o cons.o type.o mesh.o devc.o data.o geom.o soot.o ccib.o m_apple_gpu.o
 vege.o : func.o prec.o cons.o type.o mesh.o geom.o
 ctrl.o : prec.o cons.o type.o mesh.o func.o
-hvac.o : func.o prec.o cons.o type.o mesh.o ctrl.o data.o geom.o
+hvac.o : func.o prec.o cons.o type.o mesh.o diag.o ctrl.o data.o geom.o
 mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o m_apple_gpu.o m_omp_target_gpu.o
 geom_fea.o : prec.o cons.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o geom.o ccib.o imkl.o
 wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o geom_fea.o m_apple_gpu.o m_omp_target_gpu.o
 fire.o : func.o prec.o cons.o type.o mesh.o diag.o mass.o soot.o radi.o chem.o m_apple_gpu.o
-velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o m_apple_gpu.o m_fds_accel.o m_omp_target_gpu.o
+velo.o : func.o prec.o cons.o type.o mesh.o diag.o turb.o geom.o ccib.o m_apple_gpu.o m_fds_accel.o m_omp_target_gpu.o
 pfft_amrex_bridge.o : pfft_amrex_bridge.cpp
 	$(CXX_AMREX_PFFT) -O3 -mcpu=native -std=c++20 -fopenmp -Wno-psabi -Wno-deprecated-openmp -I"$(AMREX_FFT_DIR)/include" -I/opt/homebrew/include -I/opt/homebrew/opt/fftw/include -c $< -o $@
-pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o m_fds_accel.o m_apple_gpu.o
+pres.o : func.o prec.o cons.o type.o mesh.o diag.o pois.o velo.o geom.o ccib.o imkl.o m_fds_accel.o m_apple_gpu.o
 pfft_amrex.o : prec.o cons.o type.o mesh.o pois.o pres.o m_fds_accel.o
 init.o : func.o prec.o cons.o type.o mesh.o diag.o devc.o radi.o pois.o data.o pres.o geom.o geom_fea.o m_fds_accel.o
 dump_fast.o : prec.o cons.o type.o mesh.o geom.o
@@ -947,13 +947,13 @@ radi.obj : func.obj prec.obj cons.obj type.obj mesh.obj rcal.obj geom.obj ccib.o
 part.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj data.obj geom.obj soot.obj ccib.obj m_apple_gpu.obj
 vege.obj : func.obj prec.obj cons.obj type.obj mesh.obj geom.obj
 ctrl.obj : prec.obj cons.obj type.obj mesh.obj func.obj
-hvac.obj : func.obj prec.obj cons.obj type.obj mesh.obj ctrl.obj data.obj geom.obj
+hvac.obj : func.obj prec.obj cons.obj type.obj mesh.obj diag.obj ctrl.obj data.obj geom.obj
 mass.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj soot.obj geom.obj ccib.obj m_apple_gpu.obj m_omp_target_gpu.obj
 geom_fea.obj : prec.obj cons.obj prop.obj devc.obj type.obj data.obj mesh.obj func.obj gsmv.obj geom.obj ccib.obj imkl.obj
 wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj geom_fea.obj m_apple_gpu.obj m_omp_target_gpu.obj
 fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj diag.obj mass.obj soot.obj radi.obj chem.obj m_apple_gpu.obj
-velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj m_apple_gpu.obj m_fds_accel.obj m_omp_target_gpu.obj
-pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj m_fds_accel.obj m_apple_gpu.obj
+velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj diag.obj turb.obj geom.obj ccib.obj m_apple_gpu.obj m_fds_accel.obj m_omp_target_gpu.obj
+pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj diag.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj m_fds_accel.obj m_apple_gpu.obj
 pfft_amrex.obj : prec.obj cons.obj type.obj mesh.obj pois.obj pres.obj m_fds_accel.obj
 init.obj : func.obj prec.obj cons.obj type.obj mesh.obj diag.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj geom_fea.obj m_fds_accel.obj
 dump_fast.obj : prec.obj cons.obj type.obj mesh.obj geom.obj
