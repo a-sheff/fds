@@ -438,6 +438,7 @@ $QFDS -d HVAC leak_test_4.fds
 $QFDS -d HVAC leak_geom.fds
 $QFDS -d HVAC HVAC_leak_exponent.fds
 $QFDS -p 8 -d HVAC HVAC_leak_exponent_2.fds
+$QFDS -d HVAC hvac_relief_damper.fds
 
 $QFDS -d Miscellaneous layer_1mesh.fds
 $QFDS -p 3 -d Miscellaneous layer_4mesh.fds
@@ -460,6 +461,7 @@ $QFDS -d Miscellaneous devc_interpolation_temperature.fds
 $QFDS -d Miscellaneous init_overlap.fds
 $QFDS -p 2 -d Miscellaneous external_test.fds
 $QFDS -d Miscellaneous ramp_time.fds
+$QFDS -d Miscellaneous quality_summary_check.fds
 
 $QFDS -d NS_Analytical_Solution ns2d_16.fds
 $QFDS -d NS_Analytical_Solution ns2d_16_nupt1.fds
@@ -612,6 +614,7 @@ $QFDS -d Pyrolysis matl_e_cons_8.fds
 $QFDS -d Pyrolysis matl_e_cons_9.fds
 $QFDS -d Pyrolysis spyro_burn_away_slab.fds
 $QFDS -d Pyrolysis carton_breach_surf_interior.fds
+$QFDS -d Pyrolysis thermal_runaway_cascade.fds
 
 $QFDS -d Radiation adiabatic_surface_temperature.fds
 $QFDS -d Radiation droplet_absorption_cart.fds
@@ -780,6 +783,8 @@ $QFDS -p 8 -d Species mass_balance_reac.fds
 $QFDS -d Species mass_balance_reac_2.fds
 $QFDS -p 3 -d Species favre_test.fds
 $QFDS -p 4 -d Species 1_step_2_step_compare.fds
+$QFDS -d Species fed_iso13571_asphyxiant.fds
+$QFDS -d Species fed_iso13571_thermal.fds
 
 $QFDS -d Sprinklers_and_Sprays activate_sprinklers.fds
 $QFDS -d Sprinklers_and_Sprays adiabatic_surf_temp_spray.fds

@@ -34,6 +34,7 @@ print('cat_propane_depo...');                    safe_run("./scripts/cat_propane
 print('convective_cooling_convergence...');      safe_run("./scripts/convective_cooling_convergence.py")
 print('flame_species...');                       safe_run("./scripts/flame_species.py")
 print("ns2d...");                                safe_run("./scripts/ns2d.py")
+print("quality_summary_check...");               safe_run("./scripts/quality_summary_check.py")
 print("radiation_box...");                       safe_run("./scripts/radiation_box.py")
 print("radiation_plane_layer...");               safe_run("./scripts/radiation_plane_layer.py")
 print("random_walk_soln...");                    safe_run("./scripts/random_walk_soln.py")
