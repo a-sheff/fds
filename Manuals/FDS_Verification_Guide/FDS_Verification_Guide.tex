@@ -6670,6 +6670,18 @@ The four-resolution quartet \ct{Fires/flue_spread_dx025mm.fds}, \ct{flue_spread_
 \label{fig:subgrid_flue_spread_quartet}
 \end{figure}
 
+\section{Sub-Grid Rack-Flue Multi-Mesh Seam Invariance}
+\label{subgrid_flue_multimesh_seam}
+
+The four-mesh MPI case \ct{Fires/flue_spread_multimesh_seam.fds} partitions \ct{Fires/flue_spread_dx050mm.fds} simultaneously along the vertical flue interior ($x = \SI{0.05}{m}$) and across mid-height of the burning flue panels ($z = \SI{0.75}{m}$). This case verifies cross-mesh obstruction-ray flue detection, ghost-cell flue-width integration, and vertical column plume exchange (\ct{EXCHANGE_SGS_VERTICAL_PLUME}) by checking that the split four-mesh heat release rate matches the single-mesh reference within \SI{5}{\%} (Fig.~\ref{fig:subgrid_flue_multimesh_seam}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/subgrid_flue_multimesh_seam}
+\caption[Sub-grid rack-flue multi-mesh MPI seam invariance]{Comparison of single-mesh \ct{flue_spread_dx050mm} and four-mesh split-flue/stacked-tier \ct{flue_spread_multimesh_seam} heat release rates.}
+\label{fig:subgrid_flue_multimesh_seam}
+\end{figure}
+
 \section{Melting Ice Cube}
 \label{ice_cube}
 
