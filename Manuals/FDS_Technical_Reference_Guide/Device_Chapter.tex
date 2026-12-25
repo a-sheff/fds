@@ -140,5 +140,5 @@ The dimensionless \ct{SFPE TENABILITY INDEX} evaluates the instantaneous breathi
 \be
 I_{\mathrm{tenab}} = \max\!\left( \frac{\max(0, T_{\rm C})}{T_{\mathrm{crit}}},\; \frac{q_{\mathrm{rad}}}{q_{\mathrm{crit}}},\; \mathrm{FIC},\; \frac{S_{\mathrm{crit}}\,K_{\mathrm{ext}}}{C_{\mathrm{vis}}} \right)
 \ee
-where $K_{\mathrm{ext}} = \rho Y_{\mathrm{soot}} K_m$ is the local soot extinction coefficient, $C_{\mathrm{vis}}$ is \ct{VISIBILITY_FACTOR}, and the default thresholds ($T_{\mathrm{crit}} = \SI{60}{\degreeCelsius}$, $q_{\mathrm{crit}} = \SI{2.5}{kW/m^2}$, $S_{\mathrm{crit}} = \SI{10}{m}$) may be customized via \ct{PROP}. Values $I_{\mathrm{tenab}} < 1$ indicate tenable conditions.
+where $K_{\mathrm{ext}} = \rho Y_{\mathrm{soot}} K_m$ is the local soot extinction coefficient, $C_{\mathrm{vis}}$ is \ct{VISIBILITY_FACTOR}, and the default thresholds ($T_{\mathrm{crit}} = \SI{60}{\degreeCelsius}$, $q_{\mathrm{crit}} = \SI{2.5}{kW/m^2}$, $S_{\mathrm{crit}} = \SI{10}{m}$) may be customized via \ct{PROP_ID} on a \ct{DEVC} line (\ct{SLCF} uses the default thresholds). Values $I_{\mathrm{tenab}} < 1$ indicate tenable conditions.
 

@@ -11510,7 +11510,7 @@ In addition to the Purser \ct{FED} and \ct{FIC} outputs above, FDS provides nati
     \item \ct{FED ASPHYXIANT} integrates the ISO~13571:2012 asphyxiant dose rate from CO and HCN with CO$_2$-induced hyperventilation and optional O$_2$ hypoxia.
     \item \ct{FED THERMAL CONVECTIVE}, \ct{FED THERMAL RADIATIVE}, and \ct{FED THERMAL} integrate the convective, radiative, and combined convective-plus-radiative ISO~13571 thermal dose rates. Per ISO~13571, thermal and asphyxiant doses are tracked separately. The radiative heat-flux threshold defaults to \SI{2.5}{kW/m^2} and can be adjusted via \ct{FED_RAD_THRESHOLD} on a \ct{PROP} line.
     \item \ct{FED RATE ASPHYXIANT} and \ct{FED RATE THERMAL} output the instantaneous asphyxiant and thermal dose rates (\unit{1/s}) and are available on both \ct{DEVC} and \ct{SLCF} lines.
-    \item \ct{SFPE TENABILITY INDEX} outputs the instantaneous dimensionless maximum ratio $\max(T_{\mathrm{C}}/T_{\mathrm{crit}},\ \dot{q}_{\mathrm{r}}''/\dot{q}_{\mathrm{crit}}'',\ \mathrm{FIC},\ S_{\mathrm{crit}}/S)$ on \ct{DEVC} or \ct{SLCF} lines, where values $\ge 1$ indicate compromised tenability. The default thresholds---\ct{TENABILITY_TEMPERATURE=60.} (\unit{\degreeCelsius}), \ct{TENABILITY_HEAT_FLUX=2.5} (\unit{kW/m^2}), and \ct{TENABILITY_VISIBILITY=10.} (m)---can be customized on a \ct{PROP} line.
+    \item \ct{SFPE TENABILITY INDEX} outputs the instantaneous dimensionless maximum ratio $\max(T_{\mathrm{C}}/T_{\mathrm{crit}},\ \dot{q}_{\mathrm{r}}''/\dot{q}_{\mathrm{crit}}'',\ \mathrm{FIC},\ S_{\mathrm{crit}}/S)$ on \ct{DEVC} or \ct{SLCF} lines, where values $\ge 1$ indicate compromised tenability. The default thresholds---\ct{TENABILITY_TEMPERATURE=60.} (\unit{\degreeCelsius}), \ct{TENABILITY_HEAT_FLUX=2.5} (\unit{kW/m^2}), and \ct{TENABILITY_VISIBILITY=10.} (m)---can be customized via \ct{PROP_ID} on a \ct{DEVC} line (\ct{SLCF} always uses the default thresholds).
 \end{itemize}
 The cumulative quantities \ct{FED ASPHYXIANT}, \ct{FED THERMAL CONVECTIVE}, \ct{FED THERMAL RADIATIVE}, and \ct{FED THERMAL} automatically default to \ct{TEMPORAL_STATISTIC='TIME INTEGRAL'} and support \ct{SPATIAL_STATISTIC} (such as \ct{'MAX'} over an egress zone). For example:
 \begin{lstlisting}
@@ -11518,7 +11518,8 @@ The cumulative quantities \ct{FED ASPHYXIANT}, \ct{FED THERMAL CONVECTIVE}, \ct{
       TENABILITY_HEAT_FLUX=2.5, TENABILITY_VISIBILITY=10. /
 &DEVC ID='FED_A', XB=0,2,0,2,1.5,2.0, QUANTITY='FED ASPHYXIANT', SPATIAL_STATISTIC='MAX' /
 &DEVC ID='FED_T', XYZ=1,1,1.8, QUANTITY='FED THERMAL', PROP_ID='EGRESS_LIMITS' /
-&SLCF PBZ=1.8, QUANTITY='SFPE TENABILITY INDEX', PROP_ID='EGRESS_LIMITS' /
+&DEVC ID='TENAB_PT', XYZ=1,1,1.8, QUANTITY='SFPE TENABILITY INDEX', PROP_ID='EGRESS_LIMITS' /
+&SLCF PBZ=1.8, QUANTITY='SFPE TENABILITY INDEX' /
 \end{lstlisting}
 
 
