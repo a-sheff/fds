@@ -20,7 +20,7 @@ TYPE DIVG_WALL_BUF_TYPE
 END TYPE DIVG_WALL_BUF_TYPE
 
 LOGICAL, SAVE :: DIVG_ZSLAB_ENV_CHECKED = .FALSE.
-LOGICAL, SAVE :: DIVG_ZSLAB_ENABLED     = .FALSE.
+LOGICAL, SAVE :: DIVG_ZSLAB_ENABLED     = .TRUE.
 TYPE(DIVG_ZSLAB_BUF_TYPE), ALLOCATABLE, SAVE :: DIVG_ZSLAB_POOL(:)
 TYPE(DIVG_WALL_BUF_TYPE),  ALLOCATABLE, SAVE :: DIVG_WALL_POOL(:)
 
@@ -1112,7 +1112,7 @@ ENDIF ! Z-slab thermal conduction
 
 ENDIF GPU_THERM_IF
 
-IF (GPU_DIVG_DONE .OR. TENSOR_DIFFUSIVITY .OR. CYLINDRICAL .OR. .NOT.DIVG_USE_ZSLAB_FUSION()) THEN
+IF (GPU_DIVG_DONE .OR. TENSOR_DIFFUSIVITY .OR. CYLINDRICAL .OR. CC_IBM .OR. .NOT.DIVG_USE_ZSLAB_FUSION()) THEN
 
 ! Correct thermal gradient (k dT/dn) at boundaries
 
@@ -2752,11 +2752,15 @@ INTEGER :: ENV_LEN,ENV_STAT
 
 IF (.NOT.DIVG_ZSLAB_ENV_CHECKED) THEN
    DIVG_ZSLAB_ENV_CHECKED = .TRUE.
+   DIVG_ZSLAB_ENABLED     = .TRUE.
    CALL GET_ENVIRONMENT_VARIABLE('FDS_ZSLAB_FUSION',ENV_VAL,LENGTH=ENV_LEN,STATUS=ENV_STAT)
    IF (ENV_STAT==0 .AND. ENV_LEN>0) THEN
-      IF (TRIM(ADJUSTL(ENV_VAL))=='1' .OR. TRIM(ADJUSTL(ENV_VAL))=='true' .OR. TRIM(ADJUSTL(ENV_VAL))=='TRUE') THEN
-         DIVG_ZSLAB_ENABLED = .TRUE.
-      ENDIF
+      SELECT CASE(TRIM(ADJUSTL(ENV_VAL)))
+         CASE('0','false','FALSE','off','OFF','no','NO')
+            DIVG_ZSLAB_ENABLED = .FALSE.
+         CASE('1','true','TRUE','on','ON','yes','YES')
+            DIVG_ZSLAB_ENABLED = .TRUE.
+      END SELECT
    ENDIF
 ENDIF
 
@@ -3199,6 +3203,32 @@ IF (K_LO <= K_HI) THEN
          IF (KKG >= K_LO .AND. KKG <= K_HI) THEN
             B1 => BOUNDARY_PROP1(WC%B1_INDEX)
             B1%K_G = 0.5_EB*(M_CUR%WORK4(BC%IIG,BC%JJG,KKG) + M_CUR%WORK4(BC%II,BC%JJ,BC%KK))
+            SELECT CASE(BC%IOR)
+               CASE( 1)
+                  FI = BC%II ; FJ = BC%JJ ; FK = BC%KK
+                  B1%Q_CON_F =  0.5_EB*(M_CUR%WORK4(FI+1,FJ,FK) + M_CUR%WORK4(FI,FJ,FK))* &
+                                (M_CUR%TMP(FI+1,FJ,FK) - M_CUR%TMP(FI,FJ,FK))*M_CUR%RDXN(FI)
+               CASE(-1)
+                  FI = BC%II-1 ; FJ = BC%JJ ; FK = BC%KK
+                  B1%Q_CON_F = -0.5_EB*(M_CUR%WORK4(FI+1,FJ,FK) + M_CUR%WORK4(FI,FJ,FK))* &
+                                (M_CUR%TMP(FI+1,FJ,FK) - M_CUR%TMP(FI,FJ,FK))*M_CUR%RDXN(FI)
+               CASE( 2)
+                  FI = BC%II ; FJ = BC%JJ ; FK = BC%KK
+                  B1%Q_CON_F =  0.5_EB*(M_CUR%WORK4(FI,FJ+1,FK) + M_CUR%WORK4(FI,FJ,FK))* &
+                                (M_CUR%TMP(FI,FJ+1,FK) - M_CUR%TMP(FI,FJ,FK))*M_CUR%RDYN(FJ)
+               CASE(-2)
+                  FI = BC%II ; FJ = BC%JJ-1 ; FK = BC%KK
+                  B1%Q_CON_F = -0.5_EB*(M_CUR%WORK4(FI,FJ+1,FK) + M_CUR%WORK4(FI,FJ,FK))* &
+                                (M_CUR%TMP(FI,FJ+1,FK) - M_CUR%TMP(FI,FJ,FK))*M_CUR%RDYN(FJ)
+               CASE( 3)
+                  FI = BC%II ; FJ = BC%JJ ; FK = BC%KK
+                  B1%Q_CON_F =  0.5_EB*(M_CUR%WORK4(FI,FJ,FK+1) + M_CUR%WORK4(FI,FJ,FK))* &
+                                (M_CUR%TMP(FI,FJ,FK+1) - M_CUR%TMP(FI,FJ,FK))*M_CUR%RDZN(FK)
+               CASE(-3)
+                  FI = BC%II ; FJ = BC%JJ ; FK = BC%KK-1
+                  B1%Q_CON_F = -0.5_EB*(M_CUR%WORK4(FI,FJ,FK+1) + M_CUR%WORK4(FI,FJ,FK))* &
+                                (M_CUR%TMP(FI,FJ,FK+1) - M_CUR%TMP(FI,FJ,FK))*M_CUR%RDZN(FK)
+            END SELECT
          ENDIF
          CYCLE THERM_CORR_LOOP
       ENDIF
