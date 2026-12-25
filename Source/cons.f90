@@ -361,7 +361,7 @@ LOGICAL :: FLUX_LIMITER_MW_CORRECTION=.TRUE.        !< Flag for MW correction en
 LOGICAL :: TEST_NEW_KSGS_MODEL=.FALSE.              !< Flag for new subgrid kinetic energy model from Pope model spectrum
 LOGICAL :: STOP_FILE_READ=.FALSE.                   !< Flag indicating a stop file has been read in
 LOGICAL :: CEILING_JET_TURB_MODEL=.FALSE.           !< P6: Opt-in grid-convergent tunnel ceiling-jet turbulence refinement
-LOGICAL :: WALL_SIMD_BATCH=.FALSE.                  !< Use opt-in SoA SIMD batched Thomas solver for 1D inert wall conduction
+LOGICAL :: WALL_SIMD_BATCH=.TRUE.                   !< Use SoA SIMD batched Thomas solver for eligible 1D inert wall conduction
 
 LOGICAL :: WALL_SUPERCELL_TILING=.FALSE.            !< Flag to enable dynamic 2x2 super-wall tiling for inert surfaces
 
@@ -907,6 +907,14 @@ LOGICAL, ALLOCATABLE, DIMENSION(:) :: EXTERNAL_CTRL
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: VENT_TOTAL_AREA  !< Array holding grid-snapped areas for all vents
 
 LOGICAL :: HAS_MIRROR_BOUNDARY=.FALSE. !< To decide if mirror boundary exist for the setup.
+
+! Practitioner Simulation Quality Summary O(1) accumulators
+INTEGER :: QS_PEAK_CFL_LOC(4)=0,QS_PEAK_VN_LOC(4)=0,QS_PEAK_PRES_ITER=0,QS_SUM_PRES_ITER=0, &
+           QS_N_PRES_NONCONV=0,QS_N_STEPS=0
+REAL(EB) :: QS_PEAK_CFL=0._EB,QS_PEAK_VN=0._EB,QS_PEAK_HRR_KW=0._EB,QS_DX_FIRE_REF=0._EB, &
+            QS_Q_HRR_INT=0._EB,QS_Q_TOT_INT=0._EB,QS_Q_ENTH_INT=0._EB,QS_M_BND_INT=0._EB, &
+            QS_MASS_INIT=-1._EB,QS_MASS_FINAL=-1._EB
+LOGICAL :: QS_HAS_OPEN_VENT=.FALSE.
 
 CONTAINS
 
