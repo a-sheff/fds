@@ -276,6 +276,7 @@ $QFDS -p 4 -d Fires flue_spread_dx025mm.fds
 $QFDS -d Fires flue_spread_dx050mm.fds
 $QFDS -d Fires flue_spread_dx075mm.fds
 $QFDS -d Fires flue_spread_dx150mm.fds
+$QFDS -p 4 -d Fires flue_spread_multimesh_seam.fds
 
 $QFDS -d Flowfields divergence_test_1.fds
 $QFDS -d Flowfields divergence_test_2.fds
