@@ -115,3 +115,30 @@ where the integration is carried out over the path of the beam.
 
 For an aspiration detector, the user specifies the sampling locations, the flow rate at each location, the transport time from each sampling point to the detector, the flow rate of any bypass flow, and the total obscuration at which the detector alarms.  FDS computes the soot concentration at the detector by weighting the predicted soot concentrations at the sampling locations with their flow rates after applying the appropriate time delay. See the FDS User's Guide~\cite{FDS_Users_Guide} for details.
 
+\section{ISO 13571 Fractional Effective Dose and Tenability Outputs}
+\label{sec:iso13571_tenability}
+
+In addition to the legacy Purser \ct{FED} and \ct{FIC} formulations, FDS provides native ISO~13571:2012~\cite{ISO_13571} asphyxiant and thermal dose rates and a composite tenability index. Following ISO~13571, asphyxiant and thermal doses are tracked independently.
+
+The instantaneous ISO~13571 asphyxiant dose rate (\ct{FED RATE ASPHYXIANT}, integrated over time by \ct{FED ASPHYXIANT}) in \unit{s^{-1}} is
+\be
+\dot{X}_{\mathrm{FED,asph}} = \frac{1}{60}\left[ \left( \frac{\phi_{\mathrm{CO}}}{35000} + \frac{\phi_{\mathrm{HCN}}^{2.36}}{1.2 \times 10^{6}} \right) \exp\!\left( \frac{\phi_{\mathrm{CO_2}}}{5} \right) + \frac{\mathbf{1}_{\phi_{\mathrm{O_2}} < 20}}{\exp\!\left( 8.13 - 0.54\,(20.9 - \phi_{\mathrm{O_2}}) \right)} \right]
+\ee
+where $\phi_{\mathrm{CO}}$ and $\phi_{\mathrm{HCN}}$ are gas volume fractions in ppm ($\mu\text{mol/mol}$), and $\phi_{\mathrm{CO_2}}$ and $\phi_{\mathrm{O_2}}$ are gas volume fractions in percent (vol-\%).
+
+The instantaneous ISO~13571 convective and radiative thermal dose rates (in \unit{s^{-1}}) are
+\be
+\dot{X}_{\mathrm{FED,conv}} = \frac{1}{60}\,\frac{\max(0, T_{\rm C})^{3.4}}{5 \times 10^{7}}, \qquad
+\dot{X}_{\mathrm{FED,rad}} = \begin{cases}
+\dfrac{1}{60}\,\dfrac{q_{\mathrm{rad}}^{1.33}}{1.33}, & q_{\mathrm{rad}} \ge q_{\mathrm{thresh}}, \\[8pt]
+0, & q_{\mathrm{rad}} < q_{\mathrm{thresh}},
+\end{cases}
+\ee
+where $T_{\rm C} = T - 273.15$ is the gas temperature in \unit{\degreeCelsius}, $q_{\mathrm{rad}} = U / 4000$ is the isotropic gas-phase radiative flux in \unit{kW/m^2} derived from the integrated radiative intensity $U$, and $q_{\mathrm{thresh}}$ defaults to \SI{2.5}{kW/m^2} (\ct{FED_RAD_THRESHOLD} on \ct{PROP}). The total thermal rate (\ct{FED RATE THERMAL}, integrated by \ct{FED THERMAL}) is $\dot{X}_{\mathrm{FED,therm}} = \dot{X}_{\mathrm{FED,conv}} + \dot{X}_{\mathrm{FED,rad}}$.
+
+The dimensionless \ct{SFPE TENABILITY INDEX} evaluates the instantaneous breathing-zone hazard ratio
+\be
+I_{\mathrm{tenab}} = \max\!\left( \frac{\max(0, T_{\rm C})}{T_{\mathrm{crit}}},\; \frac{q_{\mathrm{rad}}}{q_{\mathrm{crit}}},\; \mathrm{FIC},\; \frac{S_{\mathrm{crit}}\,K_{\mathrm{ext}}}{C_{\mathrm{vis}}} \right)
+\ee
+where $K_{\mathrm{ext}} = \rho Y_{\mathrm{soot}} K_m$ is the local soot extinction coefficient, $C_{\mathrm{vis}}$ is \ct{VISIBILITY_FACTOR}, and the default thresholds ($T_{\mathrm{crit}} = \SI{60}{\degreeCelsius}$, $q_{\mathrm{crit}} = \SI{2.5}{kW/m^2}$, $S_{\mathrm{crit}} = \SI{10}{m}$) may be customized via \ct{PROP}. Values $I_{\mathrm{tenab}} < 1$ indicate tenable conditions.
+

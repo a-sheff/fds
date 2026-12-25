@@ -650,3 +650,16 @@ where $\phi_{\rm corner} = (1 - f_{\rm wet})$ for 1-D conduction and blends smoo
 \label{sec:burn_away_continuity}
 
 When a burning obstruction cell is removed under \ct{BURN_AWAY=.TRUE.}, newly uncovered interior wall cells inherit the local \ct{SPyro} accumulated pyrolysis integral, an exponential Stefan moving-boundary thermal penetration profile matched to the burned interface temperature ($T(x) = T_\infty + (T_{\rm seed} - T_\infty)\exp(-x/\delta_{\rm th})$), and the local water-film/breach state rather than resetting to ambient conditions or artificially preheating deep interior nodes. When \ct{SURF_ID_INTERIOR} specifies an inner core commodity behind an outer corrugated carton, cell burn-through transfers the interface state directly to the exposed interior surface while mass-flux-weighted dry and wet carton breach continuously transitions $\chi_{\rm r,eff}(t)$ from outer cellulosic packaging to inner polymer combustion.
+
+\section{Exothermic Thermal Runaway Primitive}
+\label{sec:thermal_runaway}
+
+Materials that undergo irreversible self-heating exothermic decomposition---such as lithium-ion battery cells---can be modeled via an opt-in scalar progress variable $\alpha_i \in [0, 1]$ stored at each solid depth node $i$ and preserved across restart checkpoints. Once the local solid temperature reaches the onset threshold $T_{{\rm s},i} \ge T_{\mathrm{onset}}$ (\ct{RUNAWAY_TEMPERATURE}), $\alpha_i$ advances irreversibly over each solid substep $\Delta t_{\rm s}$ via the unconditionally stable exact exponential update
+\be
+\alpha_i^{n+1} = 1 - (1 - \alpha_i^n)\exp\!\left(-\frac{w_{\rm d}\,\Delta t_{\rm s}}{\tau_{\mathrm{tr}}}\right), \qquad \Delta\alpha_i = \alpha_i^{n+1} - \alpha_i^n
+\ee
+where $\tau_{\mathrm{tr}}$ is the characteristic reaction timescale (\ct{RUNAWAY_DURATION}) and $w_{\rm d}$ is the directional sweep weight ($w_{\rm d}=1$ in 1-D conduction). The volumetric exothermic source added directly to the solid energy equation is
+\be
+\dot{q}'''_{{\rm tr},i} = \rho_{{\rm s},i}\,E_{\mathrm{tr}}\,\frac{\Delta\alpha_i}{\Delta t_{\rm s}}
+\ee
+where $E_{\mathrm{tr}}$ is the specific exothermic energy (\ct{RUNAWAY_ENERGY}), guaranteeing exact discrete energy conservation $\sum_n \dot{q}'''_{{\rm tr},i}\Delta t_{\rm s} = \rho_{{\rm s},i} E_{\mathrm{tr}} \alpha_i$ for any time step. When \ct{RUNAWAY_VENT_FRACTION} $f_{\mathrm{vent}} > 0$ is specified, a proportional vent-gas mass flux $\dot{m}''_{\mathrm{vent}} = \sum_i \rho_{{\rm s},i}\,f_{\mathrm{vent}}\,\Delta\alpha_i\,g_i / \Delta t_{\rm bc}$ (with geometric layer factor $g_i$) is injected into the specified gas species \ct{SPEC_ID}, enabling coupled conductive and radiative cell-to-cell cascading without scripted control logic.
