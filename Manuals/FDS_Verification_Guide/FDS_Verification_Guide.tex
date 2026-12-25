@@ -4878,6 +4878,33 @@ The calculation of FED for a moving particle representing an occupant is tested 
 \label{fig:FED_moving}
 \end{figure}
 
+\subsection{ISO 13571 Asphyxiant FED}
+\label{fed_iso13571_asphyxiant}
+
+The case \ct{Species/fed_iso13571_asphyxiant.fds} verifies the native ISO~13571:2012~\cite{ISO_13571} asphyxiant outputs \ct{FED ASPHYXIANT} and \ct{FED RATE ASPHYXIANT} in a quiescent \SI{2}{m} cubic domain initialized with \SI{1000}{ppm} CO, \SI{50}{ppm} HCN, \SI{3}{\percent} CO$_2$, and \SI{15}{\percent} O$_2$ in N$_2$ over \SI{60}{s}. Both point and \ct{SPATIAL_STATISTIC='MAX'} devices are compared against the exact analytical dose $X_{\mathrm{FED,asph}}(60\,\mathrm{s}) = 0.074709$ in Fig.~\ref{fig:fed_iso13571_asphyxiant}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/fed_iso13571_asphyxiant}
+\caption[ISO 13571 asphyxiant FED verification (\ct{fed_iso13571_asphyxiant})]{Comparison of FDS point and spatial-maximum \ct{FED ASPHYXIANT} predictions with the exact ISO~13571:2012 analytical solution for \ct{fed_iso13571_asphyxiant}.}
+\label{fig:fed_iso13571_asphyxiant}
+\end{figure}
+
+\subsection{ISO 13571 Thermal FED and SFPE Tenability Index}
+\label{fed_iso13571_thermal}
+
+The case \ct{Species/fed_iso13571_thermal.fds} verifies \ct{FED THERMAL CONVECTIVE}, \ct{FED THERMAL RADIATIVE}, \ct{FED THERMAL}, \ct{FED RATE THERMAL}, and \ct{SFPE TENABILITY INDEX} in a quiescent \SI{2}{m} transparent enclosure at \SI{100}{\degreeCelsius} bounded by \SI{400}{\degreeCelsius} blackbody walls ($q_{\mathrm{rad}} = \sigma T_w^4 = \SI{11.643}{kW/m^2}$) for \SI{60}{s}. Both default thresholds (\SI{60}{\degreeCelsius}, \SI{2.5}{kW/m^2}) and custom \ct{PROP} thresholds (\SI{50}{\degreeCelsius}, \SI{20}{kW/m^2}) are verified against analytical solutions in Fig.~\ref{fig:fed_iso13571_thermal}.
+
+\begin{figure}[ht]
+\noindent
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/fed_iso13571_thermal} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/fed_iso13571_tenability}
+\end{tabular*}
+\caption[ISO 13571 thermal FED and SFPE tenability verification (\ct{fed_iso13571_thermal})]{Comparison of FDS ISO~13571 thermal FED components (left) and default/custom \ct{SFPE TENABILITY INDEX} values (right) with exact analytical solutions for \ct{fed_iso13571_thermal}.}
+\label{fig:fed_iso13571_thermal}
+\end{figure}
+
 \section{Smoke Detector Model}
 \label{smoke_detector}
 
@@ -6162,6 +6189,21 @@ Case 9 takes case 1 and produces a particle of a second material with the same s
    \end{tabular*}
    \caption[The \ct{matl_e_cons} test cases 7-9]{Comparison of analytical and predicted wall enthalpy for the \ct{matl_e_cons} test cases 7-9.}
    \label{fig:matl_e_cons2}
+\end{figure}
+
+\section{Exothermic Thermal Runaway and Conductive Cascade}
+\label{thermal_runaway_cascade}
+
+The case \ct{Pyrolysis/thermal_runaway_cascade.fds} verifies the \ct{MATL} thermal runaway primitive on three insulated thermally-thick patches over \SI{100}{s}: (1) an adiabatic single-cell slab ($E_{\mathrm{tr}}=\SI{400}{kJ/kg}$, $c_p=\SI{1.0}{kJ/(kg.K)}$, $\tau_{\mathrm{tr}}=\SI{10}{s}$, $T_0=\SI{155}{\degreeCelsius} > T_{\mathrm{onset}}=\SI{150}{\degreeCelsius}$) verifying exact analytical temperature rise $T(t)=155+400(1-\mathrm{e}^{-t/10})\,\unit{\degreeCelsius}$ and progress $\alpha(t)=1-\mathrm{e}^{-t/10}$; (2) a three-layer cell--barrier--cell stack verifying physical conductive cell-to-cell cascading of the second cell ($T_{\mathrm{onset}}=\SI{150}{\degreeCelsius}$) to \ct{RUNAWAY FRACTION}~$=1.0$ without \ct{DEVC}/\ct{CTRL} scripting; and (3) a venting cell (\ct{RUNAWAY_VENT_FRACTION=0.1}) verifying exact total vented fuel mass into the gas phase ($m_{\mathrm{vent}}(t)=\SI{1.0}{kg}\cdot(1-\mathrm{e}^{-t/10})$). Results are shown in Fig.~\ref{fig:thermal_runaway_cascade}.
+
+\begin{figure}[ht]
+\noindent
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/thermal_runaway_cascade_T} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/thermal_runaway_cascade_alpha}
+\end{tabular*}
+\caption[Thermal runaway energy conservation and cascade (\ct{thermal_runaway_cascade})]{Adiabatic temperature rise (left) and runaway progress, conductive cascade fraction, and vented gas mass (right) compared with exact analytical solutions for \ct{thermal_runaway_cascade}.}
+\label{fig:thermal_runaway_cascade}
 \end{figure}
 
 \section{Burning Rate of a Small Object}
@@ -7697,6 +7739,18 @@ The \ct{HVAC_damper} example case is a simple duct network of three ducts connec
     \label{fig:HVAC_damper}
 \end{figure}
 
+\subsection{Barometric Pressure-Relief Damper}
+\label{hvac_relief_damper}
+
+The case \ct{HVAC/hvac_relief_damper.fds} verifies the smooth $C^1$ cubic-Hermite barometric pressure-relief damper in a sealed \SI{8}{m^3} pressure zone supplied at constant flow $\dot{V}=\SI{0.2}{m^3/s}$ and relieved through a \SI{0.1}{m^2} duct with $K_{\mathrm{open}}=1.0$, $\Delta p_{\min}=\SI{30}{Pa}$, $\Delta p_{\max}=\SI{50}{Pa}$, and $K_{\mathrm{closed}}=10^5$. At steady state, compartment pressure converges smoothly without matrix singularity or iteration limit cycles to the exact analytical equilibrium $\Delta p^* = \SI{48.607}{Pa}$ satisfying $\Delta p^* = \frac{1}{2}\rho u^2[K_{\mathrm{open}}+(1-f_{\mathrm{smooth}}(\Delta p^*))^2 K_{\mathrm{closed}}]$ (Fig.~\ref{fig:hvac_relief_damper}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/hvac_relief_damper}
+\caption[Barometric pressure-relief damper equilibrium (\ct{hvac_relief_damper})]{Zone pressure transient compared with the exact analytical equilibrium $\Delta p^* = \SI{48.607}{Pa}$ for \ct{hvac_relief_damper}.}
+\label{fig:hvac_relief_damper}
+\end{figure}
+
 
 
 \section{HVAC Filters}
@@ -9159,6 +9213,18 @@ For line devices (\ct{POINTS=...}) used together with \ct{SPATIAL_STATISTIC='INT
 \end{tabular*}
 \caption[Test of \ct{devc_interpolation}]{Output of the \ct{devc_interpolation} test cases.}
 \label{fig_devc_interpolation}
+\end{figure}
+
+\section{Practitioner Simulation Quality Summary}
+\label{quality_summary_check}
+
+The case \ct{Miscellaneous/quality_summary_check.fds} verifies the automated pre-run and end-of-run Practitioner Simulation Quality Summary written to \ct{CHID.out} for a \SI{500}{kW} propane burner on a \SI{0.1}{m} uniform grid ($20 \times 20 \times 20$ cells). A post-processing script parses the \ct{.out} file to verify nominal heat release rate (\SI{500}{kW}), characteristic fire resolution $D^*/\delta x$ within the NUREG-1824~\cite{NUREG_1824} validation range, cell aspect ratio ($1.00$), MPI load balance ($1.00$), and end-of-run stability and energy closure diagnostics (Fig.~\ref{fig:quality_summary_check}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/quality_summary_check}
+\caption[Practitioner Simulation Quality Summary verification (\ct{quality_summary_check})]{Comparison of extracted \ct{.out} quality summary metrics against analytical targets for \ct{quality_summary_check}.}
+\label{fig:quality_summary_check}
 \end{figure}
 
 
