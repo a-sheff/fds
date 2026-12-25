@@ -5609,7 +5609,7 @@ CONTAINS
 SUBROUTINE GET_BOUNDARY_TYPE
 
 INTEGER :: IOR,IIG,JJG,KKG,IW_OLD,IERR,PRESSURE_BC_TYPE,ICG_OLD,II,NWP_OLD,NWP_NEW,N_SP
-REAL(EB) :: TMP_SEED,WET_OLD
+REAL(EB) :: TMP_SEED,WET_OLD,DELTA_TH_SEED,X_MID_SEED,TMP_PROF_SEED
 TYPE (BOUNDARY_PROP1_TYPE), POINTER :: B1,B1_OLD
 TYPE (BOUNDARY_PROP2_TYPE), POINTER :: B2,B2_OLD
 TYPE (BOUNDARY_ONE_D_TYPE), POINTER :: ONE_D,ONE_D_OLD
@@ -5760,8 +5760,14 @@ USE_OLD_WALL_CELL: IF (REMOVE .AND. ( (SF%THERMAL_BC_INDEX==THERMALLY_THICK.AND.
                NWP_OLD = SUM(ONE_D_OLD%N_LAYER_CELLS(1:ONE_D_OLD%N_LAYERS))
                NWP_NEW = SUM(ONE_D%N_LAYER_CELLS(1:ONE_D%N_LAYERS))
                IF (NWP_OLD>0 .AND. NWP_NEW>0) THEN
-                  TMP_SEED = MAX(TMPA,ONE_D_OLD%TMP(NWP_OLD))
-                  ONE_D%TMP(0:NWP_NEW+1) = MAX(ONE_D%TMP(0:NWP_NEW+1),TMP_SEED)
+                  TMP_SEED      = MAX(TMPA,ONE_D_OLD%TMP(NWP_OLD))
+                  DELTA_TH_SEED = MAX(1.5E-3_EB, MIN(4.E-3_EB, 0.35_EB*MAX(1.E-4_EB, ONE_D%X(NWP_NEW))))
+                  ONE_D%TMP(0)  = MAX(ONE_D%TMP(0), TMP_SEED)
+                  DO II=1,NWP_NEW
+                     X_MID_SEED    = 0.5_EB*(ONE_D%X(II-1) + ONE_D%X(II))
+                     TMP_PROF_SEED = TMPA + MAX(0._EB, TMP_SEED - TMPA)*EXP(-X_MID_SEED/DELTA_TH_SEED)
+                     ONE_D%TMP(II) = MAX(ONE_D%TMP(II), TMP_PROF_SEED)
+                  ENDDO
                ENDIF
             ENDIF
          ELSE
@@ -5776,7 +5782,15 @@ USE_OLD_WALL_CELL: IF (REMOVE .AND. ( (SF%THERMAL_BC_INDEX==THERMALLY_THICK.AND.
             IF (WC%OD_INDEX>0) THEN
                ONE_D => MESHES(NM)%BOUNDARY_ONE_D(WC%OD_INDEX)
                NWP_NEW = SUM(ONE_D%N_LAYER_CELLS(1:ONE_D%N_LAYERS))
-               IF (NWP_NEW>0) ONE_D%TMP(0:NWP_NEW+1) = MAX(ONE_D%TMP(0:NWP_NEW+1),TMP_SEED)
+               IF (NWP_NEW>0) THEN
+                  DELTA_TH_SEED = MAX(1.5E-3_EB, MIN(4.E-3_EB, 0.35_EB*MAX(1.E-4_EB, ONE_D%X(NWP_NEW))))
+                  ONE_D%TMP(0)  = MAX(ONE_D%TMP(0), TMP_SEED)
+                  DO II=1,NWP_NEW
+                     X_MID_SEED    = 0.5_EB*(ONE_D%X(II-1) + ONE_D%X(II))
+                     TMP_PROF_SEED = TMPA + MAX(0._EB, TMP_SEED - TMPA)*EXP(-X_MID_SEED/DELTA_TH_SEED)
+                     ONE_D%TMP(II) = MAX(ONE_D%TMP(II), TMP_PROF_SEED)
+                  ENDDO
+               ENDIF
             ENDIF
             IF (B1_OLD%T_IGN<=T .AND. WET_OLD<0.90_EB) THEN
                B1%T_IGN = T
@@ -5837,8 +5851,14 @@ USE_OLD_WALL_CELL: IF (REMOVE .AND. ( (SF%THERMAL_BC_INDEX==THERMALLY_THICK.AND.
                ELSE
                   TMP_SEED = MAX(TMPA,0.5_EB*(B1_OLD%TMP_F + ONE_D_OLD%TMP(NWP_OLD)))
                ENDIF
-               B1%TMP_F = MAX(B1%TMP_F,TMP_SEED)
-               ONE_D%TMP(0:NWP_NEW+1) = MAX(ONE_D%TMP(0:NWP_NEW+1),TMP_SEED)
+               B1%TMP_F      = MAX(B1%TMP_F,TMP_SEED)
+               DELTA_TH_SEED = MAX(1.5E-3_EB, MIN(4.E-3_EB, 0.35_EB*MAX(1.E-4_EB, ONE_D%X(NWP_NEW))))
+               ONE_D%TMP(0)  = MAX(ONE_D%TMP(0), TMP_SEED)
+               DO II=1,NWP_NEW
+                  X_MID_SEED    = 0.5_EB*(ONE_D%X(II-1) + ONE_D%X(II))
+                  TMP_PROF_SEED = TMPA + MAX(0._EB, TMP_SEED - TMPA)*EXP(-X_MID_SEED/DELTA_TH_SEED)
+                  ONE_D%TMP(II) = MAX(ONE_D%TMP(II), TMP_PROF_SEED)
+               ENDDO
             ENDIF
             IF (WC%B2_INDEX>0 .AND. WC_OLD%B2_INDEX>0) THEN
                B2     => MESHES(NM)%BOUNDARY_PROP2(WC%B2_INDEX)
