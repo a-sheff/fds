@@ -247,7 +247,9 @@ TYPE BOUNDARY_ONE_D_TYPE
    REAL(EB) :: TMP_G_ACCUM=0._EB        !< Time-integrated HTC*TMP_G over skipped steps (J/m2)
    REAL(EB) :: DT_ACCUM=0._EB           !< Accumulated skipped time interval since last solve (s)
    REAL(EB) :: Q_NET_LAST=0._EB         !< Net surface heat flux at last solid conduction solve (W/m2)
+   REAL(EB) :: RUNAWAY_FRACTION=0._EB   !< Mass-weighted thermal runaway progress fraction [0,1]
 
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: RUNAWAY_ALPHA        !< (1:N_CELLS_MAX) Thermal runaway progress variable [0,1]
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: M_DOT_S_PP          !< (1:N_MATL) Mass production rate of solid species
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: X                   !< (0:NWP) Depth (m), \f$ x_{{\rm s},i} \f$
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: DX_OLD              !< (0:NWP) prior renoding DX
@@ -275,6 +277,7 @@ TYPE BOUNDARY_ONE_D_TYPE
 
    LOGICAL, ALLOCATABLE, DIMENSION(:) :: HT3D_LAYER           !< (1:N_LAYERS) Indicator that layer in 3D
    LOGICAL :: INTERNAL_RADIATION=.FALSE.                      !< Indicator that internal radiation transport done in solid
+   LOGICAL :: HAS_THERMAL_RUNAWAY=.FALSE.                     !< Indicator that surface includes thermal runaway material
 
    TYPE(MATL_COMP_TYPE), ALLOCATABLE, DIMENSION(:) :: MATL_COMP !< (1:%N_MATL) Material component
 
@@ -963,6 +966,12 @@ TYPE MATERIAL_TYPE
    REAL(EB) :: TMP_FIRE_POINT = -1._EB                  !< Liquid fire point temperature (K); <0 auto-derived from TMP_BOIL
    LOGICAL :: ORTHOTROPIC = .FALSE.                     !< Flag for orthotropic thermal conductivity tensor
    REAL(EB) :: K_ORTHO_RATIO(3) = 1._EB                 !< Principal conductivity ratios relative to ML%K_S
+   LOGICAL :: THERMAL_RUNAWAY = .FALSE.                 !< Flag for exothermic thermal runaway self-heating primitive
+   REAL(EB) :: RUNAWAY_TEMPERATURE = 1.E9_EB            !< Thermal runaway onset temperature (K)
+   REAL(EB) :: RUNAWAY_ENERGY = 0._EB                   !< Specific exothermic thermal runaway energy release (J/kg)
+   REAL(EB) :: RUNAWAY_DURATION = 10._EB                !< Characteristic exponential thermal runaway timescale (s)
+   REAL(EB) :: RUNAWAY_VENT_FRACTION = 0._EB            !< Fraction of mass vented as gas during thermal runaway
+   INTEGER :: RUNAWAY_SPEC_INDEX = 0                    !< Tracked species mixture index for thermal runaway vent gas
    CHARACTER(LABEL_LENGTH), DIMENSION(MAX_MATERIALS,MAX_REACTIONS) :: RESIDUE_MATL_NAME !< MATL_IDs of solid residues
    CHARACTER(LABEL_LENGTH), DIMENSION(MAX_SPECIES,MAX_REACTIONS) :: SPEC_ID !< SPEC_IDs of pyrolyzing gas species
    CHARACTER(MESSAGE_LENGTH) :: FYI='null'
@@ -2341,6 +2350,10 @@ TYPE DUCT_TYPE
    REAL(EB) :: LEAK_PRESSURE_EXPONENT=0.5_EB              !< Pressure exponent in leakage expression
    REAL(EB) :: LEAK_REFERENCE_PRESSURE=4._EB              !< Reference pressure in leakage expression (Pa)
    REAL(EB) :: DISCHARGE_COEFFICIENT=1._EB                !< Discharge coefficient, C, in leakage expression
+   REAL(EB) :: RELIEF_PRESSURE_MIN=-1._EB                 !< Barometric relief damper cracking pressure differential (Pa)
+   REAL(EB) :: RELIEF_PRESSURE_MAX=-1._EB                 !< Barometric relief damper full-open pressure differential (Pa)
+   REAL(EB) :: RELIEF_CLOSED_LOSS=1.E6_EB                 !< Barometric relief damper closed flow loss coefficient
+   REAL(EB) :: RELIEF_FRACTION=1._EB                      !< Current smooth barometric relief damper opening fraction [0,1]
    INTEGER, ALLOCATABLE, DIMENSION(:) :: HT_INDEX         !< Index to a duct heat transfer segment
    INTEGER, ALLOCATABLE, DIMENSION(:) :: SEGMENT_INDEX    !< Mapping of heat transfer segements to mass flow segments
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CP_C            !< Current specific heat in each duct segment (J/kg/K)
@@ -2357,6 +2370,7 @@ TYPE DUCT_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: WAYPOINT_L    !< Length of duct between waypoints (m)
    LOGICAL :: DAMPER = .FALSE.                            !< Duct contains a damper
    LOGICAL :: DAMPER_OPEN = .TRUE.                        !< Duct damper is open
+   LOGICAL :: BAROMETRIC_RELIEF = .FALSE.                 !< Duct contains a barometric pressure-relief damper
    LOGICAL :: FAN_OPERATING=.TRUE.                        !< Duct fan is operating
    LOGICAL :: COIL_OPERATING=.TRUE.                       !< Duct aircoil is operating
    LOGICAL :: FIXED=.FALSE.                               !< Duct has flow defined
@@ -2441,6 +2455,7 @@ TYPE FAN_TYPE
    REAL(EB) :: OFF_LOSS=1._EB          !< Flow loss through fan when it is not running
    REAL(EB) :: TAU=0._EB               !< t2 or tanh time constant for spinning up fan speed
    REAL(EB) :: CURVE_TEMP              !< Temperature basis for fan curve
+   LOGICAL :: STALL_DAMPING=.FALSE.    !< Enable C1 smooth reverse/runout curve extension on quadratic fan
    CHARACTER(LABEL_LENGTH) :: ID       !< Name of fan
    CHARACTER(LABEL_LENGTH) :: FAN_RAMP !< Name of RAMP containing fan curve
 END TYPE FAN_TYPE

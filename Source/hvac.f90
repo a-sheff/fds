@@ -122,7 +122,11 @@ REAL(EB) :: LEAK_REFERENCE_PRESSURE !< Reference pressure in leakage equation (P
 REAL(EB) :: DISCHARGE_COEFFICIENT !< Discharge coefficient leakage equation
 REAL(EB) :: WAYPOINTS(30,3) !< Duct waypoints (m)
 REAL(EB) :: CURVE_TEMP !< Temperature for fan curve
+REAL(EB) :: RELIEF_CLOSED_LOSS !< Closed flow loss coefficient for barometric relief damper
+REAL(EB) :: RELIEF_PRESSURE_MAX !< Full-open pressure differential (Pa) for barometric relief damper
+REAL(EB) :: RELIEF_PRESSURE_MIN !< Cracking pressure differential (Pa) for barometric relief damper
 LOGICAL :: DEBUG !< Flag indicating known values are output to smokeview for debugging
+LOGICAL :: STALL_DAMPING !< Flag enabling C1 smooth reverse/runout curve extension on quadratic FAN
 LOGICAL :: ROUND !< Flag indicating DUCT has a round cross-section
 LOGICAL :: DAMPER !< Flag indicating that a damper is present in a DUCT.
 LOGICAL :: REVERSE !< Flag indicating that a specfied flow or FAN in a DUCT is from the second to the first node.
@@ -158,7 +162,8 @@ NAMELIST /HVAC/ AIRCOIL_ID,AMBIENT,AREA,CLEAN_LOSS,COOLANT_SPECIFIC_HEAT,COOLANT
                 EFFICIENCY,FAN_ID,FILTER_ID,FIXED_Q,GEOM,GEOM2,ID,LEAK_ENTHALPY,LEAK_PRESSURE_EXPONENT,LEAK_REFERENCE_PRESSURE,&
                 LENGTH,LOADING,LOADING_MULTIPLIER,LOSS,&
                 MASS_FLOW,MAX_FLOW,MAX_PRESSURE,N_CELLS,NETWORK_ID,NODE_ID,PERIMETER,QUANTITY,QUANTITY_SPEC_ID,&
-                RAMP_ID,RAMP_LOSS,REVERSE,ROUGHNESS,ROUND,SPEC_ID,TAU_AC,TAU_FAN,TAU_VF,TRANSPORT_PARTICLES,&
+                RAMP_ID,RAMP_LOSS,RELIEF_CLOSED_LOSS,RELIEF_PRESSURE_MAX,RELIEF_PRESSURE_MIN,REVERSE,ROUGHNESS,ROUND,&
+                SPEC_ID,STALL_DAMPING,TAU_AC,TAU_FAN,TAU_VF,TRANSPORT_PARTICLES,&
                 TYPE_ID,WAYPOINTS,VENT_ID,VENT2_ID,VOLUME_FLOW,XYZ
 
 TNOW=CURRENT_TIME()
@@ -393,6 +398,27 @@ DO NN=1,N_HVAC_READ
          ENDIF
          DU%MASS_FLOW_INITIAL = MASS_FLOW
          DU%VOLUME_FLOW_INITIAL = VOLUME_FLOW
+         IF (RELIEF_PRESSURE_MIN >= 0._EB .OR. RELIEF_PRESSURE_MAX >= 0._EB) THEN
+            IF (RELIEF_PRESSURE_MIN < 0._EB .OR. RELIEF_PRESSURE_MAX <= RELIEF_PRESSURE_MIN) THEN
+               WRITE(MESSAGE,'(3A,I5)') 'ERROR(534): Barometric relief DUCT requires 0 <= RELIEF_PRESSURE_MIN < ',&
+                                        'RELIEF_PRESSURE_MAX. Duct ID:',TRIM(DU%ID),NN
+               CALL SHUTDOWN(MESSAGE) ; RETURN
+            ENDIF
+            IF (RELIEF_CLOSED_LOSS <= 0._EB) THEN
+               WRITE(MESSAGE,'(2A,I5)') 'ERROR(534): RELIEF_CLOSED_LOSS must be > 0. Duct ID:',TRIM(DU%ID),NN
+               CALL SHUTDOWN(MESSAGE) ; RETURN
+            ENDIF
+            IF (FAN_ID/='null' .OR. AIRCOIL_ID/='null' .OR. VOLUME_FLOW<1.E7_EB .OR. MASS_FLOW<1.E7_EB) THEN
+               WRITE(MESSAGE,'(3A,I5)') 'ERROR(535): Barometric relief DUCT cannot combine with FAN, AIRCOIL, or ',&
+                                        'fixed flow. Duct ID:',TRIM(DU%ID),NN
+               CALL SHUTDOWN(MESSAGE) ; RETURN
+            ENDIF
+            DU%BAROMETRIC_RELIEF   = .TRUE.
+            DU%RELIEF_PRESSURE_MIN = RELIEF_PRESSURE_MIN
+            DU%RELIEF_PRESSURE_MAX = RELIEF_PRESSURE_MAX
+            DU%RELIEF_CLOSED_LOSS  = RELIEF_CLOSED_LOSS
+            DU%RELIEF_FRACTION     = 0._EB
+         ENDIF
          DU%ROUGHNESS = ROUGHNESS
          DU%TAU = TAU_VF
          IF (TAU_VF > 0._EB) DU%RAMP_INDEX = TANH_RAMP
@@ -549,6 +575,7 @@ DO NN=1,N_HVAC_READ
             FAN(I_FAN)%FAN_TYPE = 2
          ENDIF
          FAN(I_FAN)%CURVE_TEMP = CURVE_TEMP+TMPM
+         FAN(I_FAN)%STALL_DAMPING = STALL_DAMPING
 
       CASE('FILTER')
          I_FILTER = I_FILTER + 1
@@ -810,10 +837,14 @@ INITIALIZED_HVAC_MASS_TRANSPORT=.FALSE.
 PERIMETER    = -1._EB
 RAMP_ID      = 'null'
 RAMP_LOSS    = 'null'
+RELIEF_CLOSED_LOSS  = 1.E6_EB
+RELIEF_PRESSURE_MAX = -1._EB
+RELIEF_PRESSURE_MIN = -1._EB
 REVERSE      = .FALSE.
 ROUGHNESS    = -1._EB
 ROUND        = .TRUE.
 SPEC_ID      = 'null'
+STALL_DAMPING = .FALSE.
 TYPE_ID      = 'null'
 TAU_AC       = TAU_DEFAULT
 TAU_FAN      = TAU_DEFAULT
@@ -1395,13 +1426,17 @@ END SUBROUTINE INIT_DUCT_NODE
 SUBROUTINE HVAC_CALC(T,DT,FIRST_PASS)
 
 USE GLOBAL_CONSTANTS, ONLY: N_ZONE,N_DUCTS,CORRECTOR,OLD,NEW,N_DUCTNODES,HVAC_MASS_TRANSPORT,PREVIOUS,GUESS,HVAC_QFAN,P_INF,&
-                            N_AIRCOILS,T_USED
-INTEGER :: NN,ND
+                            N_AIRCOILS,T_USED,LU_ERR,MY_RANK
+INTEGER :: NN,ND,ND_WORST,NN_WORST,ND_SUB
 REAL(EB), INTENT(IN) :: T,DT
 REAL(EB) :: TNOW !< Current CPU time (s) used in computing length of time spent in HVAC routines.
+REAL(EB) :: MAX_DV_REL,DV_REL,MAX_MRES,MSUM_D,MTOT_D,MFLOW_D,MRES_D
 LOGICAL, INTENT(IN):: FIRST_PASS
 LOGICAL :: CHANGE
+LOGICAL, SAVE :: WARNED_HVAC_NONCONV=.FALSE.,WARNED_HVAC_OVERPRES=.FALSE.
 TYPE(NETWORK_TYPE), POINTER:: NE
+TYPE(DUCT_TYPE), POINTER :: DU_D
+TYPE(DUCTNODE_TYPE), POINTER :: DN_D
 
 TNOW = CURRENT_TIME()
 CHANGE = .TRUE.
@@ -1524,10 +1559,50 @@ MATRIX_SIZE: IF (NE%N_MATRIX > 0) THEN
       CALL LHSNODE
       CALL LHSDUCT
       CALL MATRIX_SOLVE
+      IF (HVAC_SOLVE_IERR /= 0) EXIT
       CALL HVAC_UPDATE(DT)
       CALL CONVERGENCE_CHECK
       ITER = ITER + 1
    ENDDO
+   IF (ITER == ITER_MAX .AND. HVAC_SOLVE_IERR == 0 .AND. .NOT.WARNED_HVAC_NONCONV .AND. MY_RANK == 0) THEN
+      MAX_DV_REL = 0._EB ; ND_WORST = 0
+      DO ND = 1, NE%N_DUCTS
+         DU_D => DUCT(NE%DUCT_INDEX(ND))
+         IF (DU_D%AREA < TWENTY_EPSILON_EB .OR. DU_D%FIXED) CYCLE
+         IF (ABS(DU_D%VEL(PREVIOUS)) < 1.E-5_EB .AND. ABS(DU_D%VEL(NEW)) < 1.E-5_EB) CYCLE
+         DV_REL = ABS(DU_D%VEL(NEW) - DU_D%VEL(PREVIOUS)) / MAX(ABS(DU_D%VEL(PREVIOUS)), 1.E-5_EB)
+         IF (DV_REL >= MAX_DV_REL) THEN
+            MAX_DV_REL = DV_REL
+            ND_WORST = NE%DUCT_INDEX(ND)
+         ENDIF
+      ENDDO
+      MAX_MRES = 0._EB ; NN_WORST = 0
+      DO NN = 1, NE%N_DUCTNODES
+         DN_D => DUCTNODE(NE%NODE_INDEX(NN))
+         IF (DN_D%VENT .OR. DN_D%AMBIENT .OR. DN_D%LEAKAGE .OR. DN_D%GEOM) CYCLE
+         MSUM_D = 0._EB ; MTOT_D = 0._EB
+         DO ND_SUB = 1, DN_D%N_DUCTS
+            DU_D => DUCT(DN_D%DUCT_INDEX(ND_SUB))
+            MFLOW_D = DN_D%DIR(ND_SUB)*DU_D%VEL(NEW)*DU_D%RHO_D*DU_D%AREA
+            MSUM_D = MSUM_D + MFLOW_D
+            MTOT_D = MTOT_D + ABS(MFLOW_D)
+         ENDDO
+         IF (MTOT_D > TWENTY_EPSILON_EB) THEN
+            MRES_D = ABS(MSUM_D) / MTOT_D
+            IF (MRES_D >= MAX_MRES) THEN
+               MAX_MRES = MRES_D
+               NN_WORST = NE%NODE_INDEX(NN)
+            ENDIF
+         ENDIF
+      ENDDO
+      WRITE(LU_ERR,'(A,F10.3,A,I0,A)') 'WARNING: HVAC solver reached ITER_MAX at T = ',T,' s (',ITER_MAX,' iterations).'
+      IF (ND_WORST > 0) WRITE(LU_ERR,'(3A,ES10.3)') '  Worst DUCT: ',TRIM(DUCT(ND_WORST)%ID), &
+         ' relative velocity delta = ',MAX_DV_REL
+      IF (NN_WORST > 0) WRITE(LU_ERR,'(3A,ES10.3)') '  Worst NODE: ',TRIM(DUCTNODE(NN_WORST)%ID), &
+         ' relative mass residual = ',MAX_MRES
+      WRITE(LU_ERR,'(A)') '  Hint: Check oscillating fans/dampers; consider STALL_DAMPING=.TRUE. or barometric relief damper.'
+      WARNED_HVAC_NONCONV = .TRUE.
+   ENDIF
 ELSE MATRIX_SIZE
    ! Reset mass transport for a new iteration
    IF (HVAC_MASS_TRANSPORT) THEN
@@ -1546,6 +1621,18 @@ ELSE MATRIX_SIZE
    CALL HVAC_UPDATE(DT)
 ENDIF MATRIX_SIZE
 
+IF (.NOT.WARNED_HVAC_OVERPRES .AND. MY_RANK == 0) THEN
+   DO NN = 1, N_DUCTNODES
+      IF (ABS(DUCTNODE(NN)%P) > 5.E4_EB) THEN
+         WRITE(LU_ERR,'(3A,ES11.3,A,F10.3,A)') 'WARNING: Unbounded HVAC pressure at NODE ',TRIM(DUCTNODE(NN)%ID), &
+            ': gauge P = ',DUCTNODE(NN)%P,' Pa at T = ',T,' s.'
+         WRITE(LU_ERR,'(A)') '  Hint: Check for fixed-flow fan pumping into a sealed zone without relief damper or leakage.'
+         WARNED_HVAC_OVERPRES = .TRUE.
+         EXIT
+      ENDIF
+   ENDDO
+ENDIF
+
 DUCTNODE%P = DUCTNODE%P + P_INF
 
 T_USED(13)=T_USED(13)+CURRENT_TIME()-TNOW
@@ -1558,7 +1645,7 @@ END SUBROUTINE HVAC_CALC
 SUBROUTINE MATRIX_SOLVE
 
 USE GLOBAL_CONSTANTS, ONLY: NEW,N_DUCTS,LU_ERR,MY_RANK
-INTEGER :: IERR,ND,NN,N_D,N_N
+INTEGER :: IERR,ND,NN,N_D,N_N,I_LOC_DUCT,I_LOC_NODE
 LOGICAL, SAVE :: WARNED_GAUSSJ = .FALSE.
 TYPE(NETWORK_TYPE), POINTER :: NE
 TYPE(DUCT_TYPE), POINTER :: DU
@@ -1572,7 +1659,31 @@ HVAC_SOLVE_IERR = IERR
 IF (IERR /= 0) THEN
    RHS(1:NE%N_MATRIX) = 0._EB
    IF (.NOT. WARNED_GAUSSJ .AND. MY_RANK == 0) THEN
-      WRITE(LU_ERR,'(A,I5)') 'WARNING: Singular matrix encountered in HVAC MATRIX_SOLVE, IERR=',IERR
+      I_LOC_DUCT = 0 ; I_LOC_NODE = 0
+      DO ND = 1, NE%N_DUCTS
+         IF (NE%MATRIX_INDEX(NE%DUCT_INDEX(ND)) == IERR) THEN
+            I_LOC_DUCT = NE%DUCT_INDEX(ND)
+            EXIT
+         ENDIF
+      ENDDO
+      IF (I_LOC_DUCT == 0) THEN
+         DO NN = 1, NE%N_DUCTNODES
+            IF (NE%MATRIX_INDEX(N_DUCTS + NE%NODE_INDEX(NN)) == IERR) THEN
+               I_LOC_NODE = NE%NODE_INDEX(NN)
+               EXIT
+            ENDIF
+         ENDDO
+      ENDIF
+      IF (I_LOC_DUCT > 0) THEN
+         WRITE(LU_ERR,'(3A,I0,A)') 'WARNING: Singular HVAC matrix at DUCT ',TRIM(DUCT(I_LOC_DUCT)%ID), &
+            ' (row ',IERR,'). Aborting network iteration.'
+      ELSEIF (I_LOC_NODE > 0) THEN
+         WRITE(LU_ERR,'(3A,I0,A)') 'WARNING: Singular HVAC matrix at NODE ',TRIM(DUCTNODE(I_LOC_NODE)%ID), &
+            ' (row ',IERR,'). Aborting network iteration.'
+      ELSE
+         WRITE(LU_ERR,'(A,I0,A)') 'WARNING: Singular HVAC matrix in MATRIX_SOLVE (row ',IERR,'). Aborting network iteration.'
+      ENDIF
+      WRITE(LU_ERR,'(A)') '  Hint: Check for isolated node with closed dampers, zero-loss parallel ducts, or missing ambient/vent.'
       WARNED_GAUSSJ = .TRUE.
    ENDIF
 ENDIF
@@ -1724,7 +1835,10 @@ IF (USE_SCHUR .AND. N_D > 0) THEN
    ENDDO
 
    CALL HVAC_LU_SOLVE(N_N,SIZE(SCHUR_MAT,1),SCHUR_MAT,SCHUR_RHS,IERR)
-   IF (IERR /= 0) RETURN
+   IF (IERR /= 0) THEN
+      IERR = N_D + IERR
+      RETURN
+   ENDIF
 
    DO J = 1, N_N
       RHS(N_D+J) = SCHUR_RHS(J)
@@ -2405,7 +2519,7 @@ USE GLOBAL_CONSTANTS, ONLY: PREVIOUS,OLD,NEW,R0,MW_AIR,P_STP
 INTEGER :: FAN_ITER,DR_INDEX,DR_NF,DR_DU
 INTEGER, INTENT(IN) :: ND
 REAL(EB), INTENT(IN) :: T
-REAL(EB) :: DEL_P,VDOT,RHO_CURVE
+REAL(EB) :: DEL_P,VDOT,RHO_CURVE,V_RAT
 REAL(EB) :: TSI,FLOW1,FLOW2,FLOW3,ERROR,DR_MAX,DR_MIN,CONST,P_SYS,FLOWGUESS,MAX_PRES,RAMP_FAC,REV_FAC,A,B,C
 TYPE(DUCT_TYPE), POINTER::DU
 TYPE(FAN_TYPE), POINTER::FA
@@ -2424,8 +2538,13 @@ QFAN_IF: IF (DU%QFAN_INDEX < 0) THEN
       CASE(2) ! Quadratic
          VDOT = (0.25_EB*DU%VEL(NEW)+0.25_EB*DU%VEL(PREVIOUS)+0.5_EB*DU%VEL(OLD))*DU%AREA
          IF (DU%REVERSE) VDOT = -VDOT
-         VDOT = MAX(0._EB,MIN(VDOT,FA%MAX_FLOW))
-         DEL_P = FA%MAX_PRES - FA%MAX_PRES*(VDOT/FA%MAX_FLOW)**2
+         IF (FA%STALL_DAMPING) THEN
+            V_RAT = MAX(-10._EB,MIN(10._EB,VDOT/FA%MAX_FLOW))
+            DEL_P = FA%MAX_PRES*(1._EB - SIGN(1._EB,V_RAT)*V_RAT**2)
+         ELSE
+            VDOT = MAX(0._EB,MIN(VDOT,FA%MAX_FLOW))
+            DEL_P = FA%MAX_PRES - FA%MAX_PRES*(VDOT/FA%MAX_FLOW)**2
+         ENDIF
          DEL_P = DEL_P*EVALUATE_RAMP(TSI,FA%SPIN_INDEX,TAU=FA%TAU)*DU%RHO_D/RHO_CURVE
       CASE(3) !Fan curve
          VDOT = 0.5_EB*(DU%VEL(NEW)+DU%VEL(OLD))*DU%AREA
@@ -3015,13 +3134,16 @@ SUBROUTINE UPDATE_LOSS(T,DT)
 
 USE PHYSICAL_FUNCTIONS, ONLY: GET_VISCOSITY
 USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
-USE GLOBAL_CONSTANTS, ONLY: N_TRACKED_SPECIES,PREVIOUS
-REAL(EB) :: FRICTION_FACTOR,LOSS_SUM,ZZ_GET(1:N_TRACKED_SPECIES),VISCOSITY,AREA,VFLOW
+USE GLOBAL_CONSTANTS, ONLY: N_TRACKED_SPECIES,PREVIOUS,OLD,N_ZONE
+REAL(EB) :: FRICTION_FACTOR,LOSS_SUM,ZZ_GET(1:N_TRACKED_SPECIES),VISCOSITY,AREA,VFLOW,&
+            P_REL_1,P_REL_2,DP_RELIEF,S_REL,F_SMOOTH,C_SELF,SGN_REV,U_OLD_R,P_LO,P_HI,P_MID,&
+            K_BASE,K_TRIAL,A_QUAD,B_QUAD,U_TRIAL,H_LO,H_HI,H_MID
 REAL(EB), INTENT(IN) :: T,DT
-INTEGER :: ND,ND2, NN,NUM_OUT
+INTEGER :: ND,ND2, NN,NUM_OUT,NN_Z,IPZ_R,IT_BISECT,ND_CUR
 TYPE(DUCT_TYPE), POINTER :: DU,DU2
-TYPE(DUCTNODE_TYPE), POINTER :: DN
+TYPE(DUCTNODE_TYPE), POINTER :: DN,DN1_R,DN2_R,DN_Z
 TYPE(NETWORK_TYPE), POINTER :: NE
+TYPE(P_ZONE_TYPE), POINTER :: PZ_R
 
 NE => NETWORK
 
@@ -3135,6 +3257,119 @@ DO ND = 1, NE%N_DUCTS
    DU%TOTAL_LOSS = DU%TOTAL_LOSS + DU%LENGTH/DU%DIAMETER*FRICTION_FACTOR + LOSS_SUM
    IF (DU%FAN_INDEX>0) THEN
       IF(.NOT. DU%FAN_OPERATING) DU%TOTAL_LOSS = DU%TOTAL_LOSS + FAN(DU%FAN_INDEX)%OFF_LOSS
+   ENDIF
+   IF (DU%BAROMETRIC_RELIEF) THEN
+      ND_CUR = NE%DUCT_INDEX(ND)
+      DN1_R => DUCTNODE(DU%NODE_INDEX(1))
+      DN2_R => DUCTNODE(DU%NODE_INDEX(2))
+      C_SELF  = 0._EB
+      P_REL_1 = DN1_R%P
+      IF (N_ZONE > 0 .AND. (DN1_R%VENT .OR. DN1_R%LEAKAGE .OR. DN1_R%GEOM)) THEN
+         IPZ_R = DN1_R%ZONE_INDEX
+         IF (IPZ_R > 0) THEN
+            P_REL_1 = P_REL_1 + DPSTAR(IPZ_R)
+            IF (PSUM_TOT(IPZ_R) > TWENTY_EPSILON_EB) THEN
+               PZ_R => P_ZONE(IPZ_R)
+               DO NN_Z = 1, PZ_R%N_DUCTNODES
+                  DN_Z => DUCTNODE(PZ_R%NODE_INDEX(NN_Z))
+                  DU2  => DUCT(DN_Z%DUCT_INDEX(1))
+                  IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
+                  IF (DN_Z%DUCT_INDEX(1) == ND_CUR) THEN
+                     C_SELF = C_SELF - DN_Z%DIR(1)*DU2%AREA*DT_HV/PSUM_TOT(IPZ_R)
+                  ELSE
+                     P_REL_1 = P_REL_1 + DN_Z%DIR(1)*DU2%AREA*DU2%VEL(PREVIOUS)*DT_HV/PSUM_TOT(IPZ_R)
+                  ENDIF
+               ENDDO
+            ENDIF
+         ENDIF
+      ENDIF
+      P_REL_2 = DN2_R%P
+      IF (N_ZONE > 0 .AND. (DN2_R%VENT .OR. DN2_R%LEAKAGE .OR. DN2_R%GEOM)) THEN
+         IPZ_R = DN2_R%ZONE_INDEX
+         IF (IPZ_R > 0) THEN
+            P_REL_2 = P_REL_2 + DPSTAR(IPZ_R)
+            IF (PSUM_TOT(IPZ_R) > TWENTY_EPSILON_EB) THEN
+               PZ_R => P_ZONE(IPZ_R)
+               DO NN_Z = 1, PZ_R%N_DUCTNODES
+                  DN_Z => DUCTNODE(PZ_R%NODE_INDEX(NN_Z))
+                  DU2  => DUCT(DN_Z%DUCT_INDEX(1))
+                  IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
+                  IF (DN_Z%DUCT_INDEX(1) == ND_CUR) THEN
+                     C_SELF = C_SELF + DN_Z%DIR(1)*DU2%AREA*DT_HV/PSUM_TOT(IPZ_R)
+                  ELSE
+                     P_REL_2 = P_REL_2 + DN_Z%DIR(1)*DU2%AREA*DU2%VEL(PREVIOUS)*DT_HV/PSUM_TOT(IPZ_R)
+                  ENDIF
+               ENDDO
+            ENDIF
+         ENDIF
+      ENDIF
+      SGN_REV   = MERGE(-1._EB, 1._EB, DU%REVERSE)
+      DP_RELIEF = SGN_REV*(P_REL_1 - P_REL_2)
+      K_BASE    = DU%TOTAL_LOSS
+      IF (C_SELF > TWENTY_EPSILON_EB .AND. DU%LENGTH > TWENTY_EPSILON_EB .AND. DU%RHO_D > TWENTY_EPSILON_EB) THEN
+         ! Solve exact monotone implicit zone-duct root H(P) = P - (DP_NOFLOW - C_SELF*u(P)) = 0
+         U_OLD_R = SGN_REV*DU%VEL(OLD)
+         P_LO    = DU%RELIEF_PRESSURE_MIN
+         P_HI    = DU%RELIEF_PRESSURE_MAX
+         K_TRIAL = K_BASE + DU%RELIEF_CLOSED_LOSS
+         A_QUAD  = 0.5_EB*DT_HV*K_TRIAL/DU%LENGTH
+         B_QUAD  = U_OLD_R + (DT_HV/(DU%RHO_D*DU%LENGTH))*P_LO
+         IF (A_QUAD > 1.E-14_EB) THEN
+            U_TRIAL = SIGN(1._EB,B_QUAD)*(-1._EB + SQRT(1._EB + 4._EB*A_QUAD*ABS(B_QUAD)))/(2._EB*A_QUAD)
+         ELSE
+            U_TRIAL = B_QUAD
+         ENDIF
+         H_LO = P_LO - (DP_RELIEF - C_SELF*U_TRIAL)
+         K_TRIAL = K_BASE
+         A_QUAD  = 0.5_EB*DT_HV*K_TRIAL/DU%LENGTH
+         B_QUAD  = U_OLD_R + (DT_HV/(DU%RHO_D*DU%LENGTH))*P_HI
+         IF (A_QUAD > 1.E-14_EB) THEN
+            U_TRIAL = SIGN(1._EB,B_QUAD)*(-1._EB + SQRT(1._EB + 4._EB*A_QUAD*ABS(B_QUAD)))/(2._EB*A_QUAD)
+         ELSE
+            U_TRIAL = B_QUAD
+         ENDIF
+         H_HI = P_HI - (DP_RELIEF - C_SELF*U_TRIAL)
+         IF (H_LO >= 0._EB) THEN
+            F_SMOOTH = 0._EB
+         ELSEIF (H_HI <= 0._EB) THEN
+            F_SMOOTH = 1._EB
+         ELSE
+            DO IT_BISECT = 1, 32
+               P_MID   = 0.5_EB*(P_LO + P_HI)
+               S_REL   = (P_MID - DU%RELIEF_PRESSURE_MIN)/MAX(TWENTY_EPSILON_EB,DU%RELIEF_PRESSURE_MAX - DU%RELIEF_PRESSURE_MIN)
+               F_SMOOTH = S_REL*S_REL*(3._EB - 2._EB*S_REL)
+               K_TRIAL = K_BASE + (1._EB - F_SMOOTH)**2 * DU%RELIEF_CLOSED_LOSS
+               A_QUAD  = 0.5_EB*DT_HV*K_TRIAL/DU%LENGTH
+               B_QUAD  = U_OLD_R + (DT_HV/(DU%RHO_D*DU%LENGTH))*P_MID
+               IF (A_QUAD > 1.E-14_EB) THEN
+                  U_TRIAL = SIGN(1._EB,B_QUAD)*(-1._EB + SQRT(1._EB + 4._EB*A_QUAD*ABS(B_QUAD)))/(2._EB*A_QUAD)
+               ELSE
+                  U_TRIAL = B_QUAD
+               ENDIF
+               H_MID = P_MID - (DP_RELIEF - C_SELF*U_TRIAL)
+               IF (H_MID < 0._EB) THEN
+                  P_LO = P_MID
+               ELSE
+                  P_HI = P_MID
+               ENDIF
+            ENDDO
+            P_MID = 0.5_EB*(P_LO + P_HI)
+            S_REL = (P_MID - DU%RELIEF_PRESSURE_MIN)/MAX(TWENTY_EPSILON_EB,DU%RELIEF_PRESSURE_MAX - DU%RELIEF_PRESSURE_MIN)
+            F_SMOOTH = S_REL*S_REL*(3._EB - 2._EB*S_REL)
+         ENDIF
+         DU%RELIEF_FRACTION = F_SMOOTH
+      ELSE
+         S_REL = (DP_RELIEF - DU%RELIEF_PRESSURE_MIN) / &
+                 MAX(TWENTY_EPSILON_EB, DU%RELIEF_PRESSURE_MAX - DU%RELIEF_PRESSURE_MIN)
+         S_REL = MAX(0._EB, MIN(1._EB, S_REL))
+         F_SMOOTH = S_REL*S_REL*(3._EB - 2._EB*S_REL)
+         IF (ITER >= 5) THEN
+            DU%RELIEF_FRACTION = 0.5_EB*(F_SMOOTH + DU%RELIEF_FRACTION)
+         ELSE
+            DU%RELIEF_FRACTION = F_SMOOTH
+         ENDIF
+      ENDIF
+      DU%TOTAL_LOSS = DU%TOTAL_LOSS + (1._EB - DU%RELIEF_FRACTION)**2 * DU%RELIEF_CLOSED_LOSS
    ENDIF
 ENDDO
 
