@@ -2544,7 +2544,7 @@ The default parameters governing the node spacing are appropriate for simple hea
 \end{description}
 When all the material of a shrinking surface is consumed but \ct{BURN_AWAY} is not prescribed, the surface temperature is set to \ct{TMP_GAS_BACK}, the convective heat flux to zero, and the burning rate to zero.
 
-As an opt-in beta performance feature, setting \ct{WALL_SIMD_BATCH=T} on the \ct{MISC} line (default \ct{F}) enables an 8-wide Structure-of-Arrays (SoA) SIMD batched tridiagonal Thomas solver for eligible 1-D inert thermally-thick wall cells. Eligible wall cells sharing the same \ct{SURF} definition (and therefore identical in-depth node count and geometry) are grouped into 8-wide batches and solved simultaneously using the exact discrete Crank--Nicolson formulation, matching the scalar solver for both constant and temperature-dependent material properties, adaptive sub-stepping (\ct{DELTA_TMP_MAX} and \ct{TIME_STEP_FACTOR}), \ct{INSULATED} and \ct{VOID} backings, Dirichlet boundary temperatures, and volumetric \ct{HEAT_SOURCE} terms. Ineligible surfaces---including walls with more than 256 in-depth nodes, pyrolyzing or reacting surfaces, shrinking or burning-away walls (\ct{BURN_AWAY} or variable thickness), surfaces with in-depth radiation penetration, \ct{BACKING='EXPOSED'} coupled walls, 3-D heat conduction (\ct{HT3D=T}), boundary fuel models, particle-emitting surfaces, thin walls, and cut-faces---fall back automatically to the standard scalar \ct{SOLID_HEAT_TRANSFER} solver, as do all walls when liquid droplets, wall condensation, or \ct{CHECK_FO=T} are active.
+By default (\ct{WALL_SIMD_BATCH=T} on the \ct{MISC} line), FDS enables an 8-wide Structure-of-Arrays (SoA) SIMD batched tridiagonal Thomas solver for eligible 1-D inert thermally-thick Cartesian wall cells. Eligible wall cells sharing the same \ct{SURF} definition (and therefore identical in-depth node count and geometry) are grouped into 8-wide batches and solved simultaneously using the exact discrete Crank--Nicolson formulation, matching the scalar solver for both constant and temperature-dependent material properties, adaptive sub-stepping (\ct{DELTA_TMP_MAX} and \ct{TIME_STEP_FACTOR}), \ct{INSULATED} and \ct{VOID} backings, Dirichlet boundary temperatures, and volumetric \ct{HEAT_SOURCE} terms. Ineligible surfaces---including walls with more than 256 in-depth nodes, non-Cartesian geometries, pyrolyzing, reacting, or thermal-runaway surfaces (\ct{THERMAL_RUNAWAY=T}), glass-fracture surfaces, prescribed external, convective, or net heat fluxes, prescribed front gas temperatures, shrinking or burning-away walls (\ct{BURN_AWAY} or variable thickness), surfaces with in-depth radiation penetration, \ct{BACKING='EXPOSED'} coupled walls, 3-D heat conduction (\ct{HT3D=T}), boundary fuel models, particle-emitting surfaces, thin walls, and cut-faces---fall back automatically to the standard scalar \ct{SOLID_HEAT_TRANSFER} solver, as do all walls when liquid droplets, wall condensation, or \ct{CHECK_FO=T} are active. Setting \ct{WALL_SIMD_BATCH=F} disables batched wall execution.
 
 As an opt-in beta feature, setting \ct{ADAPTIVE_WALL_NODES=T} on the \ct{MISC} line (default \ct{F}) enables $r$-adaptive moving in-depth solid nodes for 1-D single-layer thermally-thick solids containing at least 8 in-depth cells (excluding surfaces with in-depth radiation penetration or \ct{GEOMETRY='INNER CYLINDRICAL'}). Whenever the in-depth temperature span exceeds 20~K, FDS periodically redistributes the fixed number of solid cells toward regions of steep temperature gradient, high temperature curvature, and active pyrolysis using a smoothed monitor function with bounded cell-size grading, and transfers per-component solid masses and sensible enthalpy onto the updated grid via conservative volume-overlap remapping. The integer parameter \ct{ADAPTIVE_WALL_REMESH_INTERVAL} on \ct{MISC} (default 10, clamped to at least 1) sets the number of solid heat-transfer updates between remesh checks (restarting cleanly with full upstream restart-file compatibility, since node coordinates and fields are stored in standard restart arrays). When \ct{ADAPTIVE_WALL_NODES=T}, in-depth solid \ct{DEVC} outputs on eligible adaptive walls evaluate quantities at the specified \ct{DEPTH} using piecewise-linear interpolation across the moving node centers (see Sec.~\ref{info:DEPTH}).
 
@@ -3579,6 +3579,19 @@ If the sum of the yields is less than 1, then for the purpose of solving for the
 
 If a material has a reaction where \ct{N_O2} is set and the adjustment process needs to determine the \ct{REFERENCE_TEMPERATURE}, then a value for the oxygen concentration is needed. This value will default to the ambient oxygen concentration for the simulation; however, it can be overridden on a material basis by specifying \ct {X_O2_PYRO} for that material. This may be needed if, for example, the kinetics and heat of reaction(s) for a material were developed using a specific oxygen concentration.
 
+\section{Exothermic Thermal Runaway}
+\label{info:thermal_runaway}
+
+Self-sustaining exothermic decomposition in energy-storage cells or other thermally triggered solids can be modeled directly on a \ct{MATL} line by setting \ct{THERMAL_RUNAWAY=T} (default \ct{F}). Each in-depth solid node tracks an irreversible dimensionless reaction progress variable $\alpha \in [0,1]$ (initialized to 0 and preserved across simulation restarts). Once the local solid temperature reaches or exceeds \ct{RUNAWAY_TEMPERATURE} (\unit{\degreeCelsius}, default 150), $\alpha$ advances toward unity over the characteristic time scale \ct{RUNAWAY_DURATION} (s, default 10) using an unconditionally stable exponential update that guarantees exact discrete energy conservation $\int \dot{q}_{\mathrm{tr}}'''\,\d t = \rho_s E_{\mathrm{tr}}$, where $E_{\mathrm{tr}}$ is specified by \ct{RUNAWAY_ENERGY} (kJ/kg, default 0).
+
+Optional vent-gas release proportional to the reaction progress rate can be enabled by specifying \ct{RUNAWAY_VENT_FRACTION} (kg/kg, default 0) together with a gas species in \ct{SPEC_ID(1,1)} on the same \ct{MATL} line. Adjacent cells coupled via \ct{BACKING='EXPOSED'} or \ct{HT3D=T} naturally cascade into thermal runaway once conduction raises their solid temperature to \ct{RUNAWAY_TEMPERATURE}. The mass-weighted through-thickness reaction progress $\bar{\alpha} \in [0,1]$ can be monitored on a \ct{DEVC} or \ct{BNDF} line using \ct{QUANTITY='RUNAWAY FRACTION'}. A minimal configuration is shown below:
+\begin{lstlisting}
+&MATL ID='LI_CELL', DENSITY=2000., CONDUCTIVITY=2.0, SPECIFIC_HEAT=1.0,
+      THERMAL_RUNAWAY=T, RUNAWAY_TEMPERATURE=150., RUNAWAY_ENERGY=400.,
+      RUNAWAY_DURATION=10., RUNAWAY_VENT_FRACTION=0.05, SPEC_ID='PROPANE' /
+&DEVC XYZ=0.5,0.5,0.0, IOR=3, QUANTITY='RUNAWAY FRACTION', ID='ALPHA' /
+\end{lstlisting}
+
 \chapter{Ventilation}
 
 This chapter explains how to model a ventilation system. There are two ways to do this. First, is to explicitly specify air flow rates into and out of
@@ -3915,6 +3928,12 @@ The second method is to specify a \ct{RAMP_LOSS} for the duct. This approach mul
     &RAMP ID='LOSS RAMP',T=10,F=1/
     &RAMP ID='LOSS RAMP',T=11,F=2000/
 \end{lstlisting}
+The third method is a self-acting barometric pressure-relief damper, configured directly on a \ct{DUCT} line by specifying \ct{RELIEF_PRESSURE_MIN} (cracking pressure, Pa) and \ct{RELIEF_PRESSURE_MAX} (full-open pressure, Pa, greater than \ct{RELIEF_PRESSURE_MIN}), along with an optional closed loss coefficient \ct{RELIEF_CLOSED_LOSS} (default $10^6$). When the forward pressure difference $\Delta p = p_1 - p_2$ from \ct{NODE_ID(1)} to \ct{NODE_ID(2)} is below \ct{RELIEF_PRESSURE_MIN} (including reverse pressure differences), the damper acts as a check valve at \ct{RELIEF_CLOSED_LOSS}. Across $[\text{\ct{RELIEF_PRESSURE_MIN}}, \text{\ct{RELIEF_PRESSURE_MAX}}]$, the effective damper opening increases smoothly via a $C^1$ cubic-Hermite ramp to the nominal open \ct{LOSS}. For example:
+\begin{lstlisting}
+    &HVAC TYPE_ID='DUCT', ID='RELIEF', NODE_ID='ZONE_NODE','AMB_NODE',
+    AREA=0.25, LENGTH=1.0, LOSS=2.0,2.0,
+    RELIEF_PRESSURE_MIN=25.0, RELIEF_PRESSURE_MAX=75.0, RELIEF_CLOSED_LOSS=1.E6 /
+\end{lstlisting}
 
 
 \subsection{HVAC Node Parameters}
@@ -3964,6 +3983,7 @@ where:
     \item \ct{MAX_FLOW} is the maximum volumetric flow of the fan in \unit{m^3/s}.  This input activates a quadratic fan model. Value must be > 0.
     \item \ct{MAX_PRESSURE} is the stall pressure of the fan in units of Pa.  This input activates a quadratic fan model. Value must be > 0.
     \item \ct{RAMP_ID} identifies the \ct{RAMP} that contains a table of pressure drop across the fan (Pa) versus the volumetric flow rates (\unit{m^3/s}) for a user-defined fan curve.
+    \item \ct{STALL_DAMPING} is a logical flag (default \ct{F}) for quadratic fans (\ct{MAX_FLOW} and \ct{MAX_PRESSURE}) that replaces the infinite-slope square-root transition at stall ($\Delta p = \Delta p_{\mathrm{max}}$) with a $C^1$-smooth damped transition into reverse flow to improve HVAC solver convergence near stall.
     \item \ct{TAU_FAN} defines a tanh (\ct{TAU_FAN} > 0) or t$^2$ ramp (\ct{TAU_FAN} < 0) for the fan.  This is applied to the flow rate computed by any of the three types (constant flow, quadratic, or user-defined ramp) of fans.
     \item \ct{VOLUME_FLOW} is the fixed volumetric flow of the fan (\unit{m^3/s}).  If you wish to have a time dependent flow use the \ct{VOLUME_FLOW} input for a duct rather than for a fan.
 \end{itemize}
@@ -11485,6 +11505,22 @@ Also note that device output for FED can make use of an optional activity level 
 \end{lstlisting}
 The parameter \ct{FED_ACTIVITY} is an integer denoting that the person is at rest (1), doing light work (2), or doing heavy work (3). The default value is 2.
 
+In addition to the Purser \ct{FED} and \ct{FIC} outputs above, FDS provides native ISO~13571:2012~\cite{ISO_13571} asphyxiant and thermal tenability outputs as well as a composite tenability index:
+\begin{itemize}
+    \item \ct{FED ASPHYXIANT} integrates the ISO~13571:2012 asphyxiant dose rate from CO and HCN with CO$_2$-induced hyperventilation and optional O$_2$ hypoxia.
+    \item \ct{FED THERMAL CONVECTIVE}, \ct{FED THERMAL RADIATIVE}, and \ct{FED THERMAL} integrate the convective, radiative, and combined convective-plus-radiative ISO~13571 thermal dose rates. Per ISO~13571, thermal and asphyxiant doses are tracked separately. The radiative heat-flux threshold defaults to \SI{2.5}{kW/m^2} and can be adjusted via \ct{FED_RAD_THRESHOLD} on a \ct{PROP} line.
+    \item \ct{FED RATE ASPHYXIANT} and \ct{FED RATE THERMAL} output the instantaneous asphyxiant and thermal dose rates (\unit{1/s}) and are available on both \ct{DEVC} and \ct{SLCF} lines.
+    \item \ct{SFPE TENABILITY INDEX} outputs the instantaneous dimensionless maximum ratio $\max(T_{\mathrm{C}}/T_{\mathrm{crit}},\ \dot{q}_{\mathrm{r}}''/\dot{q}_{\mathrm{crit}}'',\ \mathrm{FIC},\ S_{\mathrm{crit}}/S)$ on \ct{DEVC} or \ct{SLCF} lines, where values $\ge 1$ indicate compromised tenability. The default thresholds---\ct{TENABILITY_TEMPERATURE=60.} (\unit{\degreeCelsius}), \ct{TENABILITY_HEAT_FLUX=2.5} (\unit{kW/m^2}), and \ct{TENABILITY_VISIBILITY=10.} (m)---can be customized on a \ct{PROP} line.
+\end{itemize}
+The cumulative quantities \ct{FED ASPHYXIANT}, \ct{FED THERMAL CONVECTIVE}, \ct{FED THERMAL RADIATIVE}, and \ct{FED THERMAL} automatically default to \ct{TEMPORAL_STATISTIC='TIME INTEGRAL'} and support \ct{SPATIAL_STATISTIC} (such as \ct{'MAX'} over an egress zone). For example:
+\begin{lstlisting}
+&PROP ID='EGRESS_LIMITS', FED_RAD_THRESHOLD=2.5, TENABILITY_TEMPERATURE=60.,
+      TENABILITY_HEAT_FLUX=2.5, TENABILITY_VISIBILITY=10. /
+&DEVC ID='FED_A', XB=0,2,0,2,1.5,2.0, QUANTITY='FED ASPHYXIANT', SPATIAL_STATISTIC='MAX' /
+&DEVC ID='FED_T', XYZ=1,1,1.8, QUANTITY='FED THERMAL', PROP_ID='EGRESS_LIMITS' /
+&SLCF PBZ=1.8, QUANTITY='SFPE TENABILITY INDEX', PROP_ID='EGRESS_LIMITS' /
+\end{lstlisting}
+
 
 
 
@@ -11944,6 +11980,7 @@ Table~\ref{tab:solidoutputquantities} below lists solid phase output quantities.
 \ct{RADIATIVE HEAT FLUX}                       & Section~\ref{info:heat_flux}                  & \unit{kW/m^2}      & B,D          \\ \hline
 \ct{RADIOMETER}                                & Section~\ref{info:heat_flux}                  & \unit{kW/m^2}      & B,D          \\ \hline
 \ct{REFERENCE_HEAT_FLUX}                       & Section~\ref{info:scaled_burning}             & \unit{kW/m^2}      & B,D          \\ \hline
+\ct{RUNAWAY FRACTION}                          & Section~\ref{info:thermal_runaway}            &                    & B,D          \\ \hline
 \ct{SOLID CONDUCTIVITY}$^4$                    & Section~\ref{info:DEPTH}                      & \unit{W/(m.K)}     & D,Pr         \\ \hline
 \ct{SOLID DENSITY}$^4$                         & Section~\ref{info:DEPTH}                      & \unit{kg/m^3}      & D,Pr         \\ \hline
 \ct{SOLID ENTHALPY}$^4$                        & Section~\ref{info:DEPTH}                      & \unit{kJ/m^3}      & D,Pr         \\ \hline
@@ -12010,6 +12047,12 @@ Table~\ref{tab:deviceoutputquantities} below lists output quantities associated 
 \ct{CONTROL VALUE}                             & Section~\ref{info:CTRL}                       &                & D            \\ \hline
 \ct{CPU TIME}                                  & Section~\ref{info:TIMING}                     & s              & D            \\ \hline
 \ct{FED}                                       & Section~\ref{info:FED}                        &                & D            \\ \hline
+\ct{FED ASPHYXIANT}                            & Section~\ref{info:FED}                        &                & D            \\ \hline
+\ct{FED RATE ASPHYXIANT}                       & Section~\ref{info:FED}                        & 1/s            & D,S          \\ \hline
+\ct{FED RATE THERMAL}                          & Section~\ref{info:FED}                        & 1/s            & D,S          \\ \hline
+\ct{FED THERMAL}                               & Section~\ref{info:FED}                        &                & D            \\ \hline
+\ct{FED THERMAL CONVECTIVE}                    & Section~\ref{info:FED}                        &                & D            \\ \hline
+\ct{FED THERMAL RADIATIVE}                     & Section~\ref{info:FED}                        &                & D            \\ \hline
 \ct{FIC}                                       & Section~\ref{info:FED}                        &                & D,S          \\ \hline
 \ct{FIRE DEPTH}                                & Section~\ref{info:fire_depth}                 & m              & D            \\ \hline
 \ct{ITERATION}                                 & Section~\ref{info:TIMING}                     &                & D            \\ \hline
@@ -12021,6 +12064,7 @@ Table~\ref{tab:deviceoutputquantities} below lists output quantities associated 
 \ct{PATH OBSCURATION}                          & Section~\ref{info:beam_detector}              & \%             & D            \\ \hline
 \ct{RAM}                                       & Section~\ref{info:TIMING}                     & MB             & D            \\ \hline
 \ct{RANDOM NUMBER}                             & $\mathcal{U}(0,1)$                            &                & D            \\ \hline
+\ct{SFPE TENABILITY INDEX}                     & Section~\ref{info:FED}                        &                & D,S          \\ \hline
 \ct{SPRINKLER LINK TEMPERATURE}                & Section~\ref{info:sprinklers}                 & \unit{\degreeCelsius} & D            \\ \hline
 \ct{THERMOCOUPLE}                              & Section~\ref{info:THERMOCOUPLE}               & \unit{\degreeCelsius} & D            \\ \hline
 \ct{TIME}                                      & Simulation time                               & s              & D            \\ \hline
@@ -12824,10 +12868,14 @@ Keyword                      & Type          & Description                      
 \ct{QUANTITY_SPEC_ID}        & Char.~Array   & Sections ~\ref{info:hvacoutputquantities}                                &                  &                \\ \hline
 \ct{RAMP_ID}                 & Character     & Sections ~\ref{info:HVACduct}, \ref{info:HVACfilter}, \ref{info:HVACfan} &                  &                \\ \hline
 \ct{RAMP_LOSS}               & Character     & Sections~\ref{info:HVACduct}, \ref{info:HVACdamper}                      &                  &                \\ \hline
+\ct{RELIEF_CLOSED_LOSS}      & Real          & Section~\ref{info:HVACdamper}                                            &                  & 1.E6           \\ \hline
+\ct{RELIEF_PRESSURE_MAX}     & Real          & Section~\ref{info:HVACdamper}                                            & Pa               &                \\ \hline
+\ct{RELIEF_PRESSURE_MIN}     & Real          & Section~\ref{info:HVACdamper}                                            & Pa               &                \\ \hline
 \ct{REVERSE}                 & Logical       & Section~\ref{info:HVACduct}                                              &                  & \ct{F}        \\ \hline
 \ct{ROUND}                   & Logical       & Section~\ref{info:HVACduct}                                              &                  & \ct{T}        \\ \hline
 \ct{ROUGHNESS}               & Real          & Section~\ref{info:HVACduct}                                              &  m               & 0              \\ \hline
 \ct{SPEC_ID}                 & Char.~Array   & Section ~\ref{info:HVACfilter}                                           &                  &                \\ \hline
+\ct{STALL_DAMPING}           & Logical       & Section~\ref{info:HVACfan}                                               &                  & \ct{F}        \\ \hline
 \ct{TAU_AC}                  & Real          & Section ~\ref{info:HVACaircoil}                                          & s                & 1              \\ \hline
 \ct{TAU_FAN}                 & Real          & Section ~\ref{info:HVACfan}                                              & s                & 1              \\ \hline
 \ct{TAU_VF}                  & Real          & Section~\ref{info:HVACduct}                                              & s                & 1              \\ \hline
@@ -12998,10 +13046,15 @@ Keyword                             & Type            & Description             
 \ct{REFERENCE_ENTHALPY_TEMPERATURE} & Real            & Section~\ref{solid_phase_energy_conservation} & K                 &               \\ \hline
 \ct{REFERENCE_RATE(:)}              & Real Array      & Section~\ref{info:kinetic_parameters}         & 1/s               &               \\ \hline
 \ct{REFERENCE_TEMPERATURE(:)}       & Real Array      & Section~\ref{info:kinetic_parameters}         & \unit{\degreeCelsius} &               \\ \hline
+\ct{RUNAWAY_DURATION}               & Real            & Section~\ref{info:thermal_runaway}            & s                 & 10.           \\ \hline
+\ct{RUNAWAY_ENERGY}                 & Real            & Section~\ref{info:thermal_runaway}            & kJ/kg             & 0.            \\ \hline
+\ct{RUNAWAY_TEMPERATURE}            & Real            & Section~\ref{info:thermal_runaway}            & \unit{\degreeCelsius} & 150.      \\ \hline
+\ct{RUNAWAY_VENT_FRACTION}          & Real            & Section~\ref{info:thermal_runaway}            & kg/kg             & 0.            \\ \hline
 \ct{SPECIFIC_HEAT}                  & Real            & Section~\ref{info:thermal_properties}         & \unit{kJ/(kg.K)}  & 0               \\ \hline
 \ct{SPECIFIC_HEAT_RAMP}             & Character       & Section~\ref{info:thermal_properties}         &                   &               \\ \hline
 \ct{SPEC_ID(:,:)}                   & Char.~Array     & Section~\ref{info:reaction_mechanism}         &                   &               \\ \hline
 \ct{SURFACE_OXIDATION_MODEL}        & Logical         & Section~\ref{veg_reaction_rates}              &                   & \ct{F}       \\ \hline
+\ct{THERMAL_RUNAWAY}                & Logical         & Section~\ref{info:thermal_runaway}            &                   & \ct{F}       \\ \hline
 \ct{WATER_MISCIBLE}                 & Logical         & Section~\ref{info:unified_water_suppression}  &                   & \ct{F}       \\ \hline
 \ct{X_O2_PYRO}                      & Logical         & Section~\ref{solid_phase_energy_conservation} &                   &        \\ \hline
 \end{xltabular}
@@ -13182,7 +13235,7 @@ Keyword                                         & Type         & Description    
 \ct{VN_MIN}                                     & Real         & Section~\ref{info:VN}                   &             & 0.8               \\ \hline
 \ct{WALL_MAX_STRIDE}                            & Integer      & Section~\ref{info:solid_phase_stability}&             & 8                 \\ \hline
 \ct{WALL_QNET_WAKE_TOL}                         & Real         & Section~\ref{info:solid_phase_stability}& \unit{W/m^2}& 5.0 \rule{0pt}{2.3ex} \\ \hline
-\ct{WALL_SIMD_BATCH}                            & Logical      & Section~\ref{info:solid_phase_stability}&             & \ct{F}            \\ \hline
+\ct{WALL_SIMD_BATCH}                            & Logical      & Section~\ref{info:solid_phase_stability}&             & \ct{T}            \\ \hline
 \ct{WALL_SUPERCELL_TILING}                      & Logical      & Section~\ref{info:solid_phase_stability}&             & \ct{F}            \\ \hline
 \ct{WALL_TILE_FLUX_TOL}                         & Real         & Section~\ref{info:solid_phase_stability}& \unit{W/m^2}& 25.0 \rule{0pt}{2.3ex} \\ \hline
 \ct{WALL_WATER_TRANSPORT_MODEL}                 & Character    & Section~\ref{info:unified_water_suppression} &        & \ct{'EULERIAN_FILM'} \\ \hline
@@ -13526,6 +13579,7 @@ Keyword                           & Type          & Description                 
 \ct{DIAMETER}                     & Real          & Section~\ref{info:THERMOCOUPLE}           & m                     & 0.001                \\ \hline
 \ct{EMISSIVITY}                   & Real          & Section~\ref{info:THERMOCOUPLE}           &                       & 0.85                 \\ \hline
 \ct{FED_ACTIVITY}                 & Integer       & Section~\ref{info:FED}                    &                       & 2                    \\ \hline
+\ct{FED_RAD_THRESHOLD}            & Real          & Section~\ref{info:FED}                    & \unit{kW/m^2}         & 2.5 \rule{0pt}{2.3ex} \\ \hline
 \ct{FLOW_RAMP}                    & Character     & Section~\ref{info:sprinklers}             &                       &                      \\ \hline
 \ct{FLOW_RATE}                    & Real          & Section~\ref{info:sprinklers}             & L/min                 &                      \\ \hline
 \ct{FLOW_TAU}                     & Real          & Section~\ref{info:sprinklers}             &                       & 0                    \\ \hline
@@ -13581,6 +13635,9 @@ Keyword                           & Type          & Description                 
 \ct{SPRAY_PATTERN_TABLE}          & Character     & Section~\ref{info:sprinklers}             &                       &                      \\ \hline
 \ct{SPRINKLER_HEAD_TYPE}          & Character     & Section~\ref{info:sprinkler_thermal_elements} &                   & \ct{'AUTO'}          \\ \hline
 \ct{TC}                           & Logical       & Section~\ref{info:bidir_probe}            &                       & \ct{T}               \\ \hline
+\ct{TENABILITY_HEAT_FLUX}         & Real          & Section~\ref{info:FED}                    & \unit{kW/m^2}         & 2.5 \rule{0pt}{2.3ex} \\ \hline
+\ct{TENABILITY_TEMPERATURE}       & Real          & Section~\ref{info:FED}                    & \unit{\degreeCelsius} & 60.                  \\ \hline
+\ct{TENABILITY_VISIBILITY}        & Real          & Section~\ref{info:FED}                    & m                     & 10.                  \\ \hline
 \ct{THERMAL_ELEMENT_TYPE}         & Character     & Section~\ref{info:sprinkler_thermal_elements} &                   & \ct{'DEFAULT'}       \\ \hline
 \ct{TIME_CONSTANT}                & Real          & Section~\ref{info:THERMOCOUPLE}           & s                     &                      \\ \hline
 \ct{VELOCITY_COMPONENT}           & Integer       & Section~\ref{info:velocity_patch}         &                       &                      \\ \hline
@@ -15093,6 +15150,8 @@ The \ct{Time Step} indicates the total number of iterations. The date and time i
 Following the completion of a successful run, a summary of the CPU usage per subroutine is listed in the file called \ct{CHID_cpu.csv} (Section~\ref{out:CPU}). This is useful in determining where most of the computational effort is being placed.
 
 Add \ct{VERBOSE=T} to the \ct{MISC} line to add addiational information about time usage to the diagnostic file.
+
+FDS automatically writes a \emph{Practitioner Simulation Quality Summary} to \ct{CHID.out} both before time stepping begins and upon completion. The pre-run summary reports the mesh count, total computational cells, maximum cell aspect ratio, FFT 2--3--5 smooth grid factorability (with nearest recommended smooth cell counts when non-smooth dimensions are detected), MPI load-balance ratio (maximum-to-average cells per rank), and nominal burning-vent resolution $D^*/\delta x$ compared against the NUREG-1824 validation range ($4 \le D^*/\delta x \le 16$). The end-of-run summary reports the peak CFL and von Neumann numbers with their mesh and cell coordinates, the average and maximum pressure iterations per time step and non-convergence count, the peak simulated heat release rate and corresponding $D^*/\delta x$, and the global energy and mass conservation closure residuals.
 
 
 \section{Heat Release Rate and Related Quantities (\ct{_hrr.csv})}
