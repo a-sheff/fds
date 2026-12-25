@@ -2606,6 +2606,12 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
             CALL SHUTDOWN(MESSAGE)
             RETURN
          ENDIF UNSUPPORTED_SURF_FIELD
+         IF (SURFACE(G%SURFS(I))%HT_DIM>1 .OR. SURFACE(G%SURFS(I))%VARIABLE_THICKNESS) THEN
+            WRITE(MESSAGE,'(5A)') 'ERROR(738): GEOM: ',TRIM(ID),&
+               ', cannot use HT3D or VARIABLE_THICKNESS surface: ',TRIM(SURFACE(G%SURFS(I))%ID),'.'
+            CALL SHUTDOWN(MESSAGE)
+            RETURN
+         ENDIF
          ! Others..
       ENDDO
 
@@ -6307,6 +6313,7 @@ CASE(INTEGER_TWO) ! Assign AREA_ADJUST for CFACE, BCs information for CFACE.
                IF (ICFACE>0 .AND. CFA%OD_INDEX>0) THEN
                   M%BOUNDARY_ONE_D(CFA%OD_INDEX)%BACK_MESH  = NM
                   M%BOUNDARY_ONE_D(CFA%OD_INDEX)%BACK_INDEX = ICFACE
+                  M%BOUNDARY_ONE_D(CFA%OD_INDEX)%BACK_SURF  = M%CFACE(ICFACE)%SURF_INDEX
                ENDIF
             ENDIF
          ENDIF
