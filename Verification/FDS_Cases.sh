@@ -367,6 +367,12 @@ $QFDS -d Heat_Transfer ht3d_slab.fds
 $QFDS -d Heat_Transfer ht3d_sphere_24.fds
 $QFDS -p 4 -d Heat_Transfer ht3d_sphere_48.fds
 $QFDS -p 64 -d Heat_Transfer ht3d_sphere_96.fds
+$QFDS -d Heat_Transfer geom_ht3d_contact_lining.fds
+$QFDS -d Heat_Transfer geom_ht3d_energy_conservation.fds
+$QFDS -d Heat_Transfer geom_ht3d_pyrolysis_mass.fds
+$QFDS -d Heat_Transfer geom_ht3d_rotated_ortho.fds
+$QFDS -p 4 -d Heat_Transfer geom_ht3d_sphere_p1.fds
+$QFDS -p 4 -d Heat_Transfer geom_ht3d_sphere_p2.fds
 $QFDS -d Heat_Transfer internal_heating.fds
 $QFDS -d Heat_Transfer back_wall.fds
 $QFDS -p 4 -d Heat_Transfer back_wall_test.fds
