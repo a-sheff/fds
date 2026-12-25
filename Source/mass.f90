@@ -27,7 +27,7 @@ TYPE MASS_WALL_SNAP_TYPE
 END TYPE MASS_WALL_SNAP_TYPE
 
 LOGICAL, SAVE :: MASS_ZSLAB_ENV_CHECKED = .FALSE.
-LOGICAL, SAVE :: MASS_ZSLAB_ENABLED     = .FALSE.
+LOGICAL, SAVE :: MASS_ZSLAB_ENABLED     = .TRUE.
 LOGICAL, ALLOCATABLE, SAVE :: MASS_ZSLAB_DEFERRED(:)
 TYPE(MASS_ZSLAB_BUF_TYPE), ALLOCATABLE, SAVE :: MASS_ZSLAB_POOL(:)
 TYPE(MASS_WALL_SNAP_TYPE), ALLOCATABLE, SAVE :: MASS_WALL_SNAP(:)
@@ -748,7 +748,7 @@ M_CUR => MESHES(NM)
 IF (REGION==2) THEN
    IF (ALLOCATED(MASS_ZSLAB_DEFERRED)) THEN
       IF (NM <= UBOUND(MASS_ZSLAB_DEFERRED,1)) THEN
-         IF (MASS_ZSLAB_DEFERRED(NM) .AND. (.NOT. ALLOCATED(MESHES(NM)%M_DOT_PPP)) .AND. &
+         IF (MASS_ZSLAB_DEFERRED(NM) .AND. &
              PERIODIC_TEST/=7 .AND. PERIODIC_TEST/=21 .AND. PERIODIC_TEST/=22 .AND. PERIODIC_TEST/=23) THEN
             T_USED(3)=T_USED(3)+CURRENT_TIME()-TNOW
             RETURN
@@ -772,7 +772,7 @@ USE_F32_FLUX = (.NOT. USE_ZSLAB_MASS .AND. .NOT. PREDICTOR .AND. .NOT. STORE_SPE
                 NMESHES == 1 .AND. &
                 .NOT. (ANY(SPECIES_MIXTURE%DEPOSITING) .AND. (GRAVITATIONAL_SETTLING .OR. THERMOPHORETIC_SETTLING)))
 IF (USE_F32_FLUX) USE_F32_FLUX = APPLE_MASS_GET_F32_FLUX(NM, FX_F32, FY_F32, FZ_F32)
-DO_FUSED_POST = USE_ZSLAB_MASS .AND. (.NOT. ALLOCATED(MESHES(NM)%M_DOT_PPP)) .AND. &
+DO_FUSED_POST = USE_ZSLAB_MASS .AND. &
                 PERIODIC_TEST/=7 .AND. PERIODIC_TEST/=21 .AND. PERIODIC_TEST/=22 .AND. PERIODIC_TEST/=23
 
 PREDICTOR_STEP: SELECT CASE (PREDICTOR)
@@ -1605,11 +1605,15 @@ INTEGER :: ENV_LEN,ENV_STAT
 
 IF (.NOT.MASS_ZSLAB_ENV_CHECKED) THEN
    MASS_ZSLAB_ENV_CHECKED = .TRUE.
+   MASS_ZSLAB_ENABLED     = .TRUE.
    CALL GET_ENVIRONMENT_VARIABLE('FDS_ZSLAB_FUSION',ENV_VAL,LENGTH=ENV_LEN,STATUS=ENV_STAT)
    IF (ENV_STAT==0 .AND. ENV_LEN>0) THEN
-      IF (TRIM(ADJUSTL(ENV_VAL))=='1' .OR. TRIM(ADJUSTL(ENV_VAL))=='true' .OR. TRIM(ADJUSTL(ENV_VAL))=='TRUE') THEN
-         MASS_ZSLAB_ENABLED = .TRUE.
-      ENDIF
+      SELECT CASE(TRIM(ADJUSTL(ENV_VAL)))
+         CASE('0','false','FALSE','off','OFF','no','NO')
+            MASS_ZSLAB_ENABLED = .FALSE.
+         CASE('1','true','TRUE','on','ON','yes','YES')
+            MASS_ZSLAB_ENABLED = .TRUE.
+      END SELECT
    ENDIF
 ENDIF
 
@@ -1669,10 +1673,10 @@ REAL(EB), INTENT(IN) :: DT
 LOGICAL, INTENT(IN) :: IS_PREDICTOR,DO_FUSED_POST
 LOGICAL, INTENT(OUT) :: NEED_CLIP_OUT,POST_DONE
 
-INTEGER :: N_TOT,N_TR,N_CELLS,NW,MAX_THREADS,T_IDX,TID,NTHREADS,K_BASE,K_REM,K_LO,K_HI
+INTEGER :: N_TOT,N_TR,N_CELLS,NW,MAX_THREADS,T_IDX,TID,NTHREADS,K_BASE,K_REM,K_LO,K_HI,K_Z0,K_Z1
 INTEGER :: NI_PAD,NJ_PAD,O1,O2,O3,O4,O5,O6,O7,O8,NEED_BUF,I_Z,KP_O,I,J,K
 INTEGER :: IW,IW_OPP,II,JJ,KK,IIG,JJG,KKG,IOR,IAX,IC,FI,FJ,FK,FOI,FOJ,FOK,N,M_IDX,IDX_MAX,WF,OAX
-LOGICAL :: DO_MW,CLAMP_S1,SKIP_WALL_FACE,NEED_BND_ALLOC,NEED_CLIP_LOC
+LOGICAL :: DO_MW,CLAMP_S1,SKIP_WALL_FACE,NEED_BND_ALLOC,NEED_CLIP_LOC,HAS_MDOT_INLINE
 REAL(EB) :: DT_FAC,VEL_BULK,VEL_TRUE,OVEL,RHO_F_USE,MW_F,F0_TRUE,R_SUM,R_MAX
 REAL(EB) :: MW_Z_ARR(1:N_TRACKED_SPECIES)
 REAL(EB) :: F_BULK(1:N_TOTAL_SCALARS),F_TRUE(1:N_TOTAL_SCALARS)
@@ -1692,8 +1696,9 @@ N_CELLS       = UBOUND(M_CUR%CELL,1)
 NW            = N_EXTERNAL_WALL_CELLS + N_INTERNAL_WALL_CELLS
 DO_MW         = FLUX_LIMITER_MW_CORRECTION .AND. (N_TR > 1)
 CLAMP_S1      = FLUX_LIMITER_MW_CORRECTION .AND. (N_TR == 1)
-NEED_CLIP_OUT = .FALSE.
-POST_DONE     = DO_FUSED_POST
+NEED_CLIP_OUT   = .FALSE.
+POST_DONE       = DO_FUSED_POST
+HAS_MDOT_INLINE = DO_FUSED_POST .AND. ALLOCATED(M_CUR%M_DOT_PPP)
 
 DO N=1,N_TR
    MW_Z_ARR(N) = SPECIES_MIXTURE(N)%MW
@@ -1816,7 +1821,7 @@ ENDIF
 !   (3) Parallel K-partitioned deterministic wall scatter
 !   (4) Fused SIMD RHOS/RHO sum + NEED_CLIP check + PBAR update + ZZ/RHO/RSUM/TMP EOS (when DO_FUSED_POST)
 
-!$OMP PARALLEL PRIVATE(TID,NTHREADS,K_BASE,K_REM,K_LO,K_HI,I,J,K,N,I_Z,KP_O,NEED_CLIP_LOC, &
+!$OMP PARALLEL PRIVATE(TID,NTHREADS,K_BASE,K_REM,K_LO,K_HI,K_Z0,K_Z1,I,J,K,N,I_Z,KP_O,NEED_CLIP_LOC, &
 !$OMP& IW,IW_OPP,WC,EWC,BC,B1,II,JJ,KK,IIG,JJG,KKG,IOR,IAX,IC,FI,FJ,FK,FOI,FOJ,FOK, &
 !$OMP& M_IDX,IDX_MAX,SKIP_WALL_FACE,VEL_BULK,VEL_TRUE,OVEL,RHO_F_USE,MW_F,F0_TRUE,R_SUM,R_MAX, &
 !$OMP& WF,OAX,F_BULK,F_TRUE,ZZ_F_USE) IF(IBAR*JBAR*KBAR>=16384)
@@ -1847,18 +1852,40 @@ IF (K_LO <= K_HI) THEN
          ENDDO
       ENDDO
    ENDIF
-   CALL MASS_DENSITY_ZSLAB_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI, &
-      N_TOT,N_TR,N_CELLS,I_FLUX_LIMITER,IS_PREDICTOR,DO_MW,CLAMP_S1,DT, &
-      UU_P,VV_P,WW_P,RHOP_P,ZZP_P,M_CUR%RHO,ZZ_OUT_P,DEL_RDZ_P, &
-      M_CUR%RDX,M_CUR%RDY,M_CUR%RDZ,M_CUR%R,M_CUR%RRN,MWR_Z(1:N_TR),MW_Z_ARR, &
-      M_CUR%CELL_INDEX,M_CUR%CELL, &
-      MASS_WALL_SNAP(NM)%BND_FX0,MASS_WALL_SNAP(NM)%BND_FX1, &
-      MASS_WALL_SNAP(NM)%BND_FY0,MASS_WALL_SNAP(NM)%BND_FY1, &
-      MASS_WALL_SNAP(NM)%BND_FZ0,MASS_WALL_SNAP(NM)%BND_FZ1, &
-      MASS_ZSLAB_POOL(TID)%BUF(O1:O2-1),MASS_ZSLAB_POOL(TID)%BUF(O2:O3-1), &
-      MASS_ZSLAB_POOL(TID)%BUF(O3:O4-1),MASS_ZSLAB_POOL(TID)%BUF(O4:O5-1), &
-      MASS_ZSLAB_POOL(TID)%BUF(O5:O6-1),MASS_ZSLAB_POOL(TID)%BUF(O6:O7-1), &
-      MASS_ZSLAB_POOL(TID)%BUF(O7:O8-1),MASS_ZSLAB_POOL(TID)%BUF(O8:NEED_BUF))
+   IF (HAS_MDOT_INLINE) THEN
+      CALL MASS_DENSITY_ZSLAB_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI, &
+         N_TOT,N_TR,N_CELLS,I_FLUX_LIMITER,IS_PREDICTOR,DO_MW,CLAMP_S1,DT, &
+         UU_P,VV_P,WW_P,RHOP_P,ZZP_P,M_CUR%RHO,ZZ_OUT_P,DEL_RDZ_P, &
+         M_CUR%RDX,M_CUR%RDY,M_CUR%RDZ,M_CUR%R,M_CUR%RRN,MWR_Z(1:N_TR),MW_Z_ARR, &
+         M_CUR%CELL_INDEX,M_CUR%CELL, &
+         MASS_WALL_SNAP(NM)%BND_FX0,MASS_WALL_SNAP(NM)%BND_FX1, &
+         MASS_WALL_SNAP(NM)%BND_FY0,MASS_WALL_SNAP(NM)%BND_FY1, &
+         MASS_WALL_SNAP(NM)%BND_FZ0,MASS_WALL_SNAP(NM)%BND_FZ1, &
+         MASS_ZSLAB_POOL(TID)%BUF(O1:O2-1),MASS_ZSLAB_POOL(TID)%BUF(O2:O3-1), &
+         MASS_ZSLAB_POOL(TID)%BUF(O3:O4-1),MASS_ZSLAB_POOL(TID)%BUF(O4:O5-1), &
+         MASS_ZSLAB_POOL(TID)%BUF(O5:O6-1),MASS_ZSLAB_POOL(TID)%BUF(O6:O7-1), &
+         MASS_ZSLAB_POOL(TID)%BUF(O7:O8-1),MASS_ZSLAB_POOL(TID)%BUF(O8:NEED_BUF), &
+         MDOT=M_CUR%M_DOT_PPP)
+      IF (.NOT.IS_PREDICTOR) THEN
+         K_Z0 = MERGE(0, K_LO, K_LO == 1)
+         K_Z1 = MERGE(KBP1, K_HI, K_HI == KBAR)
+         M_CUR%M_DOT_PPP(0:IBP1,0:JBP1,K_Z0:K_Z1,1:N_TR) = 0._EB
+         M_CUR%D_SOURCE(0:IBP1,0:JBP1,K_Z0:K_Z1)         = 0._EB
+      ENDIF
+   ELSE
+      CALL MASS_DENSITY_ZSLAB_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI, &
+         N_TOT,N_TR,N_CELLS,I_FLUX_LIMITER,IS_PREDICTOR,DO_MW,CLAMP_S1,DT, &
+         UU_P,VV_P,WW_P,RHOP_P,ZZP_P,M_CUR%RHO,ZZ_OUT_P,DEL_RDZ_P, &
+         M_CUR%RDX,M_CUR%RDY,M_CUR%RDZ,M_CUR%R,M_CUR%RRN,MWR_Z(1:N_TR),MW_Z_ARR, &
+         M_CUR%CELL_INDEX,M_CUR%CELL, &
+         MASS_WALL_SNAP(NM)%BND_FX0,MASS_WALL_SNAP(NM)%BND_FX1, &
+         MASS_WALL_SNAP(NM)%BND_FY0,MASS_WALL_SNAP(NM)%BND_FY1, &
+         MASS_WALL_SNAP(NM)%BND_FZ0,MASS_WALL_SNAP(NM)%BND_FZ1, &
+         MASS_ZSLAB_POOL(TID)%BUF(O1:O2-1),MASS_ZSLAB_POOL(TID)%BUF(O2:O3-1), &
+         MASS_ZSLAB_POOL(TID)%BUF(O3:O4-1),MASS_ZSLAB_POOL(TID)%BUF(O4:O5-1), &
+         MASS_ZSLAB_POOL(TID)%BUF(O5:O6-1),MASS_ZSLAB_POOL(TID)%BUF(O6:O7-1), &
+         MASS_ZSLAB_POOL(TID)%BUF(O7:O8-1),MASS_ZSLAB_POOL(TID)%BUF(O8:NEED_BUF))
+   ENDIF
 ENDIF
 
 !$OMP BARRIER
@@ -2687,7 +2714,7 @@ PURE SUBROUTINE MASS_DENSITY_ZSLAB_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI
    UU,VV,WW,RHOP,ZZP,RHO_OLD,ZZ_OUT,DEL_RDZ, &
    RDX,RDY,RDZ,R_RAD,RRN,MWR_Z,MW_Z,CELL_INDEX,CELL_ARR, &
    BND_FX0,BND_FX1,BND_FY0,BND_FY1,BND_FZ0,BND_FZ1, &
-   FZ_PRV,Q_SLAB,FX_R,FY_PRV,FY_CUR,FZ_CUR,MW_RSUM,MW_RMAX)
+   FZ_PRV,Q_SLAB,FX_R,FY_PRV,FY_CUR,FZ_CUR,MW_RSUM,MW_RMAX,MDOT)
 
 INTEGER, INTENT(IN) :: IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI,N_TOT,N_TR,N_CELLS,LIMITER
 LOGICAL, INTENT(IN) :: IS_PREDICTOR,DO_MW,CLAMP_S1
@@ -2712,13 +2739,16 @@ REAL(EB), INTENT(INOUT) :: Q_SLAB(-1:IBP1+1,-1:JBP1+1,0:N_TOT,4)
 REAL(EB), INTENT(INOUT) :: FX_R(0:IBAR,0:N_TOT)
 REAL(EB), INTENT(INOUT) :: FY_PRV(1:IBAR,0:N_TOT),FY_CUR(1:IBAR,0:N_TOT),FZ_CUR(1:IBAR,0:N_TOT)
 REAL(EB), INTENT(INOUT) :: MW_RSUM(0:IBAR),MW_RMAX(0:IBAR)
+REAL(EB), INTENT(IN), OPTIONAL :: MDOT(0:IBP1,0:JBP1,0:KBP1,1:N_TR)
 
 INTEGER :: I,J,K,N,K0,IC,S_KM1,S_K0,S_KP1,S_KP2,S_TMP,N_START
 INTEGER :: IMAX_R(0:IBAR)
-LOGICAL :: IS_GAS(1:IBAR),ALL_GAS,USE_CHARM
-REAL(EB) :: RHS,RDY_J,RDZ_K
+LOGICAL :: IS_GAS(1:IBAR),ALL_GAS,USE_CHARM,USE_MDOT
+REAL(EB) :: RHS,RDY_J,RDZ_K,HALF_DT
 
 USE_CHARM = (LIMITER == CHARM_LIMITER)
+USE_MDOT  = PRESENT(MDOT)
+HALF_DT   = 0.5_EB*DT
 S_KM1 = 1 ; S_K0 = 2 ; S_KP1 = 3 ; S_KP2 = 4
 N_START = MERGE(0, 1, DO_MW)
 
@@ -2905,57 +2935,111 @@ DO K=K_LO,K_HI
       IF (IS_PREDICTOR) THEN
          IF (ALL_GAS) THEN
             DO N=1,N_TOT
-               DO I=1,IBAR
-                  RHS = - DEL_RDZ(I,J,K,N) &
-                      + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
-                      + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
-                      + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
-                  ZZ_OUT(I,J,K,N) = Q_SLAB(I,J,N,S_K0) - DT*RHS
-                  FY_PRV(I,N)     = FY_CUR(I,N)
-                  FZ_PRV(I,J,N)   = FZ_CUR(I,N)
-               ENDDO
-            ENDDO
-         ELSE
-            DO N=1,N_TOT
-               DO I=1,IBAR
-                  IF (IS_GAS(I)) THEN
+               IF (USE_MDOT .AND. N <= N_TR) THEN
+                  DO I=1,IBAR
+                     RHS = - DEL_RDZ(I,J,K,N) &
+                         + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
+                         + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
+                         + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
+                     ZZ_OUT(I,J,K,N) = Q_SLAB(I,J,N,S_K0) - DT*RHS + DT*MDOT(I,J,K,N)
+                     FY_PRV(I,N)     = FY_CUR(I,N)
+                     FZ_PRV(I,J,N)   = FZ_CUR(I,N)
+                  ENDDO
+               ELSE
+                  DO I=1,IBAR
                      RHS = - DEL_RDZ(I,J,K,N) &
                          + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
                          + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
                          + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
                      ZZ_OUT(I,J,K,N) = Q_SLAB(I,J,N,S_K0) - DT*RHS
-                  ENDIF
-                  FY_PRV(I,N)   = FY_CUR(I,N)
-                  FZ_PRV(I,J,N) = FZ_CUR(I,N)
-               ENDDO
+                     FY_PRV(I,N)     = FY_CUR(I,N)
+                     FZ_PRV(I,J,N)   = FZ_CUR(I,N)
+                  ENDDO
+               ENDIF
+            ENDDO
+         ELSE
+            DO N=1,N_TOT
+               IF (USE_MDOT .AND. N <= N_TR) THEN
+                  DO I=1,IBAR
+                     IF (IS_GAS(I)) THEN
+                        RHS = - DEL_RDZ(I,J,K,N) &
+                            + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
+                            + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
+                            + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
+                        ZZ_OUT(I,J,K,N) = Q_SLAB(I,J,N,S_K0) - DT*RHS + DT*MDOT(I,J,K,N)
+                     ENDIF
+                     FY_PRV(I,N)   = FY_CUR(I,N)
+                     FZ_PRV(I,J,N) = FZ_CUR(I,N)
+                  ENDDO
+               ELSE
+                  DO I=1,IBAR
+                     IF (IS_GAS(I)) THEN
+                        RHS = - DEL_RDZ(I,J,K,N) &
+                            + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
+                            + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
+                            + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
+                        ZZ_OUT(I,J,K,N) = Q_SLAB(I,J,N,S_K0) - DT*RHS
+                     ENDIF
+                     FY_PRV(I,N)   = FY_CUR(I,N)
+                     FZ_PRV(I,J,N) = FZ_CUR(I,N)
+                  ENDDO
+               ENDIF
             ENDDO
          ENDIF
       ELSE
          IF (ALL_GAS) THEN
             DO N=1,N_TOT
-               DO I=1,IBAR
-                  RHS = - DEL_RDZ(I,J,K,N) &
-                      + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
-                      + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
-                      + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
-                  ZZ_OUT(I,J,K,N) = 0.5_EB*( RHO_OLD(I,J,K)*ZZ_OUT(I,J,K,N) + Q_SLAB(I,J,N,S_K0) - DT*RHS )
-                  FY_PRV(I,N)     = FY_CUR(I,N)
-                  FZ_PRV(I,J,N)   = FZ_CUR(I,N)
-               ENDDO
-            ENDDO
-         ELSE
-            DO N=1,N_TOT
-               DO I=1,IBAR
-                  IF (IS_GAS(I)) THEN
+               IF (USE_MDOT .AND. N <= N_TR) THEN
+                  DO I=1,IBAR
+                     RHS = - DEL_RDZ(I,J,K,N) &
+                         + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
+                         + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
+                         + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
+                     ZZ_OUT(I,J,K,N) = 0.5_EB*( RHO_OLD(I,J,K)*ZZ_OUT(I,J,K,N) + Q_SLAB(I,J,N,S_K0) - DT*RHS ) + &
+                                       HALF_DT*MDOT(I,J,K,N)
+                     FY_PRV(I,N)     = FY_CUR(I,N)
+                     FZ_PRV(I,J,N)   = FZ_CUR(I,N)
+                  ENDDO
+               ELSE
+                  DO I=1,IBAR
                      RHS = - DEL_RDZ(I,J,K,N) &
                          + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
                          + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
                          + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
                      ZZ_OUT(I,J,K,N) = 0.5_EB*( RHO_OLD(I,J,K)*ZZ_OUT(I,J,K,N) + Q_SLAB(I,J,N,S_K0) - DT*RHS )
-                  ENDIF
-                  FY_PRV(I,N)   = FY_CUR(I,N)
-                  FZ_PRV(I,J,N) = FZ_CUR(I,N)
-               ENDDO
+                     FY_PRV(I,N)     = FY_CUR(I,N)
+                     FZ_PRV(I,J,N)   = FZ_CUR(I,N)
+                  ENDDO
+               ENDIF
+            ENDDO
+         ELSE
+            DO N=1,N_TOT
+               IF (USE_MDOT .AND. N <= N_TR) THEN
+                  DO I=1,IBAR
+                     IF (IS_GAS(I)) THEN
+                        RHS = - DEL_RDZ(I,J,K,N) &
+                            + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
+                            + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
+                            + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
+                        ZZ_OUT(I,J,K,N) = 0.5_EB*( RHO_OLD(I,J,K)*ZZ_OUT(I,J,K,N) + Q_SLAB(I,J,N,S_K0) - DT*RHS ) + &
+                                          HALF_DT*MDOT(I,J,K,N)
+                     ENDIF
+                     FY_PRV(I,N)   = FY_CUR(I,N)
+                     FZ_PRV(I,J,N) = FZ_CUR(I,N)
+                  ENDDO
+               ELSE
+                  DO I=1,IBAR
+                     IF (IS_GAS(I)) THEN
+                        RHS = - DEL_RDZ(I,J,K,N) &
+                            + (FX_R(I,N)*UU(I,J,K)*R_RAD(I) - FX_R(I-1,N)*UU(I-1,J,K)*R_RAD(I-1))*RDX(I)*RRN(I) &
+                            + (FY_CUR(I,N)*VV(I,J,K)        - FY_PRV(I,N)*VV(I,J-1,K)           )*RDY_J         &
+                            + (FZ_CUR(I,N)*WW(I,J,K)        - FZ_PRV(I,J,N)*WW(I,J,K-1)         )*RDZ_K
+                        ZZ_OUT(I,J,K,N) = 0.5_EB*( RHO_OLD(I,J,K)*ZZ_OUT(I,J,K,N) + Q_SLAB(I,J,N,S_K0) - DT*RHS )
+                     ENDIF
+                     FY_PRV(I,N)   = FY_CUR(I,N)
+                     FZ_PRV(I,J,N) = FZ_CUR(I,N)
+                  ENDDO
+               ENDIF
             ENDDO
          ENDIF
       ENDIF
