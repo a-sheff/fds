@@ -111,6 +111,19 @@ where $D$ is the duct diameter.  $f$ is determined from the Colebrook equation. 
 \ee
 where $\epsilon$ is the absolute roughness of the duct.
 
+\subsection{Barometric Pressure-Relief Dampers}
+\label{sec:hvac_barometric_relief}
+
+For ducts configured as barometric pressure-relief dampers (\ct{RELIEF_PRESSURE_MIN} $\Delta p_{\min}$ and \ct{RELIEF_PRESSURE_MAX} $\Delta p_{\max}$), the damper regulates pressure smoothly without introducing a singular zero-area row into the network matrix. For signed driving pressure differential $\Delta p$ across the duct, the normalized opening coordinate $s = \mathrm{clamp}((\Delta p - \Delta p_{\min})/(\Delta p_{\max} - \Delta p_{\min}), 0, 1)$ defines a $C^1$ cubic-Hermite opening fraction
+\be
+f_{\mathrm{smooth}}(\Delta p) = 3 s^2 - 2 s^3
+\ee
+and adds a pressure-dependent loss contribution to the open duct loss $K_{\mathrm{open}}$:
+\be
+K_{\mathrm{eff}}(\Delta p) = K_{\mathrm{open}} + \left(1 - f_{\mathrm{smooth}}(\Delta p)\right)^2 K_{\mathrm{closed}}
+\ee
+where $K_{\mathrm{closed}}$ is \ct{RELIEF_CLOSED_LOSS} (default $10^6$). Reverse pressure differentials ($\Delta p \le \Delta p_{\min}$) retain $K_{\mathrm{closed}}$, providing backdraft check-valve behavior while preserving strict matrix invertibility. When coupled to a sealed pressure zone, FDS solves the monotone scalar implicit zone-duct root at each time step to eliminate stiff valve oscillation.
+
 \subsection{Heating and Cooling Coils}
 
 A duct can contain a heating or cooling coil.  These either add or remove heat from the mass flowing in a duct.  This enthalpy change is then added to the duct enthalpy flow at the downstream node prior to computing the node temperature.  Two models are available.  The first model simply adds or removes heat at a specified rate as long as the coil is operating.  The second model uses a heat exchanger effectiveness model in which four parameters are specified: the specific heat of the working fluid ($c_{p,\text{\tiny fl}}$), the temperature of the working fluid, ($T_\text{\tiny fl}$), the mass flow rate of the working fluid ($\dot{m}_\text{\tiny fl}$), and the effectiveness ($\eta$).  The coil heat flow rate, $\dot{q}_{\rm coil}$, is then computed as follows:
@@ -189,6 +202,8 @@ A challenge in fire simulation is that the system curve is a function of the pre
    \item For each fan, fit a quadratic between the two system points for that fan.
    \item Use Newton's method to find the intersection between the user specified fan curve and the system curve. The fan pressure, $\Delta p_j$, for the time step is set to the pressure at the intersection. If there is no intersection, the fan pressure is set to either the maximum pressure for the fan or zero pressure. It is set to zero pressure if the system curve flow for zero fan pressure exceeds the maximum flow defined in the fan curve. It is set to maximum pressure if there is reverse flow in the system curve at maximum pressure.
 \end{enumerate}
+
+When \ct{STALL_DAMPING=.TRUE.} is specified on a quadratic \ct{FAN} line, the pressure rise extends smoothly across zero flow and free-delivery runout via $\Delta p_{\mathrm{fan}}(\dot{V}) = \Delta p_{\max}\,[1 - \mathrm{sign}(\dot{V})(\dot{V}/\dot{V}_{\max})^2]$, providing a $C^1$-continuous, strictly dissipative slope ($\d\Delta p_{\mathrm{fan}}/\d\dot{V} \le 0$) that suppresses reverse-flow and runout limit cycles.
 
 \begin{figure}[ht!]
    \begin{center}
