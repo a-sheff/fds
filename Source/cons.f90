@@ -287,6 +287,11 @@ INTEGER :: WALL_WATER_MODEL_DEFAULT=WALL_WATER_EULERIAN
 INTEGER :: HRRPUA_SUPP_MODEL_DEFAULT=HRRPUA_SUPP_THERMAL_QUENCH
 LOGICAL :: AUTO_UNIFORM_PYROLYSIS_GRID=.FALSE. !< Automatically set STRETCH_FACTOR=1.0 on layers with reacting materials
 LOGICAL :: INTERPOLATE_WALL_DEPTH=.FALSE.   !< Linearly interpolate INSIDE WALL TEMPERATURE at exact DV%DEPTH
+REAL(EB) :: CELL_BIOT_NUMBER_DEFAULT=-1._EB !< Global target cell Biot number for solid phase gridding
+REAL(EB) :: BIOT_HTC_DEFAULT=-1._EB         !< Global reference HTC override for Biot solid gridding (W/m2/K)
+REAL(EB), PARAMETER :: BIOT_T_AST_REF=1273.15_EB   !< Reference fire AST (1000 C) for Biot gridding (K)
+REAL(EB), PARAMETER :: BIOT_H_CONV_FIRE_REF=50._EB !< Reference fire convective HTC for Biot gridding (W/m2/K)
+REAL(EB), PARAMETER :: BIOT_H_CONV_AMB_REF=10._EB  !< Reference ambient natural-convection HTC (W/m2/K)
 LOGICAL :: LIQUID_DROPLETS=.FALSE.          !< Indicates the existence of liquid droplets
 LOGICAL :: SOLID_PARTICLES=.FALSE.          !< Indicates the existence of solid particles
 LOGICAL :: ORIENTED_PARTICLES=.FALSE.       !< Indicates the existence of particles with a specified orientation

@@ -553,6 +553,37 @@ The layer thickness is updated according to the ratio of the instantaneous mater
 Correspondingly, the densities are divided by the factor $\delta$ to conserve mass.
 
 
+\subsection{Spatial Discretization and Biot-Number Cell Sizing}
+\label{sec:solid_biot_gridding}
+
+By default, FDS discretizes each 1-D solid material layer $l$ using a symmetric stretched grid whose boundary cell width $\Delta x_{\min,l}$ is selected so that
+\be
+\Delta x_{\min,l} < \text{\ct{CELL_SIZE_FACTOR}}_l \sqrt{\tau \, \alpha_{\min,l}}
+\ee
+where $\tau = 1$~s and $\alpha_{\min,l}$ is the minimum ambient thermal diffusivity among the materials in layer $l$.
+As an optional physically scaled alternative, specifying a positive target cell Biot number $\mathrm{Bi}_{\max}$ via \ct{CELL_BIOT_NUMBER} sizes the boundary cell of layer $l$ against the external convective and radiative conductance:
+\be
+\Delta x_{\min,l} < \text{\ct{CELL_SIZE_FACTOR}}_l \, \frac{\mathrm{Bi}_{\max} \, k_{{\rm eff},l}}{U_{{\rm eff},l}}
+\ee
+where $k_{{\rm eff},l}$ is the volume-fraction-weighted thermal conductivity of layer $l$ evaluated at the initial solid temperature $T_{{\rm s},0}$, and $U_{{\rm eff},l}$ is the effective external conductance acting on layer $l$.
+In the Crank-Nicolson solid conduction discretization (Appendix~\ref{solid-phase-discretization}, Eq.~(\ref{T0})), the ghost-node reflection coefficient \ct{RFACF2} at the exposed boundary scales directly with $\mathrm{Bi}_{\Delta x_1} = (h + 4 \varepsilon \sigma T_{\rm s}^3) \Delta x_1 / k_{\rm s,1}$ as $(1 - \tfrac{1}{2}\mathrm{Bi}_{\Delta x_1}) / (1 + \tfrac{1}{2}\mathrm{Bi}_{\Delta x_1})$, so enforcing $\mathrm{Bi}_{\Delta x_1} \le \mathrm{Bi}_{\max}$ keeps \ct{RFACF2} positive and resolves steep near-surface thermal gradients in insulating and charring materials while avoiding unnecessary resolution in high-conductivity metals.
+
+When a reference conductance is not overridden with \ct{BIOT_HEAT_TRANSFER_COEFFICIENT}, the effective conductance $h_{\rm eff}$ on each non-insulated, non-Dirichlet face combines convective and linearized radiative contributions matching Eq.~(\ref{T0}):
+\be
+h_{\rm eff} = h_{\rm c} + h_{\rm r} = h_{\rm c} + 4 \varepsilon \sigma \left[ \max\left(T_{\rm r}, T_{{\rm s},0}\right) \right]^3
+\ee
+where $\varepsilon$ is the bounding-layer emissivity and $T_{\rm r} = (\dq_{\rm inc}'' / \sigma)^{1/4}$ is the effective radiative temperature based on the peak prescribed gas temperature and external radiant flux (or a reference gas temperature of 1000~\unit{\degreeCelsius} in full gas-phase fire simulations).
+For cylindrical and spherical geometries (\ct{GEOMETRY='CYLINDRICAL'}, \ct{'INNER CYLINDRICAL'}, or \ct{'SPHERICAL'}), $h_{\rm c}$ includes the stagnant-film small-diameter Nusselt limit $\mathrm{Nu}_{\min} k_{\rm g} / D$, and the centerline or center boundary ($r = 0$ when \ct{INNER_RADIUS=0}) is treated as insulated ($h_{\rm eff,back} = 0$).
+For multi-layer Cartesian solids, the conductance reaching interior layer $l$ is attenuated by the series thermal resistance of intervening non-shrinking, non-delaminating layers:
+\be
+U_{\rm front}(l) = \left( \frac{1}{h_{\rm eff,front}} + \sum_{m=1}^{l-1} \frac{L_{{\rm shield},m}}{k_{{\rm eff},m}} \right)^{-1} \quad ; \quad
+U_{\rm back}(l) = \left( \frac{1}{h_{\rm eff,back}} + \sum_{m=l+1}^{N_{\rm layers}} \frac{L_{{\rm shield},m}}{k_{{\rm eff},m}} \right)^{-1}
+\ee
+with $U_{{\rm eff},l} = \max\left(U_{\rm front}(l), U_{\rm back}(l)\right)$; for cylindrical ($I=1$) and spherical ($I=2$) coordinates (Appendix~\ref{solid-phase-discretization}, Eq.~(\ref{heat_cond_cyl2})), the corresponding logarithmic or spherical shell thermal resistances and radial area-concentration factor $(r_{\rm layer}/r_{\rm surf})^I$ are used.
+Shrinking and delaminating layers set $L_{{\rm shield},m} = 0$ so that underlying layers are pre-resolved prior to exposure.
+If neither boundary has finite convective or radiative conductance (for example, fixed-temperature Dirichlet boundaries), the layer falls back to the thermal-diffusivity criterion.
+
+
 \section{Sub-Grid Storage Flame Spread and Corner Ignition}
 \label{sec:subgrid_storage_physics}
 
