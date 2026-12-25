@@ -253,6 +253,10 @@ TYPE BOUNDARY_ONE_D_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: HEAT_SOURCE         !< Heat addition within solid (W/m3)
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_SIZE_FACTOR    !< Amount to resize smallest grid cell near the surface
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_SIZE           !< Specified constant cell size (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_BIOT_NUMBER    !< (1:N_LAYERS) Target cell Biot number
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: BIOT_CONDUCTANCE    !< (1:N_LAYERS) Effective external conductance (W/m2/K)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: DX_BIOT             !< (1:N_LAYERS) Biot reference cell size (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: DX_BIOT_MIN         !< (1:N_LAYERS) Minimum Biot cell size across child matls (m)
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: PART_MASS           !< Accumulated mass of particles waiting to be injected (kg/m2)
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: PART_ENTHALPY       !< Accumulated enthalpy of particles waiting to be injected (kJ/m2)
 
@@ -926,6 +930,10 @@ TYPE SURFACE_TYPE
    REAL(EB) :: CHI_R_EFF                               !< Effective radiative fraction for S_pyro
    REAL(EB) :: TIME_STEP_FACTOR=10._EB                 !< Maximum amount to reduce solid phase conduction time step
    REAL(EB) :: REMESH_RATIO=0.05                       !< Fraction change in wall node DX to trigger a remesh
+   REAL(EB) :: CELL_BIOT_NUMBER=-1._EB                 !< Target cell Biot number for solid phase gridding
+   REAL(EB) :: BIOT_HTC=-1._EB                         !< Reference effective HTC override for Biot gridding (W/m2/K)
+   REAL(EB) :: H_EFF_BIOT_FRONT=0._EB                  !< Front effective HTC used for Biot gridding (W/m2/K)
+   REAL(EB) :: H_EFF_BIOT_BACK=0._EB                   !< Back effective HTC used for Biot gridding (W/m2/K)
    REAL(EB) :: FILM_FACTOR=ONTH                        !< Weighting factor for evaluating surface file properties
    REAL(EB) :: FTP_CR                                  !< Critical flux time product for ignition (kJ/m2)^FTP_N
    REAL(EB) :: FTP_N                                   !< Flux time product integral exponent
@@ -981,6 +989,9 @@ TYPE SURFACE_TYPE
    LOGICAL, ALLOCATABLE, DIMENSION(:) :: HT3D_LAYER
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_SIZE_FACTOR
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: CELL_SIZE           !< Specified constant cell size (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: BIOT_CONDUCTANCE    !< (1:MAX_LAYERS) Effective layer conductance (W/m2/K)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: DX_BIOT             !< (1:MAX_LAYERS) Initial Biot reference cell size (m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: DX_BIOT_MIN         !< (1:MAX_LAYERS) Minimum Biot cell size across child matls (m)
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: STRETCH_FACTOR
    REAL(EB), DIMENSION(MAX_LAYERS) :: LAYER_DENSITY,&
         MOISTURE_CONTENT,SURFACE_VOLUME_RATIO,PACKING_RATIO,KAPPA_S=-1._EB,RENODE_DELTA_T
@@ -1114,6 +1125,7 @@ TYPE OBSTRUCTION_TYPE
    REAL(EB) :: STRETCH_FACTOR=-1._EB          !< Node stretching factor used in HT3D applications
    REAL(EB) :: CELL_SIZE=-1._EB               !< Cell size (m) used in HT3D applications
    REAL(EB) :: CELL_SIZE_FACTOR=-1._EB        !< Cell size factor used in HT3D applications
+   REAL(EB) :: CELL_BIOT_NUMBER=-1._EB        !< Target cell Biot number used in HT3D applications
 
    REAL(EB), DIMENSION(3) :: INPUT_AREA=-1._EB              !< Specified area of x, y, and z faces (m2)
    REAL(EB), DIMENSION(3) :: UNDIVIDED_INPUT_AREA=-1._EB    !< Area of x, y, z faces (m2) unbroken by mesh boundaries

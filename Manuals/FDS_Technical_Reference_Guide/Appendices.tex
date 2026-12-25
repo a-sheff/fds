@@ -1957,7 +1957,7 @@ where $I$ is 1 for cylindrical and 2 for spherical coordinates. Since for $I=0$,
 \label{eq:dx1dcond}
    x_1-x_0 = \sqrt{\frac{ \dt_0 \; k_{\rm s}}{\rho_{\rm s} \, c_{\rm s}}}
 \ee
-where $\dt_0$ is a somewhat arbitrary time scale set to 1. In other words, the Fourier number based on the cell size is assumed of order unity. The user has flexibility in changing both the initial cell size and the degree of stretching.
+where $\dt_0$ is a somewhat arbitrary time scale set to 1. In other words, the Fourier number based on the cell size is assumed of order unity. Alternatively, when a positive target cell Biot number $\mathrm{Bi}_{\max}$ is specified via \ct{CELL_BIOT_NUMBER} (Sec.~\ref{sec:solid_biot_gridding}), the reference boundary cell size in Eq.~(\ref{eq:dx1dcond}) is replaced by $\mathrm{Bi}_{\max} \, k_{{\rm eff},l} / U_{{\rm eff},l}$, where $k_{{\rm eff},l}$ is the layer thermal conductivity and $U_{{\rm eff},l}$ is the effective external convective and radiative conductance (accounting for series thermal resistance and radial coordinate geometry in Eq.~(\ref{heat_cond_cyl2})). The user has flexibility in changing both the initial cell size and the degree of stretching.
 
 
 \begin{figure}[t]
@@ -2054,6 +2054,7 @@ Rearranging terms, the temperature at node 0 becomes:
  \underbrace{ \frac{  h^{n+1} \, T_{\rm g}^{n+1} + \dot{q}_{\rm r,in}'' + 3 \epsilon \sigma \left( T_{\rm s,\frac{1}{2}}^n\right)^4 }{\frac{k_{\rm s,1}}{\delta r_{\frac{1}{2}}}+\left(\frac{h^{n+1}}{2} + 2 \epsilon \sigma \left( T_{\rm s,\frac{1}{2}}^n\right)^3 \right)} }_{\hbox{\ct{QDXKF}}}
 \end{equation}
 Note that \ct{RFACF2} and similar names are used in the actual source code to represent these quantities.
+Dividing the numerator and denominator of \ct{RFACF2} by $k_{\rm s,1} / \delta r_{\frac{1}{2}}$ yields $\text{\ct{RFACF2}} = (1 - \tfrac{1}{2}\mathrm{Bi}_{\Delta x_1}) / (1 + \tfrac{1}{2}\mathrm{Bi}_{\Delta x_1})$, where $\mathrm{Bi}_{\Delta x_1} = (h^{n+1} + 4 \epsilon \sigma (T_{\rm s,\frac{1}{2}}^n)^3) \, \delta r_{\frac{1}{2}} / k_{\rm s,1}$ is the instantaneous cell Biot number. Bounding $\mathrm{Bi}_{\Delta x_1} \le \mathrm{Bi}_{\max}$ via \ct{CELL_BIOT_NUMBER} keeps \ct{RFACF2} positive and bounds the spatial discretization error in $T_{\rm s,\frac{1}{2}} = (T_{\rm s,0} + T_{\rm s,1})/2$.
 In case of non-insulated backing in Cartesian geometry, the temperature of virtual node $N+1$ is calculated the same way.
 For a Cartesian geometry with an insulated backing or for cylindrical and spherical geometries, $\epsilon$, $\dot{q}_{\rm r,in}''$, and $h$ are set to 0.
 

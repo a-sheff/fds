@@ -5244,6 +5244,49 @@ To test the second-order accuracy of the solid phase conduction algorithm, this 
 \end{figure}
 
 
+\section{Biot-Number Solid Phase Resolution}
+\label{biot_solid_resolution}
+\label{biot_solid_resolution_geom}
+\label{biot_solid_resolution_ht3d}
+
+This case verifies the Biot-number solid-phase gridding criterion specified via \ct{CELL_BIOT_NUMBER=0.1} on a two-mesh MPI domain.
+Three insulated-back slabs initially at 20~\unit{\degreeCelsius} are exposed to gas at 1000~\unit{\degreeCelsius} with a fixed convective heat transfer coefficient of $h = 200$~\unit{W/(m^2.K)} and zero surface emissivity ($\varepsilon = 0$).
+The slab parameters span four orders of magnitude in slab Biot number $\mathrm{Bi}_L = h L / k$, as summarized below:
+\begin{center}
+\begin{tabular}{|c|c|c|c|c|c|}
+\hline
+Material      & $L$ & $k$               & $\rho$          & $c$               & $\mathrm{Bi}_L$ \\
+              & (m) & (\unit{W/(m.K)})  & (\unit{kg/m^3}) & (\unit{kJ/(kg.K)})& $hL/k$          \\ \hline \hline
+\ct{MAT_BI_200}  & 0.05  & 0.05 & 500  & 1.0 & 200  \\ \hline
+\ct{MAT_BI_50}   & 0.05  & 0.20 & 500  & 1.0 & 50   \\ \hline
+\ct{MAT_BI_0P02} & 0.005 & 50.0 & 8000 & 0.5 & 0.02 \\ \hline
+\end{tabular}
+\end{center}
+All three slabs are modeled simultaneously using:
+\begin{enumerate}
+\item One-dimensional \ct{VENT} surfaces inheriting \ct{CELL_BIOT_NUMBER=0.1} from \ct{MISC}.
+\item Triangulated \ct{GEOM} cut-faces inheriting \ct{CELL_BIOT_NUMBER=0.1} from \ct{MISC}, including an \ct{EXPOSED} slab for $\mathrm{Bi}_L = 200$ spanning the MPI mesh boundary.
+\item Three-dimensional \ct{HT3D} obstructions specifying \ct{CELL_BIOT_NUMBER=0.1} directly on \ct{OBST} (overriding \ct{CELL_BIOT_NUMBER=0.} on \ct{SURF}), spanning the MPI mesh boundary for $\mathrm{Bi}_L = 200$ and the sub-cell thin slab $\mathrm{Bi}_L = 0.02$, with adiabatic lateral and back faces.
+\end{enumerate}
+The surface temperatures predicted by FDS are compared with the analytical Carslaw and Jaeger series solution~\cite{Carslaw:1} in Figs.~\ref{biot_solid_resolution_fig} and~\ref{biot_solid_resolution_ht3d_fig}.
+
+\begin{figure}[ht]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/biot_solid_resolution}&
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/biot_solid_resolution_geom}
+\end{tabular*}
+\caption[Surface temperatures for \ct{biot_solid_resolution} \ct{VENT} and \ct{GEOM} slabs]{Predicted and analytical surface temperatures using \ct{CELL_BIOT_NUMBER=0.1} across slab Biot numbers from 0.02 to 200 for 1-D \ct{VENT} boundaries (left) and triangulated \ct{GEOM} cut-faces (right).}
+\label{biot_solid_resolution_fig}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/biot_solid_resolution_ht3d}
+\caption[Surface temperatures for \ct{biot_solid_resolution} \ct{HT3D} slabs]{Predicted and analytical surface temperatures using \ct{CELL_BIOT_NUMBER=0.1} across slab Biot numbers from 0.02 to 200 for 3-D \ct{HT3D} obstructions.}
+\label{biot_solid_resolution_ht3d_fig}
+\end{figure}
+
+
 
 \section{Simple Thermocouple Model}
 \label{thermocouples}

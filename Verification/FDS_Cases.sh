@@ -371,6 +371,7 @@ $QFDS -d Heat_Transfer internal_heating.fds
 $QFDS -d Heat_Transfer back_wall.fds
 $QFDS -p 4 -d Heat_Transfer back_wall_test.fds
 $QFDS -p 3 -d Heat_Transfer back_wall_test_2.fds
+$QFDS -p 2 -d Heat_Transfer biot_solid_resolution.fds
 $QFDS -d Heat_Transfer SFPE_Case_1.fds
 $QFDS -d Heat_Transfer SFPE_Case_2.fds
 $QFDS -d Heat_Transfer SFPE_Case_6.fds
