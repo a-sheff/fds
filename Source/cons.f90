@@ -1156,6 +1156,36 @@ LOGICAL :: NRA_CRIT_HAS_DEVC=.FALSE.  !< True if heat-flux DEVC target found at 
 LOGICAL :: NRA_ACT_STEP_LOCAL=.FALSE. !< True if any local mesh had active flame on current radiation step
 LOGICAL :: RANDOM_ROTATION_DISABLED_WEIGHT=.FALSE. !< True if RANDOM_ROTATION was disabled due to non-uniform weighting
 
+! FPE-P1 non-gray spectral models, unified target backward QMC ray-tracing, and automatic accuracy controller
+LOGICAL :: SWG_MODEL=.FALSE.              !< Step-Wise Gray (Paul et al. 5- or 10-band) spectral model
+LOGICAL :: FSK_MODEL=.FALSE.              !< Full-Spectrum Correlated-k (8- or 16-quadrature) spectral model
+LOGICAL :: PREDICTIVE_CHI_R=.FALSE.       !< First-principles 4*sigma*kappa*T^4 emission without fixed CHI_R clamping
+LOGICAL :: WRITE_RAD_BUDGET=.FALSE.       !< Write domain-integrated radiation budget CSV (CHID_rad_budget.csv)
+INTEGER :: NUMBER_SWG_BANDS=5             !< Number of Step-Wise Gray bands (5 or 10)
+INTEGER :: NUMBER_FSK_QUADS=8             !< Number of FSK Gauss-Legendre quadrature points (8 or 16)
+
+LOGICAL :: AUTO_TARGET_PMC=.FALSE.        !< Enable unified backward QMC ray-tracing on all eligible solid target walls
+INTEGER :: TARGET_PMC_RAYS=-1             !< Target wall ray count override (-1 = inherit RAY_TRACE_RAYS)
+REAL(EB) :: RAY_TRACE_TOLERANCE=-1._EB    !< Online 2-shift QMC early-stopping relative tolerance (-1 = fixed count)
+
+CHARACTER(LABEL_LENGTH) :: RADIATION_ACCURACY='MANUAL' !< 'MANUAL','AUTO','SCOPING','ENGINEERING','BENCHMARK'
+REAL(EB) :: RADIATION_TOLERANCE=-1._EB    !< User-specified target relative radiative flux accuracy (>0 enables AUTO)
+REAL(EB) :: RADIATION_TOLERANCE_EFF=0.05_EB !< Resolved effective target tolerance (Baum's Rule or user-specified)
+LOGICAL :: AUTO_RADIATION_SWEEP=.TRUE.    !< Enable one-time in-situ frozen-snapshot calibration parameter sweep
+LOGICAL :: AUTO_RADIATION_MODE=.FALSE.    !< True when RADIATION_ACCURACY /= 'MANUAL' or RADIATION_TOLERANCE > 0
+LOGICAL :: AUTO_RAD_SWEEP_DONE=.FALSE.    !< True after one-time frozen-snapshot calibration sweep has executed
+LOGICAL :: AUTO_RAD_USER_NRA=.FALSE.      !< True if user explicitly specified NUMBER_RADIATION_ANGLES on RADI
+LOGICAL :: AUTO_RAD_USER_SPECTRAL=.FALSE. !< True if user explicitly pinned a spectral closure / KAPPA0 on RADI
+LOGICAL :: AUTO_RAD_USER_TSI=.FALSE.      !< True if user explicitly specified TIME_STEP_INCREMENT on RADI
+LOGICAL :: AUTO_RAD_USER_FP32=.FALSE.     !< True if user explicitly set RADIATION_FP32 on RADI
+LOGICAL :: AUTO_RAD_USER_RT_RAYS=.FALSE.  !< True if user explicitly set RAY_TRACE_RAYS or TARGET_PMC_RAYS on RADI
+INTEGER :: BASE_TIME_STEP_INCREMENT=3     !< Nominal cadence upper bound for KBA-safe runtime dynamic stepping
+INTEGER :: BASE_BAND_INCREMENT=1          !< Nominal band-cycling bound for KBA-safe runtime dynamic stepping
+REAL(EB) :: AUTO_RAD_DSTAR_DX=0._EB       !< Pre-run estimated plume resolution D*/dx_fire
+REAL(EB) :: AUTO_RAD_NCRIT_EST=0._EB      !< Pre-run estimated Kim-Trouve critical angle count at tolerance
+REAL(EB) :: AUTO_RAD_TAU_EST=0._EB        !< Pre-run estimated domain gas optical depth
+LOGICAL :: AUTO_RAD_SWEEP_ACTIVE=.FALSE.  !< Guard flag preventing re-entrant logging/budget writes during calibration
+
 END MODULE RADCONS
 
 !> \brief Variables for DVODE solver usage

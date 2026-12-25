@@ -322,6 +322,7 @@ TYPE BOUNDARY_PROP1_TYPE
    REAL(EB) :: Q_RAD_OUT=0._EB       !< Outgoing radiative flux (W/m2)
    REAL(EB) :: Q_RAD_IN_RAW=0._EB,Q_RAD_IN_MEAN=0._EB,RAD_AVG_DURATION=0._EB,RAD_AVG_TIME=-1.E20_EB
    LOGICAL :: RAD_AVG_APPLIED=.FALSE. !< Q_RAD_IN holds the applied mean (radiation running average)
+   LOGICAL :: RAY_TRACED=.FALSE.      !< Q_RAD_IN supplied by unified backward QMC ray-tracing
    REAL(EB) :: EMISSIVITY=1._EB      !< Surface emissivity
    REAL(EB) :: AREA_ADJUST=1._EB     !< Ratio of actual surface area to grid cell face area
    REAL(EB) :: T_IGN=0._EB           !< Ignition time (s)
@@ -1099,6 +1100,7 @@ TYPE SURFACE_TYPE
    LOGICAL :: ALLOW_UNDERSIDE_PARTICLES=.FALSE.      !< Allow droplets to move along downward facing surfaces
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
    LOGICAL :: SKIP_INRAD = .FALSE.                   !< Only apply external flux to a surface
+   LOGICAL :: TARGET_PMC = .FALSE.                   !< Compute incident radiation via unified backward QMC ray-tracing
    LOGICAL :: THIN_FILM_TRANSMISSION=.FALSE.         !< Exact Beer-Lambert multi-layer radiative transmission
    REAL(EB) :: THIN_FILM_SURFACE_BAND=0.18_EB        !< Optically-thick C-H IR surface-absorption band fraction in [0,1]
    LOGICAL :: SPILL_SPREADING=.FALSE.                !< 2D gravity-viscous thin liquid spill film model

@@ -6442,7 +6442,10 @@ DO T_CUR = 1, N_TGT_LOCAL
          ELSE
             EFLUX = 0._EB
          ENDIF
-         B1%Q_RAD_IN = B1%EMISSIVITY * (REAL(LOCAL_Q_INC(T_CUR), EB) + EFLUX)
+         B1%Q_RAD_IN      = B1%EMISSIVITY * (REAL(LOCAL_Q_INC(T_CUR), EB) + EFLUX)
+         B1%Q_RAD_IN_RAW  = B1%Q_RAD_IN
+         B1%Q_RAD_IN_MEAN = B1%Q_RAD_IN
+         B1%RAY_TRACED    = .TRUE.
       ELSE
          IP = TGT_OBJ(T_CUR)
          LP  => M%LAGRANGIAN_PARTICLE(IP)
@@ -6460,7 +6463,10 @@ DO T_CUR = 1, N_TGT_LOCAL
          ELSE
             EFLUX = 0._EB
          ENDIF
-         B1%Q_RAD_IN = B1%EMISSIVITY * (REAL(LOCAL_Q_INC(T_CUR), EB) + EFLUX)
+         B1%Q_RAD_IN      = B1%EMISSIVITY * (REAL(LOCAL_Q_INC(T_CUR), EB) + EFLUX)
+         B1%Q_RAD_IN_RAW  = B1%Q_RAD_IN
+         B1%Q_RAD_IN_MEAN = B1%Q_RAD_IN
+         B1%RAY_TRACED    = .TRUE.
       ENDIF
    END ASSOCIATE
 ENDDO

@@ -397,8 +397,10 @@ TYPE MESH_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: SUPERWALL_TILE_ROLE
 
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: UIID
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RT_EXTCOE !< Extinction coefficient saved for DEVC ray-tracing (1/m)
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RT_SOURCE !< RTE emission+scatter source saved for DEVC ray-tracing (W/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RT_EXTCOE !< Extinction coefficient saved for unified ray-tracing (1/m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RT_SOURCE !< RTE emission+scatter source saved for unified ray-tracing (W/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RT_WALL_LEAVE !< Precomputed per-band wall/open leaving intensity for DDA hits
+   LOGICAL,  ALLOCATABLE, DIMENSION(:) :: AUTO_RT_WALL_MASK !< Dynamically flagged high-N_crit target wall faces
    INTEGER :: RAD_CALL_COUNTER,ANGLE_INC_COUNTER,RT_UPDATE_ID=0
    REAL(EB) :: RAD_TMP_MAX_LAST,RAD_TMP_MEAN_LAST,RAD_WALL_TMP_MAX_LAST,RAD_WALL_BC_SUM_LAST,&
                RAD_Q_MAX_LAST,RAD_HALO_IL_SUM_LAST
