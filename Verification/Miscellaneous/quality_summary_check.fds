@@ -1,0 +1,21 @@
+&HEAD CHID='quality_summary_check', TITLE='Verification of Practitioner Simulation Quality Summary in .out' /
+
+&MESH IJK=20,20,20, XB=0.0,2.0,0.0,2.0,0.0,2.0 /
+
+&TIME T_END=5.0 /
+&DUMP DT_HRR=0.5, DT_DEVC=0.5 /
+
+&REAC FUEL='PROPANE', SOOT_YIELD=0.01 /
+
+&SURF ID='BURNER', HRRPUA=500.0, COLOR='RED' /
+
+&VENT XB=0.5,1.5,0.5,1.5,0.0,0.0, SURF_ID='BURNER' /
+&VENT MB='XMIN', SURF_ID='OPEN' /
+&VENT MB='XMAX', SURF_ID='OPEN' /
+&VENT MB='YMIN', SURF_ID='OPEN' /
+&VENT MB='YMAX', SURF_ID='OPEN' /
+&VENT MB='ZMAX', SURF_ID='OPEN' /
+
+&DEVC XYZ=1.0,1.0,1.0, QUANTITY='TEMPERATURE', ID='T_MID' /
+
+&TAIL /
