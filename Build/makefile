@@ -268,7 +268,7 @@ obj_metal = metal_solver.o metal_geom_pres.o metal_ext_kernels.o
 objwin_c = fds_fft_backend.obj fds_cpu_geom_pres.obj fds_platform_sys.obj $(OBJ_AIO_WIN_C)
 
 obj_mpi = vers.o prec.o cons.o aio_mod.o chem.o prop.o devc.o type.o data.o mesh.o func.o m_apple_gpu.o m_omp_target_gpu.o m_fds_accel.o m_mpi_shm.o gsmv.o smvv.o rcal.o turb.o soot.o \
-          pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
+          pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o geom_fea.o \
           wall.o fire.o velo.o pres.o pfft_amrex.o init.o dump.o read.o divg.o main.o
 
 objwin_mpi = $(obj_mpi:.o=.obj)
@@ -307,6 +307,7 @@ aio_mod.obj: FFLAGS += $(FFLAGS_AIO_WIN)
 
 ccib.o: FFLAGS += $(FOPENMPFLAGS)
 chem.o: FFLAGS += $(FOPENMPFLAGS)
+geom_fea.o: FFLAGS += $(FOPENMPFLAGS)
 divg.o: FFLAGS += $(FOPENMPFLAGS)
 dump.o: FFLAGS += $(FOPENMPFLAGS)
 fire.o: FFLAGS += $(FOPENMPFLAGS)
@@ -331,6 +332,7 @@ wall.o: FFLAGS += $(FOPENMPFLAGS)
 
 ccib.obj: FFLAGS += $(FOPENMPFLAGS)
 chem.obj: FFLAGS += $(FOPENMPFLAGS)
+geom_fea.obj: FFLAGS += $(FOPENMPFLAGS)
 divg.obj: FFLAGS += $(FOPENMPFLAGS)
 dump.obj: FFLAGS += $(FOPENMPFLAGS)
 fire.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -891,18 +893,19 @@ vege.o : func.o prec.o cons.o type.o mesh.o geom.o
 ctrl.o : prec.o cons.o type.o mesh.o func.o
 hvac.o : func.o prec.o cons.o type.o mesh.o ctrl.o data.o geom.o
 mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o m_apple_gpu.o m_omp_target_gpu.o
-wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o m_apple_gpu.o m_omp_target_gpu.o
+geom_fea.o : prec.o cons.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o geom.o ccib.o imkl.o
+wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o geom_fea.o m_apple_gpu.o m_omp_target_gpu.o
 fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o m_apple_gpu.o
 velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o m_apple_gpu.o m_fds_accel.o m_omp_target_gpu.o
 pfft_amrex_bridge.o : pfft_amrex_bridge.cpp
 	$(CXX_AMREX_PFFT) -O3 -mcpu=native -std=c++20 -fopenmp -Wno-psabi -Wno-deprecated-openmp -I"$(AMREX_FFT_DIR)/include" -I/opt/homebrew/include -I/opt/homebrew/opt/fftw/include -c $< -o $@
 pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o m_fds_accel.o m_apple_gpu.o
 pfft_amrex.o : prec.o cons.o type.o mesh.o pois.o pres.o m_fds_accel.o
-init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o m_fds_accel.o
-dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o aio_mod.o
+init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o geom_fea.o m_fds_accel.o
+dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o geom_fea.o aio_mod.o
 read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o turb.o
 divg.o : func.o prec.o cons.o type.o mesh.o mass.o ccib.o m_apple_gpu.o m_omp_target_gpu.o
-main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pfft_amrex.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o m_fds_accel.o m_mpi_shm.o aio_mod.o m_apple_gpu.o m_omp_target_gpu.o
+main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pfft_amrex.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o geom_fea.o m_fds_accel.o m_mpi_shm.o aio_mod.o m_apple_gpu.o m_omp_target_gpu.o
 
 aio.obj :
 fds_io_uring.obj :
@@ -939,16 +942,17 @@ vege.obj : func.obj prec.obj cons.obj type.obj mesh.obj geom.obj
 ctrl.obj : prec.obj cons.obj type.obj mesh.obj func.obj
 hvac.obj : func.obj prec.obj cons.obj type.obj mesh.obj ctrl.obj data.obj geom.obj
 mass.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj soot.obj geom.obj ccib.obj m_apple_gpu.obj m_omp_target_gpu.obj
-wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj m_apple_gpu.obj m_omp_target_gpu.obj
+geom_fea.obj : prec.obj cons.obj prop.obj devc.obj type.obj data.obj mesh.obj func.obj gsmv.obj geom.obj ccib.obj imkl.obj
+wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj geom_fea.obj m_apple_gpu.obj m_omp_target_gpu.obj
 fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj m_apple_gpu.obj
 velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj m_apple_gpu.obj m_fds_accel.obj m_omp_target_gpu.obj
 pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj m_fds_accel.obj m_apple_gpu.obj
 pfft_amrex.obj : prec.obj cons.obj type.obj mesh.obj pois.obj pres.obj m_fds_accel.obj
-init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj m_fds_accel.obj
-dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj aio_mod.obj
+init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj geom_fea.obj m_fds_accel.obj
+dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj geom_fea.obj aio_mod.obj
 read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj turb.obj
 divg.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj ccib.obj m_apple_gpu.obj m_omp_target_gpu.obj
-main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pfft_amrex.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj m_fds_accel.obj m_mpi_shm.obj aio_mod.obj m_apple_gpu.obj m_omp_target_gpu.obj
+main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pfft_amrex.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj geom_fea.obj m_fds_accel.obj m_mpi_shm.obj aio_mod.obj m_apple_gpu.obj m_omp_target_gpu.obj
 
 #*** Clean Target to remove Object and Module files ***
 

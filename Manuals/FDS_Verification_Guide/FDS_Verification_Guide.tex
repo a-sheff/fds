@@ -5418,7 +5418,7 @@ as shown in the right hand plots of Fig.~\ref{adiabatic_flux}.
 \section{Solid Heat Transfer 3-D}
 \label{sec:ht3d}
 
-This section presents test cases for solid phase heat diffusion (conduction) in 3-D.  This feature is not yet connected to the 1-D pyrolysis heat transfer code discussed in the previous sections.  Currently, the purpose of the HT3D functionality is to couple FDS with structural fire calculations.
+This section presents test cases for solid phase heat diffusion (conduction) in 3-D using both structured Cartesian obstructions and unstructured tetrahedral finite-element \ct{GEOM} solids.
 
 
 \subsection{Energy Conservation in a 3-D Solid}
@@ -5656,6 +5656,80 @@ An 18~cm long solid consisting of three 6~cm long abutting rectangular obstructi
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/ht3d_pile}
 \caption[The \ct{ht1d_pile} and \ct{ht3d_pile} test cases]{Temperature profiles through a stack of three materials with different thermal conductivities. (Left) A 1-D calculation with non-uniform internal nodes. (Right) A 3-D calculation with uniform internal nodes.}
 \label{fig:ht3d_pile}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Unstructured Finite Element Heat Transfer in a Sphere}
+\label{geom_ht3d_sphere_p1}
+\label{geom_ht3d_sphere_p2}
+
+A solid sphere of radius $a=0.1$~m with thermal conductivity $k=1.0$~\unit{W/(m.K)}, density $\rho=1000$~\unit{kg/m^3}, specific heat $c=0.01$~\unit{kJ/(kg.K)} ($\alpha=10^{-4}$~\unit{m^2/s}), and uniform internal heat source $\dot{q}'''=60$~\unit{kW/m^3} is initialized at $T_0=20$~\unit{\degreeCelsius} with its outer surface held at $20$~\unit{\degreeCelsius} across four MPI processes. Figure~\ref{fig:geom_ht3d_sphere} compares the transient analytical solution of Eq.~(\ref{eq:sphere_sol}) against linear (\ct{FEA_ORDER=1}) and curved isoparametric quadratic (\ct{FEA_ORDER=2}) tetrahedral \ct{GEOM} finite-element simulations.
+
+\begin{figure}[ht]
+\centering
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/geom_ht3d_sphere_p1} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/geom_ht3d_sphere_p2}
+\end{tabular*}
+\caption[The \ct{geom_ht3d_sphere} test cases]{Transient temperature histories inside a uniformly heated sphere computed with unstructured tetrahedral finite elements using linear P1 (left) and curved quadratic P2 (right) elements.}
+\label{fig:geom_ht3d_sphere}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Orthotropic Heat Conduction in a Rotated Bar}
+\label{geom_ht3d_rotated_ortho}
+
+A rectangular bar spanning $[-0.10, 0.10]\times[-0.04, 0.04]\times[-0.04, 0.04]$~m is rotated $35^\circ$ about the $z$-axis using \ct{MOVE} and assigned orthotropic thermal conductivities \ct{CONDUCTIVITY_ORTHO=50.,0.5,0.5}~\unit{W/(m.K)}, density $1000$~\unit{kg/m^3}, and specific heat $0.01$~\unit{kJ/(kg.K)}. Its ends are held at $20$~\unit{\degreeCelsius} and $520$~\unit{\degreeCelsius} while the lateral faces are adiabatic. With quadratic tetrahedral elements (\ct{FEA_ORDER=2}), the exact steady-state linear temperatures along the rotated axis at $s=-0.06$, $0.00$, and $+0.06$~m are $120$, $270$, and $420$~\unit{\degreeCelsius}, respectively (Fig.~\ref{fig:geom_ht3d_rotated_ortho}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_rotated_ortho}
+\caption[The \ct{geom_ht3d_rotated_ortho} test case]{Temperature histories along a rotated off-grid orthotropic bar compared with the exact steady-state analytical temperatures.}
+\label{fig:geom_ht3d_rotated_ortho}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Energy Conservation in an Unstructured Polyhedron}
+\label{geom_ht3d_energy_conservation}
+
+A closed steel octahedron ($\rho=5000$~\unit{kg/m^3}, $k=50$~\unit{W/(m.K)}, $c=0.5$~\unit{kJ/(kg.K)}, $\epsilon=0.9$) defined via \ct{VERTS} and \ct{FACES} is automatically meshed with body-centered cubic isosurface stuffing and one inward boundary-layer prism layer (\ct{N_BOUNDARY_LAYERS=1}). Exposed to radiation and $600$~\unit{\degreeCelsius} convection ($h=50$~\unit{W/(m^2.K)}) for $20$~s, the relative solid enthalpy matches the space- and time-integrated net surface heat flux (Fig.~\ref{fig:geom_ht3d_energy_conservation}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_energy_conservation}
+\caption[The \ct{geom_ht3d_energy_conservation} test case]{Comparison of solid enthalpy change and space-time integrated net surface heat flux for an automatically meshed \ct{GEOM} octahedron.}
+\label{fig:geom_ht3d_energy_conservation}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Multi-Body Thermal Contact with a 1-D Lining}
+\label{geom_ht3d_contact_lining}
+
+Three abutting $0.06$~m long blocks ($k=5.0$, $0.2$, and $2.0$~\unit{W/(m.K)}) are modeled as separate \ct{GEOM} solids coupled with \ct{CONTACT_CONDUCTANCE=1.E5}~\unit{W/(m^2.K)}. The hot face includes a $5$~mm thick one-dimensional lining ($k=1.0$~\unit{W/(m.K)}) exposed to $500$~\unit{\degreeCelsius} convection ($h=1000$~\unit{W/(m^2.K)}), while the cold face is held at $20$~\unit{\degreeCelsius} and lateral sides are adiabatic. Figure~\ref{fig:geom_ht3d_contact_lining} compares the block-center temperatures against the exact steady-state thermal resistance network solution ($483.45$, $268.28$, and $40.69$~\unit{\degreeCelsius}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_contact_lining}
+\caption[The \ct{geom_ht3d_contact_lining} test case]{Block-center temperature histories across three thermally contacted \ct{GEOM} solids with a one-dimensional surface lining compared to the exact steady-state resistance solution.}
+\label{fig:geom_ht3d_contact_lining}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Volumetric Pyrolysis Mass Conservation in a 3-D \ct{GEOM} Solid}
+\label{geom_ht3d_pyrolysis_mass}
+
+A $0.20$~m cube ($\rho=400$~\unit{kg/m^3}, volume $V=0.008$~\unit{m^3}) shifted off the Cartesian grid undergoes a single-step Arrhenius decomposition releasing gas species mass fraction $\nu_{\rm g}=0.1$ ($0.320$~kg total) into a sealed adiabatic domain under uniform internal heating. Figure~\ref{fig:geom_ht3d_pyrolysis_mass} compares the time- and surface-integrated evolved species mass flux against the total gas-phase species mass recorded in the domain.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_pyrolysis_mass}
+\caption[The \ct{geom_ht3d_pyrolysis_mass} test case]{Time-integrated surface mass flux and total gas-phase species mass during volumetric Arrhenius pyrolysis of an unstructured \ct{GEOM} solid.}
+\label{fig:geom_ht3d_pyrolysis_mass}
 \end{figure}
 
 \clearpage

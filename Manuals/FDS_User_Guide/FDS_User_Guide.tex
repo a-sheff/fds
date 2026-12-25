@@ -2744,6 +2744,25 @@ There is a single thin \ct{OBST}struction that is 3.1~mm thick and 1.2~m long an
 \FloatBarrier
 
 
+\subsection{3-D Finite Element Heat Conduction in Unstructured Geometry (\ct{GEOM})}
+\label{info:GEOM_HT3D}
+
+Three-dimensional solid heat conduction and volumetric pyrolysis can be modeled on unstructured \ct{GEOM} objects using an implicit tetrahedral finite-element solver. Activate the solver by setting \ct{HT3D=T} on a \ct{GEOM} line (or on an attached \ct{SURF} line):
+\begin{lstlisting}
+    &MATL ID='STEEL', DENSITY=7850., SPECIFIC_HEAT=0.5, CONDUCTIVITY=50. /
+    &SURF ID='WALL', HT3D=T, TMP_GAS_FRONT=600., HEAT_TRANSFER_COEFFICIENT=50. /
+    &GEOM ID='beam', XB=0.1,0.5,0.2,0.3,0.2,0.3,
+          SURF_ID='WALL', MATL_ID='STEEL', HT3D=T, CELL_SIZE=0.02 /
+\end{lstlisting}
+The fluid cut-cell surface remains decoupled from the internal solid mesh resolution so cut-cell generation and radiation calculations are unaffected by solid refinement.
+
+Tetrahedral meshes are generated automatically for parametric boxes (\ct{XB}), spheres (\ct{SPHERE_ORIGIN}, \ct{SPHERE_RADIUS}), cylinders (\ct{CYLINDER_ORIGIN}, \ct{CYLINDER_AXIS}, \ct{CYLINDER_RADIUS}, \ct{CYLINDER_LENGTH}), extruded polygons (\ct{POLY}, \ct{EXTRUDE}), and closed watertight \ct{VERTS}/\ct{FACES} surfaces (using body-centered cubic isosurface stuffing with optional inward graded boundary-layer prisms controlled by \ct{N_BOUNDARY_LAYERS}). Explicit volumetric meshes can also be supplied via \ct{VOLUS} or \ct{BINARY_FILE} (for example, generated from Gmsh or VTU files with \ct{Utilities/Python/gmsh_to_fds_geom.py}). Multi-material elements are supported by specifying per-tetrahedron material indices with \ct{MATLS} or homogeneous mixtures via \ct{MATL_ID(:)} and \ct{MATL_MASS_FRACTION(:)}.
+
+Select linear four-node (\ct{FEA_ORDER=1}, default) or quadratic ten-node (\ct{FEA_ORDER=2}) tetrahedra. For \ct{FEA_ORDER=2}, mid-edge nodes on parametric spheres and cylinders are projected onto the exact curved surface. Mass matrix lumping is controlled with \ct{FEA_LUMPED_MASS}, time integration weighting with \ct{FEA_THETA} ($0.5$ to $1.0$, default $1.0$), linear solver backend with \ct{FEA_SOLVER} (\ct{'PCG'} or \ct{'HYPRE'}), uniform initial temperature with \ct{TMP_INITIAL} (\unit{\degreeCelsius}), and internal heat generation with \ct{INTERNAL_HEAT_SOURCE} (\unit{kW/m^3}) and optional time ramp \ct{RAMP_IHS}.
+
+Orthotropic materials are defined using \ct{CONDUCTIVITY_ORTHO(3)} (\unit{W/(m.K)}) on \ct{MATL} together with principal direction vectors \ct{ORTHO_AXIS_1} and \ct{ORTHO_AXIS_2} on \ct{GEOM}. Separate touching \ct{GEOM} solids are coupled thermally through \ct{CONTACT_CONDUCTANCE} (\unit{W/(m^2.K)}, default $10^5$). Thin coatings specified via \ct{MATL_ID} and \ct{THICKNESS} on an attached \ct{SURF} line act as one-dimensional linings coupled directly to the underlying three-dimensional solid. Setting \ct{FEA_VTK_DT} (s) writes unstructured \ct{.vtu} and \ct{.pvd} snapshots of the solid temperature field for visualization in ParaView.
+
+
 \subsection{1-D Heat Conduction in Solids of Varying Thickness}
 \label{info:ht1d}
 
@@ -12612,7 +12631,10 @@ Keyword                     & Type                      & Description           
 \ct{BNDF_GEOM}              & Logical                   & Section~\ref{info:BNDF}           &           &  \ct{T}               \\ \hline
 \ct{CELL_BLOCK_IOR}         & Integer                   & Section~\ref{info:thin_geom}      &           &  0                    \\ \hline
 \ct{CELL_BLOCK_ORIENTATION} & Real Triplet              & Section~\ref{info:thin_geom}      &           &  0.0,0.0,0.0          \\ \hline
+\ct{CELL_SIZE}              & Real                      & Section~\ref{info:GEOM_HT3D}      &   m       &                       \\ \hline
+\ct{CELL_SIZE_FACTOR}       & Real                      & Section~\ref{info:GEOM_HT3D}      &           &  1.0                  \\ \hline
 \ct{COLOR}                  & Character                 & Section~\ref{info:colors}         &           &                       \\ \hline
+\ct{CONTACT_CONDUCTANCE}    & Real                      & Section~\ref{info:GEOM_HT3D}      & \unit{W/(m^2.K)} & $10^5$         \\ \hline
 \ct{CYLINDER_LENGTH}        & Real                      & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
 \ct{CYLINDER_RADIUS}        & Real                      & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
 \ct{CYLINDER_ORIGIN}        & Real Triplet              & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
@@ -12622,25 +12644,42 @@ Keyword                     & Type                      & Description           
 \ct{EXTEND_TERRAIN}         & Logical                   & Section~\ref{info:terrain_geom}   &           &  \ct{F}               \\ \hline
 \ct{EXTRUDE}                & Real                      & Section~\ref{info:extrpolys}      &   m       &                       \\ \hline
 \ct{FACES}                  & Array of Integer Triplets & Section~\ref{info:GEOM}           &           &                       \\ \hline
+\ct{FEA_LUMPED_MASS}        & Logical                   & Section~\ref{info:GEOM_HT3D}      &           &  \ct{T}               \\ \hline
+\ct{FEA_ORDER}              & Integer                   & Section~\ref{info:GEOM_HT3D}      &           &  1                    \\ \hline
+\ct{FEA_SOLVER}             & Character                 & Section~\ref{info:GEOM_HT3D}      &           &  \ct{'PCG'}           \\ \hline
+\ct{FEA_THETA}              & Real                      & Section~\ref{info:GEOM_HT3D}      &           &  1.0                  \\ \hline
+\ct{FEA_VTK_DT}             & Real                      & Section~\ref{info:GEOM_HT3D}      &   s       &                       \\ \hline
+\ct{HT3D}                   & Logical                   & Section~\ref{info:GEOM_HT3D}      &           &  \ct{F}               \\ \hline
 \ct{ID}                     & Character                 & Section~\ref{info:GEOM}           &           &  \ct{'geom'_\#}       \\ \hline
 \ct{IJK}                    & Integer Triplet           & Section~\ref{info:geomobst}       &           &  2,2,2                \\ \hline
+\ct{INTERNAL_HEAT_SOURCE}   & Real                      & Section~\ref{info:GEOM_HT3D}      & \unit{kW/m^3} & 0.0               \\ \hline
 \ct{IS_TERRAIN}             & Logical                   & Section~\ref{info:terrain_geom}   &           &  \ct{F}               \\ \hline
+\ct{MATL_ID(:)}             & Character Array           & Section~\ref{info:GEOM_HT3D}      &           &                       \\ \hline
+\ct{MATL_MASS_FRACTION(:)}  & Real Array                & Section~\ref{info:GEOM_HT3D}      &           &                       \\ \hline
+\ct{MATLS}                  & Integer Array             & Section~\ref{info:GEOM_HT3D}      &           &                       \\ \hline
 \ct{MOVE_ID}                & Character                 & Section~\ref{info:transform_geom} &           &                       \\ \hline
 \ct{MULT_ID}                & Character                 & Section~\ref{info:geom_mult}      &           &                       \\ \hline
+\ct{N_BOUNDARY_LAYERS}      & Integer                   & Section~\ref{info:GEOM_HT3D}      &           &                       \\ \hline
 \ct{N_LAT}                  & Integer                   & Section~\ref{info:geomsphere}     &           &   0                   \\ \hline
 \ct{N_LEVELS}               & Integer                   & Section~\ref{info:geomsphere}     &           &   0                   \\ \hline
 \ct{N_LONG}                 & Integer                   & Section~\ref{info:geomsphere}     &           &   0                   \\ \hline
+\ct{ORTHO_AXIS_1}           & Real Triplet              & Section~\ref{info:GEOM_HT3D}      &           &  1.0,0.0,0.0          \\ \hline
+\ct{ORTHO_AXIS_2}           & Real Triplet              & Section~\ref{info:GEOM_HT3D}      &           &  0.0,1.0,0.0          \\ \hline
 \ct{POLY}                   & Integer Array             & Section~\ref{info:extrpolys}      &           &                       \\ \hline
+\ct{RAMP_IHS}               & Character                 & Section~\ref{info:GEOM_HT3D}      &           &                       \\ \hline
 \ct{RGB(3)}                 & Integer Triplet           & Section~\ref{info:colors}         &           &                       \\ \hline
 \ct{SPHERE_ORIGIN}          & Real Triplet              & Section~\ref{info:geomsphere}     &   m       &                       \\ \hline
 \ct{SPHERE_RADIUS}          & Real                      & Section~\ref{info:geomsphere}     &   m       &                       \\ \hline
+\ct{STRETCH_FACTOR}         & Real                      & Section~\ref{info:GEOM_HT3D}      &           &                       \\ \hline
 \ct{SURF_ID}                & Character                 & Section~\ref{info:GEOM}           &           &  \ct{'INERT'}         \\ \hline
 \ct{SURF_ID6(6)}            & Character Sextuplet       & Section~\ref{info:OBST_Basics}    &           &                       \\ \hline
 \ct{SURF_IDS(3)}            & Character Triplet         & Section~\ref{info:OBST_Basics}    &           &                       \\ \hline
 \ct{TEXTURE_MAPPING}        & Character                 & Section~\ref{info:texture_map}    &           &  \ct{'RECTANGULAR'}   \\ \hline
 \ct{TEXTURE_ORIGIN}         & Real Triplet              & Section~\ref{info:texture_map}    &   m       &   0.0,0.0,0.0         \\ \hline
+\ct{TMP_INITIAL}            & Real                      & Section~\ref{info:GEOM_HT3D}      & \unit{\degreeCelsius} & \ct{TMPA} \\ \hline
 \ct{TRANSPARENCY}           & Real                      & Section~\ref{info:TRANSPARENCY}   &           &   1.0                 \\ \hline
 \ct{VERTS}                  & Array of Real Triplets    & Section~\ref{info:GEOM}           &   m       &                       \\ \hline
+\ct{VOLUS}                  & Array of Integer Quadruplets & Section~\ref{info:GEOM_HT3D}   &           &                       \\ \hline
 \ct{XB(6)}                  & Real Array                & Section~\ref{info:geomobst}       &   m       &                       \\ \hline
 \ct{ZMIN}                   & Real                      & Section~\ref{info:terrain_geom}   &   m       &                       \\ \hline
 \ct{ZVALS}                  & Real Array                & Section~\ref{info:terrain_geom}   &   m       &                       \\ \hline
@@ -12931,6 +12970,7 @@ Keyword                             & Type            & Description             
 \ct{ALLOW_SWELLING}                 & Logical         & Section~\ref{info:shrink_swell}               &                   & \ct{T}       \\ \hline
 \ct{BOILING_TEMPERATURE}            & Real            & Section~\ref{info:liquid_fuels}               & \unit{\degreeCelsius} & 5000          \\ \hline
 \ct{CONDUCTIVITY}                   & Real            & Section~\ref{info:thermal_properties}         & \unit{W/(m.K)}    & 0.            \\ \hline
+\ct{CONDUCTIVITY_ORTHO(3)}          & Real Triplet    & Section~\ref{info:GEOM_HT3D}                  & \unit{W/(m.K)}    &               \\ \hline
 \ct{CONDUCTIVITY_RAMP}              & Character       & Section~\ref{info:thermal_properties}         &                   &               \\ \hline
 \ct{DENSITY}                        & Real            & Section~\ref{info:thermal_properties}         & \unit{kg/m^3}     & 0 \rule{0pt}{2.3ex} \\ \hline
 \ct{E(:)}                           & Real Array      & Section~\ref{info:reaction_rates}             & J/mol             &               \\ \hline

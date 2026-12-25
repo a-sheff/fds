@@ -359,6 +359,31 @@ where interior sample points lie at solid cell centers $x_{c,i} = \frac{1}{2}(x_
 
 
 
+\subsection{Three-Dimensional Finite Element Conduction in Unstructured Geometry}
+\label{sec:geom_ht3d_fea}
+
+For solids represented with the unstructured geometry namelist (\ct{GEOM}), FDS provides an implicit, unstructured tetrahedral finite-element solver for three-dimensional heat conduction and fixed-mesh volumetric pyrolysis. The governing energy conservation equation inside the solid domain $\Omega_{\rm s}$ is
+\be
+   \rho_{\rm s} c_{\rm s} \frac{\partial T_{\rm s}}{\partial t} =
+   \nabla \cdot \left( \mathbf{K}_{\rm s}(T_{\rm s}) \nabla T_{\rm s} \right) +
+   \dot{q}_{\rm s}''' + \dot{q}_{\rm r}'''
+\ee
+where $\rho_{\rm s} c_{\rm s}$ is the component-summed volumetric heat capacity, $\dot{q}_{\rm s}'''$ combines any specified internal heat source and volumetric reaction enthalpy rate, and $\mathbf{K}_{\rm s}(T_{\rm s})$ is the symmetric positive-definite thermal conductivity tensor. For orthotropic materials, the principal conductivities $(k_1, k_2, k_3)$ are rotated from the material frame defined by orthogonal basis vectors into the global coordinate frame via
+\be
+   \mathbf{K}_{\rm s}(T_{\rm s}) = \mathbf{R}\,\mathrm{diag}\!\left(k_1(T_{\rm s}),\, k_2(T_{\rm s}),\, k_3(T_{\rm s})\right)\mathbf{R}^{\mathsf{T}}
+\ee
+where $\mathbf{R}$ is the orthonormal rotation matrix assembled from the user-specified material axes and any rigid-body rotation applied to the \ct{GEOM}.
+
+The weak Galerkin formulation is discretized over conforming linear four-node (\ct{P1}) or quadratic ten-node (\ct{P2}) tetrahedra, with mid-edge nodes on curved spherical and cylindrical surfaces projected radially onto the exact analytic boundary and checked for positive Jacobian determinant. Exact multinomial mass and stiffness integrals are used for straight tetrahedra, while curved isoparametric \ct{P2} elements use a $3 \times 3 \times 3$ Duffy Gauss--Legendre quadrature rule. Time integration uses the implicit $\theta$-method ($\theta \in [1/2, 1]$, defaulting to backward Euler $\theta = 1$), yielding a symmetric positive-definite sparse linear system in compressed sparse row format solved by preconditioned conjugate gradients with either incomplete Cholesky (\ct{IC(0)}) or Jacobi preconditioning (or optional Hypre \ct{ParCSR} BoomerAMG).
+
+Gas-phase cut-faces (\ct{CFACE}) and unstructured solid boundary triangles need not match. Each exposed \ct{CFACE} polygon is fan-triangulated and integrated with a three-point symmetric Gauss quadrature rule whose weights satisfy $\sum_m \omega_{c,m} = A_c$, projecting convective and linearized radiative Robin boundary fluxes (with a two-pass Picard linearization for surface radiation) conservatively onto the solid degrees of freedom. Thin surface coatings defined on \ct{SURF} lines are solved with the one-dimensional conduction solver coupled to the solid boundary temperature. Touching three-dimensional \ct{GEOM} bodies are grouped into coupled clusters linked by symmetric mortar thermal contact terms proportional to the interface contact conductance $h_{\rm c}$:
+\be
+   \dot{q}_{\rm c}'' = h_{\rm c} \left( T_{{\rm s},A} - T_{{\rm s},B} \right)
+\ee
+When solid-phase Arrhenius reactions are defined on the constituent materials, component densities evolve on each fixed tetrahedron and evolved gas species mass rates are distributed area-weighted across the coupled exposed \ct{CFACE} boundaries so global species mass is conserved across MPI ranks.
+
+
+
 \newpage
 
 \section{Pyrolysis Models}
