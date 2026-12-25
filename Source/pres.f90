@@ -67,6 +67,7 @@ USE GLOBAL_CONSTANTS, ONLY: SOLID_PHASE_ONLY,FREEZE_VELOCITY,PREDICTOR,NEUMANN,D
                             T_BEGIN,U0,V0,W0,OPEN_WIND_BOUNDARY,CYLINDRICAL,T_USED,PRESSURE_ITERATIONS,CFL_MAX
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
+REAL(EB), PARAMETER :: OPEN_DIAG_SAFE_BIG = 1.E100_EB !< Clamp preventing FP64 overflow under FPE traps in OPEN diagnostic
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW,HP,RHOP
 INTEGER :: I,J,K,IW,IOR,NOM,IW_OPEN_MAX,IW_OPEN_MAX_T
 REAL(EB) :: TRM1,TRM2,TRM3,TRM4,TNOW, &
@@ -297,7 +298,8 @@ WALL_CELL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
             ELSEIF (IW_OPEN_MAX_T == 0) THEN
                IW_OPEN_MAX_T  = IW
                UN_OPEN_MAX_T  = UN_LOC
-               CFL_OPEN_MAX_T = DT*ABS(UN_LOC)*RDN_LOC
+               CFL_OPEN_MAX_T = MIN(DT,OPEN_DIAG_SAFE_BIG)*MIN(ABS(UN_LOC),OPEN_DIAG_SAFE_BIG)* &
+                                MIN(RDN_LOC,OPEN_DIAG_SAFE_BIG)
                OPEN_FLIP_T    = .FALSE.
                IF (IEEE_IS_FINITE(UN_PREV)) OPEN_FLIP_T = &
                   (UN_LOC > 0._EB .AND. UN_PREV < 0._EB) .OR. (UN_LOC < 0._EB .AND. UN_PREV > 0._EB)
@@ -305,7 +307,8 @@ WALL_CELL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
                IF (ABS(UN_LOC) > ABS(UN_OPEN_MAX_T)) THEN
                   IW_OPEN_MAX_T  = IW
                   UN_OPEN_MAX_T  = UN_LOC
-                  CFL_OPEN_MAX_T = DT*ABS(UN_LOC)*RDN_LOC
+                  CFL_OPEN_MAX_T = MIN(DT,OPEN_DIAG_SAFE_BIG)*MIN(ABS(UN_LOC),OPEN_DIAG_SAFE_BIG)* &
+                                   MIN(RDN_LOC,OPEN_DIAG_SAFE_BIG)
                   OPEN_FLIP_T    = .FALSE.
                   IF (IEEE_IS_FINITE(UN_PREV)) OPEN_FLIP_T = &
                      (UN_LOC > 0._EB .AND. UN_PREV < 0._EB) .OR. (UN_LOC < 0._EB .AND. UN_PREV > 0._EB)

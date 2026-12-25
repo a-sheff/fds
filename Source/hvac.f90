@@ -1431,6 +1431,7 @@ USE GLOBAL_CONSTANTS, ONLY: N_ZONE,N_DUCTS,CORRECTOR,OLD,NEW,N_DUCTNODES,HVAC_MA
                             N_AIRCOILS,T_USED,MY_RANK
 INTEGER :: NN,ND,ND_WORST,NN_WORST,ND_SUB
 REAL(EB), INTENT(IN) :: T,DT
+REAL(EB), PARAMETER :: HVAC_DIAG_SAFE_BIG = 1.E50_EB !< Clamp preventing FP64 overflow in HVAC non-convergence scan
 REAL(EB) :: TNOW !< Current CPU time (s) used in computing length of time spent in HVAC routines.
 REAL(EB) :: MAX_DV_REL,DV_REL,MAX_MRES,MSUM_D,MFLOW_D,MRES_D
 LOGICAL, INTENT(IN):: FIRST_PASS
@@ -1572,8 +1573,21 @@ MATRIX_SIZE: IF (NE%N_MATRIX > 0) THEN
       DO ND = 1, NE%N_DUCTS
          DU_D => DUCT(NE%DUCT_INDEX(ND))
          IF (DU_D%AREA < TWENTY_EPSILON_EB .OR. DU_D%FIXED) CYCLE
+         IF (.NOT.IEEE_IS_FINITE(DU_D%VEL(NEW))) THEN
+            MAX_DV_REL = DU_D%VEL(NEW)
+            ND_WORST = NE%DUCT_INDEX(ND)
+            EXIT
+         ELSEIF (.NOT.IEEE_IS_FINITE(DU_D%VEL(PREVIOUS))) THEN
+            MAX_DV_REL = DU_D%VEL(PREVIOUS)
+            ND_WORST = NE%DUCT_INDEX(ND)
+            EXIT
+         ENDIF
          IF (ABS(DU_D%VEL(PREVIOUS)) < 1.E-5_EB .AND. ABS(DU_D%VEL(NEW)) < 1.E-5_EB) CYCLE
-         DV_REL = ABS(DU_D%VEL(NEW) - DU_D%VEL(PREVIOUS)) / MAX(ABS(DU_D%VEL(PREVIOUS)), 1.E-5_EB)
+         IF (ABS(DU_D%VEL(NEW)) > HVAC_DIAG_SAFE_BIG .OR. ABS(DU_D%VEL(PREVIOUS)) > HVAC_DIAG_SAFE_BIG) THEN
+            DV_REL = HVAC_DIAG_SAFE_BIG
+         ELSE
+            DV_REL = ABS(DU_D%VEL(NEW) - DU_D%VEL(PREVIOUS)) / MAX(ABS(DU_D%VEL(PREVIOUS)), 1.E-5_EB)
+         ENDIF
          IF (DV_REL >= MAX_DV_REL) THEN
             MAX_DV_REL = DV_REL
             ND_WORST = NE%DUCT_INDEX(ND)
@@ -1586,9 +1600,28 @@ MATRIX_SIZE: IF (NE%N_MATRIX > 0) THEN
          MSUM_D = 0._EB
          DO ND_SUB = 1, DN_D%N_DUCTS
             DU_D => DUCT(DN_D%DUCT_INDEX(ND_SUB))
+            IF (.NOT.IEEE_IS_FINITE(DU_D%VEL(NEW))) THEN
+               MSUM_D = DU_D%VEL(NEW)
+               EXIT
+            ELSEIF (.NOT.IEEE_IS_FINITE(DU_D%RHO_D)) THEN
+               MSUM_D = DU_D%RHO_D
+               EXIT
+            ELSEIF (.NOT.IEEE_IS_FINITE(DU_D%AREA)) THEN
+               MSUM_D = DU_D%AREA
+               EXIT
+            ELSEIF (ABS(DU_D%VEL(NEW)) > HVAC_DIAG_SAFE_BIG .OR. ABS(DU_D%RHO_D) > HVAC_DIAG_SAFE_BIG .OR. &
+                    ABS(DU_D%AREA) > HVAC_DIAG_SAFE_BIG) THEN
+               MSUM_D = HVAC_DIAG_SAFE_BIG
+               EXIT
+            ENDIF
             MFLOW_D = DN_D%DIR(ND_SUB)*DU_D%VEL(NEW)*DU_D%RHO_D*DU_D%AREA
             MSUM_D = MSUM_D + MFLOW_D
          ENDDO
+         IF (.NOT.IEEE_IS_FINITE(MSUM_D)) THEN
+            MAX_MRES = MSUM_D
+            NN_WORST = NE%NODE_INDEX(NN)
+            EXIT
+         ENDIF
          MRES_D = ABS(MSUM_D)
          IF (MRES_D >= MAX_MRES) THEN
             MAX_MRES = MRES_D
