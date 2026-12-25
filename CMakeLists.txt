@@ -83,6 +83,7 @@ add_executable(fds
     Source/hvac.f90
     Source/mass.f90
     Source/imkl.f90
+    Source/geom_fea.f90
     Source/wall.f90
     Source/fire.f90
     Source/velo.f90

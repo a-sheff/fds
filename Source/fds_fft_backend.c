@@ -571,8 +571,8 @@ static void run_separable_yz(const FdsFftMeshPlan *p, int forward) {
 
     /* 1. Transform along Y (contiguous lines of length M) */
     const int total_y = L * N;
-    const size_t lmn_sep = (size_t)L * (size_t)M * (size_t)N;
 #ifdef _OPENMP
+    const size_t lmn_sep = (size_t)L * (size_t)M * (size_t)N;
 #pragma omp parallel if (lmn_sep >= 16384UL)
 #endif
     {
@@ -843,9 +843,9 @@ int fds_fft_h3czss(
     double * __restrict__ ft = p->ft;
     const size_t MN     = p->MN;
     const size_t MN_pad = p->MN_pad;
-    const size_t lmn    = (size_t)L * MN;
 
 #ifdef _OPENMP
+    const size_t lmn    = (size_t)L * MN;
 #pragma omp parallel for schedule(static) if (lmn >= 16384UL)
 #endif
     for (int k = 0; k < N; ++k) {
