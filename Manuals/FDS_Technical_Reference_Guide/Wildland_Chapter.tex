@@ -91,11 +91,11 @@ C = 7.47 \, \exp \left(-0.8711 \, \sigma^{0.55}\right) \\[8pt]
 E = 0.715 \, \exp (-0.01094 \, \sigma) \\[8pt]
 \beta_{\text {op }} = 0.20395 \, \sigma^{-0.8189}
 \end{gather}
-However, this can also be defined as a custom function using \ct{RAMP} functionality. The slope function, $\phi_{\rm W}$, is defined as
+However, this can also be defined as a custom function using \ct{RAMP} functionality. The slope function, $\phi_{\rm S}$, is defined as
 \begin{equation}
 \phi_{\rm S} = 5.275 \, \beta^{-0.3}(\tan \Phi)^{2} \label{eq:roth_slope}
 \end{equation}
-where $\Phi$ is the slope angle
+where $\Phi$ is the slope angle.
 
 In the original Rothermel model, these effects are considered only in the case that wind and slope are aligned with the direction of fire spread~\cite{Rothermel:1972}. In this way, the effect on the head fire spread rate can be written as
 \begin{equation}
@@ -160,7 +160,7 @@ To solve Eq.~\ref{eq:level_set} on the FDS grid, the gradients of the level set 
 The face values depend on the ratio of local to upwind difference in $\phi$
 \begin{equation}
 r= \begin{cases}
-    \frac{\Delta \phi_{\rm upwind}}{\Delta \phi_{\rm local}} & \phi_{\rm local} \neq 0 \\[6pt]
+    \frac{\phi_{\rm upwind}}{\phi_{\rm local}} & \phi_{\rm local} \neq 0 \\[6pt]
     0 & \phi_{\rm local} = 0
 \end{cases}
 \end{equation}
@@ -200,7 +200,7 @@ The calculation of the slope uses a central difference of the elevation
 
 \subsection{Burning Rate Model}
 
-The level set implementation in FDS includes a mode where the the fire is coupled with the wind field (\ct{LEVEL_SET_MODE=4}). This is done by injecting fuel vapor at burning surfaces following a prescribed rate and allowing gas-phase combustion to occur. The associated energy release leads to buoyancy effects that generate a plume which interacts with the surrounding atmosphere. This mode can be considered similar to the approach in other coupled fire-atmosphere models.
+The level set implementation in FDS includes a mode where the fire is coupled with the wind field (\ct{LEVEL_SET_MODE=4}). This is done by injecting fuel vapor at burning surfaces following a prescribed rate and allowing gas-phase combustion to occur. The associated energy release leads to buoyancy effects that generate a plume which interacts with the surrounding atmosphere. This mode can be considered similar to the approach in other coupled fire-atmosphere models.
 
 When the fire line reaches a given grid cell ($\phi(\mathbf{x},t)=0$) the prescribed burning rate is determined by the mass of fuel available to burn in the gas-phase
 \be
@@ -212,7 +212,7 @@ Here, $m_{\rm f}''$ is the dry fuel loading in units of kg/m$^2$ and $\nu_{\rm c
 \ee
 This can be superseded by a user-defined value per fuel surface, if desired.
 
-To compute the burning of a grid cell, it is recognized that the area of the cell does not immediately become fully involved, due to the spreading nature of the fire. Instead, we assume a trapezoidal form to the HRR curve as shown in Fig.~\ref{fig:LS_burning_rate}. The characteristic times $\tau_1$ and $\tau_3$ correspond to the spread rate of the leading edge and trailing edge of the fire, and we assume $\tau_3 = \tau_1$. There are two scenarios which can occur, as shown in Fig.~\ref{fig:LS_burning_rate}, based on the fire depth and grid resolution. The first is that the trailing edge of fire enters the grid cell before the leading edge has crossed the cell (the fire depth is under resolved by the grid). The second is that the trailing edge of the fire does not enter a grid cell for some time {\it after} the leading edge has crossed the entire cell (the fire depth is resolved over multiple grid cells).
+To compute the burning of a grid cell, it is recognized that the area of the cell does not immediately become fully involved, due to the spreading nature of the fire. Instead, we assume a trapezoidal form to the HRR curve as shown in Fig.~\ref{fig:LS_burning_rate}. The characteristic times $\tau_1$ and $\tau_3$ correspond to the spread rate of the leading edge and trailing edge of the fire, and we assume $\tau_3 = \tau_1$. There are two scenarios which can occur, as shown in Fig.~\ref{fig:LS_burning_rate}, based on the fire depth and grid resolution. The first is that the trailing edge of the fire enters the grid cell before the leading edge has crossed the cell (the fire depth is under resolved by the grid). The second is that the trailing edge of the fire does not enter a grid cell for some time {\it after} the leading edge has crossed the entire cell (the fire depth is resolved over multiple grid cells).
 
 \begin{figure}
     \begin{center}

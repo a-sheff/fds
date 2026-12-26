@@ -2081,8 +2081,8 @@ To solve Eq.~(\ref{tridiagonal_1}), a tri-diagonal linear solver is used:
 & D_1 = D_1 + B_1 \cdot \hbox{\ct{RFACF2}} \\
 & D_N = D_N + A_N \cdot \hbox{\ct{RFACB2}} \\
 & \\
-& D_i = D_i - \frac{B_i \; A_{i-1}}{D_{i-1}} \quad i = 2, ..., N-1 \\
-& C_i = C_i - \frac{B_i \; C_{i-1}}{D_{i-1}} \quad i = 2, ..., N-1\\
+& D_i = D_i - \frac{B_i \; A_{i-1}}{D_{i-1}} \quad i = 2, ..., N \\
+& C_i = C_i - \frac{B_i \; C_{i-1}}{D_{i-1}} \quad i = 2, ..., N\\
 & \\
 & C_N = \frac{C_N}{D_N} \\
 & \\
@@ -2093,7 +2093,7 @@ To solve Eq.~(\ref{tridiagonal_1}), a tri-diagonal linear solver is used:
 
 Typically, the time step, $\dt$, used by the solid phase solver is some multiple of the time step used by the gas phase solver. By default, the multiple is 2, but the user can select a different value if need be. However, there may be times during the simulation where the solid phase time step must be smaller than the gas phase time step due to potentially large, short-lived excursions of the internal heat source term, $\dq_{\rm s}'''$, which is not included in the implicit Crank-Nicolson scheme. It is simply evaluated at the start of the time step. To remedy this problem, after the heat source term has been evaluated, the maximum temperature change is estimated using an explicit, first order update:
 \begin{equation}
-  \Delta T_{\rm s}^* \equiv \max_{i=1,N} \left| \frac{\dt}{(\rho_{\rm s} c_{\rm s})_i} \left[ \frac{1}{r_{c,i}^I \delta r_i} \left( r_{i}^I k_{i+\frac{1}{2}} \frac{T_{{\rm s},i+1}^n-T_{{\rm s},i}^n)}{\delta r_{i+\frac{1}{2}}} - r_{i-1}^I k_{{\rm s},i+\frac{1}{2}} \frac{T_{{\rm s},i}^n-T_{{\rm s},i-1}^n}{\delta r_{i-\frac{1}{2}}} \right) + \dot{q}_{{\rm s},i}''' \right] \right|
+  \Delta T_{\rm s}^* \equiv \max_{i=1,N} \left| \frac{\dt}{(\rho_{\rm s} c_{\rm s})_i} \left[ \frac{1}{r_{c,i}^I \delta r_i} \left( r_{i}^I k_{i+\frac{1}{2}} \frac{T_{{\rm s},i+1}^n-T_{{\rm s},i}^n}{\delta r_{i+\frac{1}{2}}} - r_{i-1}^I k_{{\rm s},i-\frac{1}{2}} \frac{T_{{\rm s},i}^n-T_{{\rm s},i-1}^n}{\delta r_{i-\frac{1}{2}}} \right) + \dot{q}_{{\rm s},i}''' \right] \right|
 \end{equation}
 If $\Delta T_{\rm s}^*$ exceeds a user-specified threshold, $\Delta T_{\max}$, the time step is reduced below the gas phase time step, $\dt_{\rm gas}$:
 \begin{equation}
@@ -2278,9 +2278,9 @@ Mass conservation for reaction $\beta$ for solid material $\alpha$ is given by:
 where $N_{\rm m}$ is the number of all types of substances in FDS (solid, gas, or particle) that the reaction produces and $\nu_{\alpha',\alpha \beta}$ is the yield of $\alpha'$ in the reaction where $\alpha'$ could be a new material, a gas, or a type of Lagrangian particle. In FDS input processing, the yield of the original material, $\nu_{\alpha,\alpha \beta}$, is taken as -1, and the prior equation written in terms of the yields as specified in an input file becomes:
 \be
 \sum_{\alpha'=1,\alpha' \neq \alpha}^{N_{\rm m}} \nu_{\alpha',\alpha \beta} = 1
-\label {eq:solid_nusum} \ee
+\label{eq:solid_nusum} \ee
 
-If the left hand side were to sum to larger than 1, this would mean mass is being created. This is not permitted and will result in an error message. If the left hand side sums to less than 1, this would mean mass is being destroyed. This, however, only leads to a warning message. Loosing mass is allowed to represent phenomena where mass is lost from the solid but the user does not wish to track what happens to that mass in the domain.
+If the left hand side were to sum to larger than 1, this would mean mass is being created. This is not permitted and will result in an error message. If the left hand side sums to less than 1, this would mean mass is being destroyed. This, however, only leads to a warning message. Losing mass is allowed to represent phenomena where mass is lost from the solid but the user does not wish to track what happens to that mass in the domain.
 
 \section{Energy Conservation}
 
@@ -2291,7 +2291,7 @@ For energy conservation, the enthalpy prior to the reaction must equal the entha
 \label{eqn_solid_e_cons}
 \ee
 
-Ensuring energy conservation requires that two things be performed as part of handling solid phase reactions. First, the temperature dependence of the heat of reaction must be determined. Second, in reactions combining gasses and solids (including particles), enthalpy differences due to temperature differences must be correctly assessed and apportioned to the gas and solid phase. A challenge for the first item is that for many real world materials, detailed enthalpy data is not known. Enthalpy is known for many pure solid substances (such as NaCl or SiO$_2$), but not for other types of solids like wood or many polymers (plastics and foams). If enthalpies and specific heats are known for all the components of a reaction, then a temperature dependent heat of reaction can be easily generated as the temperature dependent enthalpy difference between products and reactants.
+Ensuring energy conservation requires that two things be performed as part of handling solid phase reactions. First, the temperature dependence of the heat of reaction must be determined. Second, in reactions combining gases and solids (including particles), enthalpy differences due to temperature differences must be correctly assessed and apportioned to the gas and solid phase. A challenge for the first item is that for many real world materials, detailed enthalpy data is not known. Enthalpy is known for many pure solid substances (such as NaCl or SiO$_2$), but not for other types of solids like wood or many polymers (plastics and foams). If enthalpies and specific heats are known for all the components of a reaction, then a temperature dependent heat of reaction can be easily generated as the temperature dependent enthalpy difference between products and reactants.
 
 It is noted that the temperature dependence of the heat of reaction is generally a minor effect. For many pyrolysis reactions of interest to fire, the heat of reaction is hundreds of kJ/kg and differences in the specific heat of products and reactants are generally less than 1~\unit{kJ/(kg.K)}. In many cases a specific reaction occurs over a narrow temperature range of a few tens of K. Splitting that temperature range around the temperature of the peak reaction rate means that over the temperature range where a reaction takes place that the heat of reaction is often being adjusted by under 10~\%.
 
@@ -2310,7 +2310,7 @@ In this equation $h_{\alpha,{\rm ref}}$ is the enthalpy at the temperature $T_{\
 \end{description}
 The first two cases are typically expected. The first case is where all materials decomposes into one or more gas species and there is no material residue. The second case is where one or more materials produce one or more residues including the possibility that the residue has a reaction. For example, wood pyrolyzing into a fuel gas plus char where the char reacts with oxygen to produce and ash remnant and CO$_2$. The third case would be where multiple solid materials are reactants in the same reaction. This case, while possible, is not typical for pyrolysis reactions.
 
-If there is a reaction where mass is destroyed (the LHS of Eq.~\eqref{eq:solid_nusum} is less than 1), this approach must be modified. An assumption must be made about the destroyed mass so that the reaction $\nu$ values balance. In this case, if a reaction looses mass, FDS assumes that the lost mass has the same temperature dependent specific heat as the original material. FDS then adds a virtual material for that product which is included in the solution vector. The virtual material is not tracked outside of determining reference enthalpies.
+If there is a reaction where mass is destroyed (the LHS of Eq.~\eqref{eq:solid_nusum} is less than 1), this approach must be modified. An assumption must be made about the destroyed mass so that the reaction $\nu$ values balance. In this case, if a reaction loses mass, FDS assumes that the lost mass has the same temperature dependent specific heat as the original material. FDS then adds a virtual material for that product which is included in the solution vector. The virtual material is not tracked outside of determining reference enthalpies.
 
 Once the reference enthalpies are known, the heat of reaction at a specific temperature can be determined by applying Eq.~(\ref{eqn_solid_e_cons}) at that temperature and solving for the heat of reaction.
 
@@ -2458,7 +2458,7 @@ H = \frac{\tilde{p}}{\rho} + \frac{|\mathbf{u}|^2}{2},
 \end{equation}
 where $\tilde{p}$ is the perturbation pressure and $\rho$ is the density.
 
-Within a given Runge-Kutta (RK) substep, $H$ is obtained from a Poisson equation.  In practice, FDS uses RK2 (second-order Runge-Kutta).  Depending on the solution method for the global Poisson equation, a fixed-point iteration may be required to reduce errors are mesh boudaries and solid boundaries.  But before explaining those details, we first describe the Poisson equation from the stand point of a simple Forward Euler (FE) update of the velocity and pressure fields from time $t^n$ to $t^{n+1}$, representing the LES timestep $\delta t$.  Taking the discrete divergence of the momentum equation yields the following Poisson equation,
+Within a given Runge-Kutta (RK) substep, $H$ is obtained from a Poisson equation.  In practice, FDS uses RK2 (second-order Runge-Kutta).  Depending on the solution method for the global Poisson equation, a fixed-point iteration may be required to reduce errors at mesh boundaries and solid boundaries.  But before explaining those details, we first describe the Poisson equation from the stand point of a simple Forward Euler (FE) update of the velocity and pressure fields from time $t^n$ to $t^{n+1}$, representing the LES timestep $\delta t$.  Taking the discrete divergence of the momentum equation yields the following Poisson equation,
 \begin{equation}
 \nabla^2 H
 =
@@ -2647,7 +2647,7 @@ Discretizing $\nabla^2 H = \mathrm{RHS}$ over all gas-phase cells yields a spars
 \mathbf{A}\,\mathbf{H} = \mathbf{b},
 \label{eq:AHb}
 \end{equation}
-where the unknown vector $\mathbf{H}$ contains the cell-centered values $H_{i,j}$ stacked into a single column vector of length $N=N_x \times N_y$ ($\times N_z$ in 3D), and $\mathbf{b}$ is the discrete right-hand side.  The matrix $\mathbf{A}$ is generally sparse and symmetric positive definite\footnote{With at least one Dirichlet boundary condition, the discrete Poisson operator is symmetric positive definite. For domains with only Neumann and/or periodic boundary conditions, the operator is symmetric positive semidefinite and solutions are only possible if the $RHS$ satsifies discrete compatiblity (sums to zero).} of size $N \times N$.
+where the unknown vector $\mathbf{H}$ contains the cell-centered values $H_{i,j}$ stacked into a single column vector of length $N=N_x \times N_y$ ($\times N_z$ in 3D), and $\mathbf{b}$ is the discrete right-hand side.  The matrix $\mathbf{A}$ is generally sparse and symmetric positive definite\footnote{With at least one Dirichlet boundary condition, the discrete Poisson operator is symmetric positive definite. For domains with only Neumann and/or periodic boundary conditions, the operator is symmetric positive semidefinite and solutions are only possible if the $RHS$ satisfies discrete compatibility (sums to zero).} of size $N \times N$.
 
 \paragraph{Row coefficients for cell $(i,j)$.}
 For an interior cell $(i,j)$ (no boundary modification), Eq.~\eqref{eq:laplacian_nonuniform} can be written in the five-point form
@@ -2843,6 +2843,7 @@ Suppose we are on the left side boundary (refer to Fig.~\ref{fig:neumann_bc_fds}
 where $\frac{\partial H}{\partial n}|_{\mathrm{BC},j}$ exactly controls the normal component of velocity at the boundary per Eqs.~(\ref{dbc}) and (\ref{dbc2}) in Sec.~\ref{ssub:solid_boundary_conditions}.  In this case, we are considering an external boundary, but later we will see that this same boundary condition can be applied to an internal solid obstruction leading to an unstructured pressure equation.  As can be seen, eliminating the ghost cell adds $1$ to the diagonal coefficient and the RHS is augmented in this case by
 \begin{equation}
 \mathrm{RHS}_{1,j} = b_{1,j} - \left.\frac{\partial H}{\partial x}\right|_{\mathrm{BC},j} \delta x_0 \, A_{W,j}
+\label{eq:neumann_rhs}
 \end{equation}
 
 \begin{figure}[h]
@@ -2980,7 +2981,7 @@ where $\frac{\partial H}{\partial n}|_{\mathrm{BC},j}$ exactly controls the norm
 \end{scope}
 
 \end{tikzpicture}
-\caption[Neumann boundary condition using a ghost cell in FDS]{Imposition of a Neumann boundary condition using a ghost cell in FDS. The ghost value is defined to enforce a prescribed normal gradient at the boundary. Elimination of the ghost cell removes one neighbor contribution, resulting in a change of the diagonal entry of the discrete Laplacian from $-4$ to $-3$.  The RHS is augmented per Eq.~(X).}
+\caption[Neumann boundary condition using a ghost cell in FDS]{Imposition of a Neumann boundary condition using a ghost cell in FDS. The ghost value is defined to enforce a prescribed normal gradient at the boundary. Elimination of the ghost cell removes one neighbor contribution, resulting in a change of the diagonal entry of the discrete Laplacian from $-4$ to $-3$.  The RHS is augmented per Eq.~(\ref{eq:neumann_rhs}).}
 \label{fig:neumann_bc_fds}
 \end{figure}
 
@@ -3064,7 +3065,7 @@ For a face at a refinement interface between a coarse cell $C$ and a fine cell $
     \delta x_{CF} = \frac{\delta x_C}{2} + \frac{\delta x_F}{2}
     \label{eq:interface_distance}
 \end{equation}
-where $\Delta x_C$ and $\Delta x_F$ are the cell sizes in the normal direction.
+where $\delta x_C$ and $\delta x_F$ are the cell sizes in the normal direction.
 
 The inverse distance used in the flux coefficient is:
 \begin{equation}

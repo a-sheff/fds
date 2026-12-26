@@ -1,6 +1,6 @@
 %!TEX root = FDS_Technical_Reference_Guide.tex
 
-\typeout{new file: Solid_Chapter.tex}
+\typeout{new file: Aerosol_Chapter.tex}
 
 \chapter{Aerosols} \label{Aerosols}
 \label{chapter:aerosol}
@@ -99,7 +99,7 @@ computed by the wall model, and $\tau^+$ is the dimensionless stopping distance 
 \newpage
 \section{Aerosol Agglomeration}
 
-Agglomeration is the process via which small aerosol particles become larger aerosol particles due to collisions that cause the smaller particles to stick together and become larger particles. The FDS implementation of aerosol agglomeration is based on the agglomeration model in VICTORIA~\cite{NRC:VICTORIA}, a US NRC software package for modeling radioactive aerosol transport during severe accidents. The agglomeration mechanisms in FDS include Brownian, gravitational, and turbulent (sheer and inertial). The agglomeration is governed by the equation below.
+Agglomeration is the process via which small aerosol particles become larger aerosol particles due to collisions that cause the smaller particles to stick together and become larger particles. The FDS implementation of aerosol agglomeration is based on the agglomeration model in VICTORIA~\cite{NRC:VICTORIA}, a US NRC software package for modeling radioactive aerosol transport during severe accidents. The agglomeration mechanisms in FDS include Brownian, gravitational, and turbulent (shear and inertial). The agglomeration is governed by the equation below.
 \be
 \frac{\d N}{\d t} = \frac{1}{2} \int_{0}^{m} \Phi (\omega,m-\omega) N(\omega) N(m-\omega) \d \omega - N(m) \int_{0}^{\infty} \Phi (\omega,m) N(\omega) \d \omega - R(m) + S(m)
 \ee
@@ -109,7 +109,7 @@ s = \left( \frac{m_{max}}{m_{min}} \right) ^{1/M} \; , \; m_i =s \; m_{i-1} \; ,
 \ee
 Using this binning, the agglomeration equation becomes:
 \be
-\frac{\d N_i}{\d t} = \sum_{k=1}^{M} \sum_{j=k}^{M} \left( 1- \frac{1}{2} \delta_{j,k} \right) \eta \Phi(j,k) N_j N_k - N_i \sum_{k=1}^M \Phi(j,k) N_k - R_i + S_i
+\frac{\d N_i}{\d t} = \sum_{k=1}^{M} \sum_{j=k}^{M} \left( 1- \frac{1}{2} \delta_{j,k} \right) \eta \Phi(j,k) N_j N_k - N_i \sum_{k=1}^M \Phi(i,k) N_k - R_i + S_i
 \ee
 where $\eta$, shown below, is a function for apportioning the new particle mass, $m_{j+k}=x_j+x_k$, between adjacent particle bins.
 \be
