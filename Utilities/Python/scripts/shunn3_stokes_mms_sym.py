@@ -29,27 +29,27 @@ K  = (u*u + v*v)/2     # kinetic energy
 H = (u-uf)*(v-vf)/2 # pressure solution has been modified
 p = r*(H-K)
 
-print 'Finished with definitions ...'
+print('Finished with definitions ...')
 
 f = r*u # mass flux x
 g = r*v # mass flux y
-print 'Finished with mass flux ...'
+print('Finished with mass flux ...')
 
 omz = diff(v,x)-diff(u,y) # vorticity z
-print 'Finished with vorticity term ...'
+print('Finished with vorticity term ...')
 
 Dif = D*(diff(diff(z,x),x)+diff(diff(z,y),y)) # diffusion term in scalar equation
-print 'Finished with diffusion term ...'
+print('Finished with diffusion term ...')
 
 Div = diff(u,x)+diff(v,y) # divergence from velocity solution
-print 'Finished with divergence ...'
+print('Finished with divergence ...')
 
 T12 = mu*(diff(u,y)+diff(v,x)) # stress tensor components
-print 'Finished with tensor T12 ...'
+print('Finished with tensor T12 ...')
 T11 = 2*mu*(diff(u,x)-Div/3)
-print 'Finished with tensor T11 ...'
+print('Finished with tensor T11 ...')
 T22 = 2*mu*(diff(v,y)-Div/3)
-print 'Finished with tensor T22 ...'
+print('Finished with tensor T22 ...')
 
 Q_r = simplify( diff(r,t)+diff(f,x)+diff(g,y) ) # continuity
 Q_z = diff(r*z,t)+diff(f*z,x)+diff(g*z,y)-Dif # mixture fraction
@@ -57,20 +57,20 @@ Q_z = diff(r*z,t)+diff(f*z,x)+diff(g*z,y)-Dif # mixture fraction
 #Q_v = diff(r*v,t)+diff(r*v*u,x)+diff(r*v*v,y)+diff(p,y)-(diff(T12,x)+diff(T22,y)) # v momentum
 Q_u = diff(u,t)-v*omz-p*diff(1/r,x)+diff(H,x)-(diff(T11,x)+diff(T12,y))/r # u momentum (Stokes form)
 Q_v = diff(v,t)+u*omz-p*diff(1/r,y)+diff(H,y)-(diff(T12,x)+diff(T22,y))/r # v momentum (Stokes form)
-print 'Finished with source terms ...'
+print('Finished with source terms ...')
 
 Div_EOS = simplify( (1/r1 -1/r0)*(Dif + Q_z) ) # divergence from EOS
 
 DD = simplify(Div-Div_EOS) # check EOS divergence formula, DD is zero
 
 # print output to screen
-print 'Div = ' + str(Div)
-print 'Div_EOS = ' + str(Div_EOS)
-print 'Div - Div_EOS = ' + str(DD)
-print 'Q_r = ' + str(Q_r)
-print 'Q_z = ' + str(Q_z)
-print 'Q_u = ' + str(Q_u)
-print 'Q_v = ' + str(Q_v)
+print('Div = ' + str(Div))
+print('Div_EOS = ' + str(Div_EOS))
+print('Div - Div_EOS = ' + str(DD))
+print('Q_r = ' + str(Q_r))
+print('Q_z = ' + str(Q_z))
+print('Q_u = ' + str(Q_u))
+print('Q_v = ' + str(Q_v))
 
 # also write to file
 foo=open('shunn3_stokes_mms.out','w')

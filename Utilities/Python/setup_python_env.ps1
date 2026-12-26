@@ -39,8 +39,8 @@ function Invoke-FdsPythonEnvSetup {
         Write-Host "Python version is OK: $PyMajor.$PyMinor"
 
         # === Locate repo root and .github folder ===
-        $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
-        $GitHubDir = Join-Path $RepoRoot "fds\.github"
+        $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+        $GitHubDir = Join-Path $RepoRoot ".github"
         if (-not (Test-Path -LiteralPath $GitHubDir -PathType Container)) {
             throw "Directory not found: $GitHubDir"
         }
@@ -125,7 +125,7 @@ function Invoke-FdsPythonEnvSetup {
         }
 
         # === Set PYTHONPATH ===
-        $FdsPythonPath = Join-Path $RepoRoot "fds\Utilities\Python"
+        $FdsPythonPath = Join-Path $RepoRoot "Utilities\Python"
         if ([string]::IsNullOrWhiteSpace($env:PYTHONPATH)) {
             $env:PYTHONPATH = $FdsPythonPath
         }

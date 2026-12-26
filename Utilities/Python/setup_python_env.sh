@@ -38,9 +38,9 @@ fi
 setup_python_env_pwd=$(pwd)
 
 # Go to .github folder
-cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || error_exit "Failed to locate repo root"
-reporoot=$(pwd)
-cd "$reporoot/fds/.github" || error_exit "Directory not found: $reporoot/fds/.github"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$REPO_ROOT/.github" || error_exit "Directory not found: $REPO_ROOT/.github"
 
 VENV_DIR="fds_python_env"
 VENV_BIN="$VENV_DIR/bin"
@@ -92,10 +92,10 @@ if [ "$INSTALL_REQUIREMENTS" = true ]; then
     fi
 fi
 
-export PYTHONPATH="$reporoot/fds/Utilities/Python:$PYTHONPATH"
+export PYTHONPATH="$REPO_ROOT/Utilities/Python:$PYTHONPATH"
 
 # Run test script to verify environment
-cd "$reporoot/fds/Utilities/Python" || error_exit "Failed to find script directory"
+cd "$REPO_ROOT/Utilities/Python" || error_exit "Failed to find script directory"
 python hello_world.py || error_exit "hello_world.py failed"
 
 # Return to original directory
