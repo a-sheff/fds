@@ -520,7 +520,7 @@ static const char* kFdsMetalKernelSource =
 "                    float zul = zf_reg[ly][lx];\n"
 "\n"
 "                    if (sp > 0) {\n"
-"                        const uint bw = (uint)(sp - 1) * 6u;\n"
+"                        const ulong bw = (ulong)(uint)(sp - 1) * 6ul;\n"
 "                        const int iwx = spec_walls[bw + f_x_up];\n"
 "                        const int iwy = spec_walls[bw + f_y_up];\n"
 "                        const int iwz = spec_walls[bw + f_z_up];\n"
@@ -819,7 +819,7 @@ static const char* kFdsMetalKernelSource =
 "                    df64 zul = zf_reg[ly][lx];\n"
 "\n"
 "                    if (sp > 0) {\n"
-"                        const uint bw = (uint)(sp - 1) * 6u;\n"
+"                        const ulong bw = (ulong)(uint)(sp - 1) * 6ul;\n"
 "                        const int iwx = spec_walls[bw + f_x_up];\n"
 "                        const int iwy = spec_walls[bw + f_y_up];\n"
 "                        const int iwz = spec_walls[bw + f_z_up];\n"
@@ -1437,7 +1437,7 @@ static int fds_metal_fvdom_sweep_impl(
             const uint32_t nsg = (cnt + 31u) / 32u;
             if (nsg > n_simd_max) n_simd_max = nsg;
         }
-        if (max_oct_cnt == 0u) return 1;
+        if (max_oct_cnt == 0u) return 0;
         P.n_simd_max = n_simd_max;
 
         const size_t n_uiid_sg = (size_t)(8u * n_simd_max);

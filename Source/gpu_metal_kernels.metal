@@ -438,7 +438,7 @@ kernel void fvdom_sweep_fp32(
                     float zul = zf_reg[ly][lx];
 
                     if (sp > 0) {
-                        const uint bw = (uint)(sp - 1) * 6u;
+                        const ulong bw = (ulong)(uint)(sp - 1) * 6ul;
                         const int iwx = spec_walls[bw + f_x_up];
                         const int iwy = spec_walls[bw + f_y_up];
                         const int iwz = spec_walls[bw + f_z_up];
@@ -737,7 +737,7 @@ kernel void fvdom_sweep_df64(
                     df64 zul = zf_reg[ly][lx];
 
                     if (sp > 0) {
-                        const uint bw = (uint)(sp - 1) * 6u;
+                        const ulong bw = (ulong)(uint)(sp - 1) * 6ul;
                         const int iwx = spec_walls[bw + f_x_up];
                         const int iwy = spec_walls[bw + f_y_up];
                         const int iwz = spec_walls[bw + f_z_up];
