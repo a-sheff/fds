@@ -47,7 +47,7 @@ $\Gamma$ is the lapse rate (e.g., $\Gamma = -\SI{0.0098}{K/m}$ is the {\em adiab
 In this case $\bp_0$ and $\rho_0$ are derived from Eqs.~(\ref{pstrat}) and (\ref{state}), respectively.
 It can then be shown that for $\Gamma \ne 0$ the pressure stratification becomes
 \be
-   \bp_0(z) = p_\infty  \left( \frac{T_0(z)}{T_\infty} \right)^{\overline{W}g/\R \Gamma}
+   \bp_0(z) = p_\infty  \left( \frac{T_0(z)}{T_\infty} \right)^{-\overline{W}g/\R \Gamma}
    \label{pstrat2}
 \ee
 
@@ -192,7 +192,7 @@ The term ``open'' denotes a non-solid exterior boundary of the computational dom
 
 \subsubsection{Specified Mass Flux}
 
-Here, the mass flux of species $\alpha$, $\dot{m}_\alpha''$, is specified or computed as part of the overall solid phase calculation. To determine the mass fraction of species mixture $\alpha$ at the boundary, $Z_{\alpha,f}$, the following equations must be solved iteratively
+Here, the mass flux of species $\alpha$, $\dot{m}_\alpha''$, is specified or computed as part of the overall solid phase calculation. To determine the mass fraction of species mixture $\alpha$ at the boundary, $Z_{\rm \alpha,w}$, the following equations must be solved iteratively
 \begin{gather}
 \label{eqn_total_mass_flux} \sum_\alpha \dot{m}_\alpha'' = \rho_{\rm w} u_n \\
 \label{eqn_spec_mass_flux}  \dot{m}_\alpha'' = u_n \rho_{\rm w} Z_{\rm \alpha,w} - (\rho D_\alpha)_{\rm w} \, \frac{Z_{\rm \alpha,g}-Z_{\rm \alpha,w}}{\dn/2}

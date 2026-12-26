@@ -64,7 +64,7 @@ If the summation term for the velocities being predicted in this time step is re
     \frac{\Delta {t^n}^2}{\rho_j L_j} \frac{{\sum_{j\in i} u^{n+1}_j A^n_j}-{\sum_{j\in k} u^{n+1}_j A^n_j}}{{\int_{\Omega_m} P \, \d V}}= \nonumber \\
   & u^{n}_j+ \frac{\Delta t^n}{\rho_j L_j}
   \left(\tilde{p}^{*\,n}_i-\tilde{p}^{*\,n}_k +  (\rho g \Delta z)_j + \Delta p_j \right) +
-  \frac{\Delta t^n K_j}{2 L_j}\left|u^{n+}_j\right| \left|u^{n-}_j\right| \label{HVACfullexpansion}
+  \frac{\Delta t^n K_j}{2 L_j}\left|u^{n+}_j\right| u^{n-}_j \label{HVACfullexpansion}
 \end{align}
 If node $i$ or node $k$ for duct $j$ in Eq.~(\ref{HVACfullexpansion}) is an internal duct node, then extrapolated pressures are not computed and the actual node pressure is solved for.
 Applying Eq.~(\ref{HVACfullexpansion}) to each duct results in a linear set of equations.
@@ -90,7 +90,7 @@ where $\alpha$ is a species being filtered and $E_\alpha$ is its removal efficie
 
 \subsection{Node Losses}
 
-Nodes in the HVAC systems can include inlet and outlets, tees, and other duct fittings. Each of these impose a flow loss ; however, as seen in Eq.~(\ref{HVACfullexpansion}), flow loss terms appear only in the equations for a duct.  This means losses that are physically associated with a node must be expressed numerically as equivalent losses in the ducts attached to the node.  The losses also need to be applied in a manner that represents the flow conditions within the node.  For example, if a tee has flow into one leg and out of two legs, it would not make sense to apply the loss to the upstream leg as there would be no way to distinguish losses due to any changes of the flow splitting in the downstream legs.  Loss terms are applied as follows:
+Nodes in the HVAC systems can include inlet and outlets, tees, and other duct fittings. Each of these imposes a flow loss; however, as seen in Eq.~(\ref{HVACfullexpansion}), flow loss terms appear only in the equations for a duct.  This means losses that are physically associated with a node must be expressed numerically as equivalent losses in the ducts attached to the node.  The losses also need to be applied in a manner that represents the flow conditions within the node.  For example, if a tee has flow into one leg and out of two legs, it would not make sense to apply the loss to the upstream leg as there would be no way to distinguish losses due to any changes of the flow splitting in the downstream legs.  Loss terms are applied as follows:
 
 \begin{enumerate}
 \item If there is no flow at the node, then each duct connected to the node is assigned the average of all the losses for flows to the duct from all other ducts.
@@ -124,9 +124,9 @@ A duct can contain a heating or cooling coil.  These either add or remove heat f
 
 With rare exceptions, walls, floors, and ceilings are not air tight.  Gaps around windows and doors and openings for electrical, mechanical, and other systems provide small flow paths through obstructions.  These flow paths can be modeled as an equivalent HVAC system where each leakage path is a single duct.  Two approaches are available for modeling leakage.
 
-In the first approach one or more surfaces in the domain are defined as being part of a leakage path between two pressure zones. An HVAC duct is created whose area is the leakage area and whose nodes are all wall cells belong to the surfaces that make up the leakage path. In this approach only the background pressure, $\bp_m$ , in each zone is used. of the duct is total leakage area and the terminal nodes of the duct can be considered the entire area of the surfaces defined as participating in that flow path. Since only the background pressure is used, this approach can only be used for leakage between pressure zones. 
+In the first approach one or more surfaces in the domain are defined as being part of a leakage path between two pressure zones. An HVAC duct is created whose area is the leakage area and whose nodes are all wall cells belong to the surfaces that make up the leakage path. In this approach only the background pressure, $\bp_m$, in each zone is used. The area of the duct is the total leakage area, and the terminal nodes of the duct represent the entire area of the surfaces defined as participating in that flow path. Since only the background pressure is used, this approach can only be used for leakage between pressure zones. 
 
-The second approach, a specific area is identified as the inlet and outlet for the leakage path. This approach is useful to represent small openings in known locations that are subgrid such as a the undercut beneath a typical interior door. Similar to the first approach an HVAC duct is created whose area is the leakage area and whose nodes are the wall cells belonging to the identified inlet and outlet regions. This approach uses the total pressure; therefore, it can be applied in cases where the inlet and outlet are in the same pressure zone. 
+In the second approach, a specific area is identified as the inlet and outlet for the leakage path. This approach is useful to represent small openings in known locations that are subgrid such as the undercut beneath a typical interior door. Similar to the first approach an HVAC duct is created whose area is the leakage area and whose nodes are the wall cells belonging to the identified inlet and outlet regions. This approach uses the total pressure; therefore, it can be applied in cases where the inlet and outlet are in the same pressure zone. 
 
 For more details see the FDS User's Guide~\cite{FDS_Users_Guide}.
 
@@ -141,7 +141,7 @@ Prior to updating the HVAC solution, the inlet conditions at each duct node are 
 \be \bar{\rho}_i = \frac{\sum\limits_{j} \rho_j \, A_j}{\sum\limits_{j} A_j}  \quad ; \quad
     \bar{Y}_{\alpha,i} = \frac{\sum\limits_{j} Y_{\alpha,j} \, \rho_j \, A_j}{\sum\limits_{j} \rho_j \, A_j}  \quad ; \quad
     \bar{P}_i = \frac{\sum\limits_{j} P_j \, A_j}{\sum\limits_{j} A_j}  \ee
-\be \bar{h}_i =  \frac{\sum\limits_{j} \rho_j \, A_j \, c_p(T_j,Y_j)}{\sum\limits_{j}  \rho_j \, A_j} \quad ; \quad
+\be \bar{h}_i =  \frac{\sum\limits_{j} \rho_j \, A_j \, c_p(T_j,Y_j) \, T_j}{\sum\limits_{j}  \rho_j \, A_j} \quad ; \quad
     \bar{T}_i = \frac{\bar{h}_i}{ c_p (\bar{T}_i,\bar{Y}_i)} \ee
 where $i$ is a duct node and $j$ are the gas cells adjacent to the node.
 
@@ -202,7 +202,7 @@ A challenge in fire simulation is that the system curve is a function of the pre
 
 In its default mode of operation, the HVAC solver does not account for mass storage in ducts. That is over a time step any mass and energy entering a duct, leaves the duct. An optional submodel can be invoked to account for this transport delay. This submodel divides a duct into cells of equal length $\Delta x$ and solves a one dimensional advection equations for mass and energy transport in the duct~\cite{Ralph:3}. In the discretization, temperature, specific heat, species mass fractions, and density are stored at cell centers. The velocity in duct is taken as the value obtained from the solution of Eq.~(\ref{HVACmass}) through Eq.~(\ref{HVACmomentum}). An explicit Runge-Kutta method is used with a Godunov upwinding scheme. Diffusive transport is ignored as this is generally a minor effect in an HVAC system. The species mass and energy conservation equations for updating cell $c$ in duct $j$ from timestep $n$ to $n+1$ are:
 
-\be (\rho \, Y_{\alpha})_c^{n+1}=  \rho_j \, u_j^n - \frac{\Delta t}{\Delta x} \, (\rho \, u)_j^n left(Y_{\alpha ,c}^n - Y_{\alpha ,c-1}^n ) \ee  
-\be (\rho \, h)_c^{n+1}=  \rho_j \, u_j^n - \frac{\Delta t}{\Delta x} \, (\rho \, u)_j^n left(h_c^n - h_{c-1}^n ) \ee  
+\be (\rho \, Y_{\alpha})_c^{n+1}=  (\rho \, Y_{\alpha})_c^n - \frac{\Delta t}{\Delta x} \, (\rho \, u)_j^n \left(Y_{\alpha ,c}^n - Y_{\alpha ,c-1}^n \right) \ee  
+\be (\rho \, h)_c^{n+1}=  (\rho \, h)_c^n - \frac{\Delta t}{\Delta x} \, (\rho \, u)_j^n \left(h_c^n - h_{c-1}^n \right) \ee  
 
 Updating duct conditions begins at the upwind duct node and marches over the duct length to the downwind duct node. Cell temperatures are extracted from the cell enthalpy $h_c$. This solution is done over groups of ducts that form a duct network basis. A duct network is a set of ducts and nodes that are interconnected via a flow path through HVAC components. The time step $\Delta t$ is taken as the minimum of the current simulation time step and the minimum value of $\frac{\Delta x_j}{2 u_j}$ over all ducts in the network. In the summation terms in Eq.~(\ref{HVACmass}) and Eq.~(\ref{HVACenergy}), the mass flow and enthalpy flow into a node from a discretized duct are obtained by integrating those flows using the values in the last cell over each time step taken.
