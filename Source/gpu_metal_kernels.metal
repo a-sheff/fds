@@ -167,7 +167,7 @@ kernel void fvdom_init_faces_fp32(
         const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
         const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
         const uint c = ix + p.ibar * (iy + p.jbar * iz);
-        const int iw = cell_wall[6u * c + f_x_up];
+        const int iw = cell_wall[6ul * (ulong)c + f_x_up];
         float val = p.il_ghost_hi;
         if (iw != 0) {
             const uint u_iw = uint(abs(iw));
@@ -183,7 +183,7 @@ kernel void fvdom_init_faces_fp32(
         const uint iy = (sy > 0) ? 0u : (p.jbar - 1u);
         const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
         const uint c = ix + p.ibar * (iy + p.jbar * iz);
-        const int iw = cell_wall[6u * c + f_y_up];
+        const int iw = cell_wall[6ul * (ulong)c + f_y_up];
         float val = p.il_ghost_hi;
         if (iw != 0) {
             const uint u_iw = uint(abs(iw));
@@ -199,7 +199,7 @@ kernel void fvdom_init_faces_fp32(
         const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
         const uint iz = (sz > 0) ? 0u : (p.kbar - 1u);
         const uint c = ix + p.ibar * (iy + p.jbar * iz);
-        const int iw = cell_wall[6u * c + f_z_up];
+        const int iw = cell_wall[6ul * (ulong)c + f_z_up];
         float val = p.il_ghost_hi;
         if (iw != 0) {
             const uint u_iw = uint(abs(iw));
@@ -245,7 +245,7 @@ kernel void fvdom_init_faces_df64(
         const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
         const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
         const uint c = ix + p.ibar * (iy + p.jbar * iz);
-        const int iw = cell_wall[6u * c + f_x_up];
+        const int iw = cell_wall[6ul * (ulong)c + f_x_up];
         df64 val = il_ghost;
         if (iw != 0) {
             const uint u_iw = uint(abs(iw));
@@ -261,7 +261,7 @@ kernel void fvdom_init_faces_df64(
         const uint iy = (sy > 0) ? 0u : (p.jbar - 1u);
         const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
         const uint c = ix + p.ibar * (iy + p.jbar * iz);
-        const int iw = cell_wall[6u * c + f_y_up];
+        const int iw = cell_wall[6ul * (ulong)c + f_y_up];
         df64 val = il_ghost;
         if (iw != 0) {
             const uint u_iw = uint(abs(iw));
@@ -277,7 +277,7 @@ kernel void fvdom_init_faces_df64(
         const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
         const uint iz = (sz > 0) ? 0u : (p.kbar - 1u);
         const uint c = ix + p.ibar * (iy + p.jbar * iz);
-        const int iw = cell_wall[6u * c + f_z_up];
+        const int iw = cell_wall[6ul * (ulong)c + f_z_up];
         df64 val = il_ghost;
         if (iw != 0) {
             const uint u_iw = uint(abs(iw));
@@ -422,9 +422,9 @@ kernel void fvdom_sweep_fp32(
                     const float src = rte_source[c];
 
                     if (p.has_internal_walls != 0u) {
-                        const int iwx = cell_wall[6u * c + f_x_up];
-                        const int iwy = cell_wall[6u * c + f_y_up];
-                        const int iwz = cell_wall[6u * c + f_z_up];
+                        const int iwx = cell_wall[6ul * (ulong)c + f_x_up];
+                        const int iwy = cell_wall[6ul * (ulong)c + f_y_up];
+                        const int iwz = cell_wall[6ul * (ulong)c + f_z_up];
                         if (iwx != 0 && uint(abs(iwx)) > p.n_ext_wall) xu = wall_emit[uint(abs(iwx)) - 1u];
                         if (iwy != 0 && uint(abs(iwy)) > p.n_ext_wall) yu = wall_emit[uint(abs(iwy)) - 1u];
                         if (iwz != 0 && uint(abs(iwz)) > p.n_ext_wall) zu = wall_emit[uint(abs(iwz)) - 1u];
@@ -522,7 +522,7 @@ kernel void fvdom_sweep_fp32(
 
                     // Capture downwind wall intensities (solid face or open-boundary cell intensity)
                     if (p.has_internal_walls != 0u || ux == p.ibar - 1u) {
-                        const int iwx_dn = cell_wall[6u * c + f_x_dn];
+                        const int iwx_dn = cell_wall[6ul * (ulong)c + f_x_dn];
                         if (iwx_dn != 0) {
                             const uint u_iw = uint(abs(iwx_dn));
                             wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
@@ -530,7 +530,7 @@ kernel void fvdom_sweep_fp32(
                         }
                     }
                     if (p.has_internal_walls != 0u || uy == p.jbar - 1u) {
-                        const int iwy_dn = cell_wall[6u * c + f_y_dn];
+                        const int iwy_dn = cell_wall[6ul * (ulong)c + f_y_dn];
                         if (iwy_dn != 0) {
                             const uint u_iw = uint(abs(iwy_dn));
                             wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
@@ -538,7 +538,7 @@ kernel void fvdom_sweep_fp32(
                         }
                     }
                     if (p.has_internal_walls != 0u || uz == p.kbar - 1u) {
-                        const int iwz_dn = cell_wall[6u * c + f_z_dn];
+                        const int iwz_dn = cell_wall[6ul * (ulong)c + f_z_dn];
                         if (iwz_dn != 0) {
                             const uint u_iw = uint(abs(iwz_dn));
                             wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
@@ -728,9 +728,9 @@ kernel void fvdom_sweep_df64(
                     const df64 src = rte_source[c];
 
                     if (p.has_internal_walls != 0u) {
-                        const int iwx = cell_wall[6u * c + f_x_up];
-                        const int iwy = cell_wall[6u * c + f_y_up];
-                        const int iwz = cell_wall[6u * c + f_z_up];
+                        const int iwx = cell_wall[6ul * (ulong)c + f_x_up];
+                        const int iwy = cell_wall[6ul * (ulong)c + f_y_up];
+                        const int iwz = cell_wall[6ul * (ulong)c + f_z_up];
                         if (iwx != 0 && uint(abs(iwx)) > p.n_ext_wall) xu = wall_emit[uint(abs(iwx)) - 1u];
                         if (iwy != 0 && uint(abs(iwy)) > p.n_ext_wall) yu = wall_emit[uint(abs(iwy)) - 1u];
                         if (iwz != 0 && uint(abs(iwz)) > p.n_ext_wall) zu = wall_emit[uint(abs(iwz)) - 1u];
@@ -753,7 +753,7 @@ kernel void fvdom_sweep_df64(
                         if (p.rad_diff_scheme == 3u && kap.x > p.two_eps) {
                             const df64 cx_i = df_mul(dx_i, ang.rdlx);
                             const df64 kx = df_mul(kap, cx_i);
-                            if (kx.x >= p.f_exp_weight_max) {
+                            if (!isfinite(kx.x) || kx.x >= p.f_exp_weight_max) {
                                 const df64 tau = df_div(kx, df64(p.rdtau_exp_weight, 0.0f));
                                 fm1x = (!isfinite(tau.x) || tau.x >= 1.0e20f)
                                      ? df64(0.0f, 0.0f)
@@ -766,7 +766,7 @@ kernel void fvdom_sweep_df64(
                             }
 
                             const df64 ky = df_mul(kap, cy_j);
-                            if (ky.x >= p.f_exp_weight_max) {
+                            if (!isfinite(ky.x) || ky.x >= p.f_exp_weight_max) {
                                 const df64 tau = df_div(ky, df64(p.rdtau_exp_weight, 0.0f));
                                 fm1y = (!isfinite(tau.x) || tau.x >= 1.0e20f)
                                      ? df64(0.0f, 0.0f)
@@ -779,7 +779,7 @@ kernel void fvdom_sweep_df64(
                             }
 
                             const df64 kz = df_mul(kap, cz_k);
-                            if (kz.x >= p.f_exp_weight_max) {
+                            if (!isfinite(kz.x) || kz.x >= p.f_exp_weight_max) {
                                 const df64 tau = df_div(kz, df64(p.rdtau_exp_weight, 0.0f));
                                 fm1z = (!isfinite(tau.x) || tau.x >= 1.0e20f)
                                      ? df64(0.0f, 0.0f)
@@ -838,7 +838,7 @@ kernel void fvdom_sweep_df64(
                     }
 
                     if (p.has_internal_walls != 0u || ux == p.ibar - 1u) {
-                        const int iwx_dn = cell_wall[6u * c + f_x_dn];
+                        const int iwx_dn = cell_wall[6ul * (ulong)c + f_x_dn];
                         if (iwx_dn != 0) {
                             const uint u_iw = uint(abs(iwx_dn));
                             wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
@@ -846,7 +846,7 @@ kernel void fvdom_sweep_df64(
                         }
                     }
                     if (p.has_internal_walls != 0u || uy == p.jbar - 1u) {
-                        const int iwy_dn = cell_wall[6u * c + f_y_dn];
+                        const int iwy_dn = cell_wall[6ul * (ulong)c + f_y_dn];
                         if (iwy_dn != 0) {
                             const uint u_iw = uint(abs(iwy_dn));
                             wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
@@ -854,7 +854,7 @@ kernel void fvdom_sweep_df64(
                         }
                     }
                     if (p.has_internal_walls != 0u || uz == p.kbar - 1u) {
-                        const int iwz_dn = cell_wall[6u * c + f_z_dn];
+                        const int iwz_dn = cell_wall[6ul * (ulong)c + f_z_dn];
                         if (iwz_dn != 0) {
                             const uint u_iw = uint(abs(iwz_dn));
                             wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =

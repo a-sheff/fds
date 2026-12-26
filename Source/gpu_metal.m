@@ -268,7 +268,7 @@ static const char *kFallbackMetalSource =
 "        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);\n"
 "        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);\n"
 "        const uint c = ix + p.ibar * (iy + p.jbar * iz);\n"
-"        const int iw = cell_wall[6u * c + f_x_up];\n"
+"        const int iw = cell_wall[6ul * (ulong)c + f_x_up];\n"
 "        float val = p.il_ghost_hi;\n"
 "        if (iw != 0) {\n"
 "            const uint u_iw = uint(abs(iw));\n"
@@ -284,7 +284,7 @@ static const char *kFallbackMetalSource =
 "        const uint iy = (sy > 0) ? 0u : (p.jbar - 1u);\n"
 "        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);\n"
 "        const uint c = ix + p.ibar * (iy + p.jbar * iz);\n"
-"        const int iw = cell_wall[6u * c + f_y_up];\n"
+"        const int iw = cell_wall[6ul * (ulong)c + f_y_up];\n"
 "        float val = p.il_ghost_hi;\n"
 "        if (iw != 0) {\n"
 "            const uint u_iw = uint(abs(iw));\n"
@@ -300,7 +300,7 @@ static const char *kFallbackMetalSource =
 "        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);\n"
 "        const uint iz = (sz > 0) ? 0u : (p.kbar - 1u);\n"
 "        const uint c = ix + p.ibar * (iy + p.jbar * iz);\n"
-"        const int iw = cell_wall[6u * c + f_z_up];\n"
+"        const int iw = cell_wall[6ul * (ulong)c + f_z_up];\n"
 "        float val = p.il_ghost_hi;\n"
 "        if (iw != 0) {\n"
 "            const uint u_iw = uint(abs(iw));\n"
@@ -346,7 +346,7 @@ static const char *kFallbackMetalSource =
 "        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);\n"
 "        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);\n"
 "        const uint c = ix + p.ibar * (iy + p.jbar * iz);\n"
-"        const int iw = cell_wall[6u * c + f_x_up];\n"
+"        const int iw = cell_wall[6ul * (ulong)c + f_x_up];\n"
 "        df64 val = il_ghost;\n"
 "        if (iw != 0) {\n"
 "            const uint u_iw = uint(abs(iw));\n"
@@ -362,7 +362,7 @@ static const char *kFallbackMetalSource =
 "        const uint iy = (sy > 0) ? 0u : (p.jbar - 1u);\n"
 "        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);\n"
 "        const uint c = ix + p.ibar * (iy + p.jbar * iz);\n"
-"        const int iw = cell_wall[6u * c + f_y_up];\n"
+"        const int iw = cell_wall[6ul * (ulong)c + f_y_up];\n"
 "        df64 val = il_ghost;\n"
 "        if (iw != 0) {\n"
 "            const uint u_iw = uint(abs(iw));\n"
@@ -378,7 +378,7 @@ static const char *kFallbackMetalSource =
 "        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);\n"
 "        const uint iz = (sz > 0) ? 0u : (p.kbar - 1u);\n"
 "        const uint c = ix + p.ibar * (iy + p.jbar * iz);\n"
-"        const int iw = cell_wall[6u * c + f_z_up];\n"
+"        const int iw = cell_wall[6ul * (ulong)c + f_z_up];\n"
 "        df64 val = il_ghost;\n"
 "        if (iw != 0) {\n"
 "            const uint u_iw = uint(abs(iw));\n"
@@ -523,9 +523,9 @@ static const char *kFallbackMetalSource =
 "                    const float src = rte_source[c];\n"
 "\n"
 "                    if (p.has_internal_walls != 0u) {\n"
-"                        const int iwx = cell_wall[6u * c + f_x_up];\n"
-"                        const int iwy = cell_wall[6u * c + f_y_up];\n"
-"                        const int iwz = cell_wall[6u * c + f_z_up];\n"
+"                        const int iwx = cell_wall[6ul * (ulong)c + f_x_up];\n"
+"                        const int iwy = cell_wall[6ul * (ulong)c + f_y_up];\n"
+"                        const int iwz = cell_wall[6ul * (ulong)c + f_z_up];\n"
 "                        if (iwx != 0 && uint(abs(iwx)) > p.n_ext_wall) xu = wall_emit[uint(abs(iwx)) - 1u];\n"
 "                        if (iwy != 0 && uint(abs(iwy)) > p.n_ext_wall) yu = wall_emit[uint(abs(iwy)) - 1u];\n"
 "                        if (iwz != 0 && uint(abs(iwz)) > p.n_ext_wall) zu = wall_emit[uint(abs(iwz)) - 1u];\n"
@@ -623,7 +623,7 @@ static const char *kFallbackMetalSource =
 "\n"
 "                    // Capture downwind wall intensities (solid face or open-boundary cell intensity)\n"
 "                    if (p.has_internal_walls != 0u || ux == p.ibar - 1u) {\n"
-"                        const int iwx_dn = cell_wall[6u * c + f_x_dn];\n"
+"                        const int iwx_dn = cell_wall[6ul * (ulong)c + f_x_dn];\n"
 "                        if (iwx_dn != 0) {\n"
 "                            const uint u_iw = uint(abs(iwx_dn));\n"
 "                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =\n"
@@ -631,7 +631,7 @@ static const char *kFallbackMetalSource =
 "                        }\n"
 "                    }\n"
 "                    if (p.has_internal_walls != 0u || uy == p.jbar - 1u) {\n"
-"                        const int iwy_dn = cell_wall[6u * c + f_y_dn];\n"
+"                        const int iwy_dn = cell_wall[6ul * (ulong)c + f_y_dn];\n"
 "                        if (iwy_dn != 0) {\n"
 "                            const uint u_iw = uint(abs(iwy_dn));\n"
 "                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =\n"
@@ -639,7 +639,7 @@ static const char *kFallbackMetalSource =
 "                        }\n"
 "                    }\n"
 "                    if (p.has_internal_walls != 0u || uz == p.kbar - 1u) {\n"
-"                        const int iwz_dn = cell_wall[6u * c + f_z_dn];\n"
+"                        const int iwz_dn = cell_wall[6ul * (ulong)c + f_z_dn];\n"
 "                        if (iwz_dn != 0) {\n"
 "                            const uint u_iw = uint(abs(iwz_dn));\n"
 "                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =\n"
@@ -829,9 +829,9 @@ static const char *kFallbackMetalSource =
 "                    const df64 src = rte_source[c];\n"
 "\n"
 "                    if (p.has_internal_walls != 0u) {\n"
-"                        const int iwx = cell_wall[6u * c + f_x_up];\n"
-"                        const int iwy = cell_wall[6u * c + f_y_up];\n"
-"                        const int iwz = cell_wall[6u * c + f_z_up];\n"
+"                        const int iwx = cell_wall[6ul * (ulong)c + f_x_up];\n"
+"                        const int iwy = cell_wall[6ul * (ulong)c + f_y_up];\n"
+"                        const int iwz = cell_wall[6ul * (ulong)c + f_z_up];\n"
 "                        if (iwx != 0 && uint(abs(iwx)) > p.n_ext_wall) xu = wall_emit[uint(abs(iwx)) - 1u];\n"
 "                        if (iwy != 0 && uint(abs(iwy)) > p.n_ext_wall) yu = wall_emit[uint(abs(iwy)) - 1u];\n"
 "                        if (iwz != 0 && uint(abs(iwz)) > p.n_ext_wall) zu = wall_emit[uint(abs(iwz)) - 1u];\n"
@@ -854,7 +854,7 @@ static const char *kFallbackMetalSource =
 "                        if (p.rad_diff_scheme == 3u && kap.x > p.two_eps) {\n"
 "                            const df64 cx_i = df_mul(dx_i, ang.rdlx);\n"
 "                            const df64 kx = df_mul(kap, cx_i);\n"
-"                            if (kx.x >= p.f_exp_weight_max) {\n"
+"                            if (!isfinite(kx.x) || kx.x >= p.f_exp_weight_max) {\n"
 "                                const df64 tau = df_div(kx, df64(p.rdtau_exp_weight, 0.0f));\n"
 "                                fm1x = (!isfinite(tau.x) || tau.x >= 1.0e20f)\n"
 "                                     ? df64(0.0f, 0.0f)\n"
@@ -867,7 +867,7 @@ static const char *kFallbackMetalSource =
 "                            }\n"
 "\n"
 "                            const df64 ky = df_mul(kap, cy_j);\n"
-"                            if (ky.x >= p.f_exp_weight_max) {\n"
+"                            if (!isfinite(ky.x) || ky.x >= p.f_exp_weight_max) {\n"
 "                                const df64 tau = df_div(ky, df64(p.rdtau_exp_weight, 0.0f));\n"
 "                                fm1y = (!isfinite(tau.x) || tau.x >= 1.0e20f)\n"
 "                                     ? df64(0.0f, 0.0f)\n"
@@ -880,7 +880,7 @@ static const char *kFallbackMetalSource =
 "                            }\n"
 "\n"
 "                            const df64 kz = df_mul(kap, cz_k);\n"
-"                            if (kz.x >= p.f_exp_weight_max) {\n"
+"                            if (!isfinite(kz.x) || kz.x >= p.f_exp_weight_max) {\n"
 "                                const df64 tau = df_div(kz, df64(p.rdtau_exp_weight, 0.0f));\n"
 "                                fm1z = (!isfinite(tau.x) || tau.x >= 1.0e20f)\n"
 "                                     ? df64(0.0f, 0.0f)\n"
@@ -939,7 +939,7 @@ static const char *kFallbackMetalSource =
 "                    }\n"
 "\n"
 "                    if (p.has_internal_walls != 0u || ux == p.ibar - 1u) {\n"
-"                        const int iwx_dn = cell_wall[6u * c + f_x_dn];\n"
+"                        const int iwx_dn = cell_wall[6ul * (ulong)c + f_x_dn];\n"
 "                        if (iwx_dn != 0) {\n"
 "                            const uint u_iw = uint(abs(iwx_dn));\n"
 "                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =\n"
@@ -947,7 +947,7 @@ static const char *kFallbackMetalSource =
 "                        }\n"
 "                    }\n"
 "                    if (p.has_internal_walls != 0u || uy == p.jbar - 1u) {\n"
-"                        const int iwy_dn = cell_wall[6u * c + f_y_dn];\n"
+"                        const int iwy_dn = cell_wall[6ul * (ulong)c + f_y_dn];\n"
 "                        if (iwy_dn != 0) {\n"
 "                            const uint u_iw = uint(abs(iwy_dn));\n"
 "                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =\n"
@@ -955,7 +955,7 @@ static const char *kFallbackMetalSource =
 "                        }\n"
 "                    }\n"
 "                    if (p.has_internal_walls != 0u || uz == p.kbar - 1u) {\n"
-"                        const int iwz_dn = cell_wall[6u * c + f_z_dn];\n"
+"                        const int iwz_dn = cell_wall[6ul * (ulong)c + f_z_dn];\n"
 "                        if (iwz_dn != 0) {\n"
 "                            const uint u_iw = uint(abs(iwz_dn));\n"
 "                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =\n"
@@ -1366,6 +1366,10 @@ int fds_gpu_metal_fvdom_sweep(
             uint32_t u_i = (uint32_t)ibar;
             uint32_t u_j = (uint32_t)jbar;
             uint32_t u_k = (uint32_t)kbar;
+            uint64_t ij64 = (uint64_t)u_i * (uint64_t)u_j;
+            if (ij64 == 0ULL || ij64 > (uint64_t)UINT32_MAX) break;
+            uint64_t ncells64 = ij64 * (uint64_t)u_k;
+            if (ncells64 == 0ULL || ncells64 > (uint64_t)UINT32_MAX) break;
             if (!ensure_tile_schedule(u_i, u_j, u_k)) break;
 
             FvdomParamsHost p;
@@ -1411,8 +1415,6 @@ int fds_gpu_metal_fvdom_sweep(
             p.n_uiid_sg = 8u * n_simd_max;
 
             size_t elem_sz = fp32_mode ? sizeof(float) : (2u * sizeof(float));
-            uint64_t ncells64 = (uint64_t)u_i * (uint64_t)u_j * (uint64_t)u_k;
-            if (ncells64 == 0ULL || ncells64 > (uint64_t)UINT32_MAX) break;
             if ((uint64_t)xf_acc > (uint64_t)SIZE_MAX / elem_sz ||
                 (uint64_t)yf_acc > (uint64_t)SIZE_MAX / elem_sz ||
                 (uint64_t)zf_acc > (uint64_t)SIZE_MAX / elem_sz) break;
