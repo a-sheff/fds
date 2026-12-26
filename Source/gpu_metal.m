@@ -1411,14 +1411,24 @@ int fds_gpu_metal_fvdom_sweep(
             p.n_uiid_sg = 8u * n_simd_max;
 
             size_t elem_sz = fp32_mode ? sizeof(float) : (2u * sizeof(float));
-            size_t ncells = (size_t)u_i * (size_t)u_j * (size_t)u_k;
+            uint64_t ncells64 = (uint64_t)u_i * (uint64_t)u_j * (uint64_t)u_k;
+            if (ncells64 == 0ULL || ncells64 > (uint64_t)UINT32_MAX) break;
+            if ((uint64_t)xf_acc > (uint64_t)SIZE_MAX / elem_sz ||
+                (uint64_t)yf_acc > (uint64_t)SIZE_MAX / elem_sz ||
+                (uint64_t)zf_acc > (uint64_t)SIZE_MAX / elem_sz) break;
+            if ((uint64_t)p.n_uiid_sg > (uint64_t)SIZE_MAX / elem_sz / ncells64) break;
+            size_t ncells = (size_t)ncells64;
+            uint64_t wcap_cnt64 = 1ULL;
+            if (n_wall_tot > 0) {
+                if ((uint64_t)na > (uint64_t)SIZE_MAX / elem_sz / (uint64_t)n_wall_tot) break;
+                wcap_cnt64 = (uint64_t)na * (uint64_t)n_wall_tot;
+            }
             if (!get_buffer_internal(FDS_BUF_XF, (size_t)xf_acc * elem_sz)) break;
             if (!get_buffer_internal(FDS_BUF_YF, (size_t)yf_acc * elem_sz)) break;
             if (!get_buffer_internal(FDS_BUF_ZF, (size_t)zf_acc * elem_sz)) break;
             if (!get_buffer_internal(FDS_BUF_UIID_SG, (size_t)p.n_uiid_sg * ncells * elem_sz)) break;
             if (!get_buffer_internal(FDS_BUF_UIID_OUT, ncells * elem_sz)) break;
-            size_t wcap_cnt = (n_wall_tot > 0) ? ((size_t)na * (size_t)n_wall_tot) : 1u;
-            if (!get_buffer_internal(FDS_BUF_WCAP, wcap_cnt * elem_sz)) break;
+            if (!get_buffer_internal(FDS_BUF_WCAP, (size_t)wcap_cnt64 * elem_sz)) break;
             if (!get_buffer_internal(FDS_BUF_WEMIT, ((n_wall_tot > 0) ? (size_t)n_wall_tot : 1u) * elem_sz)) break;
             if (!get_buffer_internal(FDS_BUF_EW, (size_t)(2u * (n_ew + 1u)) * elem_sz)) break;
 
