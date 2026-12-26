@@ -222,6 +222,10 @@ WRITE(6,*) ' SLCF file? Enter 2'
 WRITE(6,*) ' BNDF file? Enter 3'
 
 READ(LU_IN,*) IFILE
+IF (IFILE < 1 .OR. IFILE > 3) THEN
+   WRITE(6,*) '*** Fatal error: File type must be 1 (PL3D), 2 (SLCF), or 3 (BNDF), got ', IFILE
+   STOP
+ENDIF
  
 ! Get sampling factor for data
 
@@ -229,6 +233,10 @@ WRITE(6,*) ' Enter Sampling Factor for Data?'
 WRITE(6,*) ' (1 for all data, 2 for every other point, etc.)'
 
 READ(LU_IN,*) NSAM
+IF (NSAM < 1) THEN
+   WRITE(6,*) '*** Fatal error: Sampling factor NSAM must be >= 1, got ', NSAM
+   STOP
+ENDIF
  
 ! Determine whether to limit domain size
 
