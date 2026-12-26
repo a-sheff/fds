@@ -12823,6 +12823,8 @@ Keyword                                         & Type         & Description    
 \ct{FLUX_LIMITER}                               & Integer      & Section~\ref{info:flux_limiters}        &              & 2                 \\ \hline
 \ct{FREEZE_VELOCITY}                            & Logical      & Section~\ref{info:freeze_velocity}      &              & \ct{F}           \\ \hline
 \ct{GAMMA}                                      & Real         & Section~\ref{gas_species_props}         &              & 1.4               \\ \hline
+%\ct{GPU_MIN_CELLS}                              & Integer      & Minimum mesh cell count for GPU offload &              & 4096              \\ \hline
+%\ct{GPU_RADI_FP32}                              & Logical      & Allow FP32 FVM radiation sweep on GPU   &              & \ct{F}            \\ \hline
 \ct{GRAVITATIONAL_DEPOSITION}                   & Logical      & Section~\ref{info:deposition}           &              & \ct{T}           \\ \hline
 \ct{GRAVITATIONAL_SETTLING}                     & Logical      & Section~\ref{info:deposition}           &              & \ct{T}           \\ \hline
 \ct{GVEC(3)}                                    & Real Array   & Section~\ref{info:GVEC}                 & \unit{m/s^2} & 0,0,-9.81 \rule{0pt}{2.3ex} \\ \hline
@@ -12849,6 +12851,7 @@ Keyword                                         & Type         & Description    
 \ct{NO_PRESSURE_ZONES}                          & Logical      & Section~\ref{info:filling_zones}        &              & \ct{F}           \\ \hline
 \ct{NORTH_BEARING}                              & Real         & Section~\ref{info:earth}                & deg.         &                   \\ \hline
 \ct{NUCLEATION_SITES}                           & Real         & Section~\ref{info:condensation}         & \unit{\#/m^3} & \num{1e7} \rule{0pt}{2.3ex} \\ \hline
+%\ct{OMP_TARGET_OFFLOAD}                         & Logical      & Enable OpenMP target GPU offload        &              & \ct{T}\,(target),\,\ct{F} \\ \hline
 \ct{ORIGIN_LAT}                                 & Real         & Section~\ref{info:earth}                & degrees      &                   \\ \hline
 \ct{ORIGIN_LON}                                 & Real         & Section~\ref{info:earth}                & degrees      &                   \\ \hline
 \ct{OVERWRITE}                                  & Logical      & Section~\ref{info:OVERWRITE}            &              & \ct{T}           \\ \hline
@@ -12889,6 +12892,7 @@ Keyword                                         & Type         & Description    
 \ct{TURBULENCE_MODEL}                           & Character    & Section~\ref{info:LES}                  &             & \ct{'DEARDORFF'} \\ \hline
 \ct{TURBULENT_DEPOSITION}                       & Logical      & Section~\ref{info:deposition}           &             & \ct{T}           \\ \hline
 \ct{UNFREEZE_TIME}                              & Real         & Section~\ref{info:FREZ}                 &             &                  \\ \hline
+%\ct{USE_GPU}                                    & Logical      & Enable runtime GPU offload              &             & \ct{T}           \\ \hline
 \ct{VERBOSE}                                    & Logical      & Section~\ref{out:file}                  &             & \ct{F}            \\ \hline
 \ct{VISIBILITY_FACTOR}                          & Real         & Section~\ref{info:visibility}           &             & 3                 \\ \hline
 \ct{VN_MAX}                                     & Real         & Section~\ref{info:VN}                   &             & 1.0               \\ \hline
