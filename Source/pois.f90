@@ -1380,7 +1380,7 @@ REAL(EB) XT(LDIMX*N,M)
 REAL(EB) C(M)
 REAL(EB) WSAVE(M+15)
 REAL(EB) X(LDIMX*N,M)
-INTEGER :: MM1, MS2, I, J, JC
+INTEGER :: MM1, MS2, I, J, JC, I_BLK, I_END
 
 !     TPOSE = .TRUE. IF TRANSFORMING SECOND INDEX (SO TRANSPOSE)
 !           = .FALSE. IF TRANSFORMING THIRD INDEX
@@ -1391,23 +1391,31 @@ SCALE=SCALE*SQRT(0.5_EB)
 IF (TPOSE) THEN
   CALL VCOST1(L,M,N,LDIMX,MS2,C,XT,X)
 ELSE
-  DO  I=1,LDIMX*N
-    XT(I,M)=  X(I,1)-X(I,M)
-    XT(I,1) = X(I,1)+X(I,M)
-  ENDDO
-  DO  J=2,MS2
-    JC = M+1-J
-    DO  I=1,LDIMX*N
-      XT(I,M) = XT(I,M)+C(JC)*(X(I,J)-X(I,JC))
-      XT(I,J) =  (X(I,J)+X(I,JC))-(C(J)*(X(I,J)-X(I,JC)))
-      XT(I,JC) = (X(I,J)+X(I,JC))+(C(J)*(X(I,J)-X(I,JC)))
+  !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I_BLK,I_END,I,J,JC) IF(LDIMX*N*M>=32768)
+  DO I_BLK=1,LDIMX*N,64
+    I_END = MIN(I_BLK+63,LDIMX*N)
+    !$OMP SIMD
+    DO I=I_BLK,I_END
+      XT(I,M) = X(I,1)-X(I,M)
+      XT(I,1) = X(I,1)+X(I,M)
     ENDDO
-  ENDDO
-  IF (MOD(M,2)/=0) THEN
-    DO  I=1,LDIMX*N
-      XT(I,MS2+1) = 2._EB*X(I,MS2+1)
+    DO J=2,MS2
+      JC = M+1-J
+      !$OMP SIMD
+      DO I=I_BLK,I_END
+        XT(I,M) = XT(I,M)+C(JC)*(X(I,J)-X(I,JC))
+        XT(I,J) = (X(I,J)+X(I,JC))-(C(J)*(X(I,J)-X(I,JC)))
+        XT(I,JC) = (X(I,J)+X(I,JC))+(C(J)*(X(I,J)-X(I,JC)))
+      ENDDO
     ENDDO
-  ENDIF
+    IF (MOD(M,2)/=0) THEN
+      !$OMP SIMD
+      DO I=I_BLK,I_END
+        XT(I,MS2+1) = 2._EB*X(I,MS2+1)
+      ENDDO
+    ENDIF
+  ENDDO
+  !$OMP END PARALLEL DO
 ENDIF
 IF (M>3) THEN
   CALL VRFFTF (LDIMX*N,MM1,XT,LDIMX*N,X,WSAVE)
@@ -1455,38 +1463,30 @@ REAL(EB)  XT(LDIMX,N,M)
 REAL(EB)   X(LDIMX,M,N)
 INTEGER :: K, I, J, JC
 
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,K) IF(L*N>=16384)
-DO  K=1,N
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,JC,K) IF(L*M*N>=32768)
+DO K=1,N
   !$OMP SIMD
-  DO  I=1,L
-    XT(I,K,M)=X(I,1,K)-X(I,M,K)
+  DO I=1,L
+    XT(I,K,M) = X(I,1,K)-X(I,M,K)
     XT(I,K,1) = X(I,1,K)+X(I,M,K)
   ENDDO
-ENDDO
-!$OMP END PARALLEL DO
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,JC,K) IF(L*M*N>=16384)
-DO  J=2,MS2
-  JC = M+1-J
-  DO  K=1,N
+  DO J=2,MS2
+    JC = M+1-J
     !$OMP SIMD
-    DO  I=1,L
+    DO I=1,L
       XT(I,K,M) = XT(I,K,M)+C(JC)*(X(I,J,K)-X(I,JC,K))
-      XT(I,K,J) =  (X(I,J,K)+X(I,JC,K))-(C(J)*(X(I,J,K)-X(I,JC,K)))
+      XT(I,K,J) = (X(I,J,K)+X(I,JC,K))-(C(J)*(X(I,J,K)-X(I,JC,K)))
       XT(I,K,JC) = (X(I,J,K)+X(I,JC,K))+(C(J)*(X(I,J,K)-X(I,JC,K)))
     ENDDO
   ENDDO
-ENDDO
-!$OMP END PARALLEL DO
-IF (MOD(M,2)/=0) THEN
-  !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,K) IF(L*N>=16384)
-  DO  K=1,N
+  IF (MOD(M,2)/=0) THEN
     !$OMP SIMD
-    DO  I=1,L
+    DO I=1,L
       XT(I,K,MS2+1) = 2._EB*X(I,MS2+1,K)
     ENDDO
-  ENDDO
-  !$OMP END PARALLEL DO
-ENDIF
+  ENDIF
+ENDDO
+!$OMP END PARALLEL DO
 RETURN
 END SUBROUTINE VCOST1
 

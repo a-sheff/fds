@@ -307,7 +307,7 @@ END SELECT SELECT_TURB
 
 ! Average squared face velocities to match the kinetic energy gradient in the rotational advection stencil.
 
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(U2,V2,W2) IF(N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS>=256)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(U2,V2,W2) IF(IBAR*JBAR*KBAR>=4096)
 DO K=1,KBAR
    DO J=1,JBAR
       !$OMP SIMD PRIVATE(U2,V2,W2)

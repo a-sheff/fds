@@ -1716,7 +1716,7 @@ IF (IS_SCHUR) THEN
       MATCHED = .TRUE.
       CACHE_S_CMP: DO J = 1, NP
          DO I = 1, NP
-            IF (ABS(SCHUR_S(I,J) - CACHE_S(I,J)) > 0._EB) THEN
+            IF (.NOT.(ABS(SCHUR_S(I,J) - CACHE_S(I,J)) <= 0._EB)) THEN
                MATCHED = .FALSE.
                EXIT CACHE_S_CMP
             ENDIF
@@ -1779,7 +1779,7 @@ IF (USE_CACHE .AND. CACHE_VALID .AND. CACHE_N == N) THEN
    MATCHED = .TRUE.
    CACHE_CMP: DO J = 1, N
       DO I = 1, N
-         IF (ABS(A(I,J) - CACHE_A(I,J)) > 0._EB) THEN
+         IF (.NOT.(ABS(A(I,J) - CACHE_A(I,J)) <= 0._EB)) THEN
             MATCHED = .FALSE.
             EXIT CACHE_CMP
          ENDIF
@@ -1855,7 +1855,7 @@ DO K = 1, N
       ENDIF
    ENDDO
    IPIV(K) = PIV
-   IF (MAX_VAL <= TWENTY_EPSILON_EB) THEN
+   IF (.NOT.(MAX_VAL > TINY_EB)) THEN
       IERR = K
       RETURN
    ENDIF

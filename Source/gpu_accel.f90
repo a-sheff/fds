@@ -396,8 +396,8 @@ IF (UPLOAD_STATIC) THEN
    !$OMP END PARALLEL DO
 ENDIF
 
-RDLMAX_RDT = RDLANG_MAX*RDTAU_EW
-IF (RDLMAX_RDT <= 0._EB) RDLMAX_RDT = 1.E6_EB*RDTAU_EW
+RDLMAX_RDT = MIN(RDLANG_MAX*RDTAU_EW, 1.E20_EB)
+IF (RDLMAX_RDT <= 0._EB) RDLMAX_RDT = MIN(1.E6_EB*RDTAU_EW, 1.E20_EB)
 
 IF (FP32_MODE) THEN
    CALL C_F_POINTER(P_ANGLES,ANG_F,[NA])
@@ -427,17 +427,17 @@ IF (FP32_MODE) THEN
       ANG_F(I)%ADLY = REAL(ABS(DLY(N)),C_FLOAT)
       ANG_F(I)%ADLZ = REAL(ABS(DLZ(N)),C_FLOAT)
       IF (ABS(DLANG(1,N)) > TWO_EPSILON_EB) THEN
-         ANG_F(I)%RDLX = REAL(RDTAU_EW/ABS(DLANG(1,N)),C_FLOAT)
+         ANG_F(I)%RDLX = REAL(MIN(RDTAU_EW/ABS(DLANG(1,N)), 1.E20_EB),C_FLOAT)
       ELSE
          ANG_F(I)%RDLX = REAL(RDLMAX_RDT,C_FLOAT)
       ENDIF
       IF (ABS(DLANG(2,N)) > TWO_EPSILON_EB) THEN
-         ANG_F(I)%RDLY = REAL(RDTAU_EW/ABS(DLANG(2,N)),C_FLOAT)
+         ANG_F(I)%RDLY = REAL(MIN(RDTAU_EW/ABS(DLANG(2,N)), 1.E20_EB),C_FLOAT)
       ELSE
          ANG_F(I)%RDLY = REAL(RDLMAX_RDT,C_FLOAT)
       ENDIF
       IF (ABS(DLANG(3,N)) > TWO_EPSILON_EB) THEN
-         ANG_F(I)%RDLZ = REAL(RDTAU_EW/ABS(DLANG(3,N)),C_FLOAT)
+         ANG_F(I)%RDLZ = REAL(MIN(RDTAU_EW/ABS(DLANG(3,N)), 1.E20_EB),C_FLOAT)
       ELSE
          ANG_F(I)%RDLZ = REAL(RDLMAX_RDT,C_FLOAT)
       ENDIF
@@ -505,17 +505,17 @@ ELSE
       I = INT(OCT_CUR(OCT))
       ADLX_V = ABS(DLX(N)) ; ADLY_V = ABS(DLY(N)) ; ADLZ_V = ABS(DLZ(N))
       IF (ABS(DLANG(1,N)) > TWO_EPSILON_EB) THEN
-         RDLX_V = RDTAU_EW/ABS(DLANG(1,N))
+         RDLX_V = MIN(RDTAU_EW/ABS(DLANG(1,N)), 1.E20_EB)
       ELSE
          RDLX_V = RDLMAX_RDT
       ENDIF
       IF (ABS(DLANG(2,N)) > TWO_EPSILON_EB) THEN
-         RDLY_V = RDTAU_EW/ABS(DLANG(2,N))
+         RDLY_V = MIN(RDTAU_EW/ABS(DLANG(2,N)), 1.E20_EB)
       ELSE
          RDLY_V = RDLMAX_RDT
       ENDIF
       IF (ABS(DLANG(3,N)) > TWO_EPSILON_EB) THEN
-         RDLZ_V = RDTAU_EW/ABS(DLANG(3,N))
+         RDLZ_V = MIN(RDTAU_EW/ABS(DLANG(3,N)), 1.E20_EB)
       ELSE
          RDLZ_V = RDLMAX_RDT
       ENDIF
@@ -691,8 +691,8 @@ IF (RPI < -1._EB) RETURN
 IF (N_WALL_TOT > 0 .AND. SIZE(WALL_TYPE) < N_WALL_TOT) RETURN
 
 HAS_INT_WALLS = (N_WALL_TOT > N_EXT_WALL)
-RDLMAX_RDT = RDLANG_MAX*RDTAU_EW
-IF (RDLMAX_RDT <= 0._EB) RDLMAX_RDT = 1.E6_EB*RDTAU_EW
+RDLMAX_RDT = MIN(RDLANG_MAX*RDTAU_EW, 1.E20_EB)
+IF (RDLMAX_RDT <= 0._EB) RDLMAX_RDT = MIN(1.E6_EB*RDTAU_EW, 1.E20_EB)
 
 W_SUM = 0._EB
 DO IA=1,NA
@@ -704,17 +704,17 @@ DO IA=1,NA
    ADLY_A(IA) = ABS(DLY(N))
    ADLZ_A(IA) = ABS(DLZ(N))
    IF (ABS(DLANG(1,N)) > TWO_EPSILON_EB) THEN
-      RDLX_A(IA) = RDTAU_EW/ABS(DLANG(1,N))
+      RDLX_A(IA) = MIN(RDTAU_EW/ABS(DLANG(1,N)), 1.E20_EB)
    ELSE
       RDLX_A(IA) = RDLMAX_RDT
    ENDIF
    IF (ABS(DLANG(2,N)) > TWO_EPSILON_EB) THEN
-      RDLY_A(IA) = RDTAU_EW/ABS(DLANG(2,N))
+      RDLY_A(IA) = MIN(RDTAU_EW/ABS(DLANG(2,N)), 1.E20_EB)
    ELSE
       RDLY_A(IA) = RDLMAX_RDT
    ENDIF
    IF (ABS(DLANG(3,N)) > TWO_EPSILON_EB) THEN
-      RDLZ_A(IA) = RDTAU_EW/ABS(DLANG(3,N))
+      RDLZ_A(IA) = MIN(RDTAU_EW/ABS(DLANG(3,N)), 1.E20_EB)
    ELSE
       RDLZ_A(IA) = RDLMAX_RDT
    ENDIF
@@ -781,19 +781,22 @@ DO IA=1,NA
                   FX = 2._EB ; FY = 2._EB ; FZ = 2._EB
                   IF (RAD_DIFF_SCHEME == 3 .AND. KAP > TWENTY_EPSILON_EB) THEN
                      IF (KAP*DX(I)*RDLX_A(IA) >= F_EXP_MAX) THEN
-                        TAU = KAP*DX(I)*RDLX_A(IA)/RDTAU_EW ; FX = TAU/(TAU - 1._EB)
+                        TAU = KAP*DX(I)*RDLX_A(IA)/RDTAU_EW
+                        IF (TAU >= 1.E30_EB) THEN ; FX = 1._EB ; ELSE ; FX = 1._EB + 1._EB/(TAU - 1._EB) ; ENDIF
                      ELSE
                         F_ARG = KAP*DX(I)*RDLX_A(IA) ; IT = MIN(INT(F_ARG),N_EW)
                         FX = EXP_WEIGHT_A(IT) + F_ARG*EXP_WEIGHT_B(IT)
                      ENDIF
                      IF (KAP*DY(J)*RDLY_A(IA) >= F_EXP_MAX) THEN
-                        TAU = KAP*DY(J)*RDLY_A(IA)/RDTAU_EW ; FY = TAU/(TAU - 1._EB)
+                        TAU = KAP*DY(J)*RDLY_A(IA)/RDTAU_EW
+                        IF (TAU >= 1.E30_EB) THEN ; FY = 1._EB ; ELSE ; FY = 1._EB + 1._EB/(TAU - 1._EB) ; ENDIF
                      ELSE
                         F_ARG = KAP*DY(J)*RDLY_A(IA) ; IT = MIN(INT(F_ARG),N_EW)
                         FY = EXP_WEIGHT_A(IT) + F_ARG*EXP_WEIGHT_B(IT)
                      ENDIF
                      IF (KAP*DZ(K)*RDLZ_A(IA) >= F_EXP_MAX) THEN
-                        TAU = KAP*DZ(K)*RDLZ_A(IA)/RDTAU_EW ; FZ = TAU/(TAU - 1._EB)
+                        TAU = KAP*DZ(K)*RDLZ_A(IA)/RDTAU_EW
+                        IF (TAU >= 1.E30_EB) THEN ; FZ = 1._EB ; ELSE ; FZ = 1._EB + 1._EB/(TAU - 1._EB) ; ENDIF
                      ELSE
                         F_ARG = KAP*DZ(K)*RDLZ_A(IA) ; IT = MIN(INT(F_ARG),N_EW)
                         FZ = EXP_WEIGHT_A(IT) + F_ARG*EXP_WEIGHT_B(IT)

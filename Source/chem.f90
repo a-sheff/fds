@@ -454,8 +454,11 @@ REACTION_LOOP: DO I=1,N_REACTIONS
          EXPONENT = RN%N_S(NS2)
          CONC = CVEC(YP2ZZ(RN%N_S_INDEX(NS2)))
          IF (NS2 == NS1) THEN
-            CONC_EXP = CONC_EXP * MERGE((MAX(CONC,0._EB)+TWO_EPSILON_EB)**(EXPONENT - 1._EB), &
-                                        CONC**(EXPONENT - 1._EB), EXPONENT < 1._EB)
+            IF (EXPONENT < 1._EB) THEN
+               CONC_EXP = CONC_EXP * (MAX(CONC,0._EB)+TWO_EPSILON_EB)**(EXPONENT - 1._EB)
+            ELSE
+               CONC_EXP = CONC_EXP * CONC**(EXPONENT - 1._EB)
+            ENDIF
          ELSE
             IF (EXPONENT < 1._EB) THEN
                CONC_EXP = CONC_EXP * CONC * (MAX(CONC,0._EB)+TWO_EPSILON_EB)**(EXPONENT - 1._EB)
