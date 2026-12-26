@@ -3395,6 +3395,46 @@ FDS has a feature with which users can stop and restart simulations. When a simu
 \label{device_restart_fig}
 \end{figure}
 
+\subsection{Restart with Hidden Obstructions, Vents, and Merged Pressure Zones}
+\label{restart_hidden_obst_vent}
+
+The two-mesh MPI case \ct{Restart/restart_hidden_obst_vent_a.fds} tests restart parity when \ct{DEVC}- and \ct{CTRL}-controlled obstructions and attached \ct{VENT} surfaces are hidden, created, and removed both before and after the checkpoint at 3.5~s while merging two sealed pressure zones (\ct{ZONE}) across a partition door removed at 1.5~s. The restarted leg \ct{Restart/restart_hidden_obst_vent_b.fds} resumes from the 3.5~s checkpoint through 6.0~s. Zone temperatures and pressures in both compartments match the uninterrupted simulation (Fig.~\ref{fig:restart_hidden_obst_vent}).
+
+\begin{figure}[!ht]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/restart_hidden_obst_vent_T} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/restart_hidden_obst_vent_P}
+\end{tabular*}
+\caption[Results of the \ct{restart_hidden_obst_vent} test case]{Compartment gas temperatures (left) and pressures (right) for uninterrupted and mid-run restarted simulations with dynamic obstructions, vents, and merged pressure zones.}
+\label{fig:restart_hidden_obst_vent}
+\end{figure}
+
+\subsection{Restart with \ct{HT3D}, Biot Gridding, Multi-Layer Solids, and Thermal Runaway}
+\label{restart_ht3d_biot_runaway}
+
+The two-mesh MPI case \ct{Restart/restart_ht3d_biot_runaway_a.fds} exercises restart parity for a 3-D \ct{HT3D} obstruction spanning the MPI mesh boundary alongside a three-layer \ct{EXPOSED} composite wall, both using \ct{CELL_BIOT_NUMBER=0.1} and exothermic \ct{THERMAL_RUNAWAY} with propane venting. The simulation runs continuously to 15.0~s and writes a checkpoint at 8.5~s; \ct{Restart/restart_ht3d_biot_runaway_b.fds} restarts from 8.5~s through 15.0~s. Surface temperatures and thermal runaway progress fractions match the uninterrupted run across the restart boundary (Fig.~\ref{fig:restart_ht3d_biot_runaway}).
+
+\begin{figure}[!ht]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/restart_ht3d_biot_runaway_T} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/restart_ht3d_biot_runaway_alpha}
+\end{tabular*}
+\caption[Results of the \ct{restart_ht3d_biot_runaway} test case]{Surface temperatures (left) and thermal runaway progress fractions (right) for uninterrupted and restarted two-mesh simulations with \ct{HT3D}, Biot gridding, and multi-layer thermal runaway.}
+\label{fig:restart_ht3d_biot_runaway}
+\end{figure}
+
+\subsection{Restart for Multi-Rank Unstructured \ct{GEOM} Finite-Element Heat Transfer}
+\label{geom_ht3d_fea_restart}
+
+The three-mesh, two-rank MPI case \ct{Restart/geom_ht3d_fea_restart_a.fds} assigns two meshes to rank 0 and one mesh to rank 1 across two thermally contacted orthotropic \ct{GEOM} \ct{HT3D} blocks with a 5~mm one-dimensional surface lining on the heated face and radiation enabled. The simulation writes a checkpoint at 104~s while running continuously to 200~s, and \ct{Restart/geom_ht3d_fea_restart_b.fds} restarts from 104~s to 200~s. Block-center temperatures match the uninterrupted simulation identically (Fig.~\ref{fig:geom_ht3d_fea_restart}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_fea_restart}
+\caption[Result of the \ct{geom_ht3d_fea_restart} test case]{Block-center temperatures for uninterrupted and restarted multi-rank unequal-mesh \ct{GEOM} finite-element heat transfer with a 1-D surface lining.}
+\label{fig:geom_ht3d_fea_restart}
+\end{figure}
+
 \section{The Time Shrink Feature}
 \label{time_shrink_test}
 
@@ -5313,6 +5353,20 @@ The surface temperatures predicted by FDS are compared with the analytical Carsl
 \label{biot_solid_resolution_ht3d_fig}
 \end{figure}
 
+\subsection{Multi-Regime Biot Slabs and Three-Layer Composites}
+\label{biot_multiregime_composite}
+
+The case \ct{Heat_Transfer/biot_multiregime_composite.fds} evaluates \ct{CELL_BIOT_NUMBER=0.1} across three canonical Biot regimes ($\mathrm{Bi}_L = 0.02$, $1.0$, and $100$) for both front and back surface temperatures, together with a three-layer composite wall (4~mm gypsum, 4~mm insulation, and 2~mm steel) modeled with both \ct{INSULATED} and \ct{EXPOSED} backings, a per-\ct{OBST} \ct{CELL_BIOT_NUMBER=0.1} override, and a charring \ct{BURN_AWAY} wood surface over 120~s. Predicted front and back temperatures agree with the analytical Carslaw and Jaeger series solutions~\cite{Carslaw:1} and a converged 1-D composite Crank--Nicolson reference solution (Fig.~\ref{fig:biot_multiregime_composite}).
+
+\begin{figure}[ht]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/biot_multiregime_composite} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/biot_multiregime_composite_layers}
+\end{tabular*}
+\caption[Multi-regime Biot slabs and 3-layer composites (\ct{biot_multiregime_composite})]{Predicted and reference front and back temperatures using \ct{CELL_BIOT_NUMBER=0.1} across $\mathrm{Bi}_L = 0.02$, $1.0$, and $100$ (left) and for \ct{INSULATED} and \ct{EXPOSED} three-layer composite walls (right).}
+\label{fig:biot_multiregime_composite}
+\end{figure}
+
 
 
 \section{Simple Thermocouple Model}
@@ -5757,6 +5811,52 @@ A $0.20$~m cube ($\rho=400$~\unit{kg/m^3}, volume $V=0.008$~\unit{m^3}) shifted 
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_pyrolysis_mass}
 \caption[The \ct{geom_ht3d_pyrolysis_mass} test case]{Time-integrated surface mass flux and total gas-phase species mass during volumetric Arrhenius pyrolysis of an unstructured \ct{GEOM} solid.}
 \label{fig:geom_ht3d_pyrolysis_mass}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Nonlinear \ct{GEOM} Finite-Element Conduction and Radiative--Convective Balance}
+\label{geom_ht3d_nonlinear_rad}
+
+The two-mesh MPI case \ct{Heat_Transfer/geom_ht3d_nonlinear_rad.fds} tests temperature-dependent thermal conductivity ($k$ ramping linearly from 5 to 25~\unit{W/(m.K)} over 20--800~\unit{\degreeCelsius}) and specific heat ($c$ ramping linearly from 0.4 to 1.2~\unit{kJ/(kg.K)}) with combined radiative ($\varepsilon = 0.9$) and convective ($h = 50$~\unit{W/(m^2.K)}, $T_{\mathrm{g}} = 800$~\unit{\degreeCelsius}) Robin boundary conditions over 60~s. In Mesh~1, a $0.16$~m cube verifies discrete enthalpy conservation between the relative solid enthalpy and the space--time integrated net surface heat flux; in Mesh~2, a 60~mm thick insulated-back slab (\ct{FEA_THETA=0.5}, \ct{CELL_SIZE=0.005}) verifies interior temperatures against a converged 1-D nonlinear Crank--Nicolson reference solution (Fig.~\ref{fig:geom_ht3d_nonlinear_rad}).
+
+\begin{figure}[ht]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/geom_ht3d_nonlinear_rad_energy} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/geom_ht3d_nonlinear_rad_slab}
+\end{tabular*}
+\caption[The \ct{geom_ht3d_nonlinear_rad} test case]{Solid enthalpy balance on a nonlinear \ct{GEOM} cube (left) and transient front, midpoint, and back temperatures inside a nonlinear radiative--convective slab compared with a converged 1-D reference solution (right).}
+\label{fig:geom_ht3d_nonlinear_rad}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Spatial Convergence of 3-D Tetrahedral \ct{GEOM} Finite Elements}
+\label{geom_ht3d_box_conv}
+
+Three mesh-refinement cases (\ct{Heat_Transfer/geom_ht3d_box_conv_1.fds}, \ct{geom_ht3d_box_conv_2.fds}, and \ct{geom_ht3d_box_conv_3.fds}) solve steady-state 3-D heat conduction inside a uniformly heated $0.20$~m cube ($k=1.0$~\unit{W/(m.K)}, $\dot{q}'''=100$~\unit{kW/m^3}, isothermal boundary at 20~\unit{\degreeCelsius}) on a fixed coarse gas grid (\ct{IJK=6,6,6}) while refining the linear P1 tetrahedral element size $h \in \{0.05, 0.025, 0.0125\}$~m. The cube-center temperature converges at second order, $O(h^2)$, toward the exact 3-D Fourier series solution $T_{\mathrm{exact}} = 244.85$~\unit{\degreeCelsius} (Fig.~\ref{fig:geom_ht3d_box_conv}).
+
+\begin{figure}[ht]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/geom_ht3d_box_conv} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/geom_ht3d_box_conv_order}
+\end{tabular*}
+\caption[Spatial convergence of the \ct{geom_ht3d_box_conv} test cases]{Cube-center temperature versus tetrahedral refinement $L/h$ compared with the exact 3-D Fourier solution (left) and log--log $O(h^2)$ spatial error convergence (right).}
+\label{fig:geom_ht3d_box_conv}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Rotated Curved Quadratic P2 Cylinder Heat Conduction}
+\label{geom_ht3d_cyl_rot_p2}
+
+The case \ct{Heat_Transfer/geom_ht3d_cyl_rot_p2.fds} models a solid cylinder of radius $R = 0.08$~m and length $0.20$~m rotated $45^\circ$ about the $y$-axis via \ct{MOVE}, meshed with curved isoparametric quadratic tetrahedral elements (\ct{FEA_ORDER=2}), with $k=1.0$~\unit{W/(m.K)}, $\rho=1000$~\unit{kg/m^3}, $c=0.01$~\unit{kJ/(kg.K)}, uniform heat generation $\dot{q}'''=40$~\unit{kW/m^3}, adiabatic ends, and an isothermal lateral boundary at 20~\unit{\degreeCelsius}. Radial temperature histories at $r=0$, $4$, and $6$~cm agree with the exact Bessel $J_0$ transient series and steady-state parabolic profile $T(r)=20 + \dot{q}'''(R^2-r^2)/(4k)$ (Fig.~\ref{fig:geom_ht3d_cyl_rot_p2}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_cyl_rot_p2}
+\caption[The \ct{geom_ht3d_cyl_rot_p2} test case]{Transient radial temperature histories inside a $45^\circ$-rotated curved P2 cylinder compared with the exact analytical Bessel solution.}
+\label{fig:geom_ht3d_cyl_rot_p2}
 \end{figure}
 
 \clearpage
@@ -6204,6 +6304,23 @@ The case \ct{Pyrolysis/thermal_runaway_cascade.fds} verifies the \ct{MATL} therm
 \end{tabular*}
 \caption[Thermal runaway energy conservation and cascade (\ct{thermal_runaway_cascade})]{Adiabatic temperature rise (left) and runaway progress, conductive cascade fraction, and vented gas mass (right) compared with exact analytical solutions for \ct{thermal_runaway_cascade}.}
 \label{fig:thermal_runaway_cascade}
+\end{figure}
+
+\subsection{3-D \ct{HT3D} Multi-Cell Battery Pack Cascade and Vent-Gas Combustion}
+\label{thermal_runaway_ht3d_pack}
+
+The case \ct{Pyrolysis/thermal_runaway_ht3d_pack.fds} models a five-block 3-D \ct{HT3D} battery module consisting of three lithium-ion cells ($4\times 8\times 8$~cm each, $\rho = 1000$~\unit{kg/m^3}, $k = 40$~\unit{W/(m.K)}, $c = 1.0$~\unit{kJ/(kg.K)}, $E_{\mathrm{tr}} = 400$~\unit{kJ/kg}, $\tau_{\mathrm{tr}} = 4$~s, and \ct{RUNAWAY_VENT_FRACTION=0.01} releasing propane) separated by two conductive aluminum spacers ($k = 80$~\unit{W/(m.K)}, $c = 0.8$~\unit{kJ/(kg.K)}) inside an open air domain with propane combustion. Cell~1 initiates at $t = 0$~s and conducts heat across the spacers to trigger Cell~2 ($T_{\mathrm{onset}} = 110$~\unit{\degreeCelsius}) and then Cell~3 sequentially over 80~s. All three cells complete runaway ($\alpha_1, \alpha_2, \alpha_3 \to 1.0$), the total relative solid enthalpy matches the exact exothermic release of $307.2$~kJ, and the time- and surface-integrated propane vent flux matches the exact vented fuel mass of $7.68$~g (Fig.~\ref{fig:thermal_runaway_ht3d_pack}).
+
+\begin{figure}[ht]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/thermal_runaway_ht3d_pack_alpha} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/thermal_runaway_ht3d_pack_energy}
+\end{tabular*}
+\vspace{0.1in}
+\centering
+\includegraphics[height=2.15in]{SCRIPT_FIGURES/thermal_runaway_ht3d_pack_mass}
+\caption[3-D \ct{HT3D} multi-cell thermal runaway pack (\ct{thermal_runaway_ht3d_pack})]{Sequential cell-to-cell runaway progress fractions (top left), total solid exothermic enthalpy conservation (top right), and integrated vented propane mass conservation (bottom).}
+\label{fig:thermal_runaway_ht3d_pack}
 \end{figure}
 
 \section{Burning Rate of a Small Object}
