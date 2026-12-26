@@ -14,10 +14,10 @@ done
 shift $(($OPTIND-1))
 
 case=$1
-infile=$DIR/${case%.*}.fds
-errfile=$DIR/${case%.*}.err
-if [  -e $errfile ]; then
-  if [[ `grep -iE 'completed successfully|Set-up only|stopped by user|stopped by KILL control|TGA analysis only' $errfile` != "" ]]; then
+infile="$DIR/${case%.*}.fds"
+errfile="$DIR/${case%.*}.err"
+if [ -e "$errfile" ]; then
+  if grep -qiE 'completed successfully|Set-up only|stopped by user|stopped by KILL control|TGA analysis only' "$errfile"; then
     # continue along
     :
   else

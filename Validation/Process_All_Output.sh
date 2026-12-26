@@ -8,15 +8,18 @@
 
 GET_UNIX_TIME()
 {
-  gitrevisions=$TEMPDIR/gitrevisions.$$
-  cat $1/*git.txt 2> /dev/null | sort -u > $gitrevisions
-  gitrev=`head -1 $gitrevisions`
+  gitrevisions="$TEMPDIR/gitrevisions.$$"
+  cat "$1"/*git.txt 2> /dev/null | sort -u > "$gitrevisions"
+  gitrev=$(head -n 1 "$gitrevisions")
   gitdate2=0
   if [ "$gitrev" != "" ] ; then
-    gitrevshort=`echo $gitrev | awk -F - '{print $(NF-1)}' | sed 's/^g//'`
-    gitdate2=`git show -s --format=%at $gitrevshort | head -1 | awk '{print $1}'`
+    gitrevshort=$(echo "$gitrev" | awk -F - '{print $(NF-1)}' | sed 's/^g//')
+    gitdate2=$(git show -s --format=%at "$gitrevshort" 2>/dev/null | head -n 1 | awk '{print $1}')
+    if [ -z "$gitdate2" ]; then
+      gitdate2=0
+    fi
   fi
-  rm $gitrevisions
+  rm -f "$gitrevisions"
 }
 
 # This function takes a validation set and determines whether or not it should be processed.
@@ -24,22 +27,26 @@ GET_UNIX_TIME()
 PROCESS()
 {
   case=$1
-  curdir=`pwd`
-  casedir=$case/Current_Results
+  curdir="$(pwd)"
+  casedir="$case/Current_Results"
   if [[ -d "$casedir" ]]; then
-    outdir=$FIREMODELS/out/$case
-    GET_UNIX_TIME $outdir
+    outdir="$FIREMODELS/out/$case"
+    GET_UNIX_TIME "$outdir"
     out_date=$gitdate2
-    GET_UNIX_TIME $casedir
+    GET_UNIX_TIME "$casedir"
     new_date=$gitdate2
-    cd $case
-    nout=`ls -l Current_Results/*.out |& grep -v cannot | wc -l`
-    nfds=`ls -l Current_Results/*.fds |& grep -v cannot | wc -l`
-    ncfds=`ls -l Current_Results/*cat.fds |& grep -v cannot | wc -l`
-    if [ $ncfds -gt 0 ] ; then
+    cd "$case" || return
+    nout=$(find Current_Results -maxdepth 1 -name '*.out' 2>/dev/null | wc -l)
+    nfds=$(find Current_Results -maxdepth 1 -name '*.fds' 2>/dev/null | wc -l)
+    ncfds=$(find Current_Results -maxdepth 1 -name '*cat.fds' 2>/dev/null | wc -l)
+    if [ "$ncfds" -gt 0 ] ; then
       nfds=$ncfds
     fi
-    nsuccess=`tail Current_Results/*.out |& grep successfully | wc -l`
+    if [ "$nout" -gt 0 ]; then
+      nsuccess=$(tail -n 20 Current_Results/*.out 2>/dev/null | grep -c 'successfully')
+    else
+      nsuccess=0
+    fi
   else
     nout=0
     nfds=0
@@ -48,38 +55,38 @@ PROCESS()
   fi
 
   status="***error: $case cases not run"
-  if [ $nfds -eq 0 ]; then
+  if [ "$nfds" -eq 0 ]; then
     status=" "
-  elif [ $nfds -gt 0 ] && [ $nfds -gt $nout ]; then
+  elif [ "$nfds" -gt 0 ] && [ "$nfds" -gt "$nout" ]; then
     status="***error: some $case cases did not run or are not complete"
-  elif [ $out_date \> $new_date ]; then
+  elif [ "$out_date" -gt "$new_date" ]; then
     status="***error: existing output is newer than the cases being processed"
   else
-    if [ $nout -gt 0 ] && [ $nout -gt $nsuccess ]; then
+    if [ "$nout" -gt 0 ] && [ "$nout" -gt "$nsuccess" ]; then
       status="some $case cases failed"
     else
-      if [ $nout -gt 0 ] ; then
+      if [ "$nout" -gt 0 ] ; then
       status="processing output"
       ./Process_Output.sh
       fi
     fi
   fi
-  if [ $nfds -gt 0 ]; then
+  if [ "$nfds" -gt 0 ]; then
     echo "$case: cases=$nfds finished=$nout successful=$nsuccess status=$status"
   else
     echo "$case: No cases run"
   fi
-  cd $curdir
+  cd "$curdir" || return
 }
 
 # Define some directories.
 
-TEMPDIR=$HOME/temp
-if [ ! -d $TEMPDIR ]; then
-   mkdir $TEMPDIR
+TEMPDIR="${HOME}/temp"
+if [ ! -d "$TEMPDIR" ]; then
+   mkdir -p "$TEMPDIR"
 fi
 
-FIREMODELS=../..
+FIREMODELS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # There should exist a line entry for every directory in the Validation directory of the fds repository.
 # If the case is under development, simply comment out the line below.
