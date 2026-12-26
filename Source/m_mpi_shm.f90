@@ -1,13 +1,15 @@
 !> \brief MPI-3 Shared-Memory Zero-Copy Intra-Node Halo & Overlap Runtime Module
 !>
-!> Encapsulates opt-in MPI scaling upgrades gated by runtime environment variables:
-!>   - FDS_MPI_SHM=1         : Allocates double-buffered intra-node receive slices inside a
+!> Encapsulates portable MPI scaling upgrades with runtime environment controls:
+!>   - FDS_MPI_SHM=auto|1|0  : Allocates double-buffered intra-node receive slices inside a
 !>                             single MPI-3 shared-memory window per rank on MPI_COMM_TYPE_SHARED.
-!>                             Same-node peers pack directly into the receiver's shared slice and
-!>                             synchronize point-to-point via zero-byte persistent MPI signals and
-!>                             MPI_WIN_SYNC (zero payload copy, zero busy-spin syscall storm),
-!>                             while preserving persistent MPI_SEND_INIT / MPI_RECV_INIT strictly
-!>                             for off-node peers.
+!>                             Auto-enabled when unset and all MPI ranks share a single node;
+!>                             set FDS_MPI_SHM=0/off to disable, or FDS_MPI_SHM=1 to force on
+!>                             intra-node links in multi-node runs. Same-node peers pack directly
+!>                             into the receiver's shared slice and synchronize point-to-point via
+!>                             zero-byte persistent MPI signals and MPI_WIN_SYNC (zero payload
+!>                             copy, zero busy-spin syscall storm), while preserving persistent
+!>                             MPI_SEND_INIT / MPI_RECV_INIT strictly for off-node peers.
 !>   - FDS_MPI_OVERLAP=1     : Enables mathematically exact boundary-shell / interior stencil
 !>                             compute-communication overlap on large multi-mesh runs (>=128^3
 !>                             cells/mesh; use FDS_MPI_OVERLAP=force to override size guard).
@@ -44,6 +46,7 @@ TYPE :: SHM_WIN_PTR_TYPE
 END TYPE SHM_WIN_PTR_TYPE
 
 LOGICAL :: ENV_INITIALIZED     = .FALSE.
+INTEGER :: SHM_MODE            = -1     !< -1=auto (single-node), 0=off, 1=explicit on
 LOGICAL :: SHM_REQUESTED       = .FALSE.
 LOGICAL :: OVERLAP_REQUESTED   = .FALSE.
 LOGICAL :: OVERLAP_FORCE       = .FALSE.
@@ -121,30 +124,33 @@ ENDIF
 END FUNCTION ALIGN_UP
 
 
-!> \brief Parse boolean-style environment variable (default .FALSE.)
+!> \brief Parse FDS_MPI_SHM mode (-1=auto when unset/auto, 0=off, 1=explicit on)
 
-LOGICAL FUNCTION PARSE_ENV_FLAG(NAME)
+INTEGER FUNCTION PARSE_SHM_MODE()
 
-CHARACTER(LEN=*), INTENT(IN) :: NAME
 CHARACTER(LEN=32) :: VAL
 INTEGER :: LEN_V, STAT, I, IC
 
-PARSE_ENV_FLAG = .FALSE.
+PARSE_SHM_MODE = -1
 VAL = ' '
-CALL GET_ENVIRONMENT_VARIABLE(NAME, VAL, LENGTH=LEN_V, STATUS=STAT)
+CALL GET_ENVIRONMENT_VARIABLE('FDS_MPI_SHM', VAL, LENGTH=LEN_V, STATUS=STAT)
 IF (STAT /= 0 .OR. LEN_V <= 0) RETURN
 DO I = 1, MIN(LEN_V, LEN(VAL))
    IC = IACHAR(VAL(I:I))
    IF (IC >= IACHAR('A') .AND. IC <= IACHAR('Z')) VAL(I:I) = ACHAR(IC + 32)
 ENDDO
 SELECT CASE (TRIM(ADJUSTL(VAL)))
+   CASE ('auto')
+      PARSE_SHM_MODE = -1
    CASE ('1', 't', 'true', 'on', 'yes')
-      PARSE_ENV_FLAG = .TRUE.
+      PARSE_SHM_MODE = 1
+   CASE ('0', 'f', 'false', 'off', 'no')
+      PARSE_SHM_MODE = 0
    CASE DEFAULT
-      PARSE_ENV_FLAG = .FALSE.
+      PARSE_SHM_MODE = 0
 END SELECT
 
-END FUNCTION PARSE_ENV_FLAG
+END FUNCTION PARSE_SHM_MODE
 
 
 !> \brief Parse FDS_MPI_OVERLAP environment mode (0=off, 1=guarded on, 2=force)
@@ -185,14 +191,15 @@ ENV_INITIALIZED = .TRUE.
 
 FLAGS = 0
 IF (MY_RANK == 0) THEN
-   IF (PARSE_ENV_FLAG('FDS_MPI_SHM')) FLAGS(1) = 1
+   FLAGS(1) = PARSE_SHM_MODE()
    FLAGS(2) = PARSE_OVERLAP_MODE()
 ENDIF
 IF (N_MPI_PROCESSES > 1) THEN
    CALL MPI_BCAST(FLAGS, 2, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
 ENDIF
 
-SHM_REQUESTED     = (FLAGS(1) == 1)
+SHM_MODE          = FLAGS(1)
+SHM_REQUESTED     = (SHM_MODE /= 0)
 OVERLAP_REQUESTED = (FLAGS(2) >= 1)
 OVERLAP_FORCE     = (FLAGS(2) == 2)
 
@@ -404,7 +411,7 @@ TYPE(C_PTR) :: BASE_CPTR, PEER_CPTR
 TYPE(MPI_INFO) :: WIN_INFO
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(OMESH_TYPE), POINTER :: M3
-LOGICAL :: LOC_CH_ACTIVE(N_SHM_CHANNELS), ANY_SHM_GLOBAL
+LOGICAL :: LOC_CH_ACTIVE(N_SHM_CHANNELS), ANY_SHM_GLOBAL, LOC_SINGLE_NODE, ALL_SINGLE_NODE
 INTEGER, ALLOCATABLE :: SHM_WORLD_RANKS(:), COUNTS_R(:), DISPLS_R(:)
 INTEGER, ALLOCATABLE :: SEND_LINK_PEER(:), SEND_PAIR_ID(:), RECV_LINK_PEER(:), RECV_PAIR_ID(:)
 INTEGER(INT64), ALLOCATABLE :: LOC_RMETA(:), ALL_RMETA(:)
@@ -425,6 +432,17 @@ IF (.NOT.SHM_REQUESTED .OR. N_MPI_PROCESSES <= 1) RETURN
 CALL MPI_COMM_SPLIT_TYPE(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, MY_RANK, MPI_INFO_NULL, SHM_COMM, IERR)
 CALL MPI_COMM_RANK(SHM_COMM, SHM_RANK, IERR)
 CALL MPI_COMM_SIZE(SHM_COMM, SHM_SIZE, IERR)
+
+! In auto mode (FDS_MPI_SHM unset), enable only when all ranks share a single node
+IF (SHM_MODE < 0) THEN
+   LOC_SINGLE_NODE = (SHM_SIZE == N_MPI_PROCESSES .AND. SHM_SIZE > 1)
+   CALL MPI_ALLREDUCE(LOC_SINGLE_NODE, ALL_SINGLE_NODE, 1, MPI_LOGICAL, MPI_LAND, MPI_COMM_WORLD, IERR)
+   IF (.NOT.ALL_SINGLE_NODE) THEN
+      CALL MPI_COMM_FREE(SHM_COMM, IERR)
+      SHM_COMM = MPI_COMM_NULL
+      RETURN
+   ENDIF
+ENDIF
 
 ALLOCATE(WORLD_TO_SHM(0:N_MPI_PROCESSES-1))
 WORLD_TO_SHM = -1
@@ -731,7 +749,7 @@ DEALLOCATE(LOC_RMETA, ALL_RMETA, COUNTS_R, DISPLS_R, SEND_LINK_PEER, SEND_PAIR_I
 
 SHM_ACTIVE = .TRUE.
 
-IF (MY_RANK == 0) THEN
+IF (MY_RANK == 0 .AND. SHM_MODE == 1) THEN
    WRITE(LU_ERR,'(A,I0,A,I0,A)') ' FDS_MPI_SHM: Enabled MPI-3 zero-copy intra-node halos (SHM ranks=', &
                                   SHM_SIZE, ', rank0 links=', N_SEND_LINKS, ', p2p 0-byte persistent signals)'
 ENDIF
