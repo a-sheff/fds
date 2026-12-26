@@ -372,8 +372,13 @@ $QFDS -d Heat_Transfer ht3d_slab.fds
 $QFDS -d Heat_Transfer ht3d_sphere_24.fds
 $QFDS -p 4 -d Heat_Transfer ht3d_sphere_48.fds
 $QFDS -p 64 -d Heat_Transfer ht3d_sphere_96.fds
+$QFDS -d Heat_Transfer geom_ht3d_box_conv_1.fds
+$QFDS -d Heat_Transfer geom_ht3d_box_conv_2.fds
+$QFDS -d Heat_Transfer geom_ht3d_box_conv_3.fds
 $QFDS -d Heat_Transfer geom_ht3d_contact_lining.fds
+$QFDS -d Heat_Transfer geom_ht3d_cyl_rot_p2.fds
 $QFDS -d Heat_Transfer geom_ht3d_energy_conservation.fds
+$QFDS -p 2 -d Heat_Transfer geom_ht3d_nonlinear_rad.fds
 $QFDS -d Heat_Transfer geom_ht3d_pyrolysis_mass.fds
 $QFDS -d Heat_Transfer geom_ht3d_rotated_ortho.fds
 $QFDS -p 4 -d Heat_Transfer geom_ht3d_sphere_p1.fds
@@ -383,6 +388,7 @@ $QFDS -d Heat_Transfer back_wall.fds
 $QFDS -p 4 -d Heat_Transfer back_wall_test.fds
 $QFDS -p 3 -d Heat_Transfer back_wall_test_2.fds
 $QFDS -p 2 -d Heat_Transfer biot_solid_resolution.fds
+$QFDS -d Heat_Transfer biot_multiregime_composite.fds
 $QFDS -d Heat_Transfer SFPE_Case_1.fds
 $QFDS -d Heat_Transfer SFPE_Case_2.fds
 $QFDS -d Heat_Transfer SFPE_Case_6.fds
@@ -615,6 +621,7 @@ $QFDS -d Pyrolysis matl_e_cons_9.fds
 $QFDS -d Pyrolysis spyro_burn_away_slab.fds
 $QFDS -d Pyrolysis carton_breach_surf_interior.fds
 $QFDS -d Pyrolysis thermal_runaway_cascade.fds
+$QFDS -d Pyrolysis thermal_runaway_ht3d_pack.fds
 
 $QFDS -d Radiation adiabatic_surface_temperature.fds
 $QFDS -d Radiation droplet_absorption_cart.fds
@@ -717,6 +724,9 @@ $QFDS -d Restart clocks_restart_base_case.fds
 $QFDS -p 4 -d Restart restart_ulmat_a.fds
 $QFDS -p 8 -d Restart csvf_restart_a.fds
 $QFDS -p 4 -d Restart poiseuille_pid_force_restart_a.fds
+$QFDS -p 2 -d Restart restart_hidden_obst_vent_a.fds
+$QFDS -p 2 -d Restart restart_ht3d_biot_runaway_a.fds
+$QFDS -p 2 -d Restart geom_ht3d_fea_restart_a.fds
 
 $QFDS -d Species burke_schumann.fds
 $QFDS -d Species FED_FIC.fds
