@@ -209,7 +209,8 @@ def _compute_metrics_block(
         elif metric_str == "tolerance":
             out = np.nanmax(np.abs(yj - initial_value))
         elif metric_str == "area":
-            out = np.trapz(yj, x_sel) - initial_value
+            _trapz = getattr(np, "trapezoid", None) or np.trapz
+            out = _trapz(yj, x_sel) - initial_value
         elif metric_str == "end":
             out = yj[-1] - initial_value
         elif metric_str == "start":
@@ -2738,6 +2739,8 @@ def statistics_histogram(Measured_Values, Predicted_Values,
     # MATLAB's hist() ignores NaN/Inf implicitly
     valid = np.isfinite(ln_M_E)
     ln_M_E = ln_M_E[valid]
+    if len(ln_M_E) == 0:
+        return None
 
     n, xout = np.histogram(ln_M_E, bins=10)
     xcenters = 0.5 * (xout[:-1] + xout[1:])
@@ -2756,7 +2759,8 @@ def statistics_histogram(Measured_Values, Predicted_Values,
         ax.axvline(mu, color='k', linewidth=2)
     else:
         iy = (1 / (sd * np.sqrt(2 * np.pi))) * np.exp(-(ix - mu) ** 2 / (2 * sd ** 2))
-        ax.plot(ix, iy * np.trapz(n, xcenters), 'k', linewidth=2)
+        _trapz = getattr(np, "trapezoid", None) or np.trapz
+        ax.plot(ix, iy * _trapz(n, xcenters), 'k', linewidth=2)
 
     ax.set_xlim(x_lim)
     y0, y1 = ax.get_ylim()

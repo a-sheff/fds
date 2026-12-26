@@ -50,13 +50,13 @@ echo Python version is OK: %PY_MAJOR%.%PY_MINOR%
 
 REM === Save current directory and navigate to .github folder ===
 set "CURDIR=%CD%"
-cd /d "%~dp0..\..\.."
+cd /d "%~dp0..\.."
 if errorlevel 1 (
     set "ERROR_MSG=Failed to navigate to repo root"
     goto :ERROR_EXIT
 )
 set "REPOROOT=%CD%"
-set "GITHUB_DIR=%REPOROOT%\fds\.github"
+set "GITHUB_DIR=%REPOROOT%\.github"
 
 cd /d "%GITHUB_DIR%"
 if errorlevel 1 (
@@ -138,7 +138,7 @@ if /i "%INSTALL_REQUIREMENTS%"=="true" (
 )
 
 REM === Set PYTHONPATH ===
-set "FDS_PYTHON_PATH=%REPOROOT%\fds\Utilities\Python"
+set "FDS_PYTHON_PATH=%REPOROOT%\Utilities\Python"
 if defined PYTHONPATH (
     set "PYTHONPATH=%FDS_PYTHON_PATH%;%PYTHONPATH%"
 ) else (

@@ -54,7 +54,7 @@ def get_var_slice(inputFileName:str, varName:str = 'TEMPERATURE',
         
         dir = re.search('/',inputFileName)
         if dir:
-            dir = re.search('(\S*)/', inputFileName).group(1)
+            dir = re.search(r'(\S*)/', inputFileName).group(1)
         else:
             dir = "./"
             
@@ -63,11 +63,11 @@ def get_var_slice(inputFileName:str, varName:str = 'TEMPERATURE',
     tstart = 0
     for line in iflines:
         if line.find('&TIME') == 0:
-            tend = float(re.search('T_END\s*=\s*(\d*\.?\d*)', line).group(1))
+            tend = float(re.search(r'T_END\s*=\s*(\d*\.?\d*)', line).group(1))
         if line.find('&DUMP') == 0:
-            nframes = int(re.search('NFRAMES\s*=\s*(\d*)', line).group(1))
+            nframes = int(re.search(r'NFRAMES\s*=\s*(\d*)', line).group(1))
         if line.find('&HEAD') == 0:
-            chid = re.search("CHID\s*=\s*'(.+?)'", line).group(1)
+            chid = re.search(r"CHID\s*=\s*'(.+?)'", line).group(1)
             
     #nframes = 126 # doldb
             
@@ -183,15 +183,15 @@ def _get_varprops(lines: List[str]) -> List[Tuple[str, str, float]]:
             
             if line.find('PBX') != -1:
                 planeType = 'X'
-                loc = float(re.search('PBX\s*=\s*(\d*\.?\d*)', line).group(1))
+                loc = float(re.search(r'PBX\s*=\s*(\d*\.?\d*)', line).group(1))
             elif line.find('PBY') != -1:
                 planeType = 'Y'
-                loc = float(re.search('PBY\s*=\s*(\d*\.?\d*)', line).group(1))
+                loc = float(re.search(r'PBY\s*=\s*(\d*\.?\d*)', line).group(1))
             elif line.find('PBZ') != -1:
                 planeType = 'Z'
-                loc = float(re.search('PBZ\s*=\s*(\d*\.?\d*)', line).group(1))
+                loc = float(re.search(r'PBZ\s*=\s*(\d*\.?\d*)', line).group(1))
             else:
-                sys.exit("ERROR: didn't find PBX, PBY, or PBZ on line: \n\t", line)
+                sys.exit(f"ERROR: didn't find PBX, PBY, or PBZ on line: \n\t{line}")
                 
             varprops.append( (planeType, loc) )
                 
@@ -231,26 +231,26 @@ def _get_mesh_topology(iflines: List[str]) -> Tuple[np.ndarray,np.ndarray,np.nda
         '''
         ihi=ilo=jhi=jlo=khi=klo=0
         for line in iflines:
-            if re.search('^&MULT', line) and re.search(f"ID\s*=\s*'{mult_id}'",line):
+            if re.search('^&MULT', line) and re.search(rf"ID\s*=\s*'{mult_id}'",line):
                 
-                i_lower = re.search('I_LOWER\s*=\s*(\d*)', line)
+                i_lower = re.search(r'I_LOWER\s*=\s*(\d*)', line)
                 if i_lower:
                     ilo = int(i_lower.group(1))
-                i_upper = re.search('I_UPPER\s*=\s*(\d*)', line)
+                i_upper = re.search(r'I_UPPER\s*=\s*(\d*)', line)
                 if i_upper:
                     ihi = int(i_upper.group(1))
                     
-                j_lower = re.search('J_LOWER\s*=\s*(\d*)', line)
+                j_lower = re.search(r'J_LOWER\s*=\s*(\d*)', line)
                 if j_lower:
                     jlo = int(j_lower.group(1))
-                j_upper = re.search('J_UPPER\s*=\s*(\d*)', line)
+                j_upper = re.search(r'J_UPPER\s*=\s*(\d*)', line)
                 if j_upper:
                     jhi = int(j_upper.group(1))
                     
-                k_lower = re.search('K_LOWER\s*=\s*(\d*)', line)
+                k_lower = re.search(r'K_LOWER\s*=\s*(\d*)', line)
                 if k_lower:
                     klo = int(k_lower.group(1))
-                k_upper = re.search('K_UPPER\s*=\s*(\d*)', line)
+                k_upper = re.search(r'K_UPPER\s*=\s*(\d*)', line)
                 if k_upper:
                     khi = int(k_upper.group(1))
                     
@@ -261,15 +261,16 @@ def _get_mesh_topology(iflines: List[str]) -> Tuple[np.ndarray,np.ndarray,np.nda
     for line in iflines:
         
         if re.search('^&MESH', line):
-            xxyyzz = re.search('XB\s*=\s*(\d*\.?\d*\s*,\s*\d*\.?\d*,\s*\d*\.?\d*,\s*\d*\.?\d*,\s*\d*\.?\d*,\s*\d*\.?\d*)', line).group(1)
+            xxyyzz = re.search(r'XB\s*=\s*(\d*\.?\d*\s*,\s*\d*\.?\d*,\s*\d*\.?\d*,\s*\d*\.?\d*,\s*\d*\.?\d*,\s*\d*\.?\d*)', line).group(1)
             xxyyzz = [float(i) for i in xxyyzz.split(',')]
             
             if not re.search('MULT_ID', line):
                 mx = np.array([xxyyzz[0],xxyyzz[1]])
-                mx = np.array([xxyyzz[2],xxyyzz[3]])
-                mx = np.array([xxyyzz[4],xxyyzz[5]])
+                my = np.array([xxyyzz[2],xxyyzz[3]])
+                mz = np.array([xxyyzz[4],xxyyzz[5]])
+                nmx = nmy = nmz = 1
             else:
-                mult_id = re.search("MULT_ID\s*=\s*'(.*)'", line).group(1)
+                mult_id = re.search(r"MULT_ID\s*=\s*'(.*)'", line).group(1)
                 nmx,nmy,nmz = _get_nmxyz(iflines, mult_id)
                 mx = xxyyzz[0] + (xxyyzz[1]-xxyyzz[0])*np.arange(0,nmx+1)
                 my = xxyyzz[2] + (xxyyzz[3]-xxyyzz[2])*np.arange(0,nmy+1)
@@ -352,7 +353,7 @@ def _get_meshes_ivarinmesh(varind: int, varprops: List[Tuple[str, str, float]],
                         iii+=1
                 ivarinmesh.append(iii)
     else:
-        sys.error("ERROR: value is", mxyz, "but must be 'X', or 'Y', or 'Z'")
+        sys.exit(f"ERROR: value is {mxyz}, but must be 'X', or 'Y', or 'Z'")
         
     return meshes, ivarinmesh
 

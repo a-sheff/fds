@@ -11,7 +11,7 @@ if __name__ == '__main__':
     
     availableArguments = "--help\n"
     availableArguments = availableArguments + "--all Outputs all FDS outputs to VTK\n"
-    availableArguments = availableArguments + "--binary Selects whether VTK files are ASCIi or Binary\n"
+    availableArguments = availableArguments + "--binary Selects whether VTK files are ASCII or Binary\n"
     availableArguments = availableArguments + "--bnde Exports BNDE files to VTK, default False\n"
     availableArguments = availableArguments + "--bndf Exports BNDF files to VTK, default False\n"
     availableArguments = availableArguments + "--chid CHID of the FDS case, defaults to basename of the first .fds file in dir\n"
@@ -49,7 +49,7 @@ if __name__ == '__main__':
     cmdargs = parser.parse_args(args)
     
     if len(cmdargs.indir) == 0:
-        print("Warning, no input directory was provided, assuming the script directory.")
+        print("Notice: no input directory was provided, using current working directory.")
         rdir = os.getcwd() + os.sep
     else:
         if os.path.isabs(cmdargs.indir[0]):
@@ -57,21 +57,21 @@ if __name__ == '__main__':
         else:
             rdir = os.path.abspath(cmdargs.indir[0]) + os.sep
     if len(cmdargs.outdir) == 0:
-        print("Warning, no input directory was provided, assuming the script directory.")
+        print("Notice: no output directory was provided, using current working directory.")
         odir = os.getcwd() + os.sep
     else:
-        if os.spath.isabs(cmdargs.outdir[0]):
+        if os.path.isabs(cmdargs.outdir[0]):
             odir = cmdargs.outdir[0] + os.sep
         else:
             odir = os.path.abspath(cmdargs.outdir[0]) + os.sep
     
     if len(cmdargs.chid) == 0:
-        print("Warning, no chid was provided, assuming the namespace of the fds file.")
+        print("Notice: no chid was provided, deriving from the .fds filename.")
         fdsFiles = fds.getFileList(rdir, '', 'fds')
         if len(fdsFiles) == 0:
             sys.exit('No fds files found in %s.'%(rdir))
         if len(fdsFiles) > 1:
-            print("Warning, multiple fds files found, assuming %s is correct."%(fdsFiles[0]))
+            print("Notice: multiple fds files found, using %s."%(fdsFiles[0]))
         chid = os.path.basename(fdsFiles[0]).replace('.fds','')
         print('CHID = %s'%(chid))
     else:

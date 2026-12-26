@@ -32,7 +32,7 @@ ax.plot(x,y,marker='o',linestyle='-',linewidth=1)
 
 # set your axis labels
 plt.xlabel('Position (m)')
-plt.ylabel('Temperature ($^\circ$C)')
+plt.ylabel(r'Temperature ($^\circ$C)')
 
 plt.show()
 
