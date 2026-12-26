@@ -913,7 +913,9 @@ INTEGER :: NRT                    !< Number of radiation theta angles
 INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
+INTEGER :: S3_RADIATION_TABLE_ID=0 !< Active S3 conical Laguerre quadrature table ID (0 = lat-lon fallback)
 
+LOGICAL :: S3_QUADRATURE=.TRUE.   !< Use S3 conical Laguerre spherical quadratures and MILP sub-cycle K-colorings
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
 
