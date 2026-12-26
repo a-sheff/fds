@@ -4397,6 +4397,7 @@ FACE_LOOP: DO I=1,4
 
    ! if the sign of the dot products are equal, the point is inside, else it is outside and we return
 
+   CALL CROSS_PRODUCT(N_VEC, U_VEC, V_VEC)
    IF ( ABS( SIGN(1._EB,DOT_PRODUCT(Q_VEC,N_VEC))-SIGN(1._EB,DOT_PRODUCT(R_VEC,N_VEC)) )>TWENTY_EPSILON_EB ) THEN
       POINT_IN_TETRAHEDRON=.FALSE.
       RETURN
@@ -4411,12 +4412,12 @@ END FUNCTION POINT_IN_TETRAHEDRON
 
 LOGICAL FUNCTION VALID_TRIANGLE(DIR, VERTS, NVERTS, IV1, IV2, IV3,VERT_FLAG)
 
-INTEGER, INTENT(IN) :: DIR, NVERTS, IV1, IV2, IV3, VERT_FLAG(0:300)
+INTEGER, INTENT(IN) :: DIR, NVERTS, IV1, IV2, IV3, VERT_FLAG(0:)
 REAL(FB), INTENT(IN), TARGET :: VERTS(3*NVERTS)
 
 REAL(FB), PARAMETER :: EPS_FB = 1.E-7_FB
 REAL(FB), POINTER, DIMENSION(:) :: V, V1, V2, V3
-REAL(FB) :: U1(3), U2(3), U1XU2, D123
+REAL(FB) :: U1(3), U2(3), U1XU2, D123, U1_LEN, U2_LEN
 
 INTEGER :: I
 
@@ -4447,8 +4448,11 @@ ELSE
    U2(1) = U2(1)
    U2(2) = U2(2)
 ENDIF
-U1(1:2) = U1(1:2) / SQRT(U1(1)**2._FB+U1(2)**2._FB) ! Normalize
-U2(1:2) = U2(1:2) / SQRT(U2(1)**2._FB+U2(2)**2._FB) ! Normalize
+U1_LEN = SQRT(U1(1)**2._FB+U1(2)**2._FB)
+U2_LEN = SQRT(U2(1)**2._FB+U2(2)**2._FB)
+IF (U1_LEN < EPS_FB .OR. U2_LEN < EPS_FB) RETURN
+U1(1:2) = U1(1:2) / U1_LEN ! Normalize
+U2(1:2) = U2(1:2) / U2_LEN ! Normalize
 U1XU2 = U1(1)*U2(2)-U1(2)*U2(1) ! U1 x U2
 IF (U1XU2 < EPS_FB) RETURN
 
@@ -4481,8 +4485,8 @@ LOGICAL, INTENT(IN) :: ABS_FLG
 REAL(FB), PARAMETER :: EPS_FB = 1.E-7_FB
 REAL(FB), PARAMETER :: EPS_MID= 1.E-4_FB
 REAL(FB), POINTER, DIMENSION(:) :: V1, V2, V3
-REAL(FB) :: U1(3), U2(3), CRPD(3), NORMU(2)
-LOGICAL :: TEST_FLAG=.FALSE.
+REAL(FB) :: U1(3), U2(3), CRPD(3), NORMU(2), U1_LEN, U2_LEN
+LOGICAL :: TEST_FLAG
 
 DIFF_ANGLE = .FALSE.
 
@@ -4529,8 +4533,14 @@ CASE(0) ! 3D Cross for Inboundary faces:
    RETURN
 END SELECT
 
-U1(1:2) = U1(1:2) / SQRT(U1(1)**2._FB+U1(2)**2._FB) ! Normalize
-U2(1:2) = U2(1:2) / SQRT(U2(1)**2._FB+U2(2)**2._FB) ! Normalize
+U1_LEN = SQRT(U1(1)**2._FB+U1(2)**2._FB)
+U2_LEN = SQRT(U2(1)**2._FB+U2(2)**2._FB)
+IF (U1_LEN < EPS_FB .OR. U2_LEN < EPS_FB) THEN
+   DIFF_ANGLE = .TRUE.
+   RETURN
+ENDIF
+U1(1:2) = U1(1:2) / U1_LEN ! Normalize
+U2(1:2) = U2(1:2) / U2_LEN ! Normalize
 IF (ABS_FLG) THEN
    TEST_FLAG=ABS(U1(1)*U2(2)-U1(2)*U2(1)) < EPS_MID
 ELSE
@@ -5763,7 +5773,11 @@ SUBROUTINE CHECK_WALL_CELL_PLANE_MATCH
 ! Routine checks that external boundaries match among neighboring meshes. This is not strictly enforced
 ! by FDS but is required to compute same cut-cells on mesh ghost-cells and other mesh internal cells.
 
+#ifdef WITHOUT_MPIF08
+USE MPI
+#else
 USE MPI_F08
+#endif
 
 ! Local variables:
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -5896,17 +5910,26 @@ END SUBROUTINE EXCHANGE_CC_NOADVANCE_INFO
 
 SUBROUTINE EXCHANGE_CC_BLOCKED_LISTS
 
+#ifdef WITHOUT_MPIF08
+   USE MPI
+#else
    USE MPI_F08
+#endif
 
    ! Local Variables:
-   INTEGER :: NM,NOM,N,IERR,RANK_SENT
-   TYPE (MPI_REQUEST), ALLOCATABLE, DIMENSION(:) :: REQ0,REQ0DUM
+   INTEGER :: NM,NOM,N,IERR
+#ifdef WITHOUT_MPIF08
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: REQ0,REQ0DUM
+#else
+   TYPE(MPI_REQUEST), ALLOCATABLE, DIMENSION(:) :: REQ0,REQ0DUM
+#endif
    INTEGER :: N_REQ0
    LOGICAL :: PROCESS_SENDREC
+   LOGICAL, ALLOCATABLE, DIMENSION(:) :: SENT_TO_RANK
 
    ! MPI Exchange:
    IF (N_MPI_PROCESSES>1) THEN
-      ALLOCATE(REQ0(NMESHES)); N_REQ0 = 0
+      ALLOCATE(REQ0(NMESHES), SENT_TO_RANK(0:N_MPI_PROCESSES-1)) ; N_REQ0 = 0
       ! Exchange number of cut-cells information to be exchanged between MESH and OMESHES. The data of a mesh is sent
       ! once to each process that owns one or more of its neighbors.
       ! Receive from neighbors:
@@ -5923,11 +5946,11 @@ SUBROUTINE EXCHANGE_CC_BLOCKED_LISTS
             ENDIF
          ENDDO LOCAL_MESH_LOOP_1
       ENDDO
-      ! Send to neighbors. The meshes of a process are consecutive, RANK_SENT is the last process NM was sent to.
+      ! Send to neighbors once per unique remote process owning one or more neighbor meshes.
       DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-         RANK_SENT = -1
+         SENT_TO_RANK = .FALSE.
          DO NOM=1,NMESHES
-            IF (PROCESS(NOM)==RANK_SENT) CYCLE
+            IF (SENT_TO_RANK(PROCESS(NOM))) CYCLE
             PROCESS_SENDREC = .FALSE.
             DO N=1,MESHES(NOM)%N_NEIGHBORING_MESHES
                IF (NM==MESHES(NOM)%NEIGHBORING_MESH(N)) PROCESS_SENDREC = .TRUE.
@@ -5935,7 +5958,7 @@ SUBROUTINE EXCHANGE_CC_BLOCKED_LISTS
             IF (N_MPI_PROCESSES>1 .AND. NM/=NOM .AND. PROCESS(NOM)/=MY_RANK  .AND. PROCESS_SENDREC) THEN
                N_REQ0 = N_REQ0 + 1; CALL CHECK_REQ0_SIZE
                CALL MPI_ISEND(MESHES(NM)%N_CC_BLOCKED,1,MPI_INTEGER,PROCESS(NOM),NM,MPI_COMM_WORLD,REQ0(N_REQ0),IERR)
-               RANK_SENT = PROCESS(NOM)
+               SENT_TO_RANK(PROCESS(NOM)) = .TRUE.
             ENDIF
          ENDDO
       ENDDO
@@ -5974,9 +5997,9 @@ SUBROUTINE EXCHANGE_CC_BLOCKED_LISTS
       ENDDO
       ! Send to neighbors:
       DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-         RANK_SENT = -1
+         SENT_TO_RANK = .FALSE.
          DO NOM=1,NMESHES
-            IF (PROCESS(NOM)==RANK_SENT) CYCLE
+            IF (SENT_TO_RANK(PROCESS(NOM))) CYCLE
             PROCESS_SENDREC = .FALSE.
             DO N=1,MESHES(NOM)%N_NEIGHBORING_MESHES
                IF (NM==MESHES(NOM)%NEIGHBORING_MESH(N) .AND. MESHES(NM)%N_CC_BLOCKED>0) PROCESS_SENDREC=.TRUE.
@@ -5988,14 +6011,15 @@ SUBROUTINE EXCHANGE_CC_BLOCKED_LISTS
                N_REQ0 = N_REQ0 + 1; CALL CHECK_REQ0_SIZE
                CALL MPI_ISEND(MESHES(NM)%JBT_CC_BLOCKED(1,1),4*MESHES(NM)%N_CC_BLOCKED,&
                               MPI_INTEGER,PROCESS(NOM),NM,MPI_COMM_WORLD,REQ0(N_REQ0),IERR)
-               RANK_SENT = PROCESS(NOM)
+               SENT_TO_RANK(PROCESS(NOM)) = .TRUE.
             ENDIF
          ENDDO
       ENDDO
       IF (N_REQ0>0) CALL MPI_WAITALL(N_REQ0,REQ0(1:N_REQ0),MPI_STATUSES_IGNORE,IERR)
 
-      ! Deallocate REQ0:
+      ! Deallocate REQ0 and SENT_TO_RANK:
       IF(ALLOCATED(REQ0)) DEALLOCATE(REQ0)
+      IF(ALLOCATED(SENT_TO_RANK)) DEALLOCATE(SENT_TO_RANK)
    ENDIF
 
    CONTAINS
@@ -14832,7 +14856,7 @@ CC_GRID_CUT_PIECE_REQUIRES_MERGE = .FALSE.
 IF (.NOT.CC_GRID_CUT_PIECE_IS_ACTIVE(NM,ICC,JCC)) RETURN
 
 I = M%CUT_CELL(ICC)%IJK(IAXIS); J = M%CUT_CELL(ICC)%IJK(JAXIS); K = M%CUT_CELL(ICC)%IJK(KAXIS)
-CC_GRID_CUT_PIECE_REQUIRES_MERGE = (M%CUT_CELL(ICC)%VOLUME(JCC) < CCVOL_LINK * (M%DX(I)*M%DY(J)*M%DZ(K)))
+CC_GRID_CUT_PIECE_REQUIRES_MERGE = (M%CUT_CELL(ICC)%VOLUME(JCC) < (CCVOL_LINK + GEOMEPS) * (M%DX(I)*M%DY(J)*M%DZ(K)))
 END FUNCTION CC_GRID_CUT_PIECE_REQUIRES_MERGE
 
 LOGICAL FUNCTION CC_GRID_GCELL_REQUIRES_MERGE(NM,IG)
@@ -17635,7 +17659,7 @@ DO
                      GROUP_VOL = GROUP_VOL + MESHES(GFLAT_NM(ROOT_MEM(IMEM)))%FV%GCELL%VOLUME(GFLAT_IG(ROOT_MEM(IMEM)))
                   ENDDO
                   GI = M%FV%GCELL%IJK(IAXIS,IG); GJ = M%FV%GCELL%IJK(JAXIS,IG); GK = M%FV%GCELL%IJK(KAXIS,IG)
-                  IF (GROUP_VOL >= CCVOL_LINK*M%DX(GI)*M%DY(GJ)*M%DZ(GK)) CYCLE
+                  IF (GROUP_VOL >= (CCVOL_LINK + GEOMEPS)*M%DX(GI)*M%DY(GJ)*M%DZ(GK)) CYCLE
                ENDIF
             ENDIF
          ENDIF
@@ -18438,7 +18462,7 @@ LOGICAL, ALLOCATABLE :: CV_OPEN(:,:)
 REAL(EB) :: C_LINK,CELL_VOL,FRAC
 CHARACTER(MESSAGE_LENGTH) :: MESSAGE
 TYPE(MESH_TYPE), POINTER :: M
-C_LINK = CCVOL_LINK - GEOMEPS
+C_LINK = CCVOL_LINK
 ! The second pass, which leaves out the sealed pockets, runs only when the first one finds a small CV.
 PASS_LOOP: DO IPASS=1,2
    IF (IPASS==2) CALL CC_GRID_FLAG_OPEN_CVS(CV_OPEN)
@@ -19791,7 +19815,11 @@ END SUBROUTINE CC_GRID_FACE_OWNER_POINT
 SUBROUTINE CC_GRID_SEAM_EXCHANGE(NW,NS,SBUF,DEST,NR,RBUF,PEERS)
 ! One message per peer. SBUF(:,I) goes to rank DEST(I); RBUF(:,1:NR) is what those peers sent here.
 ! PEERS, when passed, replaces the neighbor ranks and is symmetric. Every peer posts, even to send nothing.
+#ifdef WITHOUT_MPIF08
+USE MPI
+#else
 USE MPI_F08
+#endif
 INTEGER, INTENT(IN) :: NW,NS,DEST(:)
 REAL(EB), INTENT(IN) :: SBUF(:,:)
 INTEGER, INTENT(OUT) :: NR
@@ -19799,24 +19827,50 @@ REAL(EB), ALLOCATABLE, INTENT(OUT) :: RBUF(:,:)
 INTEGER, INTENT(IN), OPTIONAL :: PEERS(:)
 INTEGER, PARAMETER :: TAGN=27021,TAGR=27023
 INTEGER :: NM,IN,IR,IP,I,NP,NREQ,IERR
+INTEGER, ALLOCATABLE, SAVE :: SEAM_PEER_CACHE(:)
+INTEGER, SAVE :: SEAM_PEER_NP=0, SEAM_PEER_NMESHES=-1, SEAM_PEER_LMI=-1, SEAM_PEER_UMI=-1
 INTEGER, ALLOCATABLE :: PEER(:),IPEER(:),NOUT(:),NIN(:),POS(:)
 REAL(EB), ALLOCATABLE :: SB(:,:)
+#ifdef WITHOUT_MPIF08
+INTEGER, ALLOCATABLE :: REQ(:)
+#else
 TYPE(MPI_REQUEST), ALLOCATABLE :: REQ(:)
+#endif
 IF (PRESENT(PEERS)) THEN
    NP = SIZE(PEERS)
    ALLOCATE(PEER(NP))
-   PEER = PEERS
+   IF (NP > 0) PEER = PEERS
 ELSE
-   ALLOCATE(PEER(SUM(MESHES(LOWER_MESH_INDEX:UPPER_MESH_INDEX)%N_NEIGHBORING_MESHES)))
-   NP = 0
-   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-      DO IN=1,MESHES(NM)%N_NEIGHBORING_MESHES
-         IR = PROCESS(MESHES(NM)%NEIGHBORING_MESH(IN))
-         IF (IR==MY_RANK .OR. ANY(PEER(1:NP)==IR)) CYCLE
-         NP = NP+1
-         PEER(NP) = IR
+   IF (SEAM_PEER_NMESHES /= NMESHES .OR. SEAM_PEER_LMI /= LOWER_MESH_INDEX .OR. &
+       SEAM_PEER_UMI /= UPPER_MESH_INDEX) THEN
+      ALLOCATE(PEER(SUM(MESHES(LOWER_MESH_INDEX:UPPER_MESH_INDEX)%N_NEIGHBORING_MESHES)))
+      NP = 0
+      DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+         DO IN=1,MESHES(NM)%N_NEIGHBORING_MESHES
+            IR = PROCESS(MESHES(NM)%NEIGHBORING_MESH(IN))
+            IF (IR==MY_RANK .OR. ANY(PEER(1:NP)==IR)) CYCLE
+            NP = NP+1
+            PEER(NP) = IR
+         ENDDO
       ENDDO
-   ENDDO
+      IF (ALLOCATED(SEAM_PEER_CACHE)) DEALLOCATE(SEAM_PEER_CACHE)
+      ALLOCATE(SEAM_PEER_CACHE(NP))
+      IF (NP > 0) SEAM_PEER_CACHE(1:NP) = PEER(1:NP)
+      SEAM_PEER_NP = NP
+      SEAM_PEER_NMESHES = NMESHES
+      SEAM_PEER_LMI = LOWER_MESH_INDEX
+      SEAM_PEER_UMI = UPPER_MESH_INDEX
+      DEALLOCATE(PEER)
+   ENDIF
+   NP = SEAM_PEER_NP
+   ALLOCATE(PEER(NP))
+   IF (NP > 0) PEER = SEAM_PEER_CACHE(1:NP)
+ENDIF
+IF (NP == 0) THEN
+   NR = 0
+   ALLOCATE(RBUF(NW,0))
+   DEALLOCATE(PEER)
+   RETURN
 ENDIF
 ! Records grouped by peer, in their order. A record for a rank that is not a peer is a caller error.
 ALLOCATE(IPEER(NS),NOUT(NP),NIN(NP),POS(NP+1),REQ(2*NP))
@@ -19878,6 +19932,7 @@ DO IP=1,NP
    ENDIF
 ENDDO
 CALL MPI_WAITALL(NREQ,REQ,MPI_STATUSES_IGNORE,IERR)
+DEALLOCATE(PEER,IPEER,NOUT,NIN,POS,REQ,SB)
 END SUBROUTINE CC_GRID_SEAM_EXCHANGE
 
 
@@ -21556,7 +21611,7 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
       IF ( ABS(DOT3) <= GEOMEPS ) DOT3 = 0._EB
 
       ! Test if IWSEL lays in X1PLN:
-      IF ( (ABS(DOT1)+ABS(DOT2)+ABS(DOT3)) == 0._EB ) THEN
+      IF ( (ABS(DOT1)+ABS(DOT2)+ABS(DOT3)) <= TWO_EPSILON_EB ) THEN
 
          ! Force nodes location in X1PLN plane:
          XYZV(X1AXIS,NOD1:NOD3) = X1PLN
@@ -21697,8 +21752,8 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
          ! Case b: only one point intersection. They will be used to define
          ! Solid vertex points in case of coincidence.
          ! Point 1 is on the plane:
-         IF ( (DOT1 == 0._EB) .AND. ( ((DOT2 > 0._EB) .AND. (DOT3 > 0._EB)) .OR. &
-                                      ((DOT2 < 0._EB) .AND. (DOT3 < 0._EB)) ) ) THEN
+         IF ( (ABS(DOT1) <= TWO_EPSILON_EB) .AND. ( ((DOT2 > 0._EB) .AND. (DOT3 > 0._EB)) .OR. &
+                                                    ((DOT2 < 0._EB) .AND. (DOT3 < 0._EB)) ) ) THEN
 
             ! First node is an intersection point:
             XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD1); XYZ_INT1(X1AXIS) = X1PLN
@@ -21725,8 +21780,8 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
 
          ENDIF
          ! Point 2 is on the plane:
-         IF ( (DOT2 == 0._EB) .AND. ( ((DOT1 > 0._EB) .AND. (DOT3 > 0._EB)) .OR. &
-                                      ((DOT1 < 0._EB) .AND. (DOT3 < 0._EB)) ) ) THEN
+         IF ( (ABS(DOT2) <= TWO_EPSILON_EB) .AND. ( ((DOT1 > 0._EB) .AND. (DOT3 > 0._EB)) .OR. &
+                                                    ((DOT1 < 0._EB) .AND. (DOT3 < 0._EB)) ) ) THEN
 
             ! Second node is an intersection point:
             XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD2); XYZ_INT1(X1AXIS) = X1PLN
@@ -21753,8 +21808,8 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
 
          ENDIF
          ! Point 3 is on the plane:
-         IF ( (DOT3 == 0._EB) .AND. ( ((DOT1 > 0._EB) .AND. (DOT2 > 0._EB)) .OR. &
-                                      ((DOT1 < 0._EB) .AND. (DOT2 < 0._EB)) ) ) THEN
+         IF ( (ABS(DOT3) <= TWO_EPSILON_EB) .AND. ( ((DOT1 > 0._EB) .AND. (DOT2 > 0._EB)) .OR. &
+                                                    ((DOT1 < 0._EB) .AND. (DOT2 < 0._EB)) ) ) THEN
 
             ! Third node is an intersection point:
             XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD3); XYZ_INT1(X1AXIS) = X1PLN
@@ -21783,8 +21838,8 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
 
          ! Case c: one node is part of the intersection:
          ! Node 1 is in the plane:
-         IF ( (DOT1 == 0._EB) .AND. ( ((DOT2 > 0._EB) .AND. (DOT3 < 0._EB)) .OR. &
-                                      ((DOT2 < 0._EB) .AND. (DOT3 > 0._EB)) ) ) THEN
+         IF ( (ABS(DOT1) <= TWO_EPSILON_EB) .AND. ( ((DOT2 > 0._EB) .AND. (DOT3 < 0._EB)) .OR. &
+                                                    ((DOT2 < 0._EB) .AND. (DOT3 > 0._EB)) ) ) THEN
 
             ! First node is an intersection point:
             XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD1); XYZ_INT1(X1AXIS) = X1PLN
@@ -21816,8 +21871,8 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
 
          ENDIF
          ! Node 2 is in the plane:
-         IF ( (DOT2 == 0._EB) .AND. ( ((DOT1 > 0._EB) .AND. (DOT3 < 0._EB)) .OR. &
-                                      ((DOT1 < 0._EB) .AND. (DOT3 > 0._EB)) ) ) THEN
+         IF ( (ABS(DOT2) <= TWO_EPSILON_EB) .AND. ( ((DOT1 > 0._EB) .AND. (DOT3 < 0._EB)) .OR. &
+                                                    ((DOT1 < 0._EB) .AND. (DOT3 > 0._EB)) ) ) THEN
 
             ! Second node is an intersection point:
             XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD2); XYZ_INT1(X1AXIS) = X1PLN
@@ -21849,8 +21904,8 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
 
          ENDIF
          ! Node 3 is in the plane:
-         IF ( (DOT3 == 0._EB) .AND. ( ((DOT1 > 0._EB) .AND. (DOT2 < 0._EB)) .OR. &
-                                      ((DOT1 < 0._EB) .AND. (DOT2 > 0._EB)) ) ) THEN
+         IF ( (ABS(DOT3) <= TWO_EPSILON_EB) .AND. ( ((DOT1 > 0._EB) .AND. (DOT2 < 0._EB)) .OR. &
+                                                    ((DOT1 < 0._EB) .AND. (DOT2 > 0._EB)) ) ) THEN
 
             ! Third node is an intersection point:
             XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD3); XYZ_INT1(X1AXIS) = X1PLN
@@ -21885,7 +21940,7 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
 
       ! Case D: A triangle segment is in the plane.
       ! Intersection is line 1-2:
-      IF ( (DOT1 == 0._EB) .AND. (DOT2 == 0._EB) ) THEN
+      IF ( (ABS(DOT1) <= TWO_EPSILON_EB) .AND. (ABS(DOT2) <= TWO_EPSILON_EB) ) THEN
 
          ! First node:
          XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD1); XYZ_INT1(X1AXIS) = X1PLN
@@ -21935,7 +21990,7 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
 
       ENDIF
       ! Intersection is line 2-3:
-      IF ( (DOT2 == 0._EB) .AND. (DOT3 == 0._EB) ) THEN
+      IF ( (ABS(DOT2) <= TWO_EPSILON_EB) .AND. (ABS(DOT3) <= TWO_EPSILON_EB) ) THEN
 
          ! Second node:
          XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD2); XYZ_INT1(X1AXIS) = X1PLN
@@ -21985,7 +22040,7 @@ MAIN_GEOM_LOOP : DO IG=1,N_GEOMETRY
 
       ENDIF
       ! Intersection is line 3-1:
-      IF ( (DOT3 == 0._EB) .AND. (DOT1 == 0._EB) ) THEN
+      IF ( (ABS(DOT3) <= TWO_EPSILON_EB) .AND. (ABS(DOT1) <= TWO_EPSILON_EB) ) THEN
 
          ! Third node:
          XYZ_INT1 = XYZV(IAXIS:KAXIS,NOD3); XYZ_INT1(X1AXIS) = X1PLN
@@ -33124,13 +33179,14 @@ XYZ_P(IAXIS:KAXIS) = (/XP,YP,ZP/) - PROJ_COEFF*NVEC(IAXIS:KAXIS)
 
 ! Which Cartesian plane we project to?
 ANVEC(IAXIS) = ABS(NVEC(IAXIS)); ANVEC(JAXIS) = ABS(NVEC(JAXIS)); ANVEC(KAXIS) = ABS(NVEC(KAXIS))
-IF ( MAX(ANVEC(IAXIS),MAX(ANVEC(JAXIS),ANVEC(KAXIS))) == ANVEC(IAXIS) ) THEN
+SELECT CASE (MAXLOC(ANVEC,1))
+CASE (IAXIS)
    X1AXIS = IAXIS; X2AXIS = JAXIS; X3AXIS = KAXIS
-ELSEIF ( MAX(ANVEC(IAXIS),MAX(ANVEC(JAXIS),ANVEC(KAXIS))) == ANVEC(JAXIS) ) THEN
+CASE (JAXIS)
    X1AXIS = JAXIS; X2AXIS = KAXIS; X3AXIS = IAXIS
-ELSE
+CASE DEFAULT
    X1AXIS = KAXIS; X2AXIS = IAXIS; X3AXIS = JAXIS
-ENDIF
+END SELECT
 PTCEN(IAXIS:JAXIS) = XYZ_P( (/ X2AXIS, X3AXIS /) )
 
 NVERT = SIZE(MESHES(NM)%CUT_FACE(INBFC)%XYZVERT,DIM=2)

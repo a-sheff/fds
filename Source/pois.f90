@@ -1,4 +1,13 @@
 !> \brief Fast-Fourier transfer (FFT) Poisson pressure solver, Crayfishpak
+!> \details Wave-3 GPU Offload Layout:
+!>   H3CZSS(BDXS,BDXF,BDYS,BDYF,BDZS,BDZF,LDIMF,MDIMF,F,PERTRB,SAVE,W,H):
+!>     F(LDIMF,MDIMF,N) is contiguous column-major REAL(EB); SAVE(-3:*) holds eigenvalues/factors;
+!>     W(*) holds Crayfishpak transform workspace (replaced on GPU by batched 1D R2R/R2C/C2R plans +
+!>     batched tridiagonal Thomas/PCR along X); H(0:*) holds stretched-grid/coordinate metric factors.
+!>   H2CZSS(BDXS,BDXF,BDYS,BDYF,LDIMF,F,PERTRB,SAVE,W,H):
+!>     F(LDIMF,M) contiguous 2D slice (Cartesian stretched 2D or axisymmetric cylindrical r-z).
+!>   H3CSSS(BDRS,BDRF,BDTS,BDTF,BDPS,BDPF,LDIMF,MDIMF,F,PERTRB,SAVE,W,HX,HY):
+!>     F(LDIMF,MDIMF,N) spherical/cylindrical 3D with stretched radial/axial factors HX, HY.
 
 MODULE POIS
 
@@ -40,63 +49,63 @@ IERROR = 0
 IF (XS>XF) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 1._EB
-END IF
+ENDIF
 
 IF (L<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 2._EB
-END IF
+ENDIF
 
 IF (LBDCND<0 .OR. LBDCND>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 3._EB
-END IF
+ENDIF
 
 IF (YS>YF) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 4._EB
-END IF
+ENDIF
 
 IF (M<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 5._EB
-END IF
+ENDIF
 
 IF (MBDCND<0 .OR. MBDCND>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 6._EB
-END IF
+ENDIF
 
 IF (ZS>ZF) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 7._EB
-END IF
+ENDIF
 
 IF (N<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 8._EB
-END IF
+ENDIF
 
 IF (NBDCND<0 .OR. NBDCND>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 9._EB
-END IF
+ENDIF
 
 IF (LDIMF<L) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 10._EB
-END IF
+ENDIF
 
 IF (MDIMF<M) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 11._EB
-END IF
+ENDIF
 
 IF (IERROR/=0) THEN
   RETURN
 ELSE
   SAVE(1) = 0._EB
-END IF
+ENDIF
 
 !                               DEFINE GRID PARAMETERS
 
@@ -128,7 +137,7 @@ DO  I = 0,L - 1
   SAVE(IC+I) = DLXSQR/(H(I+1)*HP)
   SAVE(IB+I) = - (SAVE(IA+I)+SAVE(IC+I)) + ELMBDA
   SAVE(ID+I) = DLYSQR
-END DO
+ENDDO
 
 SELECT CASE(LP)
 CASE(2)
@@ -153,7 +162,7 @@ IF (LBDCND==0) THEN
   LPEROD = 0
 ELSE
   LPEROD = 1
-END IF
+ENDIF
 
 !                               INITIALIZE SOLVER ROUTINE S3CFIS.
 CALL S3CFIS(LPEROD,L,MBDCND,M,NBDCND,N,DLZSQR,SAVE(IA),SAVE(IB),  &
@@ -167,7 +176,7 @@ IF (IR/=0) THEN
   IERROR = 1
 
   RETURN
-END IF
+ENDIF
 
 !                               SAVE PARAMETERS FOR H3CZSS IN SAVE ARRAY
 
@@ -186,6 +195,7 @@ RETURN
 END SUBROUTINE H3CZIS
 
 SUBROUTINE H3CZSS(BDXS,BDXF,BDYS,BDYF,BDZS,BDZF,LDIMF,MDIMF,F,PERTRB,SAVE,W,H)
+! Entrypoint for 3D FFT-direct / cyclic-reduction Poisson solve on contiguous F(LDIMF,MDIMF,N)
 
 ! +--------------------------------------------------------------------+
 ! |                                                                    |
@@ -242,33 +252,33 @@ IF (LP==2 .OR. LP==3) THEN
   DO K = 1,N
     DO J = 1,M
       F(1,J,K) = F(1,J,K) - 2._EB*BDXS(J,K)*SAVE(IA)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (LP==4 .OR. LP==5) THEN
   DO K = 1,N
     DO J = 1,M
       F(1,J,K) = F(1,J,K) + SAVE(IA)*DX*BDXS(J,K)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (LP==2 .OR. LP==5) THEN
   DO K = 1,N
     DO J = 1,M
       F(L,J,K) = F(L,J,K) - 2._EB*BDXF(J,K)*SAVE(ID-1)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (LP==3 .OR. LP==4) THEN
   DO K = 1,N
     DO J = 1,M
       F(L,J,K) = F(L,J,K) - SAVE(ID-1)*DX*BDXF(J,K)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 !                               ENTER BOUNDARY DATA FOR Y-BOUNDARIES
 
@@ -276,33 +286,33 @@ IF (MP==2 .OR. MP==3) THEN
   DO K = 1,N
     DO I = 1,L
       F(I,1,K) = F(I,1,K) - BDYS(I,K)*TWDYSQ
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (MP==4 .OR. MP==5) THEN
   DO K = 1,N
     DO I = 1,L
       F(I,1,K) = F(I,1,K) + BDYS(I,K)*DLYRCP
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (MP==2 .OR. MP==5) THEN
   DO K = 1,N
     DO I = 1,L
       F(I,M,K) = F(I,M,K) - BDYF(I,K)*TWDYSQ
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (MP==3 .OR. MP==4) THEN
   DO K = 1,N
     DO I = 1,L
       F(I,M,K) = F(I,M,K) - BDYF(I,K)*DLYRCP
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 !                               ENTER BOUNDARY DATA FOR Z-BOUNDARIES
 
@@ -310,33 +320,33 @@ IF (NP==2 .OR. NP==3) THEN
   DO J = 1,M
     DO I = 1,L
       F(I,J,1) = F(I,J,1) - BDZS(I,J)*TWDZSQ
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (NP==4 .OR. NP==5) THEN
   DO J = 1,M
     DO I = 1,L
       F(I,J,1) = F(I,J,1) + BDZS(I,J)*DLZRCP
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (NP==2 .OR. NP==5) THEN
   DO J = 1,M
     DO I = 1,L
       F(I,J,N) = F(I,J,N) - BDZF(I,J)*TWDZSQ
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 IF (NP==3 .OR. NP==4) THEN
   DO J = 1,M
     DO I = 1,L
       F(I,J,N) = F(I,J,N) - BDZF(I,J)*DLZRCP
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 
 PERTRB = 0._EB
 PERT   = 0._EB
@@ -354,20 +364,20 @@ DO ISING = 1,2
     PERT = 0._EB
     DO  I = 1,L
       W(I) = 0._EB
-    END DO
+    ENDDO
     DO  K = 1,N
       DO  J = 1,M
         DO  I = 1,L
           W(I) = W(I) + F(I,J,K)
-        END DO
-      END DO
-    END DO
+        ENDDO
+      ENDDO
+    ENDDO
     S1 = 0._EB
     S3 = 0._EB
     DO  I = 1,L
       S3 = S3 + H(I)
       S1 = S1 + H(I)*W(I)
-    END DO
+    ENDDO
 
     S3   = S3*M*N
     PERT = S1/S3
@@ -379,24 +389,24 @@ DO ISING = 1,2
       DO  J = 1,M
         DO  I = 1,L
           F(I,J,K) = F(I,J,K) - PERT
-        END DO
-      END DO
-    END DO
+        ENDDO
+      ENDDO
+    ENDDO
 
     IF (ISING==2) THEN
       PERTRB = PRTSAV
       EXIT
-    END IF
+    ENDIF
     PRTSAV = PERT
   ELSE
     IF (ISING==2) EXIT
-  END IF
+  ENDIF
 
 !                               SOLVE THE EQUATION
 
   CALL S3CFSS(LDIMF,MDIMF,F,SAVE(IS),W)
 
-END DO
+ENDDO
 RETURN
 END SUBROUTINE H3CZSS
 
@@ -426,42 +436,42 @@ IERROR = 0
 IF (LPEROD/=0 .AND. LPEROD/=1) THEN
   IERROR = 1
   SAVE(1) = 1._EB
-END IF
+ENDIF
 
 IF (L<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 2._EB
-END IF
+ENDIF
 
 IF (MPEROD<0 .OR. MPEROD>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 3._EB
-END IF
+ENDIF
 
 IF (M<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 4._EB
-END IF
+ENDIF
 
 IF (NPEROD<0 .OR. NPEROD>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 5._EB
-END IF
+ENDIF
 
 IF (N<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 6._EB
-END IF
+ENDIF
 
 IF (LDIMF<L) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 7._EB
-END IF
+ENDIF
 
 IF (MDIMF<M) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 8._EB
-END IF
+ENDIF
 
 IF (LPEROD==0) THEN
   DO I = 1,L
@@ -470,15 +480,15 @@ IF (LPEROD==0) THEN
       IERROR = IERROR + 1
       SAVE(IERROR) = 9._EB
       EXIT
-    END IF
-  END DO
-END IF
+    ENDIF
+  ENDDO
+ENDIF
 
 IF (IERROR/=0) THEN
   RETURN
 ELSE
   SAVE(1) = IERROR
-END IF
+ENDIF
 
 LDIMFC=L
 IF (LDIMF>L .AND. MOD(L,2)==0) LDIMFC=L+1
@@ -542,7 +552,7 @@ IF (IGRID==1) THEN
 ELSE
   ICFZ = ICFY + 4*M
   IFCTRD = ICFZ + 4*N
-END IF
+ENDIF
 
 IWSY = IFCTRD + LDIMFC*M*N
 IWSZ = IWSY + M + 16
@@ -557,7 +567,7 @@ DO  I = 0,L - 1
   SAVE(IA+I) = A(I+1)
   SAVE(IB+I) = B(I+1)
   SAVE(IC+I) = C(I+1)
-END DO
+ENDDO
 LP = LPEROD + 1
 MP = MPEROD + 1
 NP = NPEROD + 1
@@ -618,10 +628,10 @@ IF (L>1 .AND. LP==1) THEN
   IF (LODD==1) THEN
     B(LH-1) = B(LH-1) - A(LH-1)
     B(L) = B(L) + A(L)
-  END IF
+  ENDIF
 
   IF (LODD==2) A(L) = C(LH)
-END IF
+ENDIF
 
 !                               COMPUTE TRANSFORM ROOTS FOR J-DIRECTION
 
@@ -634,7 +644,7 @@ ELSE
     DEL = PI/ (2._EB* (M+MRDEL))
   ELSE
     DEL = PI/ (2*M)
-  END IF
+  ENDIF
 
   IF (MP==1) THEN
     CFY(1) = 0._EB
@@ -642,28 +652,28 @@ ELSE
     DO J = 2,M - 1,2
       CFY(J) = -4._EB*SIN(J*DEL)**2
       CFY(J+1) = CFY(J)
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (MP==2) THEN
     DO J = 1,M
       CFY(J) = -4._EB*SIN(J*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (MP==3 .OR. MP==5) THEN
     DO J = 1,M
       CFY(J) = -4._EB*SIN((J-.5_EB)*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (MP==4) THEN
     DO J = 1,M
       CFY(J) = -4._EB*SIN((J-1)*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
-END IF
+ENDIF
 
 !                               COMPUTE TRANSFORM ROOTS IN K-DIRECTION
 
@@ -676,7 +686,7 @@ ELSE
     DEL = PI/ (2._EB* (N+NRDEL))
   ELSE
     DEL = PI/ (2*N)
-  END IF
+  ENDIF
 
   IF (NP==1) THEN
     ZRT(1) = 0._EB
@@ -684,28 +694,28 @@ ELSE
     DO K = 2,N - 1,2
       ZRT(K) = -4._EB*C2*SIN(K*DEL)**2
       ZRT(K+1) = ZRT(K)
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (NP==2) THEN
     DO K = 1,N
       ZRT(K) = -4._EB*C2*SIN(K*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (NP==3 .OR. NP==5) THEN
     DO K = 1,N
       ZRT(K) = -4._EB*C2*SIN((K-.5_EB)*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (NP==4) THEN
     DO K = 1,N
       ZRT(K) = -4._EB*C2*SIN((K-1)*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
-END IF
+ENDIF
 
 IF (L>1) THEN
 
@@ -716,7 +726,7 @@ IF (L>1) THEN
   FCTRD(1,1,1) = 1._EB/ (B(1)+D(1)*CFY(1)+ZRT(1))
   DO  I = 2,L - 1
     FCTRD(I,1,1) = 1._EB/ (B(I)+D(I)*CFY(1)+ZRT(1)- A(I)*C(I-1)*FCTRD(I-1,1,1))
-  END DO
+  ENDDO
 
 !                               IF TRIDIAGONAL SYSTEM
 !                               (...,A(I),B(I),C(I),...) IS SINGULAR
@@ -728,7 +738,7 @@ IF (L>1) THEN
   BMAX = ABS(B(1))
   DO  I = 2,L
     BMAX = MAX(BMAX,ABS(B(I)))
-  END DO
+  ENDDO
 
   IF (ABS(DEN/BMAX)<=10._EB *EPS) DEN = BMAX
   FCTRD(L,1,1) = 1._EB/DEN
@@ -737,40 +747,40 @@ IF (L>1) THEN
 
   DO  K = 2,N
     FCTRD(1,K,1) = 1._EB/ (B(1)+D(1)*CFY(1)+ZRT(K))
-  END DO
+  ENDDO
   DO  I = 2,L
     DO  K = 2,N
       FCTRD(I,K,1) = 1._EB/ (B(I)+D(I)*CFY(1)+ZRT(K)- A(I)*C(I-1)*FCTRD(I-1,K,1))
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 
 !                               FACTOR CASES K=1, J=2,...,M.
 
   DO  J = 2,M
     FCTRD(1,1,J) = 1._EB/ (B(1)+D(1)*CFY(J)+ZRT(1))
-  END DO
+  ENDDO
   DO  I = 2,L
     DO  J = 2,M
       FCTRD(I,1,J) = 1._EB/ (B(I)+D(I)*CFY(J)+ZRT(1)- A(I)*C(I-1)*FCTRD(I-1,1,J))
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 
 !                               FACTOR REMAINING CASES.
 
   DO  K = 2,N
     DO  J = 2,M
       FCTRD(1,K,J) = 1._EB/ (B(1)+D(1)*CFY(J)+ZRT(K))
-    END DO
-  END DO
+    ENDDO
+  ENDDO
   DO  K = 2,N
     DO  I = 2,L
       DO  J = 2,M
         FCTRD(I,K,J) = 1._EB/ (B(I)+D(I)*CFY(J)+ZRT(K)-  &
             A(I)*C(I-1)*FCTRD(I-1,K,J))
-      END DO
-    END DO
-  END DO
-END IF
+      ENDDO
+    ENDDO
+  ENDDO
+ENDIF
 
 !                               INITIALIZE FFT TRANSFORMS AND
 !                               PRE-PROCESSING COEFFICIENTS IN J
@@ -808,7 +818,7 @@ IF (M/=1) THEN
       CALL VSCSQI(M,CFY(1),CFY(M+1),CFY(2*M+1),CFY(3*M+1),WSAVEY)
     END SELECT
   END SELECT
-END IF
+ENDIF
 
 !                               INITIALIZE FFT TRANSFORMS AND
 !                               PRE-PROCESSING COEFFICIENTS IN K
@@ -846,7 +856,7 @@ IF (N/=1) THEN
       CALL VSCSQI(N,CFZ(1),CFZ(N+1),CFZ(2*N+1),CFZ(3*N+1),WSAVEZ)
     END SELECT
   END SELECT
-END IF
+ENDIF
 
 RETURN
 END SUBROUTINE FSH01S
@@ -889,7 +899,7 @@ IF (IGRID==1) THEN
 ELSE
   ICFZ = ICFY + 4*M
   IFCTRD = ICFZ + 4*N
-END IF
+ENDIF
 LDIMFC=L
 IF (LDIMF>L .AND. MOD(L,2)==0) LDIMFC=L+1
 IWSY = IFCTRD + LDIMFC*M*N
@@ -913,7 +923,7 @@ ELSE
       SAVE(ICFZ),F, SAVE(IA),SAVE(IC),SAVE(IFCTRD),SAVE(IWSY),  &
       SAVE(IWSZ))
   CALL FSH05S(L,M,N,LDIMF,MDIMF,LDIMFT,F,W)
-END IF
+ENDIF
 
 RETURN
 END SUBROUTINE FSH02S
@@ -953,12 +963,12 @@ INTEGER :: K, J, IFWRD, I
 LOGICAL :: DATARY,DATASW
 !                               ZERO OUT BOTTOM PLANE OF ARRAY FT
 
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(J,K) IF(M*N>=65536)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(J,K) IF(M*N>=16384)
 DO  K=1,N
   DO  J=1,M
     FT(LDIMFT,J,K)=0._EB
-  END DO
-END DO
+  ENDDO
+ENDDO
 !$OMP END PARALLEL DO
 
 NOCOPY=.TRUE.
@@ -978,10 +988,10 @@ DO IFWRD = 1,2
       ELSE
         CALL FSH26S(IGRID,IFWRD,NP,L,N,M,LDIMFT,FT,F,CFZ,WSAVEZ)
         DATARY=.NOT.OUTARY
-      END IF
+      ENDIF
 
-    END IF
-  END IF
+    ENDIF
+  ENDIF
 
   IF (M/=1) THEN
     TPOSE=.TRUE.
@@ -996,9 +1006,9 @@ DO IFWRD = 1,2
     ELSE
       CALL FSH26S(IGRID,IFWRD,MP,L,M,N,LDIMFT,FT,F,CFY,WSAVEY)
       DATARY=.NOT.OUTARY
-    END IF
+    ENDIF
 
-  END IF
+  ENDIF
 
   IF (IFWRD==2) THEN
     IF (N/=1) THEN
@@ -1013,11 +1023,11 @@ DO IFWRD = 1,2
       ELSE
         CALL FSH26S(IGRID,IFWRD,NP,L,N,M,LDIMFT,FT,F,CFZ,WSAVEZ)
         DATARY=.NOT.OUTARY
-      END IF
+      ENDIF
 
-    END IF
+    ENDIF
     EXIT
-  END IF
+  ENDIF
 
   IF (L>1) THEN
 
@@ -1035,30 +1045,31 @@ DO IFWRD = 1,2
         DATARY=.FALSE.
       ELSE
         CALL FSH06S(L,LP,M*N,LDIMFC,LDIMFT,SCALE,A,C,F,F,FCTRD)
-      END IF
+      ENDIF
     ELSE
       IF (DATASW) THEN
         CALL FSH06S(L,LP,M*N,LDIMFC,LDIMFT,SCALE,A,C,FT,F,FCTRD)
         DATARY=.TRUE.
       ELSE
         CALL FSH06S(L,LP,M*N,LDIMFC,LDIMFT,SCALE,A,C,FT,FT,FCTRD)
-      END IF
-    END IF
+      ENDIF
+    ENDIF
 
-  END IF
-END DO
+  ENDIF
+ENDDO
 
 IF (.NOT.DATARY) THEN
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(L*M*N>=65536)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(L*M*N>=16384)
   DO  K=1,N
     DO  J=1,M
+      !$OMP SIMD
       DO  I=1,L
         F(I,J,K)=FT(I,J,K)
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
 !$OMP END PARALLEL DO
-END IF
+ENDIF
 RETURN
 END SUBROUTINE FSH03S
 
@@ -1088,15 +1099,16 @@ INTEGER :: K, J, I
 !                              F(I,J,K), I=1,...,L, J=1,...,M, K=1,...,N
 !                              INTO THE ARRAY G.
 
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(L*M*N>=65536)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(L*M*N>=16384)
 DO  K = 1,N
   DO  J = 1,M
+    !$OMP SIMD
     DO  I = 1,L
       G(I,J,K) = F(I,J,K)
-    END DO
+    ENDDO
     IF (LDIMG>L) G(LDIMG,J,K) = 0._EB
-  END DO
-END DO
+  ENDDO
+ENDDO
 !$OMP END PARALLEL DO
 RETURN
 END SUBROUTINE FSH04S
@@ -1129,14 +1141,15 @@ INTEGER :: K, J, I
 !                               DIMENSION LDIMF X MDIMF X N.
 
 
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(L*M*N>=65536)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(L*M*N>=16384)
 DO  K = 1,N
   DO  J = 1,M
+    !$OMP SIMD
     DO  I = 1,L
       F(I,J,K) = G(I,J,K)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 !$OMP END PARALLEL DO
 
 RETURN
@@ -1180,36 +1193,36 @@ IF (LP==1) THEN
       F(LH-I,J)=F(LH-I,J)-F(LH+I,J)
       F(LH+I,J)=F(LH-I,J)+2._EB*F(LH+I,J)
       F(2*LH-I,J)=F(I,J)+2._EB*F(2*LH-I,J)
-    END DO
+    ENDDO
     CALL SSWAP(M,F(I,1),LDIMFT,F(LH-I,1),LDIMFT)
-  END DO
+  ENDDO
   DO  J=1,M
     F(LH,J)=2._EB*F(LH,J)
-  END DO
+  ENDDO
 IF (MOD(L,2)==0)  THEN
   DO  J=1,M
     F(L,J)=2._EB*F(L,J)
-  END DO
-END IF
+  ENDDO
+ENDIF
 IF (MOD(LH,2)==0) THEN
   DO  J=1,M
     F(  LH/2,J)=F(LH/2,J)-F(3*LH/2,J)
     F(3*LH/2,J)=F(LH/2,J)+2._EB*F(3*LH/2,J)
-  END DO
-END IF
+  ENDDO
+ENDIF
 SCALE=0.5_EB*SCALE
-END IF
+ENDIF
 !                               FORWARD AND BACKWARD SUBSTITUTION (FUSED FOR L1 LOCALITY)
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J) IF(L*M>=65536)
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J) IF(L*M>=16384)
 DO  J = 1,M
   FT(1,J) = SCALE*F(1,J)*FCTRD(1,J)
   DO  I = 2,L
     FT(I,J) = (SCALE*F(I,J)-A(I)*FT(I-1,J))*FCTRD(I,J)
-  END DO
+  ENDDO
   DO  I = L - 1,1,-1
     FT(I,J) = FT(I,J) - C(I)*FCTRD(I,J)*FT(I+1,J)
-  END DO
-END DO
+  ENDDO
+ENDDO
 !$OMP END PARALLEL DO
 
 IF (LP==1) THEN
@@ -1220,17 +1233,17 @@ IF (LP==1) THEN
       FT(LH-I,J)=FT(2*LH-I,J)+FT(LH-I,J)
       FT(2*LH-I,J)=2._EB*FT(2*LH-I,J)-FT(LH-I,J)
       FT(  LH+I,J)=2._EB*FT(LH+I,J)-FT(I,J)
-    END DO
+    ENDDO
     CALL SSWAP(M,FT(I,1),LDIMFT,FT(LH-I,1),LDIMFT)
-  END DO
+  ENDDO
   IF (MOD(LH,2)==0) THEN
     DO  J=1,M
       FT(  LH/2,J)=FT(3*LH/2,J)+FT(LH/2,J)
       FT(3*LH/2,J)=2._EB*FT(3*LH/2,J)-FT(LH/2,J)
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
-END IF
+ENDIF
 
 RETURN
 END SUBROUTINE FSH06S
@@ -1380,28 +1393,28 @@ ELSE
   DO  I=1,LDIMX*N
     XT(I,M)=  X(I,1)-X(I,M)
     XT(I,1) = X(I,1)+X(I,M)
-  END DO
+  ENDDO
   DO  J=2,MS2
     JC = M+1-J
     DO  I=1,LDIMX*N
       XT(I,M) = XT(I,M)+C(JC)*(X(I,J)-X(I,JC))
       XT(I,J) =  (X(I,J)+X(I,JC))-(C(J)*(X(I,J)-X(I,JC)))
       XT(I,JC) = (X(I,J)+X(I,JC))+(C(J)*(X(I,J)-X(I,JC)))
-    END DO
-  END DO
+    ENDDO
+  ENDDO
   IF (MOD(M,2)/=0) THEN
     DO  I=1,LDIMX*N
       XT(I,MS2+1) = 2._EB*X(I,MS2+1)
-    END DO
-  END IF
-END IF
+    ENDDO
+  ENDIF
+ENDIF
 IF (M>3) THEN
   CALL VRFFTF (LDIMX*N,MM1,XT,LDIMX*N,X,WSAVE)
   IF (OUTARY) THEN
     CALL VCOSTA(M,N*LDIMX,MM1,XT(1,M),X,XT)
   ELSE
     CALL VCOSTA(M,N*LDIMX,MM1,XT(1,M),XT,X)
-  END IF
+  ENDIF
 ELSE IF (M==2) THEN
   OUTARY=.FALSE.
 ELSE
@@ -1409,10 +1422,10 @@ ELSE
     X(I,2)=XT(I,3)
     X(I,1)=XT(I,1)+XT(I,2)
     X(I,3)=XT(I,1)-XT(I,2)
-  END DO
+  ENDDO
   OUTARY=.TRUE.
   SCALE=SCALE*SQRT(0.5_EB)
-END IF
+ENDIF
 RETURN
 END SUBROUTINE VCOST
 
@@ -1441,29 +1454,38 @@ REAL(EB)  XT(LDIMX,N,M)
 REAL(EB)   X(LDIMX,M,N)
 INTEGER :: K, I, J, JC
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,K) IF(L*N>=16384)
 DO  K=1,N
+  !$OMP SIMD
   DO  I=1,L
     XT(I,K,M)=X(I,1,K)-X(I,M,K)
     XT(I,K,1) = X(I,1,K)+X(I,M,K)
-  END DO
-END DO
+  ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,JC,K) IF(L*M*N>=16384)
 DO  J=2,MS2
   JC = M+1-J
   DO  K=1,N
+    !$OMP SIMD
     DO  I=1,L
       XT(I,K,M) = XT(I,K,M)+C(JC)*(X(I,J,K)-X(I,JC,K))
       XT(I,K,J) =  (X(I,J,K)+X(I,JC,K))-(C(J)*(X(I,J,K)-X(I,JC,K)))
       XT(I,K,JC) = (X(I,J,K)+X(I,JC,K))+(C(J)*(X(I,J,K)-X(I,JC,K)))
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 IF (MOD(M,2)/=0) THEN
+  !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,K) IF(L*N>=16384)
   DO  K=1,N
+    !$OMP SIMD
     DO  I=1,L
       XT(I,K,MS2+1) = 2._EB*X(I,MS2+1,K)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+  !$OMP END PARALLEL DO
+ENDIF
 RETURN
 END SUBROUTINE VCOST1
 
@@ -1491,18 +1513,18 @@ INTEGER :: I, J
 DO  I=1,LDIMX
   X(I,1) = XT(I,1)
   X(I,2) = PL(I)
-END DO
+ENDDO
 DO  J=4,M,2
   DO  I=1,LDIMX
     X(I,J) = X(I,J-2)-XT(I,J-1)
     X(I,J-1) = XT(I,J-2)
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (MOD(M,2)/=0) THEN
   DO  I=1,LDIMX
     X(I,M) = XT(I,MM1)
-  END DO
-END IF
+  ENDDO
+ENDIF
 RETURN
 END SUBROUTINE VCOSTA
 
@@ -1553,7 +1575,7 @@ DO  K=2,NS2
   KC = NP1-K
   C(K) = 2._EB*SIN((K-1)*DT)
   C(KC) = 2._EB*COS((K-1)*DT)
-END DO
+ENDDO
 CALL VRFFTI (N-1,WSAVE)
 RETURN
 END SUBROUTINE VCOSTI
@@ -1665,20 +1687,20 @@ IF (M <= M_BLK) THEN
          CALL VRADF4(M,IDO,L1,C,MDIMC,CH,M,WA(IW),WA(IX2),WA(IX3))
        ELSE
          CALL VRADF4(M,IDO,L1,CH,M,C,MDIMC,WA(IW),WA(IX2),WA(IX3))
-       END IF
+       ENDIF
      CASE(2)
        IF (NA==0) THEN
          CALL VRADF2(M,IDO,L1,C,MDIMC,CH,M,WA(IW))
        ELSE
          CALL VRADF2(M,IDO,L1,CH,M,C,MDIMC,WA(IW))
-       END IF
+       ENDIF
      CASE(3)
        IX2 = IW+IDO
        IF (NA==0) THEN
          CALL VRADF3(M,IDO,L1,C,MDIMC,CH,M,WA(IW),WA(IX2))
        ELSE
          CALL VRADF3(M,IDO,L1,CH,M,C,MDIMC,WA(IW),WA(IX2))
-       END IF
+       ENDIF
      CASE(5)
        IX2 = IW+IDO
        IX3 = IX2+IDO
@@ -1687,7 +1709,7 @@ IF (M <= M_BLK) THEN
          CALL VRADF5(M,IDO,L1,C,MDIMC,CH,M,WA(IW),WA(IX2),WA(IX3),WA(IX4))
        ELSE
          CALL VRADF5(M,IDO,L1,CH,M,C,MDIMC,WA(IW),WA(IX2),WA(IX3),WA(IX4))
-       END IF
+       ENDIF
      CASE DEFAULT
        IF (IDO==1) NA = 1-NA
        IF (NA==0) THEN
@@ -1696,35 +1718,35 @@ IF (M <= M_BLK) THEN
        ELSE
          CALL VRADFG(M,IDO,IP,L1,IDL1,CH,CH,CH,M,C,C,MDIMC,WA(IW))
          NA = 0
-       END IF
+       ENDIF
      END SELECT
      L2 = L1
-   END DO
+   ENDDO
    OUTARY=.TRUE.
    IF (NOCOPY) THEN
      SCALE=SCALE*SCALE_LOC
      IF (NA==0) THEN
        OUTARY=.FALSE.
-     END IF
+     ENDIF
    ELSE
      SCALE=SCALE_LOC
      IF (NA/=1) THEN
        DO  J=1,N
          DO  I=1,M
            C(I,J) = SCALE_LOC*CH(I,J)
-         END DO
-       END DO
+         ENDDO
+       ENDDO
      ELSE
        DO  J=1,N
          DO  I=1,M
            C(I,J)=SCALE_LOC*C(I,J)
-         END DO
-       END DO
-     END IF
-   END IF
+         ENDDO
+       ENDDO
+     ENDIF
+   ENDIF
 ELSE
    !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(M_START,M_END,MLEN,C_BLK,CH_BLK, &
-   !$OMP& K1,KH,IP,L1,L2,IDO,IDL1,IW,NA,IX2,IX3,IX4,I,J) IF(M*N>=65536)
+   !$OMP& K1,KH,IP,L1,L2,IDO,IDL1,IW,NA,IX2,IX3,IX4,I,J) IF(M*N>=16384)
    ALLOCATE(C_BLK(M_BLK,N), CH_BLK(M_BLK,N))
    !$OMP DO SCHEDULE(STATIC)
    DO M_START = 1, M, M_BLK
@@ -1733,8 +1755,8 @@ ELSE
      DO J = 1, N
        DO I = 1, MLEN
          C_BLK(I,J) = C(M_START+I-1,J)
-       END DO
-     END DO
+       ENDDO
+     ENDDO
      NA = 1
      L2 = N
      IW = N
@@ -1754,20 +1776,20 @@ ELSE
            CALL VRADF4(MLEN,IDO,L1,C_BLK,M_BLK,CH_BLK,M_BLK,WA(IW),WA(IX2),WA(IX3))
          ELSE
            CALL VRADF4(MLEN,IDO,L1,CH_BLK,M_BLK,C_BLK,M_BLK,WA(IW),WA(IX2),WA(IX3))
-         END IF
+         ENDIF
        CASE(2)
          IF (NA==0) THEN
            CALL VRADF2(MLEN,IDO,L1,C_BLK,M_BLK,CH_BLK,M_BLK,WA(IW))
          ELSE
            CALL VRADF2(MLEN,IDO,L1,CH_BLK,M_BLK,C_BLK,M_BLK,WA(IW))
-         END IF
+         ENDIF
        CASE(3)
          IX2 = IW + IDO
          IF (NA==0) THEN
            CALL VRADF3(MLEN,IDO,L1,C_BLK,M_BLK,CH_BLK,M_BLK,WA(IW),WA(IX2))
          ELSE
            CALL VRADF3(MLEN,IDO,L1,CH_BLK,M_BLK,C_BLK,M_BLK,WA(IW),WA(IX2))
-         END IF
+         ENDIF
        CASE(5)
          IX2 = IW + IDO
          IX3 = IX2 + IDO
@@ -1776,7 +1798,7 @@ ELSE
            CALL VRADF5(MLEN,IDO,L1,C_BLK,M_BLK,CH_BLK,M_BLK,WA(IW),WA(IX2),WA(IX3),WA(IX4))
          ELSE
            CALL VRADF5(MLEN,IDO,L1,CH_BLK,M_BLK,C_BLK,M_BLK,WA(IW),WA(IX2),WA(IX3),WA(IX4))
-         END IF
+         ENDIF
        CASE DEFAULT
          IF (IDO==1) NA = 1 - NA
          IF (NA==0) THEN
@@ -1785,40 +1807,40 @@ ELSE
          ELSE
            CALL VRADFG(MLEN,IDO,IP,L1,IDL1,CH_BLK,CH_BLK,CH_BLK,M_BLK,C_BLK,C_BLK,M_BLK,WA(IW))
            NA = 0
-         END IF
+         ENDIF
        END SELECT
        L2 = L1
-     END DO
+     ENDDO
      IF (NOCOPY_LOC) THEN
        IF (NA==0) THEN
          DO J = 1, N
            DO I = 1, MLEN
              CH(M_START+I-1,J) = CH_BLK(I,J)
-           END DO
-         END DO
+           ENDDO
+         ENDDO
        ELSE
          DO J = 1, N
            DO I = 1, MLEN
              C(M_START+I-1,J) = C_BLK(I,J)
-           END DO
-         END DO
-       END IF
+           ENDDO
+         ENDDO
+       ENDIF
      ELSE
        IF (NA/=1) THEN
          DO J = 1, N
            DO I = 1, MLEN
              C(M_START+I-1,J) = SCALE_LOC*CH_BLK(I,J)
-           END DO
-         END DO
+           ENDDO
+         ENDDO
        ELSE
          DO J = 1, N
            DO I = 1, MLEN
              C(M_START+I-1,J) = SCALE_LOC*C_BLK(I,J)
-           END DO
-         END DO
-       END IF
-     END IF
-   END DO
+           ENDDO
+         ENDDO
+       ENDIF
+     ENDIF
+   ENDDO
    !$OMP END DO
    DEALLOCATE(C_BLK, CH_BLK)
    !$OMP END PARALLEL
@@ -1834,17 +1856,17 @@ ELSE
      IF (IP/=2 .AND. IP/=3 .AND. IP/=4 .AND. IP/=5) THEN
        IF (IDO==1) NA = 1 - NA
        NA = 1 - NA
-     END IF
+     ENDIF
      L2 = L1
-   END DO
+   ENDDO
    OUTARY = .TRUE.
    IF (NOCOPY) THEN
      SCALE = SCALE*SCALE_LOC
      IF (NA==0) OUTARY = .FALSE.
    ELSE
      SCALE = SCALE_LOC
-   END IF
-END IF
+   ENDIF
+ENDIF
 RETURN
 END SUBROUTINE VRFTF1
 
@@ -1877,7 +1899,7 @@ DO
     NTRY = NTRYH(J)
   ELSE
     NTRY = NTRY+2
-  END IF
+  ENDIF
   DO
     NQ = NL/NTRY
     NR = NL-NTRY*NQ
@@ -1889,13 +1911,13 @@ DO
       DO I = 2,NF
         IB = NF-I+2
         FAC(IB+2) = FAC(IB+1)
-      END DO
+      ENDDO
       FAC(3) = 2
-    END IF
+    ENDIF
     IF (NL==1) EXIT
-  END DO
+  ENDDO
   IF (NL==1) EXIT
-END DO
+ENDDO
 FAC(1) = N
 FAC(2) = NF
 TPI = 2._EB*PI
@@ -1921,11 +1943,11 @@ DO  K1=1,NFM1
       ARG = FI*ARGLD
       WA(I-1) = COS(ARG)
       WA(I) = SIN(ARG)
-    END DO
+    ENDDO
     IS = IS+IDO
-  END DO
+  ENDDO
   L1 = L2
-END DO
+ENDDO
 RETURN
 END SUBROUTINE VRFTI1
 
@@ -1964,13 +1986,13 @@ IF (TPOSE) THEN
 ELSE
   DO  I=1,LDIMF*N
     FT(I,1)=.5_EB*F(I,1)
-  END DO
+  ENDDO
 DO  J=2,M
   DO  I=1,LDIMF*N
     FT(I,J) =(C1(J)*F(I,J)+C2(J)*F(I,M-J+2))
-  END DO
-END DO
-END IF
+  ENDDO
+ENDDO
+ENDIF
 
 !     REAL(EB),PERIODIC ANALYSIS
 
@@ -1983,7 +2005,7 @@ IF (OUTARY) THEN
   CALL VSCSBA(M,N*LDIMF,FT,F)
 ELSE
   CALL VSCSBA(M,N*LDIMF,F,FT)
-END IF
+ENDIF
 RETURN
 END SUBROUTINE VSCOSB
 
@@ -2024,20 +2046,20 @@ IF (TPOSE) THEN
 ELSE
   DO  I=1,LDIMF*N
     FT(I,1)=F(I,1)
-  END DO
+  ENDDO
 CONTINUE
 IF (MOD(M,2)==0) THEN
   DO  I=1,LDIMF*N
     FT(I,M)=F(I,M)
-  END DO
-END IF
+  ENDDO
+ENDIF
 DO  J=2,M-1,2
   DO  I=1,LDIMF*N
     FT(I,J)   =  0.5_EB*(F(I,J)+F(I,J+1))
     FT(I,J+1) = -0.5_EB*(F(I,J)-F(I,J+1))
-  END DO
-END DO
-END IF
+  ENDDO
+ENDDO
+ENDIF
 
 !     REAL(EB),PERIODIC SYNTHESIS
 
@@ -2049,7 +2071,7 @@ IF (OUTARY) THEN
   CALL VSCSFA(M,N*LDIMF,F,FT,C1,C2)
 ELSE
   CALL VSCSFA(M,N*LDIMF,FT,F,C1,C2)
-END IF
+ENDIF
 RETURN
 END SUBROUTINE VSCOSF
 
@@ -2084,7 +2106,7 @@ DO  I=1,N
   S=SIN((I-1)*DX)
   C1(I)=.5_EB*(S+C)
   C2(I)=.5_EB*(S-C)
-END DO
+ENDDO
 
 !     INITIALIZE VRFFTPK ROUTINE
 
@@ -2129,31 +2151,31 @@ INTEGER :: I, J, JBY2
 IF (TPOSE) THEN
    CALL VSCSQ1(L,M,N,LDIMF,F,FT,C1,C2)
 ELSE
-  
-  
+
+
    DO  I=1,LDIMF*N
-    
+
       FT(I,1)=F(I,1)
-   END DO
-  
+   ENDDO
+
    IF (MOD(M,2)==0) THEN
       DO  I=1,LDIMF*N
          FT(I,M)=-F(I,M)
-      END DO
-   END IF
-  
-   
+      ENDDO
+   ENDIF
+
+
       DO  J=2,M-1,2
-       
+
          JBY2=J/2
          DO  I=1,LDIMF*N
             FT(I,J)   =  F(I,J+1)*C1(JBY2)+F(I,J)*C2(JBY2)
             FT(I,J+1) = -F(I,J+1)*C2(JBY2)+F(I,J)*C1(JBY2)
-         END DO
-        
-      END DO
-     
-END IF
+         ENDDO
+
+      ENDDO
+
+ENDIF
 
 !     REAL(EB),PERIODIC SYNTHESIS
 
@@ -2165,15 +2187,15 @@ IF (OUTARY) THEN
   DO  J=1,M
     DO  I=1,LDIMF*N
       F(I,J)=C4(J)*FT(I,J)+C3(J)*FT(I,M+1-J)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 ELSE
    DO  J=1,M
       DO  I=1,LDIMF*N
          FT(I,J)=C4(J)*F(I,J)+C3(J)*F(I,M+1-J)
-      END DO
-   END DO
-END IF
+      ENDDO
+   ENDDO
+ENDIF
 RETURN
 END SUBROUTINE VSCOSQ
 
@@ -2205,15 +2227,15 @@ INTEGER :: K, I, J
 DO  K=1,N
   DO  I=1,L
     FT(I,K,1)=.5_EB*F(I,1,K)
-  END DO
-END DO
+  ENDDO
+ENDDO
 DO  K=1,N
   DO  J=2,M
     DO  I=1,L
       FT(I,K,J) =(C1(J)*F(I,J,K)+C2(J)*F(I,M-J+2,K))
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VSCSB1
 
@@ -2239,18 +2261,18 @@ INTEGER :: I, J
 
 DO  I=1,LDIMF
   F(I,1) = FT(I,1)
-END DO
+ENDDO
 IF (MOD(M,2)==0) THEN
   DO  I=1,LDIMF
     F(I,M) = FT(I,M)
-  END DO
-END IF
+  ENDDO
+ENDIF
 DO  J=2,M-1,2
   DO  I=1,LDIMF
     F(I,J)=FT(I,J)-FT(I,J+1)
     F(I,J+1)=FT(I,J)+FT(I,J+1)
-  END DO
-END DO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VSCSBA
 
@@ -2279,23 +2301,23 @@ INTEGER :: K, I, J
 DO  K=1,N
   DO  I=1,L
     FT(I,K,1)=F(I,1,K)
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (MOD(M,2)==0) THEN
   DO  K=1,N
     DO  I=1,L
       FT(I,K,M)=F(I,M,K)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 DO  K=1,N
   DO  J=2,M-1,2
     DO  I=1,L
       FT(I,K,J)   =  0.5_EB*(F(I,J,K)+F(I,J+1,K))
       FT(I,K,J+1) = -0.5_EB*(F(I,J,K)-F(I,J+1,K))
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VSCSF1
 
@@ -2324,11 +2346,11 @@ INTEGER :: J, I
 DO  J=2,M
   DO  I=1,LDIMF
     F(I,J)=C1(J)*FT(I,J)-C2(J)*FT(I,M+2-J)
-  END DO
-END DO
+  ENDDO
+ENDDO
 DO  I=1,LDIMF
   F(I,1)=FT(I,1)
-END DO
+ENDDO
 RETURN
 END SUBROUTINE VSCSFA
 
@@ -2360,24 +2382,24 @@ INTEGER :: K, I, J, JBY2
 DO  K=1,N
   DO  I=1,L
     FT(I,K,1)=F(I,1,K)
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (MOD(M,2)==0) THEN
   DO  K=1,N
     DO  I=1,L
       FT(I,K,M)=-F(I,M,K)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 DO  J=2,M-1,2
   JBY2=J/2
   DO  K=1,N
     DO  I=1,L
       FT(I,K,J)   =  F(I,J+1,K)*C1(JBY2)+F(I,J,K)*C2(JBY2)
       FT(I,K,J+1) = -F(I,J+1,K)*C2(JBY2)+F(I,J,K)*C1(JBY2)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VSCSQ1
 
@@ -2415,7 +2437,7 @@ DO  I=1,(N-1)/2
   S=SIN(I*DX)
   C1(I)=.5_EB*(S+C)
   C2(I)=.5_EB*(C-S)
-END DO
+ENDDO
 
 DX=PI/(2*N)
 DO  I=1,N
@@ -2423,7 +2445,7 @@ DO  I=1,N
   S=SIN((I-.5_EB)*DX)
   C3(I)=SCALE*(C+S)
   C4(I)=SCALE*(C-S)
-END DO
+ENDDO
 
 !     INITIALIZE VRFFTPK ROUTINE
 
@@ -2466,7 +2488,7 @@ MS2 = M/2
 DO  I=1,LDIMX*N
   XT(I,1) = 0._EB
   XT(I,M+1)=0._EB
-END DO
+ENDDO
 !                         ZERO OUT LAST PLANE BECAUSE FOR SINE
 !                         IT DOESN'T GET DONE IN FSH02
 IF (TPOSE) THEN
@@ -2477,21 +2499,21 @@ ELSE
     DO  I=1,LDIMX*N
       XT(I,J+1) = (X(I,J)-X(I,JC))+C(J)*(X(I,J)+X(I,JC))
       XT(I,JC+1) = C(J)*(X(I,J)+X(I,JC))-(X(I,J)-X(I,JC))
-    END DO
-  END DO
+    ENDDO
+  ENDDO
   IF (MODM/=0) THEN
     DO  I=1,LDIMX*N
       XT(I,MS2+2) = 4._EB*X(I,MS2+1)
-    END DO
-  END IF
-END IF
+    ENDDO
+  ENDIF
+ENDIF
 CALL VRFFTF (LDIMX*N,MP1,XT,LDIMX*N,X,WSAVE)
 SCALE=SCALE*SQRT2I
 IF (OUTARY) THEN
   CALL VSINTA(M,LDIMX*N,MODM,X,XT)
 ELSE
   CALL VSINTA(M,LDIMX*N,MODM,XT,X)
-END IF
+ENDIF
 RETURN
 END SUBROUTINE VSINT
 
@@ -2521,22 +2543,28 @@ REAL(EB)   X(LDIMX,M,N)
 REAL(EB)   XT(LDIMX,N,M+1)
 INTEGER J, JC, K, I
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,JC,K) IF(L*M*N>=16384)
 DO  J=1,MS2
   JC = M+1-J
   DO  K=1,N
+    !$OMP SIMD
     DO  I=1,L
       XT(I,K,J+1) = (X(I,J,K)-X(I,JC,K))+C(J)*(X(I,J,K)+X(I,JC,K))
       XT(I,K,JC+1) = C(J)*(X(I,J,K)+X(I,JC,K))-(X(I,J,K)-X(I,JC,K))
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 IF (MODM/=0) THEN
+  !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,K) IF(L*N>=16384)
   DO  K=1,N
+    !$OMP SIMD
     DO  I=1,L
       XT(I,K,MS2+2) = 4._EB*X(I,MS2+1,K)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+  !$OMP END PARALLEL DO
+ENDIF
 RETURN
 END SUBROUTINE VSINT1
 
@@ -2563,18 +2591,18 @@ INTEGER :: I,J
 
 DO  I=1,LDIMX
   X(I,1) = 0.5_EB*XT(I,1)
-END DO
+ENDDO
 DO  J=2,M-1,2
   DO  I=1,LDIMX
     X(I,J) = -XT(I,J+1)
     X(I,J+1) = X(I,J-1)+XT(I,J)
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (MODM==0) THEN
   DO  I=1,LDIMX
     X(I,M) = -XT(I,M+1)
-  END DO
-END IF
+  ENDDO
+ENDIF
 RETURN
 END SUBROUTINE VSINTA
 
@@ -2620,7 +2648,7 @@ NS2 = N/2
 DT = PI/REAL(NP1,EB)
 DO  K=1,NS2
   C(K) = 2._EB*SIN(K*DT)
-END DO
+ENDDO
 CALL VRFFTI (NP1,WSAVE)
 RETURN
 END SUBROUTINE VSINTI
@@ -2673,9 +2701,9 @@ IF (TPOSE) THEN
     DO  J=1,M
       DO  I=1,L
         FT(I,K,J)=F(I,J,K)
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
 
 !        REAL(EB), PERIODIC TRANSFORM
 
@@ -2683,10 +2711,10 @@ IF (TPOSE) THEN
   OUTARY=.NOT.OUTARY
   IF (.NOT.NOCOPY) THEN
     CALL VSRTB1(M,N*LDIMF,F,FT)
-  END IF
+  ENDIF
 ELSE
   CALL VRFFTB(LDIMF*N,M,F,LDIMF*N,FT,WSAVE)
-END IF
+ENDIF
 RETURN
 END SUBROUTINE VSRFTB
 
@@ -2726,10 +2754,10 @@ IF (TPOSE) THEN
   OUTARY=.NOT.OUTARY
   IF (.NOT.NOCOPY) THEN
     CALL VSRTB1(M,N*LDIMF,F,FT)
-  END IF
+  ENDIF
 ELSE
   CALL VRFFTF(LDIMF*N,M,F,LDIMF*N,FT,WSAVE)
-END IF
+ENDIF
 RETURN
 END SUBROUTINE VSRFTF
 
@@ -2788,11 +2816,14 @@ INTEGER                       :: LDIMF
 REAL(EB)   F(LDIMF,M),  FT(LDIMF,M)
 INTEGER :: I,J
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J) IF(M*LDIMF>=16384)
 DO  J=1,M
+  !$OMP SIMD
   DO  I=1,LDIMF
     F(I,J)=FT(I,J)
-  END DO
-END DO
+  ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 RETURN
 END SUBROUTINE VSRTB1
 
@@ -2819,13 +2850,16 @@ REAL(EB)   FT(LDIMF,N,M)
 REAL(EB)   F(LDIMF,M,N)
 INTEGER :: I,K,J
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K) IF(L*M*N>=16384)
 DO  K=1,N
   DO  J=1,M
+    !$OMP SIMD
     DO  I=1,L
       FT(I,K,J)=F(I,J,K)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 RETURN
 END SUBROUTINE VSRTF1
 
@@ -2865,12 +2899,12 @@ ELSE
   DO  J=2,M
     DO  I=1,LDIMF*N
       FT(I,J)=C1(J)*F(I,J-1)-C2(J)*F(I,M-J+1)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 DO  I=1,LDIMF*N
   FT(I,1) = .5_EB*F(I,M)
-END DO
-END IF
+ENDDO
+ENDIF
 
 !     REAL(EB),PERIODIC ANALYSIS
 
@@ -2883,7 +2917,7 @@ IF (OUTARY) THEN
   CALL VSSNBA(M,N*LDIMF,F,FT)
 ELSE
   CALL VSSNBA(M,N*LDIMF,FT,F)
-END IF
+ENDIF
 RETURN
 END SUBROUTINE VSSINB
 
@@ -2925,19 +2959,19 @@ IF (TPOSE) THEN
 ELSE
   DO  I=1,LDIMF*N
     FT(I,1)=F(I,1)
-  END DO
+  ENDDO
 IF (MOD(M,2)==0) THEN
   DO  I=1,LDIMF*N
     FT(I,M)=-F(I,M)
-  END DO
-END IF
+  ENDDO
+ENDIF
 DO  J=2,M-1,2
   DO  I=1,LDIMF*N
     FT(I,J)   = 0.5_EB*(F(I,J+1)-F(I,J))
     FT(I,J+1) =-0.5_EB*(F(I,J+1)+F(I,J))
-  END DO
-END DO
-END IF
+  ENDDO
+ENDDO
+ENDIF
 
 !     REAL(EB),PERIODIC SYNTHESIS
 
@@ -2949,7 +2983,7 @@ IF (OUTARY) THEN
   CALL VSSNFA(M,N*LDIMF,F,FT,C1,C2)
 ELSE
   CALL VSSNFA(M,N*LDIMF,FT,F,C1,C2)
-END IF
+ENDIF
 RETURN
 END SUBROUTINE VSSINF
 
@@ -2990,20 +3024,20 @@ IF (TPOSE) THEN
 ELSE
   DO  I=1,LDIMF*N
     FT(I,1)=F(I,1)
-  END DO
+  ENDDO
 IF (MOD(M,2)==0) THEN
   DO  I=1,LDIMF*N
     FT(I,M)=F(I,M)
-  END DO
-END IF
+  ENDDO
+ENDIF
 DO  J=2,M-1,2
   JBY2=J/2
   DO  I=1,LDIMF*N
     FT(I,J)   =   F(I,J+1)*C1(JBY2)-F(I,J)*C2(JBY2)
     FT(I,J+1) = F(I,J+1)*(-C2(JBY2))-F(I,J)*C1(JBY2)
-  END DO
-END DO
-END IF
+  ENDDO
+ENDDO
+ENDIF
 
 !     REAL(EB),PERIODIC SYNTHESIS
 
@@ -3015,15 +3049,15 @@ IF (OUTARY) THEN
   DO  J=1,M
     DO  I=1,LDIMF*N
       F(I,J)=C3(J)*FT(I,J)-C4(J)*FT(I,M+1-J)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 ELSE
 DO  J=1,M
   DO  I=1,LDIMF*N
     FT(I,J)=C3(J)*F(I,J)-C4(J)*F(I,M+1-J)
-  END DO
-END DO
-END IF
+  ENDDO
+ENDDO
+ENDIF
 RETURN
 END SUBROUTINE VSSINQ
 
@@ -3056,14 +3090,14 @@ DO  J=2,M
   DO  K=1,N
     DO  I=1,L
       FT(I,K,J)=C1(J)*F(I,J-1,K)-C2(J)*F(I,M-J+1,K)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 DO  K=1,N
   DO  I=1,L
     FT(I,K,1) = .5_EB*F(I,M,K)
-  END DO
-END DO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VSSNB1
 
@@ -3087,18 +3121,18 @@ REAL(EB)   F(LDIMF,M),  FT(LDIMF,M)
 
 DO  I=1,LDIMF
   F(I,1) = FT(I,1)
-END DO
+ENDDO
 IF (MOD(M,2)==0) THEN
   DO  I=1,LDIMF
     F(I,M) = -FT(I,M)
-  END DO
-END IF
+  ENDDO
+ENDIF
 DO  J=2,M-1,2
   DO  I=1,LDIMF
     F(I,J)    = -(FT(I,J+1)+FT(I,J))
     F(I,J+1)  =   FT(I,J)-FT(I,J+1)
-  END DO
-END DO
+  ENDDO
+ENDDO
 
 RETURN
 END SUBROUTINE VSSNBA
@@ -3129,23 +3163,23 @@ INTEGER :: I,K,J
 DO  K=1,N
   DO  I=1,L
     FT(I,K,1)=F(I,1,K)
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (MOD(M,2)==0) THEN
   DO  K=1,N
     DO  I=1,L
       FT(I,K,M)=-F(I,M,K)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 DO  J=2,M-1,2
   DO  K=1,N
     DO  I=1,L
       FT(I,K,J)   = 0.5_EB*(F(I,J+1,K)-F(I,J,K))
       FT(I,K,J+1) =-0.5_EB*(F(I,J+1,K)+F(I,J,K))
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VSSNF1
 
@@ -3174,11 +3208,11 @@ INTEGER :: I, J
 DO  J=2,M
   DO  I=1,LDIMF
     F(I,J-1)=C1(J)*FT(I,J)+C2(J)*FT(I,M+2-J)
-  END DO
-END DO
+  ENDDO
+ENDDO
 DO  I=1,LDIMF
   F(I,M)=FT(I,1)
-END DO
+ENDDO
 RETURN
 END SUBROUTINE VSSNFA
 
@@ -3210,24 +3244,24 @@ INTEGER :: I,K,J,JBY2
 DO  K=1,N
   DO  I=1,L
     FT(I,K,1)=F(I,1,K)
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (MOD(M,2)==0) THEN
   DO  K=1,N
     DO  I=1,L
       FT(I,K,M)=F(I,M,K)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 DO  J=2,M-1,2
   JBY2=J/2
   DO  K=1,N
     DO  I=1,L
       FT(I,K,J)   =   F(I,J+1,K)*C1(JBY2)-F(I,J,K)*C2(JBY2)
       FT(I,K,J+1) = -(F(I,J+1,K)*C2(JBY2)+F(I,J,K)*C1(JBY2))
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VSSNQ1
 
@@ -3251,17 +3285,19 @@ REAL(EB) CH(MDIMCH,IDO,2,L1), CC(MDIMC,IDO,L1,2),  WA1(IDO)
 INTEGER :: I,K,M,IDP2,IC
 
 DO  K=1,L1
+  !$OMP SIMD
   DO  M=1,MP
     CH(M,1,1,K) = CC(M,1,K,1)+CC(M,1,K,2)
     CH(M,IDO,2,K) = CC(M,1,K,1)-CC(M,1,K,2)
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (IDO<2) RETURN
 IF (IDO>2) THEN
   IDP2 = IDO+2
   DO  K=1,L1
     DO  I=3,IDO,2
       IC = IDP2-I
+      !$OMP SIMD
       DO  M=1,MP
         CH(M,I,1,K) = CC(M,I,K,1)+(WA1(I-2)*CC(M,I,K,2)- WA1(I-1)*CC(M,I-1,K,2))
         CH(M,IC,2,K) = (WA1(I-2)*CC(M,I,K,2)-WA1(I-1)*  &
@@ -3270,17 +3306,18 @@ IF (IDO>2) THEN
             WA1(I-1)*CC(M,I,K,2))
         CH(M,IC-1,2,K) = CC(M,I-1,K,1)-(WA1(I-2)*CC(M,I-1,K,2)+  &
             WA1(I-1)*CC(M,I,K,2))
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
   IF (MOD(IDO,2) == 1) RETURN
-END IF
+ENDIF
 DO  K=1,L1
+  !$OMP SIMD
   DO  M=1,MP
     CH(M,1,2,K) = -CC(M,IDO,K,2)
     CH(M,IDO,1,K) = CC(M,IDO,K,1)
-  END DO
-END DO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VRADF2
 
@@ -3316,8 +3353,8 @@ DO  K=1,L1
        CH(M,1,1,K) = CC(M,1,K,1)+CR2
        CH(M,1,3,K) = TAUI*(CC(M,1,K,3)-CC(M,1,K,2))
        CH(M,IDO,2,K) = CC(M,1,K,1)+TAUR*CR2
-   END DO
-END DO
+   ENDDO
+ENDDO
 IF (IDO == 1) RETURN
 IDP2 = IDO+2
 DO  K=1,L1
@@ -3340,9 +3377,9 @@ DO  K=1,L1
          CH(M,IC-1,2,K) = TR2-TR3
          CH(M,I,3,K)   = TI2+TI3
          CH(M,IC,2,K)  = TI3-TI2
-      END DO
-   END DO
-END DO
+      ENDDO
+   ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VRADF3
 
@@ -3379,8 +3416,8 @@ DO  K=1,L1
       CH(M,IDO,4,K) = TR2-TR1
       CH(M,IDO,2,K) = CC(M,1,K,1)-CC(M,1,K,3)
       CH(M,1,3,K)   = CC(M,1,K,4)-CC(M,1,K,2)
-   END DO
-END DO
+   ENDDO
+ENDDO
 
 IF (IDO < 2) RETURN
 IF (IDO > 2) THEN
@@ -3411,9 +3448,9 @@ IF (IDO > 2) THEN
             CH(M,IC-1,2,K) = TR3-TI4
             CH(M,I,3,K)    = TR4+TI3
             CH(M,IC,2,K)   = TR4-TI3
-         END DO
-      END DO
-   END DO
+         ENDDO
+      ENDDO
+   ENDDO
    IF (MOD(IDO,2) == 1) RETURN
 ENDIF
 
@@ -3425,8 +3462,8 @@ DO  K=1,L1
       CH(M,IDO,3,K) = CC(M,IDO,K,1)-TR1
       CH(M,1,2,K)   = TI1-CC(M,IDO,K,3)
       CH(M,1,4,K)   = TI1+CC(M,IDO,K,3)
-   END DO
-END DO
+   ENDDO
+ENDDO
 
 END SUBROUTINE VRADF4
 
@@ -3473,8 +3510,8 @@ DO  K=1,L1
         TR11*(CC(M,1,K,4)+CC(M,1,K,3))
     CH(M,1,5,K) = TI12*(CC(M,1,K,5)-CC(M,1,K,2))-TI11*  &
         (CC(M,1,K,4)-CC(M,1,K,3))
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (IDO == 1) RETURN
 IDP2 = IDO+2
 DO  K=1,L1
@@ -3555,9 +3592,9 @@ DO  K=1,L1
           WA1(I-1)*CC(M,I-1,K,2))+(WA4(I-2)*CC(M,I,K,5)-WA4(I-1)*  &
           CC(M,I-1,K,5)))+TR11*((WA2(I-2)*CC(M,I,K,3)-WA2(I-1)*  &
           CC(M,I-1,K,3))+(WA3(I-2)*CC(M,I,K,4)-WA3(I-1)* CC(M,I-1,K,4))))
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VRADF5
 
@@ -3602,15 +3639,15 @@ IF (IDO/=1) THEN
   DO  IK=1,IDL1
     DO  M=1,MP
       CH2(M,IK,1) = C2(M,IK,1)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
   DO  J=2,IP
     DO  K=1,L1
       DO  M=1,MP
         CH(M,1,K,J) = C1(M,1,K,J)
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
   IF (NBD<=L1) THEN
     IS = -IDO
     DO  J=2,IP
@@ -3622,10 +3659,10 @@ IF (IDO/=1) THEN
           DO  M=1,MP
             CH(M,I-1,K,J) = WA(IDIJ-1)*C1(M,I-1,K,J)+WA(IDIJ) *C1(M,I,K,J)
             CH(M,I,K,J) = WA(IDIJ-1)*C1(M,I,K,J)-WA(IDIJ) *C1(M,I-1,K,J)
-          END DO
-        END DO
-      END DO
-    END DO
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDDO
   ELSE
     IS = -IDO
     DO  J=2,IP
@@ -3637,11 +3674,11 @@ IF (IDO/=1) THEN
           DO  M=1,MP
             CH(M,I-1,K,J) = WA(IDIJ-1)*C1(M,I-1,K,J)+WA(IDIJ) *C1(M,I,K,J)
             CH(M,I,K,J) = WA(IDIJ-1)*C1(M,I,K,J)-WA(IDIJ) *C1(M,I-1,K,J)
-          END DO
-        END DO
-      END DO
-    END DO
-  END IF
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDDO
+  ENDIF
   IF (NBD>=L1) THEN
     DO  J=2,IPPH
       JC = IPP2-J
@@ -3652,10 +3689,10 @@ IF (IDO/=1) THEN
             C1(M,I-1,K,JC) = CH(M,I,K,J)-CH(M,I,K,JC)
             C1(M,I,K,J) = CH(M,I,K,J)+CH(M,I,K,JC)
             C1(M,I,K,JC) = CH(M,I-1,K,JC)-CH(M,I-1,K,J)
-          END DO
-        END DO
-      END DO
-    END DO
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDDO
   ELSE
     DO  J=2,IPPH
       JC = IPP2-J
@@ -3666,27 +3703,27 @@ IF (IDO/=1) THEN
             C1(M,I-1,K,JC) = CH(M,I,K,J)-CH(M,I,K,JC)
             C1(M,I,K,J) = CH(M,I,K,J)+CH(M,I,K,JC)
             C1(M,I,K,JC) = CH(M,I-1,K,JC)-CH(M,I-1,K,J)
-          END DO
-        END DO
-      END DO
-    END DO
-  END IF
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDDO
+  ENDIF
 ELSE
   DO  IK=1,IDL1
     DO  M=1,MP
       C2(M,IK,1) = CH2(M,IK,1)
-    END DO
-  END DO
-END IF
+    ENDDO
+  ENDDO
+ENDIF
 DO  J=2,IPPH
   JC = IPP2-J
   DO  K=1,L1
     DO  M=1,MP
       C1(M,1,K,J) = CH(M,1,K,J)+CH(M,1,K,JC)
       C1(M,1,K,JC) = CH(M,1,K,JC)-CH(M,1,K,J)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 
 AR1 = 1._EB
 AI1 = 0._EB
@@ -3699,8 +3736,8 @@ DO  L=2,IPPH
     DO  M=1,MP
       CH2(M,IK,L) = C2(M,IK,1)+AR1*C2(M,IK,2)
       CH2(M,IK,LC) = AI1*C2(M,IK,IP)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
   DC2 = AR1
   DS2 = AI1
   AR2 = AR1
@@ -3714,35 +3751,35 @@ DO  L=2,IPPH
       DO  M=1,MP
         CH2(M,IK,L) = CH2(M,IK,L)+AR2*C2(M,IK,J)
         CH2(M,IK,LC) = CH2(M,IK,LC)+AI2*C2(M,IK,JC)
-      END DO
-    END DO
-  END DO
-END DO
+      ENDDO
+    ENDDO
+  ENDDO
+ENDDO
 DO  J=2,IPPH
   DO  IK=1,IDL1
     DO  M=1,MP
       CH2(M,IK,1) = CH2(M,IK,1)+C2(M,IK,J)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 
 IF (IDO>=L1) THEN
   DO  K=1,L1
     DO  I=1,IDO
       DO  M=1,MP
         CC(M,I,1,K) = CH(M,I,K,1)
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
 ELSE
   DO  I=1,IDO
     DO  K=1,L1
       DO  M=1,MP
         CC(M,I,1,K) = CH(M,I,K,1)
-      END DO
-    END DO
-  END DO
-END IF
+      ENDDO
+    ENDDO
+  ENDDO
+ENDIF
 DO  J=2,IPPH
   JC = IPP2-J
   J2 = J+J
@@ -3750,9 +3787,9 @@ DO  J=2,IPPH
     DO  M=1,MP
       CC(M,IDO,J2-2,K) = CH(M,1,K,J)
       CC(M,1,J2-1,K) = CH(M,1,K,JC)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 IF (IDO == 1) RETURN
 IF (NBD>=L1) THEN
   DO  J=2,IPPH
@@ -3766,10 +3803,10 @@ IF (NBD>=L1) THEN
           CC(M,IC-1,J2-2,K) = CH(M,I-1,K,J)-CH(M,I-1,K,JC)
           CC(M,I,J2-1,K) = CH(M,I,K,J)+CH(M,I,K,JC)
           CC(M,IC,J2-2,K) = CH(M,I,K,JC)-CH(M,I,K,J)
-        END DO
-      END DO
-    END DO
-  END DO
+        ENDDO
+      ENDDO
+    ENDDO
+  ENDDO
   RETURN
 ELSE
   DO  J=2,IPPH
@@ -3783,12 +3820,12 @@ ELSE
           CC(M,IC-1,J2-2,K) = CH(M,I-1,K,J)-CH(M,I-1,K,JC)
           CC(M,I,J2-1,K) = CH(M,I,K,J)+CH(M,I,K,JC)
           CC(M,IC,J2-2,K) = CH(M,I,K,JC)-CH(M,I,K,J)
-        END DO
-      END DO
-    END DO
-  END DO
+        ENDDO
+      ENDDO
+    ENDDO
+  ENDDO
   RETURN
-END IF
+ENDIF
 END SUBROUTINE VRADFG
 
 
@@ -3867,14 +3904,14 @@ IF (M <= M_BLK) THEN
          CALL VRADB4(M,IDO,L1,C,MDIMC,CH,M,WA(IW),WA(IX2),WA(IX3))
        ELSE
          CALL VRADB4(M,IDO,L1,CH,M,C,MDIMC,WA(IW),WA(IX2),WA(IX3))
-       END IF
+       ENDIF
        NA = 1-NA
      CASE(2)
        IF (NA==0) THEN
          CALL VRADB2(M,IDO,L1,C,MDIMC,CH,M,WA(IW))
        ELSE
          CALL VRADB2(M,IDO,L1,CH,M,C,MDIMC,WA(IW))
-       END IF
+       ENDIF
        NA = 1-NA
      CASE(3)
        IX2 = IW+IDO
@@ -3882,7 +3919,7 @@ IF (M <= M_BLK) THEN
          CALL VRADB3(M,IDO,L1,C,MDIMC,CH,M,WA(IW),WA(IX2))
        ELSE
          CALL VRADB3(M,IDO,L1,CH,M,C,MDIMC,WA(IW),WA(IX2))
-       END IF
+       ENDIF
        NA = 1-NA
      CASE(5)
        IX2 = IW+IDO
@@ -3892,45 +3929,45 @@ IF (M <= M_BLK) THEN
          CALL VRADB5(M,IDO,L1,C,MDIMC,CH,M,WA(IW),WA(IX2),WA(IX3),WA(IX4))
        ELSE
          CALL VRADB5(M,IDO,L1,CH,M,C,MDIMC,WA(IW),WA(IX2),WA(IX3),WA(IX4))
-       END IF
+       ENDIF
        NA = 1-NA
      CASE DEFAULT
        IF (NA==0) THEN
          CALL VRADBG(M,IDO,IP,L1,IDL1,C,C,C,MDIMC,CH,CH,M,WA(IW))
        ELSE
          CALL VRADBG(M,IDO,IP,L1,IDL1,CH,CH,CH,M,C,C,MDIMC,WA(IW))
-       END IF
+       ENDIF
        IF (IDO==1) NA = 1-NA
      END SELECT
      L1 = L2
      IW = IW+(IP-1)*IDO
-   END DO
+   ENDDO
 
    OUTARY=.TRUE.
    IF (NOCOPY) THEN
      SCALE=SCALE*SCALE_LOC
      IF (NA==1) THEN
        OUTARY=.FALSE.
-     END IF
+     ENDIF
    ELSE
      SCALE=SCALE_LOC
      IF (NA/=0) THEN
        DO  J=1,N
          DO  I=1,M
            C(I,J) = SCALE_LOC*CH(I,J)
-         END DO
-       END DO
+         ENDDO
+       ENDDO
      ELSE
        DO  J=1,N
          DO  I=1,M
            C(I,J)=SCALE_LOC*C(I,J)
-         END DO
-       END DO
-     END IF
-   END IF
+         ENDDO
+       ENDDO
+     ENDIF
+   ENDIF
 ELSE
    !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(M_START,M_END,MLEN,C_BLK,CH_BLK, &
-   !$OMP& K1,IP,L1,L2,IDO,IDL1,IW,NA,IX2,IX3,IX4,I,J) IF(M*N>=65536)
+   !$OMP& K1,IP,L1,L2,IDO,IDL1,IW,NA,IX2,IX3,IX4,I,J) IF(M*N>=16384)
    ALLOCATE(C_BLK(M_BLK,N), CH_BLK(M_BLK,N))
    !$OMP DO SCHEDULE(STATIC)
    DO M_START = 1, M, M_BLK
@@ -3939,8 +3976,8 @@ ELSE
      DO J = 1, N
        DO I = 1, MLEN
          C_BLK(I,J) = C(M_START+I-1,J)
-       END DO
-     END DO
+       ENDDO
+     ENDDO
      NA = 0
      L1 = 1
      IW = 1
@@ -3957,14 +3994,14 @@ ELSE
            CALL VRADB4(MLEN,IDO,L1,C_BLK,M_BLK,CH_BLK,M_BLK,WA(IW),WA(IX2),WA(IX3))
          ELSE
            CALL VRADB4(MLEN,IDO,L1,CH_BLK,M_BLK,C_BLK,M_BLK,WA(IW),WA(IX2),WA(IX3))
-         END IF
+         ENDIF
          NA = 1 - NA
        CASE(2)
          IF (NA==0) THEN
            CALL VRADB2(MLEN,IDO,L1,C_BLK,M_BLK,CH_BLK,M_BLK,WA(IW))
          ELSE
            CALL VRADB2(MLEN,IDO,L1,CH_BLK,M_BLK,C_BLK,M_BLK,WA(IW))
-         END IF
+         ENDIF
          NA = 1 - NA
        CASE(3)
          IX2 = IW + IDO
@@ -3972,7 +4009,7 @@ ELSE
            CALL VRADB3(MLEN,IDO,L1,C_BLK,M_BLK,CH_BLK,M_BLK,WA(IW),WA(IX2))
          ELSE
            CALL VRADB3(MLEN,IDO,L1,CH_BLK,M_BLK,C_BLK,M_BLK,WA(IW),WA(IX2))
-         END IF
+         ENDIF
          NA = 1 - NA
        CASE(5)
          IX2 = IW + IDO
@@ -3982,49 +4019,49 @@ ELSE
            CALL VRADB5(MLEN,IDO,L1,C_BLK,M_BLK,CH_BLK,M_BLK,WA(IW),WA(IX2),WA(IX3),WA(IX4))
          ELSE
            CALL VRADB5(MLEN,IDO,L1,CH_BLK,M_BLK,C_BLK,M_BLK,WA(IW),WA(IX2),WA(IX3),WA(IX4))
-         END IF
+         ENDIF
          NA = 1 - NA
        CASE DEFAULT
          IF (NA==0) THEN
            CALL VRADBG(MLEN,IDO,IP,L1,IDL1,C_BLK,C_BLK,C_BLK,M_BLK,CH_BLK,CH_BLK,M_BLK,WA(IW))
          ELSE
            CALL VRADBG(MLEN,IDO,IP,L1,IDL1,CH_BLK,CH_BLK,CH_BLK,M_BLK,C_BLK,C_BLK,M_BLK,WA(IW))
-         END IF
+         ENDIF
          IF (IDO==1) NA = 1 - NA
        END SELECT
        L1 = L2
        IW = IW + (IP-1)*IDO
-     END DO
+     ENDDO
      IF (NOCOPY_LOC) THEN
        IF (NA==1) THEN
          DO J = 1, N
            DO I = 1, MLEN
              CH(M_START+I-1,J) = CH_BLK(I,J)
-           END DO
-         END DO
+           ENDDO
+         ENDDO
        ELSE
          DO J = 1, N
            DO I = 1, MLEN
              C(M_START+I-1,J) = C_BLK(I,J)
-           END DO
-         END DO
-       END IF
+           ENDDO
+         ENDDO
+       ENDIF
      ELSE
        IF (NA/=0) THEN
          DO J = 1, N
            DO I = 1, MLEN
              C(M_START+I-1,J) = SCALE_LOC*CH_BLK(I,J)
-           END DO
-         END DO
+           ENDDO
+         ENDDO
        ELSE
          DO J = 1, N
            DO I = 1, MLEN
              C(M_START+I-1,J) = SCALE_LOC*C_BLK(I,J)
-           END DO
-         END DO
-       END IF
-     END IF
-   END DO
+           ENDDO
+         ENDDO
+       ENDIF
+     ENDIF
+   ENDDO
    !$OMP END DO
    DEALLOCATE(C_BLK, CH_BLK)
    !$OMP END PARALLEL
@@ -4039,17 +4076,17 @@ ELSE
        NA = 1 - NA
      ELSE
        IF (IDO==1) NA = 1 - NA
-     END IF
+     ENDIF
      L1 = L2
-   END DO
+   ENDDO
    OUTARY = .TRUE.
    IF (NOCOPY) THEN
      SCALE = SCALE*SCALE_LOC
      IF (NA==1) OUTARY = .FALSE.
    ELSE
      SCALE = SCALE_LOC
-   END IF
-END IF
+   ENDIF
+ENDIF
 RETURN
 END SUBROUTINE VRFTB1
 
@@ -4081,8 +4118,8 @@ DO  K=1,L1
   DO  M=1,MP
     CH(M,1,K,1) = CC(M,1,1,K)+CC(M,IDO,2,K)
     CH(M,1,K,2) = CC(M,1,1,K)-CC(M,IDO,2,K)
-  END DO
-END DO
+  ENDDO
+ENDDO
 IF (IDO<2) RETURN
 IF (IDO>2) THEN
   IDP2 = IDO+2
@@ -4096,17 +4133,17 @@ IF (IDO>2) THEN
             -WA1(I-1)*(CC(M,I,1,K)+CC(M,IC,2,K))
         CH(M,I,K,2) = WA1(I-2)*(CC(M,I,1,K)+CC(M,IC,2,K))+WA1(I-1)  &
             *(CC(M,I-1,1,K)-CC(M,IC-1,2,K))
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
   IF (MOD(IDO,2) == 1) RETURN
-END IF
+ENDIF
 DO  K=1,L1
   DO  M=1,MP
     CH(M,IDO,K,1) = CC(M,IDO,1,K)+CC(M,IDO,1,K)
     CH(M,IDO,K,2) = -(CC(M,1,2,K)+CC(M,1,2,K))
-  END DO
-END DO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VRADB2
 
@@ -4147,8 +4184,8 @@ DO  K=1,L1
       CH(M,1,K,1) = CC(M,1,1,K)+TR2
       CH(M,1,K,2) = CR2-CI3
       CH(M,1,K,3) = CR2+CI3
-   END DO
-END DO
+   ENDDO
+ENDDO
 IF (IDO == 1) RETURN
 IDP2 = IDO+2
 DO  K=1,L1
@@ -4171,9 +4208,9 @@ DO  K=1,L1
          CH(M,I,K,2)   = WA1(I-2)*DI2+WA1(I-1)*DR2
          CH(M,I-1,K,3) = WA2(I-2)*DR3-WA2(I-1)*DI3
          CH(M,I,K,3)   = WA2(I-2)*DI3+WA2(I-1)*DR3
-      END DO
-   END DO
-END DO
+      ENDDO
+   ENDDO
+ENDDO
 RETURN
 END SUBROUTINE VRADB3
 
@@ -4215,8 +4252,8 @@ DO  K=1,L1
       CH(M,1,K,1) = TR2+TR3
       CH(M,1,K,4) = TR1+TR4
       CH(M,1,K,2) = TR1-TR4
-   END DO
-END DO
+   ENDDO
+ENDDO
 IF (IDO<2) RETURN
 IF (IDO>2) THEN
    IDP2 = IDO+2
@@ -4246,9 +4283,9 @@ IF (IDO>2) THEN
             CH(M,I,K,3)   = WA2(I-2)*CI3+WA2(I-1)*CR3
             CH(M,I-1,K,4) = WA3(I-2)*CR4-WA3(I-1)*CI4
             CH(M,I,K,4)   = WA3(I-2)*CI4+WA3(I-1)*CR4
-         END DO
-      END DO
-   END DO
+         ENDDO
+      ENDDO
+   ENDDO
    IF (MOD(IDO,2) == 1) RETURN
 ENDIF
 
@@ -4262,8 +4299,8 @@ DO  K=1,L1
       CH(M,IDO,K,2) = SQRT2*(TR2-TI1)
       CH(M,IDO,K,3) = TI2+TI2
       CH(M,IDO,K,4) = -SQRT2*(TR2+TI1)
-   END DO
-END DO
+   ENDDO
+ENDDO
 
 END SUBROUTINE VRADB4
 
@@ -4312,8 +4349,8 @@ DO  K=1,L1
         +TR11*2._EB*CC(M,IDO,4,K))+(TI12*2._EB*CC(M,1,3,K) -TI11*2._EB*CC(M,1,5,K))
     CH(M,1,K,5) = (CC(M,1,1,K)+TR11*2._EB*CC(M,IDO,2,K)  &
         +TR12*2._EB*CC(M,IDO,4,K))+(TI11*2._EB*CC(M,1,3,K) +TI12*2._EB*CC(M,1,5,K))
-  END DO
-END DO
+  ENDDO
+ENDDO
 
 IF (IDO == 1) RETURN
 IDP2 = IDO+2
@@ -4383,9 +4420,9 @@ DO  K=1,L1
           *((CC(M,I-1,1,K)+TR11*(CC(M,I-1,3,K)+CC(M,IC-1,2,K))  &
           +TR12*(CC(M,I-1,5,K)+CC(M,IC-1,4,K)))+(TI11*(CC(M,I,3,K)  &
           +CC(M,IC,2,K))+TI12*(CC(M,I,5,K)+CC(M,IC,4,K))))
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 
 RETURN
 END SUBROUTINE VRADB5
@@ -4428,18 +4465,18 @@ IF (IDO>=L1) THEN
     DO  I=1,IDO
       DO  M=1,MP
         CH(M,I,K,1) = CC(M,I,1,K)
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
 ELSE
   DO  I=1,IDO
     DO  K=1,L1
       DO  M=1,MP
         CH(M,I,K,1) = CC(M,I,1,K)
-      END DO
-    END DO
-  END DO
-END IF
+      ENDDO
+    ENDDO
+  ENDDO
+ENDIF
 DO  J=2,IPPH
   JC = IPP2-J
   J2 = J+J
@@ -4447,9 +4484,9 @@ DO  J=2,IPPH
     DO  M=1,MP
       CH(M,1,K,J) = CC(M,IDO,J2-2,K)+CC(M,IDO,J2-2,K)
       CH(M,1,K,JC) = CC(M,1,J2-1,K)+CC(M,1,J2-1,K)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 IF (IDO /= 1) THEN
   IF (NBD>=L1) THEN
     DO  J=2,IPPH
@@ -4462,10 +4499,10 @@ IF (IDO /= 1) THEN
             CH(M,I-1,K,JC) = CC(M,I-1,2*J-1,K)-CC(M,IC-1,2*J-2,K)
             CH(M,I,K,J) = CC(M,I,2*J-1,K)-CC(M,IC,2*J-2,K)
             CH(M,I,K,JC) = CC(M,I,2*J-1,K)+CC(M,IC,2*J-2,K)
-          END DO
-        END DO
-      END DO
-    END DO
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDDO
   ELSE
     DO  J=2,IPPH
       JC = IPP2-J
@@ -4477,12 +4514,12 @@ IF (IDO /= 1) THEN
             CH(M,I-1,K,JC) = CC(M,I-1,2*J-1,K)-CC(M,IC-1,2*J-2,K)
             CH(M,I,K,J) = CC(M,I,2*J-1,K)-CC(M,IC,2*J-2,K)
             CH(M,I,K,JC) = CC(M,I,2*J-1,K)+CC(M,IC,2*J-2,K)
-          END DO
-        END DO
-      END DO
-    END DO
-  END IF
-END IF
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDDO
+  ENDIF
+ENDIF
 AR1 = 1._EB
 AI1 = 0._EB
 DO  L=2,IPPH
@@ -4494,8 +4531,8 @@ DO  L=2,IPPH
     DO  M=1,MP
       C2(M,IK,L) = CH2(M,IK,1)+AR1*CH2(M,IK,2)
       C2(M,IK,LC) = AI1*CH2(M,IK,IP)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
   DC2 = AR1
   DS2 = AI1
   AR2 = AR1
@@ -4509,26 +4546,26 @@ DO  L=2,IPPH
       DO  M=1,MP
         C2(M,IK,L) = C2(M,IK,L)+AR2*CH2(M,IK,J)
         C2(M,IK,LC) = C2(M,IK,LC)+AI2*CH2(M,IK,JC)
-      END DO
-    END DO
-  END DO
-END DO
+      ENDDO
+    ENDDO
+  ENDDO
+ENDDO
 DO  J=2,IPPH
   DO  IK=1,IDL1
     DO  M=1,MP
       CH2(M,IK,1) = CH2(M,IK,1)+CH2(M,IK,J)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 DO  J=2,IPPH
   JC = IPP2-J
   DO  K=1,L1
     DO  M=1,MP
       CH(M,1,K,J) = C1(M,1,K,J)-C1(M,1,K,JC)
       CH(M,1,K,JC) = C1(M,1,K,J)+C1(M,1,K,JC)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 IF (IDO /= 1) THEN
   IF (NBD>=L1) THEN
     DO  J=2,IPPH
@@ -4540,10 +4577,10 @@ IF (IDO /= 1) THEN
             CH(M,I-1,K,JC) = C1(M,I-1,K,J)+C1(M,I,K,JC)
             CH(M,I,K,J) = C1(M,I,K,J)+C1(M,I-1,K,JC)
             CH(M,I,K,JC) = C1(M,I,K,J)-C1(M,I-1,K,JC)
-          END DO
-        END DO
-      END DO
-    END DO
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDDO
   ELSE
     DO  J=2,IPPH
       JC = IPP2-J
@@ -4554,25 +4591,25 @@ IF (IDO /= 1) THEN
             CH(M,I-1,K,JC) = C1(M,I-1,K,J)+C1(M,I,K,JC)
             CH(M,I,K,J) = C1(M,I,K,J)+C1(M,I-1,K,JC)
             CH(M,I,K,JC) = C1(M,I,K,J)-C1(M,I-1,K,JC)
-          END DO
-        END DO
-      END DO
-    END DO
-  END IF
-END IF
+          ENDDO
+        ENDDO
+      ENDDO
+    ENDDO
+  ENDIF
+ENDIF
 IF (IDO == 1) RETURN
 DO  IK=1,IDL1
   DO  M=1,MP
     C2(M,IK,1) = CH2(M,IK,1)
-  END DO
-END DO
+  ENDDO
+ENDDO
 DO  J=2,IP
   DO  K=1,L1
     DO  M=1,MP
       C1(M,1,K,J) = CH(M,1,K,J)
-    END DO
-  END DO
-END DO
+    ENDDO
+  ENDDO
+ENDDO
 IF (NBD<=L1) THEN
   DO  J=2,IP
     IS = (J-2)*IDO
@@ -4583,10 +4620,10 @@ IF (NBD<=L1) THEN
         DO  M=1,MP
           C1(M,I-1,K,J) = WA(IDIJ-1)*CH(M,I-1,K,J)-WA(IDIJ)* CH(M,I,K,J)
           C1(M,I,K,J) = WA(IDIJ-1)*CH(M,I,K,J)+WA(IDIJ)* CH(M,I-1,K,J)
-        END DO
-      END DO
-    END DO
-  END DO
+        ENDDO
+      ENDDO
+    ENDDO
+  ENDDO
 ELSE
   DO  J=2,IP
     IS = (J-2)*IDO
@@ -4597,11 +4634,11 @@ ELSE
         DO  M=1,MP
           C1(M,I-1,K,J) = WA(IDIJ-1)*CH(M,I-1,K,J)-WA(IDIJ)* CH(M,I,K,J)
           C1(M,I,K,J) = WA(IDIJ-1)*CH(M,I,K,J)+WA(IDIJ)* CH(M,I-1,K,J)
-        END DO
-      END DO
-    END DO
-  END DO
-END IF
+        ENDDO
+      ENDDO
+    ENDDO
+  ENDDO
+ENDIF
 RETURN
 END SUBROUTINE VRADBG
 
@@ -4668,7 +4705,7 @@ IF (INCX/=INCY .OR. INCX<1) THEN
     SY(IY) = STEMP1
     IX = IX + INCX
     IY = IY + INCY
-  END DO
+  ENDDO
 ELSEIF (INCX==1) THEN
 
 !       CODE FOR BOTH INCREMENTS EQUAL TO 1
@@ -4681,7 +4718,7 @@ ELSEIF (INCX==1) THEN
     STEMP1 = SX(I)
     SX(I) = SY(I)
     SY(I) = STEMP1
-  END DO
+  ENDDO
   IF( N < 3 ) RETURN
   MP1 = M + 1
   DO  I = MP1,N,3
@@ -4694,7 +4731,7 @@ ELSEIF (INCX==1) THEN
     SY(I) = STEMP1
     SY(I+1) = STEMP2
     SY(I+2) = STEMP3
-  END DO
+  ENDDO
 ELSE
 
 !     CODE FOR EQUAL, POSITIVE, NONUNIT INCREMENTS.
@@ -4704,8 +4741,8 @@ ELSE
     STEMP1 = SX(I)
     SX(I) = SY(I)
     SY(I) = STEMP1
-  END DO
-END IF
+  ENDDO
+ENDIF
 RETURN
 END SUBROUTINE SSWAP
 
@@ -4748,17 +4785,17 @@ IERROR = 0
 IF (RF<=RS) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 2._EB
-END IF
+ENDIF
 
 IF (L<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 3._EB
-END IF
+ENDIF
 
 IF (LBDCND<1 .OR. LBDCND>6) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 4._EB
-END IF
+ENDIF
 
 !MCG  IF (RS==0.0 .AND. LBDCND<=4) THEN
 !MCG      IERROR = IERROR + 1
@@ -4768,22 +4805,22 @@ END IF
 IF (ABS(RS)>=TWENTY_EPSILON_EB .AND. LBDCND>=5) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 6._EB
-END IF
+ENDIF
 
 IF (TF<=TS) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 7._EB
-END IF
+ENDIF
 
 IF (M<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 8._EB
-END IF
+ENDIF
 
 IF (MBDCND<1 .OR. MBDCND>9) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 9._EB
-END IF
+ENDIF
 
 !MCG  IF (TS==0. .AND. (MBDCND==3.OR.MBDCND==4.OR.
 !MCG *    MBDCND==8)) THEN
@@ -4794,54 +4831,54 @@ END IF
 IF (ABS(TF-PI)<=TWENTY_EPSILON_EB .AND. (MBDCND==2.OR.MBDCND==3.OR. MBDCND==6)) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 11._EB
-END IF
+ENDIF
 
 IF (PF<=PS) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 12._EB
-END IF
+ENDIF
 
 IF (N<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 13._EB
-END IF
+ENDIF
 
 IF (NBDCND<0 .OR. NBDCND>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 14._EB
-END IF
+ENDIF
 
 IF (LDIMF<L) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 15._EB
-END IF
+ENDIF
 
 IF (MDIMF<M) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 16._EB
-END IF
+ENDIF
 
 IF (MBDCND>4 .AND. (NBDCND==1.OR.NBDCND==2.OR. NBDCND==4)) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 17._EB
-END IF
+ENDIF
 
 IF (LBDCND>4 .AND. .NOT. (MBDCND==3.OR.MBDCND==6.OR.  &
     MBDCND==8.OR.MBDCND==9)) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 18._EB
-END IF
+ENDIF
 
 IF (LBDCND>4 .AND. .NOT. (NBDCND==0.OR.NBDCND==3)) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 19._EB
-END IF
+ENDIF
 
 IF (IERROR/=0) THEN
   RETURN
 ELSE
   SAVE(1) = IERROR
-END IF
+ENDIF
 
 !                               DEFINE GRID PARAMETERS
 
@@ -4884,7 +4921,7 @@ DO  I = 1,L
   SAVE(IBL+I) = - (SAVE(IAL+I)+SAVE(ICL+I)) + ELMBDA/SAVE(IDL+I)
 !MCG      SAVE(ISL+I) = RI**2
   SAVE(ISL+I) = 1._EB
-END DO
+ENDDO
 
 !                               DEFINE BOUNDARY COEFFICIENTS
 
@@ -4919,7 +4956,7 @@ DO  J = 1,M
   SAVE(IAM+J) = DTSQR/(HY(J)*HYM)
   SAVE(ICM+J) = DTSQR/(HY(J)*HYP)
   SAVE(IBM+J) = - (SAVE(IAM+J)+SAVE(ICM+J))
-END DO
+ENDDO
 
 !                               DEFINE BOUNDARY COEFFICIENTS
 
@@ -4956,14 +4993,14 @@ IF (IERR1/=0) THEN
   SAVE(1) = 99._EB
   IERROR = 1
   RETURN
-END IF
+ENDIF
 
 !                               SCALE RADIAL COEFFICIENTS
 DO  I = 1,L
   SAVE(IAL+I) = SAVE(IAL+I)*SAVE(IDL+I)
   SAVE(ICL+I) = SAVE(ICL+I)*SAVE(IDL+I)
   SAVE(IBL+I) = SAVE(IBL+I)*SAVE(IDL+I)
-END DO
+ENDDO
 
 !                               COMPUTE SCALING FOR SINGULAR PROBLEMS
 
@@ -4971,20 +5008,20 @@ SUM = 0._EB
 DO  J = 1,M
 !MCG      SUM = SUM + SAVE(ISM+J)
   SUM = SUM + SAVE(ISM+J)*HY(J)
-END DO
+ENDDO
 
 S3 = 0._EB
 DO  I = 1,L
 !MCG      S3 = S3 + SAVE(ISL+I)
   S3 = S3 + SAVE(ISL+I)*HX(I)
-END DO
+ENDDO
 SAVE(11) = SUM*S3*N
 
 !                               RESTORE ARRAY DM
 
 DO  J = 1,M
   SAVE(IDM+J) = SAVE(IDM+J)/DPSQR
-END DO
+ENDDO
 
 !                               SAVE PARAMETERS FOR HS3SPH IN SAVE ARRAY
 
@@ -5009,6 +5046,7 @@ END SUBROUTINE H3CSIS
 
 SUBROUTINE H3CSSS(BDRS,BDRF,BDTS,BDTF,BDPS,BDPF,LDIMF,MDIMF,F,  &
     PERTRB,SAVE,W,HX,HY)
+! Entrypoint for 3D stretched-grid FFT Poisson solve on contiguous F(LDIMF,MDIMF,N)
 
 ! +--------------------------------------------------------------------+
 ! |                                                                    |
@@ -5077,14 +5115,14 @@ CASE(1:2)
   DO  K = 1,N
     DO  J = 1,M
       F(1,J,K) = F(1,J,K) - 2._EB*SAVE(IAL+1)*BDRS(J,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(3:4)
   DO  K = 1,N
     DO  J = 1,M
       F(1,J,K) = F(1,J,K) + DR*SAVE(IAL+1)*BDRS(J,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(5:6)
 END SELECT
 SELECT CASE(LBDCND)
@@ -5092,26 +5130,26 @@ CASE(1)
   DO  K = 1,N
     DO  J = 1,M
       F(L,J,K) = F(L,J,K) - 2._EB*SAVE(ICL+L)*BDRF(J,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(2:3)
   DO  K = 1,N
     DO  J = 1,M
       F(L,J,K) = F(L,J,K) - DR*SAVE(ICL+L)*BDRF(J,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(4:5)
   DO  K = 1,N
     DO  J = 1,M
       F(L,J,K) = F(L,J,K) - 2._EB*SAVE(ICL+L)*BDRF(J,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(6)
   DO  K = 1,N
     DO  J = 1,M
       F(L,J,K) = F(L,J,K) - DR*SAVE(ICL+L)*BDRF(J,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 END SELECT
 !                               ENTER BOUNDARY DATA FOR THETA-BOUNDARIES
 
@@ -5120,29 +5158,29 @@ CASE(1:2)
   DO  K = 1,N
     DO  I = 1,L
       F(I,1,K) = F(I,1,K) - 2._EB*SAVE(IAM+1)*SAVE(IDL+I)*BDTS(I,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(3:4)
   SCAL = DT*SAVE(IAM+1)
   DO  K = 1,N
     DO  I = 1,L
       F(I,1,K) = F(I,1,K) + SCAL*SAVE(IDL+I)*BDTS(I,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(5:6)
 CASE(7)
   DO  K = 1,N
     DO  I = 1,L
       F(I,1,K) = F(I,1,K) - 2._EB*SAVE(IAM+1)*SAVE(IDL+I)*BDTS(I,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(8)
   SCAL = DT*SAVE(IAM+1)
   DO  K = 1,N
     DO  I = 1,L
       F(I,1,K) = F(I,1,K) + SCAL*SAVE(IDL+I)*BDTS(I,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(9)
 END SELECT
 SELECT CASE(MBDCND)
@@ -5150,28 +5188,28 @@ CASE(1)
   DO  K = 1,N
     DO  I = 1,L
       F(I,M,K) = F(I,M,K) - 2._EB*SAVE(ICM+M)*SAVE(IDL+I)*BDTF(I,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(2:3)
   SCAL = DT*SAVE(ICM+M)
   DO  K = 1,N
     DO  I = 1,L
       F(I,M,K) = F(I,M,K) - SCAL*SAVE(IDL+I)*BDTF(I,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(4:5)
   DO  K = 1,N
     DO  I = 1,L
       F(I,M,K) = F(I,M,K) - 2._EB*SAVE(ICM+M)*SAVE(IDL+I)*BDTF(I,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(6)
   SCAL = DT*SAVE(ICM+M)
   DO  K = 1,N
     DO  I = 1,L
       F(I,M,K) = F(I,M,K) - SCAL*SAVE(IDL+I)*BDTF(I,K)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
 CASE(7:9)
 END SELECT
 !                               ENTER BOUNDARY DATA FOR PHI-BOUNDARIES
@@ -5183,8 +5221,8 @@ CASE(2:3)
     SCAL = DPSQR*SAVE(IDM+J)
     DO  I = 1,L
       F(I,J,1) = F(I,J,1) - SCAL*SAVE(IDL+I)*BDPS(I,J)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
   SELECT CASE(NBDCND+1)
   CASE(1)
   CASE(2)
@@ -5192,30 +5230,30 @@ CASE(2:3)
       SCAL = DPSQR*SAVE(IDM+J)
       DO  I = 1,L
         F(I,J,N) = F(I,J,N) - SCAL*SAVE(IDL+I)*BDPF(I,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
   CASE(3:4)
     DO  J = 1,M
       SCAL = DPR*SAVE(IDM+J)
       DO  I = 1,L
         F(I,J,N) = F(I,J,N) - SCAL*SAVE(IDL+I)*BDPF(I,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
   CASE(5)
     DO  J = 1,M
       SCAL = DPSQR*SAVE(IDM+J)
       DO  I = 1,L
         F(I,J,N) = F(I,J,N) - SCAL*SAVE(IDL+I)*BDPF(I,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
   END SELECT
 CASE(4:5)
   DO  J = 1,M
     SCAL = DPR*SAVE(IDM+J)
     DO  I = 1,L
       F(I,J,1) = F(I,J,1) + SCAL*SAVE(IDL+I)*BDPS(I,J)
-    END DO
-  END DO
+    ENDDO
+  ENDDO
   SELECT CASE(NBDCND+1)
   CASE(1)
   CASE(2)
@@ -5223,22 +5261,22 @@ CASE(4:5)
       SCAL = DPSQR*SAVE(IDM+J)
       DO  I = 1,L
         F(I,J,N) = F(I,J,N) - SCAL*SAVE(IDL+I)*BDPF(I,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
   CASE(3:4)
     DO  J = 1,M
       SCAL = DPR*SAVE(IDM+J)
       DO  I = 1,L
         F(I,J,N) = F(I,J,N) - SCAL*SAVE(IDL+I)*BDPF(I,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
   CASE(5)
     DO  J = 1,M
       SCAL = DPSQR*SAVE(IDM+J)
       DO  I = 1,L
         F(I,J,N) = F(I,J,N) - SCAL*SAVE(IDL+I)*BDPF(I,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
   END SELECT
 END SELECT
 PERTRB = 0._EB
@@ -5256,20 +5294,20 @@ DO ISING = 1,2
       (NBDCND==0 .OR. NBDCND==3) .AND. ABS(ELMBDA)<=TWENTY_EPSILON_EB) THEN
     DO  I = 1,L
       W(I) = 0._EB
-    END DO
+    ENDDO
     DO  K = 1,N
       DO  J = 1,M
         DO  I = 1,L
           W(I) = W(I) + HY(J)*SAVE(ISM+J)*F(I,J,K)
-        END DO
-      END DO
-    END DO
+        ENDDO
+      ENDDO
+    ENDDO
 
     SUM = 0._EB
     DO  I = 1,L
 !MCG      SUM = SUM + W(I)*SAVE(ISL+I)
       SUM = SUM + W(I)*SAVE(ISL+I)*HX(I)
-    END DO
+    ENDDO
 
     PERT = SUM/SAVE(11)
 !                               ADJUST F ARRAY BY PERT
@@ -5278,18 +5316,18 @@ DO ISING = 1,2
       DO  J = 1,M
         DO  I = 1,L
           F(I,J,K) = F(I,J,K) - PERT
-        END DO
-      END DO
-    END DO
+        ENDDO
+      ENDDO
+    ENDDO
 
     IF (ISING==2) THEN
       PERTRB = PRTSAV
       EXIT
-    END IF
+    ENDIF
     PRTSAV = PERT
   ELSE
     IF (ISING==2) EXIT
-  END IF
+  ENDIF
 
 
 !                               SCALE RIGHT SIDE OF EQUATION BEFORE
@@ -5299,15 +5337,15 @@ DO ISING = 1,2
     DO  J = 1,M
       DO  I = 1,L
         F(I,J,K) = F(I,J,K)*SAVE(ISL+I)
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
 
 !                               SOLVE SYSTEM USING S3CCSS
 
   CALL S3CCSS(LDIMF,MDIMF,F,SAVE(ISVPS+1),W)
 
-END DO
+ENDDO
 
 RETURN
 END SUBROUTINE H3CSSS
@@ -5342,17 +5380,17 @@ IERROR = 0
 IF (L<2) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 1._EB
-END IF
+ENDIF
 
 IF (M<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 2._EB
-END IF
+ENDIF
 
 IF (LDIMF<L) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 3._EB
-END IF
+ENDIF
 
 DO  J = 2,M
 
@@ -5362,30 +5400,30 @@ DO  J = 2,M
 
     EXIT
 
-  END IF
+  ENDIF
 
-END DO
+ENDDO
 
 IF (MDIMF<M) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 6._EB
-END IF
+ENDIF
 
 IF (NPEROD<0 .OR. NPEROD>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 7._EB
-END IF
+ENDIF
 
 IF (N<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 8._EB
-END IF
+ENDIF
 
 IF (IERROR/=0) THEN
   RETURN
 ELSE
   SAVE(1) = IERROR
-END IF
+ENDIF
 
 IGRID = 2
 
@@ -5466,7 +5504,7 @@ IF (IGRID==1) THEN
   IWSZ = ICFZ + 2*N
 ELSE
   IWSZ = ICFZ + 4*N
-END IF
+ENDIF
 
 IB = IWSZ + N + 16
 ICF = IB + ((KAPPA-2)*IKPWR+KAPPA+6)*N
@@ -5489,7 +5527,7 @@ ELSE
     LENY = L*M* (N+1)
   ELSE
     LENY = L*M
-  END IF
+  ENDIF
 
   CALL FSH16S(IGRID,L,M,N,NP,SAVE(IAL),SAVE(IBL),SAVE(ICL),  &
       SAVE(IAM),SAVE(ICM),SAVE(ICFZ),SAVE(IWSZ),  &
@@ -5497,7 +5535,7 @@ ELSE
 
   CALL FSH05S(L,M,N,LDIMY,MDIMY,L,Y,W)
 
-END IF
+ENDIF
 
 RETURN
 END SUBROUTINE FSH15S
@@ -5555,9 +5593,9 @@ DO IFWRD = 1,2
     ELSE
       CALL FSH26S(IGRID,IFWRD,NP,L,N,M,LDIMFT,FT,F,CFZ,WSAVEZ)
       DATARY=.NOT.OUTARY
-    END IF
+    ENDIF
 
-  END IF
+  ENDIF
 
   IF (IFWRD==2) EXIT
   IB = 1
@@ -5567,29 +5605,29 @@ DO IFWRD = 1,2
       CALL FSH17S(AM,CM,L,AL,BL,CL,L,F(1,1,K), B(IB),COEF(ICF),W1,W2,FT)
     ELSE
       CALL FSH17S(AM,CM,L,AL,BL,CL,L,FT(1,1,K), B(IB),COEF(ICF),W1,W2,F)
-    END IF
+    ENDIF
     IB = IB + (KAPPA-2)*IKPWR + KAPPA + 6
     ICF = INT(ICF + (2*KAPPA-4.5)*IKPWR + KAPPA + 8)
-  END DO
-END DO
+  ENDDO
+ENDDO
 
 IF (DATARY) THEN
   DO K=1,N
     DO J=1,M
       DO I=1,L
         F(I,J,K)=SCALE*F(I,J,K)
-      END DO
-    END DO
-  END DO
+      ENDDO
+    ENDDO
+  ENDDO
 ELSE
   DO K=1,N
     DO J=1,M
       DO I=1,L
         F(I,J,K)=SCALE*FT(I,J,K)
-      END DO
-    END DO
-  END DO
-END IF
+      ENDDO
+    ENDDO
+  ENDDO
+ENDIF
 
 RETURN
 END SUBROUTINE FSH16S
@@ -5636,14 +5674,14 @@ DO  IR = 0,KAPPA - 2
     CALL FSH10S(I,IR,IM2,NM2)
     DO  IP = 1,NM2
       RT(IS+IP) = B(IM2+IP-1)
-    END DO
+    ENDDO
     DO  IP = 1,NM2
       DO  J = 1,M
         WS(IS+IP,J) = Y(J,I)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
     IS = IS + NM2
-  END DO
+  ENDDO
   CALL FSH18S(IS,M,AM,BM,CM,RT,WS,D)
   IS = 0
   DO  I = I4,NMAX,I4
@@ -5653,8 +5691,8 @@ DO  IR = 0,KAPPA - 2
     DO  IP = 1,NM2
       DO  J = 1,M
         Y(J,I) = Y(J,I) + COEF(IC+IP)*WS(IS+IP,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
     IC = IC + NM2
 
     IF (IPI2>NMAX) CYCLE
@@ -5663,11 +5701,11 @@ DO  IR = 0,KAPPA - 2
     DO  IP = 1,NP2
       DO  J = 1,M
         Y(J,I) = Y(J,I) + COEF(IC+IP)*WS(IS+IP,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
     IC = IC + NP2
-  END DO
-END DO
+  ENDDO
+ENDDO
 
 !                               BEGIN BACK SUBSTITUTION PHASE
 
@@ -5685,18 +5723,18 @@ DO  IR = KDO,0,-1
         IF (I==1) THEN
           DO  J = 1,M
             Y(J,I) = Y(J,I) - CN(I)*Y(J,I+1)
-          END DO
+          ENDDO
         ELSEIF (I==NMAX) THEN
           DO  J = 1,M
             Y(J,I) = Y(J,I) - AN(I)*Y(J,I-1)
-          END DO
+          ENDDO
         ELSE
           DO  J = 1,M
             Y(J,I) = Y(J,I) - AN(I)*Y(J,I-1) - CN(I)*Y(J,I+1)
-          END DO
+          ENDDO
         ENDIF
 
-      END DO
+      ENDDO
     ELSE
       IS = 0
       DO  I = I2,NMAX,I4
@@ -5709,26 +5747,26 @@ DO  IR = KDO,0,-1
           CALL FSH10S(IMI1,IRM1,IM1,NM1)
           DO  IP = 1,NM1
             RT(IS+IP) = B(IM1+IP-1)
-          END DO
+          ENDDO
           DO  IP = 1,NM1
             DO  J = 1,M
               WS(IS+IP,J) = Y(J,IMI2)
-            END DO
-          END DO
+            ENDDO
+          ENDDO
           IS = IS + NM1
-        END IF
+        ENDIF
         IF (IPI2>NMAX) CYCLE
         CALL FSH10S(IPI1,IRM1,IP1,NP1)
         DO  IP = 1,NP1
           RT(IS+IP) = B(IP1+IP-1)
-        END DO
+        ENDDO
         DO  IP = 1,NP1
           DO  J = 1,M
             WS(IS+IP,J) = Y(J,IPI2)
-          END DO
-        END DO
+          ENDDO
+        ENDDO
         IS = IS + NP1
-      END DO
+      ENDDO
       CALL FSH18S(IS,M,AM,BM,CM,RT,WS,D)
       IS = 0
       DO  I = I2,NMAX,I4
@@ -5740,52 +5778,52 @@ DO  IR = KDO,0,-1
           DO  IP = 1,NM1
             DO  J = 1,M
               Y(J,I) = Y(J,I) + COEF(IC+IP)*WS(IS+IP,J)
-            END DO
-          END DO
+            ENDDO
+          ENDDO
           IC = IC + NM1
           IS = IS + NM1
-        END IF
+        ENDIF
         IF (I+I2>NMAX) CYCLE
         CALL FSH10S(IPI1,IRM1,IP1,NP1)
         DO  IP = 1,NP1
           DO  J = 1,M
             Y(J,I) = Y(J,I) + COEF(IC+IP)*WS(IS+IP,J)
-          END DO
-        END DO
+          ENDDO
+        ENDDO
         IC = IC + NP1
         IS = IS + NP1
-      END DO
-    END IF
-  END IF
+      ENDDO
+    ENDIF
+  ENDIF
   IS = 0
   DO  I = I2,NMAX,I4
     CALL FSH10S(I,IR,IZ,NZ)
     DO  IP = 1,NZ
       RT(IS+IP) = B(IZ+IP-1)
-    END DO
+    ENDDO
     DO  IP = 1,NZ
       DO  J = 1,M
         WS(IS+IP,J) = Y(J,I)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
     IS = IS + NZ
-  END DO
+  ENDDO
   CALL FSH18S(IS,M,AM,BM,CM,RT,WS,D)
   IS = 0
   DO  I = I2,NMAX,I4
     CALL FSH10S(I,IR,IZ,NZ)
     DO  J = 1,M
       Y(J,I) = COEF(IC+1)*WS(IS+1,J)
-    END DO
+    ENDDO
     DO  IP = 2,NZ
       DO  J = 1,M
         Y(J,I) = Y(J,I) + COEF(IC+IP)*WS(IS+IP,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
     IC = IC + NZ
     IS = IS + NZ
-  END DO
-END DO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE FSH17S
 
@@ -5809,29 +5847,29 @@ MM1 = M - 1
 DO  K = 1,IDEG
   D(K,1) = C(1)/ (B(1)-XL(K))
   Y(K,1) = Y(K,1)/ (B(1)-XL(K))
-END DO
+ENDDO
 DO  I = 2,MM1
   DO  K = 1,IDEG
     D(K,I) = C(I)/ (B(I)-XL(K)-A(I)*D(K,I-1))
     Y(K,I) = (Y(K,I)-A(I)*Y(K,I-1))/ (B(I)-XL(K)-A(I)*D(K,I-1))
-  END DO
-END DO
+  ENDDO
+ENDDO
 DO  K = 1,IDEG
   D(K,M) = Y(K,M) - A(M)*Y(K,MM1)
   Y(K,M) = B(M) - XL(K) - A(M)*D(K,MM1)
-END DO
+ENDDO
 DO  K = 1,IDEG
 
 !                               Y(K,M) = CVMGZ(0.,D(K,M)/Y(K,M),Y(K,M))
 !                               ON A CRAY-1
 
   IF (ABS(Y(K,M))>=TWENTY_EPSILON_EB) Y(K,M) = D(K,M)/Y(K,M)
-END DO
+ENDDO
 DO  I = M - 1,1,-1
   DO  K = 1,IDEG
     Y(K,I) = Y(K,I) - D(K,I)*Y(K,I+1)
-  END DO
-END DO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE FSH18S
 
@@ -5871,7 +5909,7 @@ ML = 4
 DO WHILE (ML<M+1)
   KAPPA = KAPPA + 1
   ML = 2*ML
-END DO
+ENDDO
 
 IKPWR = 2*ML
 ML = ML - 1
@@ -5892,7 +5930,7 @@ IF (IGRID==1) THEN
   IWSZ = ICFZ + 2*N
 ELSE
   IWSZ = ICFZ + 4*N
-END IF
+ENDIF
 
 IB = IWSZ + N + 16
 ICF = IB + ((KAPPA-2)*IKPWR+KAPPA+6)*N
@@ -5911,7 +5949,7 @@ ELSE
     DEL = PI/ (2._EB* (N+NRDEL))
   ELSE
     DEL = PI/ (2*N)
-  END IF
+  ENDIF
 
   IF (NP==1) THEN
     W(1) = 0._EB
@@ -5919,28 +5957,28 @@ ELSE
     DO K = 2,N - 1,2
       W(K) = -4._EB*SIN(K*DEL)**2
       W(K+1) = W(K)
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (NP==2) THEN
     DO K = 1,N
       W(K) = -4._EB*SIN(K*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (NP==3 .OR. NP==5) THEN
     DO K = 1,N
       W(K) = -4._EB*SIN((K-.5_EB)*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
   IF (NP==4) THEN
     DO K = 1,N
       W(K) = -4._EB*SIN((K-1)*DEL)**2
-    END DO
-  END IF
+    ENDDO
+  ENDIF
 
-END IF
+ENDIF
 
 !                               INITIALIZE FFT TRANSFORMS AND
 !                               PRE-PROCESSING COEFFICIENTS IN K
@@ -5979,7 +6017,7 @@ IF (N/=1) THEN
           SAVE(ICFZ+3*N),SAVE(IWSZ))
     END SELECT
   END SELECT
-END IF
+ENDIF
 
 DO  K = 1,N
 
@@ -5987,7 +6025,7 @@ DO  K = 1,N
 !                               W(N+1),...,W(N+M)
   DO  J = 1,M
     W(N+J) = BM(J) + W(K)*DM(J)
-  END DO
+  ENDDO
 
 !                               SUBROUTINE FSH07S COMPUTES THE ROOTS OF
 !                               THE B POLYNOMIALS
@@ -5999,7 +6037,7 @@ DO  K = 1,N
     IERROR = 1
     SAVE(1) = IERR1
     RETURN
-  END IF
+  ENDIF
 
 !                               FSH08S COMPUTES COEFFICIENTS OF PARTIAL
 !                               FRACTION EXPANSIONS
@@ -6008,7 +6046,7 @@ DO  K = 1,N
 
   IB = IB + (KAPPA-2)*IKPWR + KAPPA + 6
   ICF = INT(ICF + (2*KAPPA-4.5)*IKPWR + KAPPA + 8)
-END DO
+ENDDO
 
 !                               SAVE QUANTITIES FOR USE IN SOLVERS
 
@@ -6022,12 +6060,12 @@ DO  I = 1,L
   SAVE(IAL+I-1) = AL(I)
   SAVE(IBL+I-1) = BL(I)
   SAVE(ICL+I-1) = CL(I)
-END DO
+ENDDO
 
 DO  J = 1,M
   SAVE(IAM+J-1) = AM(J)
   SAVE(ICM+J-1) = CM(J)
-END DO
+ENDDO
 
 RETURN
 END SUBROUTINE FSH21S
@@ -6067,7 +6105,7 @@ IERROR = 0
 DO  J = 2,NMAX
   ARG = AN(J)*CN(J-1)
   B(J) = SIGN(SQRT(ARG),AN(J))
-END DO
+ENDDO
 IF = 2**KAPPA
 KDO = KAPPA - 1
 LOOP160:  DO  L = 1,KDO
@@ -6086,22 +6124,22 @@ LOOP160:  DO  L = 1,KDO
       LS = LS + 1
       BH(LS) = BN(J)
       AH(LS) = B(J)
-    END DO
+    ENDDO
     CALL FSH14S(NB,BH,AH,IERROR)
     IF (IERROR/=0) THEN
       IERROR = 4
       RETURN
-    END IF
+    ENDIF
     LH = IB - 1
     DO  J = 1,NB
       LH = LH + 1
       B(LH) = -BH(J)
-    END DO
-  END DO
-END DO LOOP160
+    ENDDO
+  ENDDO
+ENDDO LOOP160
 DO  J = 1,NMAX
   B(J) = -BN(J)
-END DO
+ENDDO
 RETURN
 END SUBROUTINE FSH07S
 
@@ -6157,8 +6195,8 @@ DO  IR = 0,KAPPA - 2
     CALL FSH12S(IR,NC,CN(IDXC),NP2,B(IP2),NP3,B(IP3),0,DUM,  &
         COEF(IS),T,T(1,2),T(1,3),T(1,4))
     IS = IS + NP2
-  END DO
-END DO
+  ENDDO
+ENDDO
 
 !                               BEGIN BACK SUBSTITUTION PHASE
 
@@ -6178,7 +6216,7 @@ DO  IR = KDO,0,-1
         CALL FSH12S(IRM1,NA,AN(IDXA),NM1,B(IM1),0,DUM,0,DUM,  &
             COEF(IS),T,T(1,2),T(1,3),T(1,4))
         IS = IS + NM1
-      END IF
+      ENDIF
       IF (I+I2>NMAX) CYCLE
       IPI1 = I + I1
       CALL FSH11S(I,IR,IDXC,NC)
@@ -6186,8 +6224,8 @@ DO  IR = KDO,0,-1
       CALL FSH12S(IRM1,NC,CN(IDXC),NP1,B(IP1),0,DUM,0,DUM,  &
           COEF(IS),T,T(1,2),T(1,3),T(1,4))
       IS = IS + NP1
-    END DO
-  END IF
+    ENDDO
+  ENDIF
   DO  I = I2,NMAX,I4
     IMI1 = I - I1
     IPI1 = I + I1
@@ -6199,8 +6237,8 @@ DO  IR = KDO,0,-1
     CALL FSH12S(IR,0,DUM,NZ,B(IZ),NM1,B(IM1),NP1,B(IP1),  &
         COEF(IS),T,T(1,2),T(1,3),T(1,4))
     IS = IS + NZ
-  END DO
-END DO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE FSH08S
 
@@ -6250,7 +6288,7 @@ IF (IR==0) THEN
   IDX = I
   IDP = 1
   RETURN
-END IF
+ENDIF
 IZH = 2**IR
 ID = I - IZH - IZH
 IDX = ID + ID + (IR-1)*IKPWR + IR + (IKPWR-I)/IZH + 4
@@ -6260,7 +6298,7 @@ IDP = IZH + IZH - 1
 IF (I-IPL>NMAX) THEN
   IDP = 0
   RETURN
-END IF
+ENDIF
 IF (I+IPL>NMAX) IDP = NMAX + IPL - I + 1
 RETURN
 END SUBROUTINE FSH10S
@@ -6320,46 +6358,46 @@ REAL(EB) :: SIGN
 NB = NB1 + NB2
 DO  IP = 1,NB1
   W1(IP) = B1(IP)
-END DO
+ENDDO
 DO  IP = 1,NB2
   W1(NB1+IP) = B2(IP)
-END DO
+ENDDO
 
 !                               MERGE TWO STRINGS
 
 CALL FSH13S(W1,0,NB1,NB1,NB2,NB)
 DO  IP = 1,NB
   W4(IP) = W1(NB+IP)
-END DO
+ENDDO
 M = MAX(NA,NC,NB)
 DO  I = 1,NA
   W1(I) = A(I)
-END DO
+ENDDO
 DO  I = NA + 1,M
   W1(I) = 1._EB
-END DO
+ENDDO
 DO  I = NB + 1,M
   W2(I) = 1._EB
-END DO
+ENDDO
 DO  I = NC + 1,M
   W3(I) = 1._EB
-END DO
+ENDDO
 SIGN = 1._EB
 
 IF (IR==0 .AND. NA==1) SIGN = -1._EB
 DO  K = 1,NC
   DO  I = 1,NB
     W2(I) = C(K) - W4(I)
-  END DO
+  ENDDO
   DO  I = 1,NC
     W3(I) = C(K) - C(I)
-  END DO
+  ENDDO
   W3(K) = 1._EB
   COEF(K) = SIGN
   DO  I = 1,M
     IF (ABS(W3(I))>TWENTY_EPSILON_EB) COEF(K) = COEF(K)*W1(I)*W2(I)/W3(I)
-  END DO
-END DO
+  ENDDO
+ENDDO
 RETURN
 END SUBROUTINE FSH12S
 
@@ -6406,20 +6444,20 @@ DO WHILE (J1<=M1 .AND. J2<=M2)
   ELSE
     TCOS(J) = Y
     J2 = J2 + 1
-  END IF
-END DO
+  ENDIF
+ENDDO
 
 IF (J1<=M1) THEN
   K = J - J1 + 1
   DO J = J1,M1
     TCOS(K+J) = TCOS(J+I1)
-  END DO
+  ENDDO
 ELSEIF (J2<=M2) THEN
   K = J - J2 + 1
   DO J = J2,M2
     TCOS(K+J) = TCOS(J+I2)
-  END DO
-END IF
+  ENDDO
+ENDIF
 RETURN
 END SUBROUTINE FSH13S
 
@@ -6476,7 +6514,7 @@ EPS = FSH20S()
 
 DO  I = 2,N
   E2(I-1) = E2(I)*E2(I)
-END DO
+ENDDO
 
 F = 0.0_EB
 B = 0.0_EB
@@ -6491,7 +6529,7 @@ DO  L = 1,N
     C = B*B
 
 !            LOOK FOR SMALL SQUARED SUB-DIAGONAL ELEMENT
-  END IF
+  ENDIF
   DO  M = L,N
 
     IF (E2(M)<=C) EXIT
@@ -6499,14 +6537,14 @@ DO  L = 1,N
 !            E2(N) IS ALWAYS ZERO, SO THERE IS NO EXIT
 !            THROUGH THE BOTTOM OF THE LOOP
 
-  END DO
+  ENDDO
 
   IF (M/=L) THEN
     DO
       IF (J==30) THEN
         IERR = L
         RETURN
-      END IF
+      ENDIF
       J = J + 1
 
 !                               FORM SHIFT
@@ -6521,7 +6559,7 @@ DO  L = 1,N
 
       DO  I = L1,N
         D(I) = D(I) - H
-      END DO
+      ENDDO
 
       F = F + H
 
@@ -6547,7 +6585,7 @@ DO  L = 1,N
 
         IF (ABS(G)<=TWENTY_EPSILON_EB) G = B
         H = G*P/R
-      END DO
+      ENDDO
 
       E2(L) = S*G
       D(L) = H
@@ -6560,8 +6598,8 @@ DO  L = 1,N
       E2(L) = H*E2(L)
 
       IF (ABS(E2(L))<TWENTY_EPSILON_EB) EXIT
-    END DO
-  END IF
+    ENDDO
+  ENDIF
   P = D(L) + F
 
 !                               ORDER EIGENVALUES
@@ -6571,9 +6609,9 @@ DO  L = 1,N
     IF (P>=D(I-1)) EXIT
     D(I) = D(I-1)
     I = I - 1
-  END DO
+  ENDDO
   D(I) = P
-END DO
+ENDDO
 
 IF (ABS(D(N))>=ABS(D(1))) RETURN
 NHALF = N/2
@@ -6582,7 +6620,7 @@ DO  I = 1,NHALF
   DHOLD = D(I)
   D(I) = D(NTOP+1)
   D(NTOP+1) = DHOLD
-END DO
+ENDDO
 
 RETURN
 END SUBROUTINE FSH14S
@@ -6622,43 +6660,43 @@ IERROR = 0
 IF (XS>XF) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 1._EB
-END IF
+ENDIF
 
 IF (L<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 2._EB
-END IF
+ENDIF
 
 IF (LBDCND<0 .OR. LBDCND>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 3._EB
-END IF
+ENDIF
 
 IF (YS>YF) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 4._EB
-END IF
+ENDIF
 
 IF (M<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 5._EB
-END IF
+ENDIF
 
 IF (MBDCND<0 .OR. MBDCND>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 6._EB
-END IF
+ENDIF
 
 IF (LDIMF<L) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 7._EB
-END IF
+ENDIF
 
 IF (IERROR/=0) THEN
   RETURN
 ELSE
   SAVE(1) = 0._EB
-END IF
+ENDIF
 
 !                               DEFINE GRID PARAMETERS
 
@@ -6686,7 +6724,7 @@ DO  I = 0,L - 1
   SAVE(IC+I) = DLXSQR/(H(I+1)*HP)
   SAVE(IB+I) = - (SAVE(IA+I)+SAVE(IC+I)) + ELMBDA
   SAVE(ID+I) = DLYSQR
-END DO
+ENDDO
 
 SELECT CASE(LP)
 CASE(2)
@@ -6710,7 +6748,7 @@ IF (LBDCND==0) THEN
   LPEROD = 0
 ELSE
   LPEROD = 1
-END IF
+ENDIF
 
 !                               INITIALIZE SOLVER ROUTINE S2CFIS.
 
@@ -6725,7 +6763,7 @@ IF (IR/=0) THEN
   IERROR = 1
 
   RETURN
-END IF
+ENDIF
 
 !                               SAVE PARAMETERS FOR H2CCSS IN SAVE ARRAY
 
@@ -6742,6 +6780,7 @@ END SUBROUTINE H2CZIS
 
 
 SUBROUTINE H2CZSS(BDXS,BDXF,BDYS,BDYF,LDIMF,F,PERTRB,SAVE,W,H)
+! Entrypoint for 2D/cylindrical FFT-direct Poisson solve on contiguous F(LDIMF,M)
 
 ! +--------------------------------------------------------------------+
 ! |                                                                    |
@@ -6797,52 +6836,52 @@ IS = 9 + 4*L
 IF (LP==2 .OR. LP==3) THEN
   DO J = 1,M
     F(1,J) = F(1,J) - 2._EB*BDXS(J)*SAVE(IA)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (LP==4 .OR. LP==5) THEN
   DO J = 1,M
     F(1,J) = F(1,J) + SAVE(IA)*DX*BDXS(J)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (LP==2 .OR. LP==5) THEN
   DO J = 1,M
     F(L,J) = F(L,J) - 2._EB*BDXF(J)*SAVE(ID-1)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (LP==3 .OR. LP==4) THEN
   DO J = 1,M
     F(L,J) = F(L,J) - SAVE(ID-1)*DX*BDXF(J)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 !                               ENTER BOUNDARY DATA FOR Y-BOUNDARIES
 
 IF (MP==2 .OR. MP==3) THEN
   DO I = 1,L
     F(I,1) = F(I,1) - BDYS(I)*TWDYSQ
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (MP==4 .OR. MP==5) THEN
   DO I = 1,L
     F(I,1) = F(I,1) + BDYS(I)*DLYRCP
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (MP==2 .OR. MP==5) THEN
   DO I = 1,L
     F(I,M) = F(I,M) - BDYF(I)*TWDYSQ
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (MP==3 .OR. MP==4) THEN
   DO I = 1,L
     F(I,M) = F(I,M) - BDYF(I)*DLYRCP
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 PERT=0._EB
 PERTRB = 0._EB
@@ -6859,18 +6898,18 @@ DO ISING = 1,2
     PERT = 0._EB
     DO  I = 1,L
       W(I) = 0._EB
-    END DO
+    ENDDO
     DO  J = 1,M
       DO  I = 1,L
         W(I) = W(I) + F(I,J)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
     S1 = 0._EB
     S3 = 0._EB
     DO  I = 1,L
       S3 = S3 + H(I+1)
       S1 = S1 + H(I+1)*W(I)
-    END DO
+    ENDDO
 
     S3   = S3*M
     PERT = S1/S3
@@ -6880,23 +6919,23 @@ DO ISING = 1,2
     DO  J = 1,M
       DO  I = 1,L
         F(I,J) = F(I,J) - PERT
-      END DO
-    END DO
+      ENDDO
+    ENDDO
 
     IF (ISING==2) THEN
       PERTRB = PRTSAV
       EXIT
-    END IF
+    ENDIF
     PRTSAV = PERT
   ELSE
     IF (ISING==2) EXIT
-  END IF
+  ENDIF
 
 !                               SOLVE THE EQUATION
 
   CALL S2CFSS(LDIMF,F,SAVE(IS),W)
 
-END DO
+ENDDO
 RETURN
 END SUBROUTINE H2CZSS
 
@@ -6929,27 +6968,27 @@ IERROR = 0
 IF (LPEROD/=0 .AND. LPEROD/=1) THEN
   IERROR = 1
   SAVE(1) = 1._EB
-END IF
+ENDIF
 
 IF (L<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 2._EB
-END IF
+ENDIF
 
 IF (MPEROD<0 .OR. MPEROD>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 3._EB
-END IF
+ENDIF
 
 IF (M<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 4._EB
-END IF
+ENDIF
 
 IF (LDIMF<L) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 5._EB
-END IF
+ENDIF
 
 IF (LPEROD==0) THEN
   DO I = 1,L
@@ -6958,15 +6997,15 @@ IF (LPEROD==0) THEN
       IERROR = IERROR + 1
       SAVE(IERROR) = 6._EB
       EXIT
-    END IF
-  END DO
-END IF
+    ENDIF
+  ENDDO
+ENDIF
 
 IF (IERROR/=0) THEN
   RETURN
 ELSE
   SAVE(1) = IERROR
-END IF
+ENDIF
 
 LDIMFC=L
 IF (LDIMF>L .AND. MOD(L,2)==0) LDIMFC=L+1
@@ -7053,58 +7092,58 @@ IERROR = 0
 IF (RS<0.0_EB) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 1._EB
-END IF
+ENDIF
 
 IF (RF<=RS) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 2._EB
-END IF
+ENDIF
 
 IF (L<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 3._EB
-END IF
+ENDIF
 
 IF (LBDCND<1 .OR. LBDCND>6) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 4._EB
-END IF
+ENDIF
 
 IF (ABS(RS)<=TWENTY_EPSILON_EB .AND. LBDCND<=4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 5._EB
-END IF
+ENDIF
 
 IF (ABS(RS)<=TWENTY_EPSILON_EB .AND. ABS(XMU)>=TWENTY_EPSILON_EB) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 6._EB
-END IF
+ENDIF
 
 IF (ZF<=ZS) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 7._EB
-END IF
+ENDIF
 
 IF (N<3) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 8._EB
-END IF
+ENDIF
 
 IF (NBDCND<0 .OR. NBDCND>4) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 9._EB
-END IF
+ENDIF
 
 IF (LDIMF<L) THEN
   IERROR = IERROR + 1
   SAVE(IERROR) = 10._EB
-END IF
+ENDIF
 
 IF (IERROR/=0) THEN
   RETURN
 ELSE
   SAVE(1) = IERROR
-END IF
+ENDIF
 
 !                               DEFINE GRID PARAMETERS
 
@@ -7135,7 +7174,7 @@ DO  I = 1,L
   SAVE(IC+I) = DRSQR* (RI+DRBY2)/RI
   SAVE(IB+I) = - (SAVE(IA+I)+SAVE(IC+I)) + ELMBDA + XMU/RI**2
   SAVE(IS+I) = RI
-END DO
+ENDDO
 
 !                               DEFINE BOUNDARY COEFFICIENTS
 
@@ -7168,7 +7207,7 @@ IF (IR/=0) THEN
   IERROR = 1
 
   RETURN
-END IF
+ENDIF
 
 !                               SAVE PARAMETERS FOR H3CYSS IN SAVE ARRAY
 
@@ -7246,52 +7285,52 @@ ISVPS = IS + L
 IF (LBDCND==1 .OR. LBDCND==2) THEN
   DO K = 1,N
     F(1,K) = F(1,K) - 2._EB*SAVE(IA+1)*BDRS(K)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (LBDCND==3 .OR. LBDCND==4) THEN
   DO K = 1,N
     F(1,K) = F(1,K) + DR*SAVE(IA+1)*BDRS(K)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (LBDCND==1 .OR. LBDCND==4 .OR. LBDCND==5) THEN
   DO K = 1,N
     F(L,K) = F(L,K) - 2._EB*SAVE(IC+L)*BDRF(K)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (LBDCND==2 .OR. LBDCND==3 .OR. LBDCND==6) THEN
   DO K = 1,N
     F(L,K) = F(L,K) - DR*SAVE(IC+L)*BDRF(K)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 !                               ENTER BOUNDARY DATA FOR Z-BOUNDARIES.
 
 IF (NP==2 .OR. NP==3) THEN
   DO I = 1,L
     F(I,1) = F(I,1) - 2._EB*DZSQR*BDZS(I)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (NP==4 .OR. NP==5) THEN
   DO I = 1,L
     F(I,1) = F(I,1) + DZR*BDZS(I)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (NP==2 .OR. NP==5) THEN
   DO I = 1,L
     F(I,N) = F(I,N) - 2._EB*DZSQR*BDZF(I)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 IF (NP==3 .OR. NP==4) THEN
   DO I = 1,L
     F(I,N) = F(I,N) - DZR*BDZF(I)
-  END DO
-END IF
+  ENDDO
+ENDIF
 
 PERTRB = 0._EB
 
@@ -7309,39 +7348,39 @@ DO ISING = 1,2
     DO K = 1,N
       DO I = 1,L
         W(I) = W(I) + F(I,K)
-      END DO
-    END DO
+      ENDDO
+    ENDDO
 
     S3 = 0._EB
     S1 = 0._EB
     DO I = 1,L
       S3 = S3 + SAVE(IS+I)
       S1 = S1 + W(I)*SAVE(IS+I)
-    END DO
+    ENDDO
     S3 = S3*N
     PERT = S1/S3
 
     DO K = 1,N
       DO I = 1,L
         F(I,K) = F(I,K) - PERT
-      END DO
-    END DO
+      ENDDO
+    ENDDO
 
     IF (ISING==2) THEN
       PERTRB = PRTSAV
       EXIT
-    END IF
+    ENDIF
     PRTSAV = PERT
   ELSE
     IF (ISING==2) EXIT
-  END IF
+  ENDIF
 
 
 !                               SOLVE SYSTEM USING S2CFSS
 
   CALL S2CFSS(LDIMF,F,SAVE(ISVPS+1),W)
 
-END DO
+ENDDO
 RETURN
 END SUBROUTINE H2CYSS
 

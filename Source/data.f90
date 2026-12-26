@@ -2377,10 +2377,12 @@ TE = REAL(I_TMP,EB)
 
 SELECT CASE (POLY)
    CASE ('NASA9')
-      TE = MIN(MAXVAL(TB),MAX(TB(1),TE))
+      IF (BANDS < 1) RETURN
+      TE = MIN(MAXVAL(TB(1:BANDS+1)),MAX(TB(1),TE))
       DO B=1,BANDS
          IF (TE<=TB(B+1)) EXIT
       ENDDO
+      B = MIN(B,BANDS)
       CP = A(1,B)/TE**2 + A(2,B)/TE + A(3,B) + A(4,B)*TE + A(5,B)*TE**2 + A(6,B)*TE**3 + A(7,B)*TE**4
       CP = CP * RCON
       H =  -A(1,B)/TE + A(2,B)*LOG(TE) + A(3,B)*TE + 0.5_EB*A(4,B)*TE**2 + ONTH*A(5,B)*TE**3 + &
@@ -2389,10 +2391,12 @@ SELECT CASE (POLY)
             ONTH*A(6,B)*TE**3 + 0.25_EB*A(7,B)*TE**4 + BC(2,B)
       G_F = (H - TE * S)*R0*1.E-6_EB !R0 kmol to mol and G_F J to kJ
    CASE ('NASA7')
-      TE = MIN(MAXVAL(TB),MAX(TB(1),TE))
+      IF (BANDS < 1) RETURN
+      TE = MIN(MAXVAL(TB(1:BANDS+1)),MAX(TB(1),TE))
       DO B=1,BANDS
          IF (TE<=TB(B+1)) EXIT
       ENDDO
+      B = MIN(B,BANDS)
       CP = A(1,B) + A(2,B)*TE + A(3,B)*TE**2 + A(4,B)*TE**3 + A(5,B)*TE**4
       CP = CP * RCON
       H =  A(1,B)*TE + 0.5_EB*A(2,B)*TE**2 + ONTH*A(3,B)*TE**3 + 0.25_EB*A(4,B)*TE**4 + &
@@ -2440,10 +2444,11 @@ ENDIF
 TD => THERMO_DATA(SPEC_INDEX)
 
 IF(TD%LIQUID) THEN
-   TE = MIN(MAXVAL(TD%T_L),MAX(TD%T_L(1),REAL(I_TMP,EB)))
-   DO B=1,TD%BANDS
+   TE = MIN(MAXVAL(TD%T_L(1:TD%BANDS_L+1)),MAX(TD%T_L(1),REAL(I_TMP,EB)))
+   DO B=1,TD%BANDS_L
       IF (TE<=TD%T_L(B+1)) EXIT
    ENDDO
+   B = MIN(B,TD%BANDS_L)
    TE      = TE * TD%T_UNIT
    CP      = TD%A_L(1,B)/TE**2 + TD%A_L(2,B)/TE + TD%A_L(3,B) + TD%A_L(4,B)*TE + TD%A_L(5,B)*TE**2 + &
                TD%A_L(6,B)*TE**3 + TD%A_L(7,B)*TE**4
@@ -2586,6 +2591,7 @@ REAL(EB) :: SIGMA2,EPSIJ,AMW,TSTAR,OMEGA,TMP
 TYPE(SPECIES_TYPE),POINTER :: SS,SS0
 
 SS=>SPECIES(N)
+G_F_TMP = 0._EB
 
 TMP = REAL(J,EB)
 IF (SS%D_USER>=0._EB) THEN
@@ -2927,12 +2933,17 @@ I=1
 DO WHILE (I <= LEN1)
    SUBUNIT_SEARCH: IF(ICHAR(FORMULA(I:I))==IACHAR('(')) THEN
       SUBFORMULA=''
+      J = LEN1 + 1
       FIND_RIGHT: DO J=I,LEN1
          IF(ICHAR(FORMULA(J:J))==IACHAR(')')) THEN
             WRITE(SUBFORMULA,'(A)') FORMULA(I+1:J-1)
             EXIT FIND_RIGHT
          ENDIF
       ENDDO FIND_RIGHT
+      IF (J > LEN1) THEN
+         WRITE(LU_ERR,'(/A,A)') 'ERROR: Unmatched "(" in FORMULA ',TRIM(FORMULA)
+         STOP
+      ENDIF
       SUB_WEIGHT=0.
       SUBATOM_COUNTS=0._EB
       CALL GET_FORMULA_WEIGHT(SUBFORMULA,SUB_WEIGHT,SUBATOM_COUNTS)
@@ -2943,13 +2954,23 @@ DO WHILE (I <= LEN1)
       I=J
    ELSE SUBUNIT_SEARCH
       ELEMENT_NAME = '   '
-      IF(IACHAR(FORMULA(I+1:I+1))<=IACHAR('z') .AND. IACHAR(FORMULA(I+1:I+1))>=IACHAR('a')) THEN
-         IF(IACHAR(FORMULA(I+2:I+2))<=IACHAR('z') .AND. IACHAR(FORMULA(I+2:I+2))>=IACHAR('a')) THEN
-            WRITE(ELEMENT_NAME,'(A)') FORMULA(I:I+2)
-            I=I+3
+      IF (I+1 <= LEN1) THEN
+         IF(IACHAR(FORMULA(I+1:I+1))<=IACHAR('z') .AND. IACHAR(FORMULA(I+1:I+1))>=IACHAR('a')) THEN
+            IF (I+2 <= LEN1) THEN
+               IF(IACHAR(FORMULA(I+2:I+2))<=IACHAR('z') .AND. IACHAR(FORMULA(I+2:I+2))>=IACHAR('a')) THEN
+                  WRITE(ELEMENT_NAME,'(A)') FORMULA(I:I+2)
+                  I=I+3
+               ELSE
+                  WRITE(ELEMENT_NAME,'(A)') FORMULA(I:I+1)
+                  I=I+2
+               ENDIF
+            ELSE
+               WRITE(ELEMENT_NAME,'(A)') FORMULA(I:I+1)
+               I=I+2
+            ENDIF
          ELSE
-            WRITE(ELEMENT_NAME,'(A)') FORMULA(I:I+1)
-            I=I+2
+            WRITE(ELEMENT_NAME,'(A)') FORMULA(I:I)
+            I=I+1
          ENDIF
       ELSE
          WRITE(ELEMENT_NAME,'(A)') FORMULA(I:I)
@@ -2987,6 +3008,7 @@ INTEGER :: I,K,IOS
 REAL(EB), INTENT(OUT) :: NUM
 
 NUM=-1._EB
+K=J
 IF (J>LEN1) THEN
    NUM=1._EB
    RETURN
@@ -3067,7 +3089,7 @@ DO WHILE (I <= LEN1)
    ENDIF
    SPEC_PTR = SPEC_PTR + 1
    I = K+2
-END DO
+ENDDO
 
 END SUBROUTINE PARSE_EQUATION
 
@@ -3119,7 +3141,9 @@ ENDDO
 
 IF (NU < 0._EB) READ(EXPRESSION(J:K),*) NU
 J=K+1
-IF (IACHAR(EXPRESSION(J:J))==IACHAR('*')) J=J+1
+IF (J<=LEN1) THEN
+   IF (IACHAR(EXPRESSION(J:J))==IACHAR('*')) J=J+1
+ENDIF
 
 END SUBROUTINE GET_NU
 

@@ -125,13 +125,16 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
 
       IF (PREDICTOR .AND. TURB_MODEL==DYNSMAG) CALL VARDEN_DYNSMAG(NM) ! dynamic procedure, Moin et al. (1991)
 
+      !$OMP PARALLEL DO SCHEDULE(STATIC)
       DO K=1,KBAR
          DO J=1,JBAR
+            !$OMP SIMD
             DO I=1,IBAR
                MU(I,J,K) = MU_DNS(I,J,K) + RHOP(I,J,K)*CSD2(I,J,K)*STRAIN_RATE(I,J,K)
             ENDDO
          ENDDO
       ENDDO
+      !$OMP END PARALLEL DO
 
    CASE (DEARDORFF) SELECT_TURB ! Deardorff (1980) eddy viscosity model (current default)
 
@@ -140,11 +143,16 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       UP => WORK1
       VP => WORK2
       WP => WORK3
-      UP=0._EB
-      VP=0._EB
-      WP=0._EB
 
       !$OMP PARALLEL
+
+      !$OMP DO SCHEDULE(STATIC)
+      DO K=0,KBP1
+         UP(:,:,K) = 0._EB
+         VP(:,:,K) = 0._EB
+         WP(:,:,K) = 0._EB
+      ENDDO
+      !$OMP END DO
 
       !$OMP DO SCHEDULE(STATIC) PRIVATE(I,J,K)
       DO K=1,KBAR
@@ -188,9 +196,6 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       UP_HAT => WORK4
       VP_HAT => WORK5
       WP_HAT => WORK6
-      UP_HAT=0._EB
-      VP_HAT=0._EB
-      WP_HAT=0._EB
 
       CALL TEST_FILTER(UP_HAT,UP)
       CALL TEST_FILTER(VP_HAT,VP)
@@ -199,6 +204,7 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       !$OMP PARALLEL DO PRIVATE(DELTA, KSGS, NU_EDDY) SCHEDULE(STATIC)
       DO K=1,KBAR
          DO J=1,JBAR
+            !$OMP SIMD PRIVATE(DELTA, KSGS, NU_EDDY)
             DO I=1,IBAR
                DELTA = LES_FILTER_WIDTH(I,J,K)
                KSGS = 0.5_EB*( (UP(I,J,K)-UP_HAT(I,J,K))**2 + (VP(I,J,K)-VP_HAT(I,J,K))**2 + (WP(I,J,K)-WP_HAT(I,J,K))**2 )
@@ -214,6 +220,7 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       ! A. W. Vreman. An eddy-viscosity subgrid-scale model for turbulent shear flow: Algebraic theory and applications.
       ! Phys. Fluids, 16(10):3670-3681, 2004.
 
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,A_IJ,AA,B_IJ,BB,NU_EDDY,II,JJ)
       DO K=1,KBAR
          DO J=1,JBAR
             DO I=1,IBAR
@@ -263,9 +270,11 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
             ENDDO
          ENDDO
       ENDDO
+      !$OMP END PARALLEL DO
 
    CASE (WALE) SELECT_TURB
 
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(DELTA,DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,A_IJ,NU_EDDY)
       DO K=1,KBAR
          DO J=1,JBAR
             DO I=1,IBAR
@@ -290,13 +299,16 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
             ENDDO
          ENDDO
       ENDDO
+      !$OMP END PARALLEL DO
 
 END SELECT SELECT_TURB
 
 ! Average squared face velocities to match the kinetic energy gradient in the rotational advection stencil.
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(U2,V2,W2)
 DO K=1,KBAR
    DO J=1,JBAR
+      !$OMP SIMD PRIVATE(U2,V2,W2)
       DO I=1,IBAR
          U2 = 0.5_EB*(UU(I-1,J,K)**2+UU(I,J,K)**2)
          V2 = 0.5_EB*(VV(I,J-1,K)**2+VV(I,J,K)**2)
@@ -305,6 +317,7 @@ DO K=1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 IF (CC_IBM) THEN
    T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
@@ -421,8 +434,10 @@ SUBROUTINE COMPUTE_STRAIN_RATE
 REAL(EB) :: S11,S22,S33,S12,S13,S23,ONTHDIV
 INTEGER :: SURF_INDEX,IOR
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,ONTHDIV,S11,S22,S33,S12,S13,S23)
 DO K=1,KBAR
    DO J=1,JBAR
+      !$OMP SIMD PRIVATE(DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,ONTHDIV,S11,S22,S33,S12,S13,S23)
       DO I=1,IBAR
          DUDX = RDX(I)*(UU(I,J,K)-UU(I-1,J,K))
          DVDY = RDY(J)*(VV(I,J,K)-VV(I,J-1,K))
@@ -444,6 +459,7 @@ DO K=1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
 
@@ -2335,7 +2351,7 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
 
                VEL_N = 0.5_EB*(WCM_B1%U_NORMAL_S+WCP_B1%U_NORMAL_S)
 
-               IF (ABS(SF%VEL)>0._EB .OR. VEL_N==0._EB) THEN  ! User-specified normal velocity or no normal velocity at all
+               IF (ABS(SF%VEL)>TWENTY_EPSILON_EB .OR. ABS(VEL_N)<TWO_EPSILON_EB) THEN
                   IF (ABS(SF%T_IGN-T_BEGIN)<=SPACING(SF%T_IGN) .AND. SF%RAMP(TIME_VELO)%INDEX>=1) THEN
                      TSI = T
                   ELSE
@@ -3061,7 +3077,7 @@ REAL(EB), INTENT(IN) :: DT,T
 REAL(EB) :: UODX,VODY,WODZ,UVW,UVWMAX,R_DX2,R_DX2_TMP,RDZ2,RDYZ2,VN_TMP,VN_MAX_TMP, &
             MUTRM,PART_CFL,MU_TMP,UVWMAX_TMP,DT_CLIP,T_NOW
 REAL(EB) :: DT_NEW(NMESHES)
-INTEGER  :: I,J,K,IW,IIG,JJG,KKG, ICFL_TMP, JCFL_TMP, KCFL_TMP
+INTEGER  :: I,J,K,IW,IIG,JJG,KKG, ICFL_TMP, JCFL_TMP, KCFL_TMP, I_VN_TMP, J_VN_TMP, K_VN_TMP
 REAL(EB), PARAMETER :: DT_EPS = 1.E-10_EB
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -3081,6 +3097,9 @@ I_VN   = 0; J_VN   = 0; K_VN   = 0
 
 !$OMP PARALLEL PRIVATE(ICFL_TMP, JCFL_TMP, KCFL_TMP, UODX, VODY, WODZ, UVW, UVWMAX_TMP) SHARED(UVWMAX, ICFL, JCFL, KCFL)
 UVWMAX_TMP = 0._EB
+ICFL_TMP   = 0
+JCFL_TMP   = 0
+KCFL_TMP   = 0
 !$OMP DO SCHEDULE(STATIC)
 DO K=1,KBAR
    DO J=1,JBAR
@@ -3143,6 +3162,12 @@ PART_CFL = DT*PART_UVWMAX
 PARABOLIC_IF: IF (CHECK_VN) THEN
 
    VN_MAX_TMP = 0._EB
+   !$OMP PARALLEL PRIVATE(I,J,K,RDZ2,RDYZ2,MU_TMP,R_DX2_TMP,VN_TMP,VN_MAX_TMP,I_VN_TMP,J_VN_TMP,K_VN_TMP)
+   VN_MAX_TMP = 0._EB
+   I_VN_TMP   = 0
+   J_VN_TMP   = 0
+   K_VN_TMP   = 0
+   !$OMP DO SCHEDULE(STATIC)
    DO K=1,KBAR
       RDZ2 = RDZ(K)**2
       DO J=1,JBAR
@@ -3158,17 +3183,29 @@ PARABOLIC_IF: IF (CHECK_VN) THEN
             VN_TMP = R_DX2_TMP*MU_TMP
             IF (VN_TMP>=VN_MAX_TMP) THEN
                VN_MAX_TMP = VN_TMP
-               R_DX2 = R_DX2_TMP
-               MUTRM = MU_TMP
-               I_VN=I
-               J_VN=J
-               K_VN=K
+               R_DX2_TMP  = RDX(I)**2 + RDYZ2
+               I_VN_TMP=I
+               J_VN_TMP=J
+               K_VN_TMP=K
             ENDIF
          ENDDO I_LOOP
       ENDDO
    ENDDO
+   !$OMP END DO
+   !$OMP CRITICAL
+   IF (VN_MAX_TMP>VN .AND. I_VN_TMP>0) THEN
+      VN    = VN_MAX_TMP
+      I_VN  = I_VN_TMP
+      J_VN  = J_VN_TMP
+      K_VN  = K_VN_TMP
+      RDYZ2 = MERGE(RDZ(K_VN)**2, RDY(J_VN)**2 + RDZ(K_VN)**2, TWO_D)
+      R_DX2 = RDX(I_VN)**2 + RDYZ2
+      MUTRM = MAX(D_Z_MAX(I_VN,J_VN,K_VN),MU(I_VN,J_VN,K_VN)/RHOS(I_VN,J_VN,K_VN))
+   ENDIF
+   !$OMP END CRITICAL
+   !$OMP END PARALLEL
 
-   VN = DT*2._EB*VN_MAX_TMP
+   VN = DT*2._EB*VN
 
 ENDIF PARABOLIC_IF
 
@@ -3465,7 +3502,7 @@ ELSE ! Corrector
      VEL_N = UN_WALLS(IW)
 
      SELECT CASE(IOR)
-     CASE( IAXIS)                                 
+     CASE( IAXIS)
          U(IIG-1,JJG  ,KKG  ) = 0.5_EB*(VEL_N + US(IIG-1,JJG  ,KKG  ) - DT*( FVX(IIG-1,JJG  ,KKG  )  ))
      CASE(-IAXIS)
          U(IIG  ,JJG  ,KKG  ) = 0.5_EB*(VEL_N + US(IIG  ,JJG  ,KKG  ) - DT*( FVX(IIG  ,JJG  ,KKG  )  ))

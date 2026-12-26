@@ -584,7 +584,11 @@ INTEGER, PARAMETER :: ULMAT_FLAG=3                               !< Integer pres
 INTEGER, PARAMETER :: MKL_PARDISO_FLAG=1                         !< Integer matrix solver library flag for MKL PARDISO
 INTEGER, PARAMETER :: MKL_CPARDISO_FLAG=1                        !< Integer matrix solver library flag for MKL CLUSTER PARDISO
 INTEGER, PARAMETER :: HYPRE_FLAG=2                               !< Integer matrix solver library flag for HYPRE
+#ifdef WITH_HYPRE_DEVICE
 LOGICAL :: HYPRE_DEVICE_RUN=.TRUE.                               !< Offload hypre solver to GPU if available, otherwise run on CPU
+#else
+LOGICAL :: HYPRE_DEVICE_RUN=.FALSE.                              !< Offload hypre solver to GPU if available, otherwise run on CPU
+#endif
 INTEGER :: ULMAT_SOLVER_LIBRARY=MKL_PARDISO_FLAG                 !< Integer ULMAT library flag (defaults to MKL PARDISO)
 INTEGER :: UGLMAT_SOLVER_LIBRARY=MKL_CPARDISO_FLAG               !< Integer UGLMAT library flag (defaults to MKL CPARDISO)
 INTEGER :: PRES_FLAG = FFT_FLAG                                  !< Pressure solver
@@ -753,9 +757,19 @@ LOGICAL :: PRES_ON_WHOLE_DOMAIN=.TRUE.
 LOGICAL :: CC_ONLY_IBEDGES_FLAG=.TRUE.
 LOGICAL :: ONE_CC_PER_CARTESIAN_CELL=.TRUE.
 
+! GPU and hardware acceleration runtime switches (&MISC)
+LOGICAL :: USE_GPU=.TRUE.                            !< Enable runtime GPU offload when a compiled & probed GPU backend is available
+INTEGER :: GPU_MIN_CELLS=4096                        !< Minimum mesh cell count threshold for GPU kernel dispatch
+LOGICAL :: GPU_RADI_FP32=.FALSE.                     !< Use FP32/Kahan mode in GPU FVDOM radiation when enabled
+#ifdef WITH_OMP_TARGET
+LOGICAL :: OMP_TARGET_OFFLOAD=.TRUE.                 !< Enable OpenMP target offload kernels when compiled with WITH_OMP_TARGET
+#else
+LOGICAL :: OMP_TARGET_OFFLOAD=.FALSE.                !< Enable OpenMP target offload kernels when compiled with WITH_OMP_TARGET
+#endif
+
 ! MPI info related to resource sets:
-INTEGER :: FDS_RANKS_PER_GPU=-1
-INTEGER :: MY_RANK_RS,MY_RANK_RS_MASTERS,N_MPI_RS,N_MPI_RS_MASTERS
+INTEGER :: FDS_RANKS_PER_GPU=1
+INTEGER :: MY_RANK_RS=0,MY_RANK_RS_MASTERS=0,N_MPI_RS=1,N_MPI_RS_MASTERS=1
 #ifdef WITHOUT_MPIF08
 INTEGER :: MPI_COMM_RS, MPI_COMM_RS_MASTERS
 INTEGER :: GROUP_RS_MASTERS
@@ -764,7 +778,7 @@ TYPE(MPI_COMM) :: MPI_COMM_RS, MPI_COMM_RS_MASTERS
 TYPE(MPI_GROUP):: GROUP_RS_MASTERS
 #endif
 INTEGER, ALLOCATABLE, DIMENSION(:) :: MASTERS_RS
-LOGICAL :: IN_MASTERS_RS
+LOGICAL :: IN_MASTERS_RS=.TRUE.
 
 ! Threshold factor for volume of cut-cells respect to volume of Cartesian cells:
 ! Currently used in the thermo div definition of cut-cells.
@@ -885,6 +899,7 @@ INTEGER :: RAMP_SLCF_INDEX=0  !< Ramp index for slice file time series
 INTEGER :: RAMP_SL3D_INDEX=0  !< Ramp index for 3D slice file time series
 INTEGER :: RAMP_SM3D_INDEX=0  !< Ramp index for smoke3d file time series
 INTEGER :: RAMP_SPEC_INDEX=0  !< Ramp index for species file time series
+INTEGER :: RAMP_VTK_INDEX=0   !< Ramp index for VTK file time series
 INTEGER :: RAMP_SLCF_VTK_INDEX=0   !< Ramp index for vtk file time series
 INTEGER :: RAMP_SL3D_VTK_INDEX=0   !< Ramp index for vtk file time series
 INTEGER :: RAMP_SM3D_VTK_INDEX=0   !< Ramp index for vtk file time series

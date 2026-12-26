@@ -25,6 +25,7 @@ INTEGER :: I1, I2, J1, J2, K1, K2, I3, J3, K3
 INTEGER :: I10, I20, J10, J20, K10, K20
 INTEGER :: NCOUNT, IOR_INPUT, NPATCH, IJBAR, JKBAR
 INTEGER :: II, NXP, NYP, NZP, N
+INTEGER :: N_ENTRIES, IOS
 REAL(FB) :: XS, XF, YS, YF, ZS, ZF, TIME
 REAL(FB) :: D1, D2, D3, D4, TBEG, TEND
 CHARACTER(256) :: AUTO_SLICE_LABEL
@@ -45,17 +46,16 @@ END TYPE MESH_TYPE
 TYPE (MESH_TYPE), DIMENSION(:), ALLOCATABLE, TARGET :: MESH
 TYPE(MESH_TYPE), POINTER :: M
  
-REAL(FB), DIMENSION(60) :: SUM
+REAL(FB), DIMENSION(60) :: SLICE_SUM
 INTEGER, ALLOCATABLE, DIMENSION(:) :: IOR,I1B,I2B,J1B,J2B,K1B,K2B
 REAL(FB), ALLOCATABLE, DIMENSION(:,:,:,:) :: Q
 REAL(FB), ALLOCATABLE, DIMENSION(:,:,:) :: F
 LOGICAL, ALLOCATABLE, DIMENSION(:,:,:) :: ALREADY_USED
-LOGICAL :: NEW_PLOT3D=.TRUE.
 INTEGER IOR_SLCF
 CHARACTER(2) :: ANS
 CHARACTER(4) :: CHOICE
 CHARACTER(30) :: UNITJUNK
-CHARACTER(256) GRIDFILE,CHID,QFILE,JUNK,FRMT,OUTFILE,SLCF_LABEL_DUMMY
+CHARACTER(256) GRIDFILE,CHID,QFILE,JUNK,FRMT,OUTFILE,SLCF_LABEL_DUMMY,INFILE_ARG
 CHARACTER(256), DIMENSION(FILE_DIM) :: PL3D_FILE,SLCF_FILE,BNDF_FILE,SLCF_TEXT,BNDF_TEXT,SLCF_UNIT,BNDF_UNIT,SLCF_LABEL
 CHARACTER(256), DIMENSION(FILE_DIM) :: SLICE_LABELS
 CHARACTER(20), DIMENSION(FILE_DIM) :: BNDF_TYPE
@@ -82,10 +82,11 @@ character(len=100) :: io_emsg
 
 ! Optional arguments in the call sequence
 
-NARGS = IARGC()
+INFILE_ARG = ''
+NARGS = COMMAND_ARGUMENT_COUNT()
 IF(NARGS.GT.0)THEN
   DO I = 1, NARGS
-    CALL GETARG(I,ARG)
+    CALL GET_COMMAND_ARGUMENT(I,ARG)
     IF(ARG.EQ."-h".OR.ARG.EQ."-H")THEN
       CALL USAGE2(f2aversion)
       STOP
@@ -94,21 +95,31 @@ IF(NARGS.GT.0)THEN
       CALL VERSION2(f2aversion)
       STOP
     ENDIF
+    IF (INFILE_ARG .EQ. '') INFILE_ARG = ARG
   END DO
 ENDIF
 
 ! Set a few default values
 
-ZOFFSET=0.0
+ZOFFSET=0.0_FB
 ZOFFSET_FLAG=0
-EPS=0.001
+EPS=0.001_FB
 LU_IN=5
+IF (INFILE_ARG .NE. '') THEN
+   OPEN(10, FILE=TRIM(INFILE_ARG), STATUS='OLD', FORM='FORMATTED', IOSTAT=RCODE, IOMSG=io_emsg)
+   IF (RCODE .NE. 0) THEN
+      WRITE(6,*) '*** Fatal error opening input file ', TRIM(INFILE_ARG), ': ', TRIM(io_emsg)
+      STOP
+   ENDIF
+   LU_IN = 10
+ENDIF
 
 ! Parse command line arguments
       
 WRITE(6,*) ' Enter Job ID string (CHID):'
 
 READ(LU_IN,'(a)') CHID
+CHID = ADJUSTL(CHID)
  
 ! Check to see if the .smv file exists
  
@@ -121,7 +132,11 @@ ENDIF
 
 ! Open the .smv file
 
-OPEN(11,FILE=GRIDFILE,STATUS='OLD',FORM='FORMATTED')
+OPEN(11,FILE=GRIDFILE,STATUS='OLD',FORM='FORMATTED',IOSTAT=RCODE,IOMSG=io_emsg)
+IF (RCODE .NE. 0) THEN
+   WRITE(6,*)"*** Fatal error opening ",TRIM(GRIDFILE),": ",TRIM(io_emsg)
+   STOP
+ENDIF
  
  
 ! Determine the number of meshes
@@ -135,6 +150,10 @@ IF (IERR.EQ.1) THEN
 ELSE
    READ(11,*) NMESHES
 ENDIF
+IF (NMESHES .LT. 1) THEN
+   WRITE(6,*) '*** Fatal error: Invalid NMESHES in .smv file'
+   STOP
+ENDIF
 
 ALLOCATE(MESH(NMESHES))
  
@@ -145,12 +164,20 @@ REWIND(11)
 READ_SMV: DO NM=1,NMESHES
    M=>MESH(NM)
    CALL SEARCH('GRID',4,11,IERR)
+   IF (IERR .NE. 0) THEN
+      WRITE(6,*) '*** Fatal error: Missing GRID entry in .smv file for mesh ', NM
+      STOP
+   ENDIF
    READ(11,*) M%IBAR,M%JBAR,M%KBAR
    ALLOCATE(M%X(0:M%IBAR))
    ALLOCATE(M%Y(0:M%JBAR))
    ALLOCATE(M%Z(0:M%KBAR))
  
    CALL SEARCH('TRNX',4,11,IERR)
+   IF (IERR .NE. 0) THEN
+      WRITE(6,*) '*** Fatal error: Missing TRNX entry in .smv file for mesh ', NM
+      STOP
+   ENDIF
    READ(11,*) NOC
    DO I=1,NOC
       READ(11,*)
@@ -160,6 +187,10 @@ READ_SMV: DO NM=1,NMESHES
    ENDDO
  
    CALL SEARCH('TRNY',4,11,IERR)
+   IF (IERR .NE. 0) THEN
+      WRITE(6,*) '*** Fatal error: Missing TRNY entry in .smv file for mesh ', NM
+      STOP
+   ENDIF
    READ(11,*) NOC
    DO I=1,NOC
       READ(11,*)
@@ -169,6 +200,10 @@ READ_SMV: DO NM=1,NMESHES
    ENDDO
  
    CALL SEARCH('TRNZ',4,11,IERR)
+   IF (IERR .NE. 0) THEN
+      WRITE(6,*) '*** Fatal error: Missing TRNZ entry in .smv file for mesh ', NM
+      STOP
+   ENDIF
    READ(11,*) NOC
    DO I=1,NOC
       READ(11,*)
@@ -228,7 +263,7 @@ ELSE
    ZOFFSET_FLAG=0
 ENDIF
 
-IF(LEN(TRIM(ANS)).GT.1)THEN
+IF(LEN_TRIM(ANS).GT.1)THEN
    IF (ANS(2:2).EQ.'A')THEN
       AUTO_SLICE_FLAG=1
    ELSE
@@ -247,11 +282,14 @@ EXTRA_PLOT3D_FILES: DO
       CASE(1) FILETYPE  ! Read a PLOT3D file and print out the values in ASCII text
 
       PL3D_MESH = 1
+      FILE_EXISTS = .FALSE.
+      N_ENTRIES = 0
       REWIND(11)
       NFILES_EXIST=0
       SEARCH_PL3D: DO I=1,FILE_DIM
       CALL SEARCH('PL3D',4,11,IERR)
       IF (IERR.EQ.1) EXIT SEARCH_PL3D
+      N_ENTRIES = I
       BACKSPACE(11) 
       READ(11,*) JUNK,PL3D_TIME(I),PL3D_MESH(I)
       READ(11,'(A)') PL3D_FILE(I)
@@ -281,16 +319,22 @@ EXTRA_PLOT3D_FILES: DO
       
       WRITE(6,'(/A)') ' Choose PLOT3D .q file by its index: (0 to end)'
       READ(LU_IN,*) I
-      IF(I.NE.0)THEN
-        IF(.NOT.FILE_EXISTS(I))THEN
-          WRITE(6,*)"The file, ",TRIM(PL3D_FILE(I)),", does not exist"
-          CYCLE
-        ENDIF
-      ENDIF
       IF (I.EQ.0) STOP
+      IF (I.LT.0 .OR. I.GT.N_ENTRIES) THEN
+        WRITE(6,*)"Invalid PLOT3D index:",I
+        CYCLE
+      ENDIF
+      IF(.NOT.FILE_EXISTS(I))THEN
+        WRITE(6,*)"The file, ",TRIM(PL3D_FILE(I)),", does not exist"
+        CYCLE
+      ENDIF
  
       QFILE = PL3D_FILE(I)
       NM = PL3D_MESH(I)
+      IF (NM .LT. 1 .OR. NM .GT. NMESHES) THEN
+        WRITE(6,*) '*** Fatal error: Invalid mesh index ', NM
+        STOP
+      ENDIF
       M=>MESH(NM)
  
       I1 = 0
@@ -300,9 +344,14 @@ EXTRA_PLOT3D_FILES: DO
       K1 = 0
       K2 = M%KBAR
       NV = 5
-      IF (NEW_PLOT3D) ALLOCATE(Q(0:M%IBAR,0:M%JBAR,0:M%KBAR,5))
+      IF (ALLOCATED(Q)) DEALLOCATE(Q)
+      ALLOCATE(Q(0:M%IBAR,0:M%JBAR,0:M%KBAR,5))
  
-      OPEN(12,FILE=QFILE,FORM='UNFORMATTED',STATUS='OLD')
+      OPEN(12,FILE=TRIM(QFILE),FORM='UNFORMATTED',STATUS='OLD',IOSTAT=RCODE,IOMSG=io_emsg)
+      IF (RCODE .NE. 0) THEN
+        WRITE(6,*) '*** Fatal error opening ', TRIM(QFILE), ': ', TRIM(io_emsg)
+        STOP
+      ENDIF
       WRITE(6,*) ' Reading PLOT3D data file...'
       READ(12) NXP,NYP,NZP
       READ(12) D1,D2,D3,D4
@@ -315,6 +364,8 @@ EXTRA_PLOT3D_FILES: DO
 
          NSLICE_LABELS=0
          SLCF_LABEL = 'null'
+         FILE_EXISTS = .FALSE.
+         N_ENTRIES = 0
 
          IF (ZOFFSET_FLAG.EQ.0) THEN
             WRITE(6,*) ' Enter starting and ending time for averaging (s)'
@@ -332,13 +383,24 @@ EXTRA_PLOT3D_FILES: DO
          SEARCH_SLCF: DO I=1,FILE_DIM
             CALL SEARCH2('SLCF',4,'SLCC',4,11,IERR,CHOICE)
             IF (IERR.EQ.1) EXIT SEARCH_SLCF
+            N_ENTRIES = I
             BACKSPACE(11)
             READ(11,*) JUNK,SLCF_MESH(I)
             READ(11,'(A)') SLCF_FILE(I)
+            SLCF_FILE(I) = TRIM(ADJUSTL(SLCF_FILE(I)))
             READ(11,'(A)') SLCF_TEXT(I)
+            READ(11,*) 
+            READ(11,'(A)') SLCF_UNIT(I)
+            OPEN(12,FILE=TRIM(SLCF_FILE(I)),FORM='UNFORMATTED',STATUS='OLD', IOSTAT=RCODE)
+            IF (RCODE.NE.0) THEN
+               CLOSE(12)
+               CYCLE
+            ENDIF
    
-            ! Create unique list of slice types      
-   
+            FILE_EXISTS(I) = .TRUE.
+            NFILES_EXIST=NFILES_EXIST+1
+
+            ! Create unique list of slice types from existing files
             SLICE_EXIST=0
             DO II=1, NSLICE_LABELS
               IF(TRIM(SLCF_TEXT(I)).EQ.SLICE_LABELS(II))THEN
@@ -351,16 +413,6 @@ EXTRA_PLOT3D_FILES: DO
                SLICE_LABELS(NSLICE_LABELS)=TRIM(SLCF_TEXT(I))
             ENDIF
    
-            READ(11,*) 
-            READ(11,'(A)') SLCF_UNIT(I)
-            OPEN(12,FILE=SLCF_FILE(I),FORM='UNFORMATTED',STATUS='OLD', IOSTAT=RCODE)
-            IF (RCODE.NE.0) THEN
-               CLOSE(12)
-               CYCLE
-            ENDIF
-   
-            NFILES_EXIST=NFILES_EXIST+1
-   
             READ(12) UNITJUNK
             READ(12) UNITJUNK
             READ(12) UNITJUNK
@@ -368,6 +420,10 @@ EXTRA_PLOT3D_FILES: DO
             CLOSE(12)
    
             NM=SLCF_MESH(I)
+            IF (NM .LT. 1 .OR. NM .GT. NMESHES) THEN
+               FILE_EXISTS(I) = .FALSE.
+               CYCLE
+            ENDIF
             M=>MESH(NM)
             X1(I)=M%X(I1)
             X2(I)=M%X(I2)
@@ -392,6 +448,10 @@ EXTRA_PLOT3D_FILES: DO
 
             WRITE(6,*)'How many variables to read:'
             READ(LU_IN,*) NV
+            IF (NV .LT. 1 .OR. NV .GT. 60) THEN
+               WRITE(6,*) '*** Fatal error: Number of variables must be between 1 and 60'
+               STOP
+            ENDIF
             N_AUTO_SLICES=1
 
          ELSE AUTO_SLICE_IF
@@ -402,10 +462,15 @@ EXTRA_PLOT3D_FILES: DO
             DO II=1, NSLICE_LABELS
                WRITE(6,'(2x,I3,1x,A)')II,TRIM(SLICE_LABELS(II))
             ENDDO
-            READ(LU_IN,'(I3)')II
+            READ(LU_IN,*) II
+            IF (II .LT. 1 .OR. II .GT. NSLICE_LABELS) THEN
+               WRITE(6,*) '*** Fatal error: Invalid slice type index ', II
+               STOP
+            ENDIF
 
             AUTO_SLICE_LABEL=TRIM(SLICE_LABELS(II))
-            boundloop: DO II=1,NFILES_EXIST
+            boundloop: DO II=1,N_ENTRIES
+               IF(.NOT.FILE_EXISTS(II)) CYCLE boundloop
                IF(TRIM(AUTO_SLICE_LABEL).NE.TRIM(SLCF_TEXT(II))) CYCLE boundloop
                IF(X2(II)-X1(II).GT.EPS)CYCLE boundloop
                IF(Y2(II)-Y1(II).GT.EPS)CYCLE boundloop
@@ -414,12 +479,13 @@ EXTRA_PLOT3D_FILES: DO
         
             WRITE(6,*)"Enter 1D SLICE location (x y zmin zmax)"
             READ(LU_IN,*)AX1, AY1, AZ1, AZ2
-            EPS=0.001
+            EPS=0.001_FB
 
             ! Create list of slices that match requested type and location also record the elevation (z) of each 
             ! slice so that they may be later output in increasing order
 
-            AUTO_LOOP1: DO I=1,NFILES_EXIST
+            AUTO_LOOP1: DO I=1,N_ENTRIES
+               IF (.NOT. FILE_EXISTS(I)) CYCLE AUTO_LOOP1
                IF (TRIM(SLCF_TEXT(I)).EQ.TRIM(AUTO_SLICE_LABEL))THEN
                   IF(X2(I)-X1(I).GT.EPS)CYCLE
                   IF(Y2(I)-Y1(I).GT.EPS)CYCLE
@@ -435,7 +501,7 @@ EXTRA_PLOT3D_FILES: DO
 
          ENDIF AUTO_SLICE_IF
  
-         SUM = 0.
+         SLICE_SUM = 0.0_FB
  
          IF (AUTO_SLICE_FLAG.EQ.1) THEN
             ALLOCATE(Q(0:1,0:1,0:1,1))
@@ -479,7 +545,10 @@ EXTRA_PLOT3D_FILES: DO
             WRITE(6,*)"*** fatal error: index for variable ",MV," not entered"
             STOP
          ENDIF
-         200 CONTINUE
+         IF (I .LT. 1 .OR. I .GT. N_ENTRIES .OR. .NOT. FILE_EXISTS(I)) THEN
+            WRITE(6,*) '*** fatal error: invalid slice file index ', I
+            STOP
+         ENDIF
          SLCF_LABEL(I) = SLCF_LABEL_DUMMY
          IF (SLCF_LABEL(I)=='null' .OR. SLCF_LABEL(I)==' ') SLCF_LABEL(I) = SLCF_TEXT(I)
       ELSE
@@ -498,8 +567,8 @@ EXTRA_PLOT3D_FILES: DO
       ENDIF
       ALLOCATE(Q(0:M%IBAR,0:M%JBAR,0:M%KBAR,NV))
       ALLOCATE(F(0:M%IBAR,0:M%JBAR,0:M%KBAR))
-      F = 0.
-      Q = 0.
+      F = 0.0_FB
+      Q = 0.0_FB
       ELSE
       IF (SLCF_MESH(I).NE.NM) THEN
         WRITE(6,*) ' ERROR: All slices must have the same mesh'
@@ -507,7 +576,11 @@ EXTRA_PLOT3D_FILES: DO
         ENDIF
       ENDIF
  
-      OPEN(12,FILE=QFILE,FORM='UNFORMATTED',STATUS='OLD')
+      OPEN(12,FILE=TRIM(QFILE),FORM='UNFORMATTED',STATUS='OLD',IOSTAT=RCODE,IOMSG=io_emsg)
+      IF (RCODE .NE. 0) THEN
+         WRITE(6,*) '*** Fatal error opening ', TRIM(QFILE), ': ', TRIM(io_emsg)
+         STOP
+      ENDIF
  
       READ(12)
       READ(12)
@@ -558,7 +631,7 @@ EXTRA_PLOT3D_FILES: DO
       DO K=K1,K2
       DO J=J1,J2
       DO I=I1,I2
-      Q(I,J,K,MV) = Q(I,J,K,MV)/REAL(NCOUNT)
+      Q(I,J,K,MV) = Q(I,J,K,MV)/REAL(NCOUNT,FB)
       ENDDO
       ENDDO
       ENDDO
@@ -567,24 +640,27 @@ EXTRA_PLOT3D_FILES: DO
       CASE(1)
       DO K=K1+1,K2
       DO J=J1+1,J2
-      SUM(MV) = SUM(MV) + 0.25*(Q(I1,J,K,MV)+Q(I1,J-1,K,MV)+Q(I1,J,K-1,MV)+Q(I1,J-1,K-1,MV))*(M%Y(J)-M%Y(J-1))*(M%Z(K)-M%Z(K-1))
+      SLICE_SUM(MV) = SLICE_SUM(MV) + 0.25_FB*(Q(I1,J,K,MV)+Q(I1,J-1,K,MV)+Q(I1,J,K-1,MV)+Q(I1,J-1,K-1,MV)) &
+         *(M%Y(J)-M%Y(J-1))*(M%Z(K)-M%Z(K-1))
       ENDDO
       ENDDO
       CASE(2)
       DO K=K1+1,K2
       DO I=I1+1,I2
-      SUM(MV) = SUM(MV) + 0.25*(Q(I,J1,K,MV)+Q(I-1,J1,K,MV)+Q(I,J1,K-1,MV)+Q(I-1,J1,K-1,MV))*(M%X(I)-M%X(I-1))*(M%Z(K)-M%Z(K-1))
+      SLICE_SUM(MV) = SLICE_SUM(MV) + 0.25_FB*(Q(I,J1,K,MV)+Q(I-1,J1,K,MV)+Q(I,J1,K-1,MV)+Q(I-1,J1,K-1,MV)) &
+         *(M%X(I)-M%X(I-1))*(M%Z(K)-M%Z(K-1))
       ENDDO
       ENDDO
       CASE(3)
       DO J=J1+1,J2
       DO I=I1+1,I2
-      SUM(MV) = SUM(MV) + 0.25*(Q(I,J,K1,MV)+Q(I-1,J,K1,MV)+Q(I,J-1,K1,MV)+Q(I-1,J-1,K1,MV))*(M%X(I)-M%X(I-1))*(M%Y(J)-M%Y(J-1))
+      SLICE_SUM(MV) = SLICE_SUM(MV) + 0.25_FB*(Q(I,J,K1,MV)+Q(I-1,J,K1,MV)+Q(I,J-1,K1,MV)+Q(I-1,J-1,K1,MV)) &
+         *(M%X(I)-M%X(I-1))*(M%Y(J)-M%Y(J-1))
       ENDDO
       ENDDO
       END SELECT
  
-      WRITE(6,'(A,A,A,ES12.4)') ' Integral of ',TRIM(SLCF_TEXT(IS(MV))),' = ',SUM(MV)
+      WRITE(6,'(A,A,A,ES12.4)') ' Integral of ',TRIM(SLCF_TEXT(IS(MV))),' = ',SLICE_SUM(MV)
  
       ENDDO VARLOOP
 
@@ -633,21 +709,26 @@ EXTRA_PLOT3D_FILES: DO
       CASE(3) FILETYPE
 
          BNDF_MESH = 1
+         FILE_EXISTS = .FALSE.
+         N_ENTRIES = 0
          REWIND(11)
          NFILES_EXIST=0
 
          SEARCH_BNDF: DO I=1,FILE_DIM
             CALL SEARCH2('BNDF',4,'BNDC',4,11,IERR,CHOICE)
             IF (IERR.EQ.1) EXIT SEARCH_BNDF
+            N_ENTRIES = I
             BACKSPACE(11)
             READ(11,*) JUNK,BNDF_MESH(I)
             READ(11,'(A)') BNDF_FILE(I)
+            BNDF_FILE(I) = TRIM(ADJUSTL(BNDF_FILE(I)))
             READ(11,'(A)') BNDF_TEXT(I)
             READ(11,*)
             READ(11,'(A)') BNDF_UNIT(I)
-            OPEN(12,FILE=BNDF_FILE(I),FORM='UNFORMATTED',STATUS='OLD', IOSTAT=RCODE)
+            OPEN(12,FILE=TRIM(BNDF_FILE(I)),FORM='UNFORMATTED',STATUS='OLD', IOSTAT=RCODE)
             CLOSE(12)
             IF (RCODE.NE.0) CYCLE
+            FILE_EXISTS(I) = .TRUE.
             NFILES_EXIST=NFILES_EXIST+1
             IF (CHOICE=='BNDC') BNDF_TYPE(I) = 'CENTERED'
             IF (CHOICE=='BNDF') BNDF_TYPE(I) = 'STAGGERED'
@@ -666,14 +747,22 @@ EXTRA_PLOT3D_FILES: DO
     
          WRITE(6,*) ' Enter number of variables'
          READ(LU_IN,*) NV
+         IF (NV .LT. 1 .OR. NV .GT. 60) THEN
+            WRITE(6,*) '*** Fatal error: Number of variables must be between 1 and 60'
+            STOP
+         ENDIF
     
          BVARLOOP: DO MV=1,NV
    
             WRITE(6,'(A,I2)') ' Enter boundary file index for variable',MV
             READ(LU_IN,*) I
+            IF (I .LT. 1 .OR. I .GT. N_ENTRIES .OR. .NOT. FILE_EXISTS(I)) THEN
+               WRITE(6,*) '*** Fatal error: invalid boundary file index ', I
+               STOP
+            ENDIF
             IB(MV) = I
             QFILE = BNDF_FILE(I)
-            OPEN(12,FILE=QFILE,FORM='UNFORMATTED',STATUS='OLD', IOSTAT=RCODE)
+            OPEN(12,FILE=TRIM(QFILE),FORM='UNFORMATTED',STATUS='OLD', IOSTAT=RCODE)
             IF (RCODE.NE.0) THEN
               CLOSE(12)
               CYCLE
@@ -681,9 +770,13 @@ EXTRA_PLOT3D_FILES: DO
     
             IF (MV.EQ.1) THEN
                NM = BNDF_MESH(I)
+               IF (NM .LT. 1 .OR. NM .GT. NMESHES) THEN
+                  WRITE(6,*) '*** Fatal error: Invalid mesh index ', NM
+                  STOP
+               ENDIF
                M=>MESH(NM)
                ALLOCATE(Q(0:M%IBAR,0:M%JBAR,0:M%KBAR,NV))
-               Q = 0.
+               Q = 0.0_FB
                ALLOCATE(ALREADY_USED(0:M%IBAR,0:M%JBAR,0:M%KBAR))
                BNDF_TYPE_CHOSEN = BNDF_TYPE(I)
             ELSE
@@ -720,9 +813,9 @@ EXTRA_PLOT3D_FILES: DO
             IF (MV.EQ.1) THEN
                IJBAR = MAX(M%IBAR,M%JBAR)
                JKBAR = MAX(M%JBAR,M%KBAR)
-               ALLOCATE(F(0:IJBAR,0:JKBAR,NPATCH))
+               ALLOCATE(F(0:IJBAR+1,0:JKBAR+1,NPATCH))
             ENDIF
-            F = 0.
+            F = 0.0_FB
     
             NCOUNT = 0
             READ_BLOOP: DO
@@ -782,11 +875,12 @@ EXTRA_PLOT3D_FILES: DO
             ENDDO READ_BLOOP
       
                199 CLOSE(12)
-    
+               IF (NCOUNT .EQ. 0) NCOUNT = 1
+
                DO K=0,M%KBAR
                   DO J=0,M%JBAR
                      DO I=0,M%IBAR
-                        Q(I,J,K,MV) = Q(I,J,K,MV)/REAL(NCOUNT)
+                        Q(I,J,K,MV) = Q(I,J,K,MV)/REAL(NCOUNT,FB)
                      ENDDO
                   ENDDO
                ENDDO
@@ -950,9 +1044,12 @@ EXTRA_PLOT3D_FILES: DO
                         IF (M%X(I).GT.XF .OR. M%X(I).LT.XS) CYCLE
                         IF (M%Y(J).GT.YF .OR. M%Y(J).LT.YS) CYCLE
                         IF (M%Z(K).GT.ZF .OR. M%Z(K).LT.ZS) CYCLE
-                        IF (ABS(IOR_INPUT)==1) WRITE(44,FRMT) M%X(I),0.5*(M%Y(J-1)+M%Y(J)),0.5*(M%Z(K-1)+M%Z(K)),(Q(I,J,K,L),L=1,NV)
-                        IF (ABS(IOR_INPUT)==2) WRITE(44,FRMT) 0.5*(M%X(I-1)+M%X(I)),M%Y(J),0.5*(M%Z(K-1)+M%Z(K)),(Q(I,J,K,L),L=1,NV)
-                        IF (ABS(IOR_INPUT)==3) WRITE(44,FRMT) 0.5*(M%X(I-1)+M%X(I)),0.5*(M%Y(J-1)+M%Y(J)),M%Z(K),(Q(I,J,K,L),L=1,NV)
+                        IF (ABS(IOR_INPUT)==1) WRITE(44,FRMT) &
+                           M%X(I),0.5_FB*(M%Y(MAX(0,J-1))+M%Y(J)),0.5_FB*(M%Z(MAX(0,K-1))+M%Z(K)),(Q(I,J,K,L),L=1,NV)
+                        IF (ABS(IOR_INPUT)==2) WRITE(44,FRMT) &
+                           0.5_FB*(M%X(MAX(0,I-1))+M%X(I)),M%Y(J),0.5_FB*(M%Z(MAX(0,K-1))+M%Z(K)),(Q(I,J,K,L),L=1,NV)
+                        IF (ABS(IOR_INPUT)==3) WRITE(44,FRMT) &
+                           0.5_FB*(M%X(MAX(0,I-1))+M%X(I)),0.5_FB*(M%Y(MAX(0,J-1))+M%Y(J)),M%Z(K),(Q(I,J,K,L),L=1,NV)
                      ENDDO
                   ENDDO
                ENDDO
@@ -966,9 +1063,10 @@ EXTRA_PLOT3D_FILES: DO
  
    IF (IFILE.NE.1) EXIT EXTRA_PLOT3D_FILES
 
-   NEW_PLOT3D = .FALSE.
-
 ENDDO EXTRA_PLOT3D_FILES
+
+CLOSE(11)
+IF (LU_IN .NE. 5) CLOSE(LU_IN, IOSTAT=IOS)
 
 STOP
 END PROGRAM FDS2ASCII
@@ -1069,7 +1167,7 @@ INTEGER :: I, INTOK, INQUOTE, LENBUF
 CHARACTER(LEN=1) :: C
 
 N_TOKS=0
-LENBUF = LEN(TRIM(BUFFER))
+LENBUF = LEN_TRIM(BUFFER)
 IF(LENBUF.EQ.0)RETURN ! buffer is blank so there are no tokens
 INTOK=0
 INQUOTE=0
@@ -1088,8 +1186,7 @@ DO I = 1, LENBUF
            INTOK=0
            INQUOTE=0
         ENDIF
-     ENDIF
-     IF(BUFFER(I:I).EQ.' ')THEN
+     ELSEIF(BUFFER(I:I).EQ.' ')THEN
        SE_TOKS(N_TOKS)=I-1       ! previous char was in a token, this one is not
        INTOK=0                   ! so previous char is end of token
      ENDIF
@@ -1119,7 +1216,7 @@ CHARACTER(LEN=1) :: C
 
 INTEGER :: LENBUF, I
 
-LENBUF=MIN(LEN(TRIM(BUFFERIN)),LEN(BUFFEROUT))
+LENBUF=MIN(LEN_TRIM(BUFFERIN),LEN(BUFFEROUT))
 DO I = 1, LENBUF
    C = BUFFERIN(I:I)
    IF(C.GE.'a'.AND.C.LE.'z')C=CHAR(ICHAR(C)+ICHAR('A')-ICHAR('a'))

@@ -58,21 +58,22 @@ DO SURF_INDEX=0,N_SURF
       SF%BURN_DURATION = SF%VEG_LSET_FIREBASE_TIME
    ENDIF
    ! Mass flux of fuel vapor: (1-x_char)*SURF_LOAD/FIREBASE_TIME
-   IF (LEVEL_SET_COUPLED_FIRE) SF%MASS_FLUX(REACTION(1)%FUEL_SMIX_INDEX) = &
+   IF (LEVEL_SET_COUPLED_FIRE .AND. SF%VEG_LSET_FIREBASE_TIME>TWENTY_EPSILON_EB) &
+      SF%MASS_FLUX(REACTION(1)%FUEL_SMIX_INDEX) = &
       (1._EB-SF%VEG_LSET_CHAR_FRACTION)*SF%VEG_LSET_SURF_LOAD/SF%VEG_LSET_FIREBASE_TIME
 ENDDO
 
 ! Level set values (Phi). PHI1_LS is the first-order accurate estimate at the next time step.
 
-ALLOCATE(M%PHI_LS(-1:IBAR+2,-1:JBAR+2)) ; CALL ChkMemErr('VEGE:LEVEL SET','PHI_LS',IZERO)  ; PHI_LS => M%PHI_LS   
+ALLOCATE(M%PHI_LS(-1:IBAR+2,-1:JBAR+2),STAT=IZERO) ; CALL ChkMemErr('VEGE:LEVEL SET','PHI_LS',IZERO) ; PHI_LS => M%PHI_LS
 PHI_LS = PHI_LS_MIN
-ALLOCATE(M%PHI1_LS(-1:IBAR+2,-1:JBAR+2)); CALL ChkMemErr('VEGE:LEVEL SET','PHI1_LS',IZERO) ; PHI1_LS => M%PHI1_LS 
+ALLOCATE(M%PHI1_LS(-1:IBAR+2,-1:JBAR+2),STAT=IZERO); CALL ChkMemErr('VEGE:LEVEL SET','PHI1_LS',IZERO) ; PHI1_LS => M%PHI1_LS
 PHI1_LS = PHI_LS_MIN
 
 ! Wind speed components in the center of the first gas phsae cell above the ground.
 
-ALLOCATE(M%U_LS(0:IBP1,0:JBP1)) ; CALL ChkMemErr('VEGE:LEVEL SET','U_LS',IZERO) ; U_LS => M%U_LS ; U_LS = 0._EB
-ALLOCATE(M%V_LS(0:IBP1,0:JBP1)) ; CALL ChkMemErr('VEGE:LEVEL SET','V_LS',IZERO) ; V_LS => M%V_LS ; V_LS = 0._EB
+ALLOCATE(M%U_LS(0:IBP1,0:JBP1),STAT=IZERO) ; CALL ChkMemErr('VEGE:LEVEL SET','U_LS',IZERO) ; U_LS => M%U_LS ; U_LS = 0._EB
+ALLOCATE(M%V_LS(0:IBP1,0:JBP1),STAT=IZERO) ; CALL ChkMemErr('VEGE:LEVEL SET','V_LS',IZERO) ; V_LS => M%V_LS ; V_LS = 0._EB
 
 ! Terrain height, Z_LS, and z index of the first gas cell above terrain, K_LS
 
@@ -170,6 +171,7 @@ SUBROUTINE INITIALIZE_LEVEL_SET_FIRESPREAD_2(NM,MODE)
 INTEGER, INTENT(IN) :: NM,MODE
 INTEGER :: I,IM1,IIG,IP1,J,JJG,JM1,JP1
 REAL(EB) :: DZT_DUM,DZTDX_DUM,DZTDY_DUM,G_EAST,G_WEST,G_SOUTH,G_NORTH
+TYPE(SURFACE_TYPE), POINTER :: SF_LOC
 
 T_NOW = CURRENT_TIME()
 
@@ -190,8 +192,8 @@ IF (MODE==2 .OR. LEVEL_SET_MODE==0) RETURN
 
 ! Allocate some work arrays
 
-ALLOCATE(M%LS_WORK1(0:IBAR,0:JBAR))    ; CALL ChkMemErr('VEGE:LEVEL SET','LS_WORK1',IZERO)
-ALLOCATE(M%LS_WORK2(0:IBAR,0:JBAR))    ; CALL ChkMemErr('VEGE:LEVEL SET','LS_WORK2',IZERO)
+ALLOCATE(M%LS_WORK1(0:IBAR,0:JBAR),STAT=IZERO)    ; CALL ChkMemErr('VEGE:LEVEL SET','LS_WORK1',IZERO)
+ALLOCATE(M%LS_WORK2(0:IBAR,0:JBAR),STAT=IZERO)    ; CALL ChkMemErr('VEGE:LEVEL SET','LS_WORK2',IZERO)
 
 ! Flux limiters
 ! LIMITER_LS=1 First order upwinding
@@ -203,32 +205,36 @@ IF (LIMITER_LS > 3) LIMITER_LS = 1
 
 ! Flux terms
 
-ALLOCATE(M%FLUX0_LS(IBAR,JBAR)); CALL ChkMemErr('VEGE:LEVEL SET','FLUX0_LS',IZERO) ; FLUX0_LS => M%FLUX0_LS ; FLUX0_LS = 0._EB
-ALLOCATE(M%FLUX1_LS(IBAR,JBAR)); CALL ChkMemErr('VEGE:LEVEL SET','FLUX1_LS',IZERO) ; FLUX1_LS => M%FLUX1_LS ; FLUX1_LS = 0._EB
+ALLOCATE(M%FLUX0_LS(IBAR,JBAR),STAT=IZERO); CALL ChkMemErr('VEGE:LEVEL SET','FLUX0_LS',IZERO)
+FLUX0_LS => M%FLUX0_LS ; FLUX0_LS = 0._EB
+ALLOCATE(M%FLUX1_LS(IBAR,JBAR),STAT=IZERO); CALL ChkMemErr('VEGE:LEVEL SET','FLUX1_LS',IZERO)
+FLUX1_LS => M%FLUX1_LS ; FLUX1_LS = 0._EB
 
 ! Slopes (gradients)
 
-ALLOCATE(M%DZTDX(IBAR,JBAR)); CALL ChkMemErr('VEGE:LEVEL SET','DZDTX',IZERO)   ; DZTDX => M%DZTDX
-ALLOCATE(M%DZTDY(IBAR,JBAR)); CALL ChkMemErr('VEGE:LEVEL SET','DZDTY',IZERO)   ; DZTDY => M%DZTDY
-ALLOCATE(M%MAG_ZT(IBAR,JBAR)); CALL ChkMemErr('VEGE:LEVEL SET','MAG_ZT',IZERO) ; MAG_ZT => M%MAG_ZT
+ALLOCATE(M%DZTDX(IBAR,JBAR),STAT=IZERO); CALL ChkMemErr('VEGE:LEVEL SET','DZDTX',IZERO)   ; DZTDX => M%DZTDX
+ALLOCATE(M%DZTDY(IBAR,JBAR),STAT=IZERO); CALL ChkMemErr('VEGE:LEVEL SET','DZDTY',IZERO)   ; DZTDY => M%DZTDY
+ALLOCATE(M%MAG_ZT(IBAR,JBAR),STAT=IZERO); CALL ChkMemErr('VEGE:LEVEL SET','MAG_ZT',IZERO) ; MAG_ZT => M%MAG_ZT
 
 ! Rothermel 'Phi' factors for effects of Wind and Slope on ROS
 
-ALLOCATE(M%PHI_S_X(IBAR,JBAR))  ; CALL ChkMemErr('VEGE:LEVEL SET','PHI_S_X',IZERO) ; PHI_S_X => M%PHI_S_X
-ALLOCATE(M%PHI_S_Y(IBAR,JBAR))  ; CALL ChkMemErr('VEGE:LEVEL SET','PHI_S_Y',IZERO) ; PHI_S_Y => M%PHI_S_Y
+ALLOCATE(M%PHI_S_X(IBAR,JBAR),STAT=IZERO)  ; CALL ChkMemErr('VEGE:LEVEL SET','PHI_S_X',IZERO) ; PHI_S_X => M%PHI_S_X
+ALLOCATE(M%PHI_S_Y(IBAR,JBAR),STAT=IZERO)  ; CALL ChkMemErr('VEGE:LEVEL SET','PHI_S_Y',IZERO) ; PHI_S_Y => M%PHI_S_Y
 
 ! ROS in X and Y directions
 
-ALLOCATE(M%SR_X_LS(IBAR,JBAR)) ; CALL ChkMemErr('VEGE:LEVEL SET','SR_X_LS',IZERO) ; SR_X_LS => M%SR_X_LS
-ALLOCATE(M%SR_Y_LS(IBAR,JBAR)) ; CALL ChkMemErr('VEGE:LEVEL SET','SR_Y_LS',IZERO) ; SR_Y_LS => M%SR_Y_LS
+ALLOCATE(M%SR_X_LS(IBAR,JBAR),STAT=IZERO) ; CALL ChkMemErr('VEGE:LEVEL SET','SR_X_LS',IZERO) ; SR_X_LS => M%SR_X_LS
+ALLOCATE(M%SR_Y_LS(IBAR,JBAR),STAT=IZERO) ; CALL ChkMemErr('VEGE:LEVEL SET','SR_Y_LS',IZERO) ; SR_Y_LS => M%SR_Y_LS
 
 ! Compute components of terrain slope gradient and magnitude of gradient
 
+!$OMP PARALLEL DO PRIVATE(I,IM1,IP1,J,JM1,JP1,G_EAST,G_WEST,G_NORTH,G_SOUTH) IF(IBAR*JBAR>=1024)
 GRADIENT_ILOOP: DO I = 1,IBAR
 
    IM1=I-1
    IP1=I+1
 
+   !$OMP SIMD
    DO J = 1,JBAR
 
       JM1=J-1
@@ -246,28 +252,29 @@ GRADIENT_ILOOP: DO I = 1,IBAR
    ENDDO
 
 ENDDO GRADIENT_ILOOP
+!$OMP END PARALLEL DO
 
 ! Initialize arrays for the FARSITE head fire spread rate.
 
 DO JJG=1,JBAR
    DO IIG=1,IBAR
 
-      SF => SURFACE(LS_SURF_INDEX(IIG,JJG))
+      SF_LOC => SURFACE(LS_SURF_INDEX(IIG,JJG))
 
-      IF (.NOT. SF%VEG_LSET_SPREAD) CYCLE
+      IF (.NOT. SF_LOC%VEG_LSET_SPREAD) CYCLE
 
       ! Use assumed ellipse shape of fireline as in Farsite
 
-      SF%VEG_LSET_HT = MAX(0.001_EB,SF%VEG_LSET_HT)
+      SF_LOC%VEG_LSET_HT = MAX(0.001_EB,SF_LOC%VEG_LSET_HT)
 
       ! Variables used in Phi_W slope factor formulas below (Rothermel model)
 
-      SF%B_ROTH = 0.15988_EB * (SF%VEG_LSET_SIGMA**0.54_EB)
-      SF%C_ROTH = 7.47_EB * EXP(-0.8711_EB * (SF%VEG_LSET_SIGMA**0.55_EB))
-      E_ROTH = 0.715_EB * EXP(-0.01094_EB * SF%VEG_LSET_SIGMA)
-      BETA_OP_ROTH = 0.20395_EB * (SF%VEG_LSET_SIGMA**(-0.8189_EB))! Optimum packing ratio
+      SF_LOC%B_ROTH = 0.15988_EB * (SF_LOC%VEG_LSET_SIGMA**0.54_EB)
+      SF_LOC%C_ROTH = 7.47_EB * EXP(-0.8711_EB * (SF_LOC%VEG_LSET_SIGMA**0.55_EB))
+      E_ROTH = 0.715_EB * EXP(-0.01094_EB * SF_LOC%VEG_LSET_SIGMA)
+      BETA_OP_ROTH = 0.20395_EB * (SF_LOC%VEG_LSET_SIGMA**(-0.8189_EB))! Optimum packing ratio
       ! Beta contribution to Rothermel wind factor
-      SF%BETA_ROTH = (SF%VEG_LSET_BETA/BETA_OP_ROTH)**(-E_ROTH)
+      SF_LOC%BETA_ROTH = (SF_LOC%VEG_LSET_BETA/BETA_OP_ROTH)**(-E_ROTH)
 
       ! Slope vector
       DZTDX_DUM = DZTDX(IIG,JJG)
@@ -280,8 +287,8 @@ DO JJG=1,JBAR
          DZT_DUM = 5.67_EB
       ENDIF
 
-      PHI_S_X(IIG,JJG) = 5.275_EB * ((SF%VEG_LSET_BETA)**(-0.3_EB)) * DZTDX_DUM * DZT_DUM
-      PHI_S_Y(IIG,JJG) = 5.275_EB * ((SF%VEG_LSET_BETA)**(-0.3_EB)) * DZTDY_DUM * DZT_DUM
+      PHI_S_X(IIG,JJG) = 5.275_EB * ((SF_LOC%VEG_LSET_BETA)**(-0.3_EB)) * DZTDX_DUM * DZT_DUM
+      PHI_S_Y(IIG,JJG) = 5.275_EB * ((SF_LOC%VEG_LSET_BETA)**(-0.3_EB)) * DZTDY_DUM * DZT_DUM
 
    ENDDO
 ENDDO
@@ -306,7 +313,9 @@ INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
 INTEGER :: IIG,IW,JJG,IC,OUTPUT_INDEX
 INTEGER :: KDUM,KWIND,ICF,IKT
-REAL(EB) :: UMF_TMP,ROS_MAG,ZWIND(2),U_Z(2),V_Z(2),REF_WIND_HEIGHT,WW
+REAL(EB) :: UMF_TMP,ROS_MAG,ZWIND(2),U_Z(2),V_Z(2),REF_WIND_HEIGHT,WW,DZ_W
+LOGICAL :: SET_FREEZE
+TYPE(SURFACE_TYPE), POINTER :: SF_LOC
 
 T_NOW = CURRENT_TIME()
 
@@ -316,28 +325,29 @@ CALL GET_BOUNDARY_VALUES
 
 ! Loop over terrain surface cells and update level set field
 
+SET_FREEZE = .FALSE.
+
+!$OMP PARALLEL DO PRIVATE(JJG,IIG,SF_LOC,REF_WIND_HEIGHT,KWIND,KDUM,ZWIND,U_Z,V_Z,DZ_W,WW,UMF_TMP) &
+!$OMP& REDUCTION(.OR.:SET_FREEZE) IF(IBAR*JBAR>=1024)
 DO JJG=1,JBAR
    DO IIG=1,IBAR
 
-      SF => SURFACE(LS_SURF_INDEX(IIG,JJG))
+      SF_LOC => SURFACE(LS_SURF_INDEX(IIG,JJG))
 
-      IF (.NOT. SF%VEG_LSET_SPREAD) CYCLE
+      IF (.NOT. SF_LOC%VEG_LSET_SPREAD) CYCLE
 
       ! Ignite landscape at user specified location and time
 
-      IF (PHI_LS(IIG,JJG)<0._EB .AND. T>SF%VEG_LSET_IGNITE_T) THEN
+      IF (PHI_LS(IIG,JJG)<0._EB .AND. T>SF_LOC%VEG_LSET_IGNITE_T) THEN
          PHI_LS(IIG,JJG) = PHI_LS_MAX
-         IF (LEVEL_SET_MODE==2) THEN
-            FREEZE_VELOCITY = .TRUE.
-            SOLID_PHASE_ONLY = .TRUE.
-         ENDIF
+         IF (LEVEL_SET_MODE==2) SET_FREEZE = .TRUE.
       ENDIF
 
       ! Establish the wind field
 
-      REF_WIND_HEIGHT = SF%VEG_LSET_WIND_HEIGHT
+      REF_WIND_HEIGHT = SF_LOC%VEG_LSET_WIND_HEIGHT
       ! If not set, use Behave/Andrews approach
-      IF (SF%VEG_LSET_WIND_HEIGHT<0._EB) REF_WIND_HEIGHT = 6.1_EB
+      IF (SF_LOC%VEG_LSET_WIND_HEIGHT<0._EB) REF_WIND_HEIGHT = 6.1_EB
 
       IF_CFD_COUPLED: IF (LEVEL_SET_COUPLED_WIND) THEN  ! The wind is sampled from the CFD at the reference height
 
@@ -345,6 +355,9 @@ DO JJG=1,JBAR
          IF (ZC(KBAR)-Z_LS(IIG,JJG)<REF_WIND_HEIGHT) THEN
             U_LS(IIG,JJG) = 0.5_EB*(U(IIG-1,JJG,KBAR)+U(IIG,JJG,KBAR))
             V_LS(IIG,JJG) = 0.5_EB*(V(IIG,JJG-1,KBAR)+V(IIG,JJG,KBAR))
+         ELSEIF (K_LS(IIG,JJG)<1) THEN
+            U_LS(IIG,JJG) = 0._EB
+            V_LS(IIG,JJG) = 0._EB
          ELSE
 
             KWIND = 0
@@ -355,22 +368,28 @@ DO JJG=1,JBAR
                ENDIF
             ENDDO
 
-            ! Heights above the terrain of the two cell centers that bracket the sample height
-            ZWIND(1) = ZC(KWIND-1)-Z_LS(IIG,JJG)
-            ZWIND(2) = ZC(KWIND)-Z_LS(IIG,JJG)
-
-            U_Z(2) = 0.5_EB*(U(IIG-1,JJG,KWIND)+U(IIG,JJG,KWIND))
-            V_Z(2) = 0.5_EB*(V(IIG,JJG-1,KWIND)+V(IIG,JJG,KWIND))
-
-            IF (ZWIND(1)<=TWENTY_EPSILON_EB) THEN
-               ! The lower cell center is not above the terrain. Assume plug flow near ground level.
-               U_LS(IIG,JJG) = U_Z(2)
-               V_LS(IIG,JJG) = V_Z(2)
+            IF (KWIND<1) THEN
+               U_LS(IIG,JJG) = 0.5_EB*(U(IIG-1,JJG,KBAR)+U(IIG,JJG,KBAR))
+               V_LS(IIG,JJG) = 0.5_EB*(V(IIG,JJG-1,KBAR)+V(IIG,JJG,KBAR))
             ELSE
-               U_Z(1) = 0.5_EB*(U(IIG-1,JJG,KWIND-1)+U(IIG,JJG,KWIND-1))
-               V_Z(1) = 0.5_EB*(V(IIG,JJG-1,KWIND-1)+V(IIG,JJG,KWIND-1))
-               U_LS(IIG,JJG) = U_Z(1) + (REF_WIND_HEIGHT-ZWIND(1))/(ZWIND(2)-ZWIND(1))*(U_Z(2)-U_Z(1))
-               V_LS(IIG,JJG) = V_Z(1) + (REF_WIND_HEIGHT-ZWIND(1))/(ZWIND(2)-ZWIND(1))*(V_Z(2)-V_Z(1))
+               ! Heights above the terrain of the two cell centers that bracket the sample height
+               ZWIND(1) = ZC(KWIND-1)-Z_LS(IIG,JJG)
+               ZWIND(2) = ZC(KWIND)-Z_LS(IIG,JJG)
+
+               U_Z(2) = 0.5_EB*(U(IIG-1,JJG,KWIND)+U(IIG,JJG,KWIND))
+               V_Z(2) = 0.5_EB*(V(IIG,JJG-1,KWIND)+V(IIG,JJG,KWIND))
+
+               IF (ZWIND(1)<=TWENTY_EPSILON_EB) THEN
+                  ! The lower cell center is not above the terrain. Assume plug flow near ground level.
+                  U_LS(IIG,JJG) = U_Z(2)
+                  V_LS(IIG,JJG) = V_Z(2)
+               ELSE
+                  U_Z(1) = 0.5_EB*(U(IIG-1,JJG,KWIND-1)+U(IIG,JJG,KWIND-1))
+                  V_Z(1) = 0.5_EB*(V(IIG,JJG-1,KWIND-1)+V(IIG,JJG,KWIND-1))
+                  DZ_W = MAX(TWENTY_EPSILON_EB,ZWIND(2)-ZWIND(1))
+                  U_LS(IIG,JJG) = U_Z(1) + (REF_WIND_HEIGHT-ZWIND(1))/DZ_W*(U_Z(2)-U_Z(1))
+                  V_LS(IIG,JJG) = V_Z(1) + (REF_WIND_HEIGHT-ZWIND(1))/DZ_W*(V_Z(2)-V_Z(1))
+               ENDIF
             ENDIF
 
          ENDIF
@@ -384,8 +403,8 @@ DO JJG=1,JBAR
       UMF_TMP = 1._EB
 
       ! Wind at midflame height (UMF). From Andrews 2012, USDA FS Gen Tech Rep. RMRS-GTR-266 (with added SI conversion)
-      IF (SF%VEG_LSET_WIND_HEIGHT<0._EB) &
-         UMF_TMP = 1.83_EB / LOG((20.0_EB + 1.18_EB * SF%VEG_LSET_HT) /(0.43_EB * SF%VEG_LSET_HT))  ! Bova et al., Eq. A2
+      IF (SF_LOC%VEG_LSET_WIND_HEIGHT<0._EB) &
+         UMF_TMP = 1.83_EB / LOG((20.0_EB + 1.18_EB * SF_LOC%VEG_LSET_HT) /(0.43_EB * SF_LOC%VEG_LSET_HT))  ! Bova et al., Eq. A2
 
       ! Wind at midflame height (m/s), used for the spread rate and for output
 
@@ -394,6 +413,12 @@ DO JJG=1,JBAR
 
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
+
+IF (SET_FREEZE) THEN
+   FREEZE_VELOCITY = .TRUE.
+   SOLID_PHASE_ONLY = .TRUE.
+ENDIF
 
 ! Runge-Kutta Scheme
 
@@ -401,11 +426,32 @@ CALL LEVEL_SET_SPREAD_RATE
 CALL LEVEL_SET_ADVECT_FLUX
 
 IF (PREDICTOR) THEN
-   PHI1_LS(1:IBAR,1:JBAR) = PHI_LS(1:IBAR,1:JBAR) - DT*FLUX0_LS(1:IBAR,1:JBAR)
-   PHI1_LS = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI1_LS))
+   !$OMP PARALLEL DO PRIVATE(JJG,IIG) IF(IBAR*JBAR>=1024)
+   DO JJG=1,JBAR
+      !$OMP SIMD
+      DO IIG=1,IBAR
+         PHI1_LS(IIG,JJG) = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI_LS(IIG,JJG) - DT*FLUX0_LS(IIG,JJG)))
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+   PHI1_LS(-1:IBAR+2,-1:0)        = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI1_LS(-1:IBAR+2,-1:0)))
+   PHI1_LS(-1:IBAR+2,JBAR+1:JBAR+2)= MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI1_LS(-1:IBAR+2,JBAR+1:JBAR+2)))
+   PHI1_LS(-1:0,1:JBAR)           = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI1_LS(-1:0,1:JBAR)))
+   PHI1_LS(IBAR+1:IBAR+2,1:JBAR)  = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI1_LS(IBAR+1:IBAR+2,1:JBAR)))
 ELSE
-   PHI_LS(1:IBAR,1:JBAR) = PHI_LS(1:IBAR,1:JBAR) - 0.5_EB*DT*(FLUX0_LS(1:IBAR,1:JBAR) + FLUX1_LS(1:IBAR,1:JBAR))
-   PHI_LS = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI_LS))
+   !$OMP PARALLEL DO PRIVATE(JJG,IIG) IF(IBAR*JBAR>=1024)
+   DO JJG=1,JBAR
+      !$OMP SIMD
+      DO IIG=1,IBAR
+         PHI_LS(IIG,JJG) = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX, &
+            PHI_LS(IIG,JJG) - 0.5_EB*DT*(FLUX0_LS(IIG,JJG) + FLUX1_LS(IIG,JJG))))
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+   PHI_LS(-1:IBAR+2,-1:0)         = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI_LS(-1:IBAR+2,-1:0)))
+   PHI_LS(-1:IBAR+2,JBAR+1:JBAR+2)= MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI_LS(-1:IBAR+2,JBAR+1:JBAR+2)))
+   PHI_LS(-1:0,1:JBAR)            = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI_LS(-1:0,1:JBAR)))
+   PHI_LS(IBAR+1:IBAR+2,1:JBAR)   = MAX(PHI_LS_MIN,MIN(PHI_LS_MAX,PHI_LS(IBAR+1:IBAR+2,1:JBAR)))
 ENDIF
 
 ! Loop over all cells and assign the value of PHI_LS to the appropriate WALL or
@@ -499,7 +545,7 @@ ENDIF
 
 B1%BURN_DURATION = 2._EB*B2%TAU_LS + TAU_2
 ! Adjust mass flux to conserve total energy output
-IF (LEVEL_SET_COUPLED_FIRE) B1%AREA_ADJUST =  B1%AREA_ADJUST * &
+IF (LEVEL_SET_COUPLED_FIRE .AND. (B2%TAU_LS+TAU_2)>TWENTY_EPSILON_EB) B1%AREA_ADJUST =  B1%AREA_ADJUST * &
       SF%BURN_DURATION/(B2%TAU_LS+TAU_2)
 
 IF (STORE_LS_SPREAD_RATE) LS_SPREAD_RATE(OUTPUT_INDEX) = SQRT(SR_X_LS(IIG,JJG)**2 + SR_Y_LS(IIG,JJG)**2)
@@ -662,16 +708,22 @@ REAL(EB) :: DPHIDX,DPHIDY,F_EAST,F_WEST,F_NORTH,F_SOUTH,MAG_F,ROS_MAG,SLOPE_DIR
 REAL(EB) :: COS_THETA,SIN_THETA,XSF,YSF,UMF_DUM
 REAL(EB) :: AROS,A_ELPS,A_ELPS2,BROS,B_ELPS2,B_ELPS,C_ELPS,DENOM,ROS_TMP,LB,LBD,HB
 REAL(EB) :: UMF_X,UMF_Y,UMF_MAG,UMF_TMP,WIND_FACTOR,PHI_W_X,PHI_W_Y,PHI_S,PHX,PHY,MAG_PHI,THETA_ELPS
-REAL(EB), DIMENSION(:) :: NORMAL_FIRELINE(2)
+REAL(EB) :: NORMAL_FIRELINE(2)
+REAL(EB), POINTER, DIMENSION(:,:) :: PHI_P
+TYPE(SURFACE_TYPE), POINTER :: SF_LOC
 
 IF (PREDICTOR) THEN
-   PHI_LS_P => PHI_LS
+   PHI_P => PHI_LS
 ELSE
-   PHI_LS_P => PHI1_LS
+   PHI_P => PHI1_LS
 ENDIF
 
 SR_X_LS = 0.0_EB ; SR_Y_LS = 0.0_EB
 
+!$OMP PARALLEL DO PRIVATE(J,JM1,JP1,I,IM1,IP1,F_EAST,F_WEST,F_NORTH,F_SOUTH,DPHIDX,DPHIDY,MAG_F, &
+!$OMP& NORMAL_FIRELINE,XSF,YSF,SF_LOC,UMF_X,UMF_Y,UMF_MAG,WIND_FACTOR,PHI_W_X,PHI_W_Y,PHI_S,PHX,PHY, &
+!$OMP& MAG_PHI,THETA_ELPS,UMF_TMP,COS_THETA,SIN_THETA,ROS_TMP,UMF_DUM,LB,LBD,HB,B_ELPS,B_ELPS2,A_ELPS, &
+!$OMP& A_ELPS2,C_ELPS,AROS,BROS,DENOM,ROS_MAG,SLOPE_DIR) SCHEDULE(STATIC) IF(IBAR*JBAR>=1024)
 FLUX_ILOOP: DO J=1,JBAR
 
    JM1 = J-1
@@ -682,10 +734,10 @@ FLUX_ILOOP: DO J=1,JBAR
       IM1 = I-1
       IP1 = I+1
 
-      F_EAST  = 0.5_EB*( PHI_LS_P(I,J) + PHI_LS_P(IP1,J) )
-      F_WEST  = 0.5_EB*( PHI_LS_P(I,J) + PHI_LS_P(IM1,J) )
-      F_NORTH = 0.5_EB*( PHI_LS_P(I,J) + PHI_LS_P(I,JP1) )
-      F_SOUTH = 0.5_EB*( PHI_LS_P(I,J) + PHI_LS_P(I,JM1) )
+      F_EAST  = 0.5_EB*( PHI_P(I,J) + PHI_P(IP1,J) )
+      F_WEST  = 0.5_EB*( PHI_P(I,J) + PHI_P(IM1,J) )
+      F_NORTH = 0.5_EB*( PHI_P(I,J) + PHI_P(I,JP1) )
+      F_SOUTH = 0.5_EB*( PHI_P(I,J) + PHI_P(I,JM1) )
 
       DPHIDX = (F_EAST-F_WEST)   * RDX(I)
       DPHIDY = (F_NORTH-F_SOUTH) * RDY(J)
@@ -703,15 +755,15 @@ FLUX_ILOOP: DO J=1,JBAR
         YSF=0._EB
       ENDIF
 
-      SF => SURFACE(LS_SURF_INDEX(I,J))
+      SF_LOC => SURFACE(LS_SURF_INDEX(I,J))
 
       ! Surfaces without level set spread have zero spread rate (SR_X_LS and SR_Y_LS are zeroed above)
-      IF (.NOT. SF%VEG_LSET_SPREAD) CYCLE
-      
+      IF (.NOT. SF_LOC%VEG_LSET_SPREAD) CYCLE
+
       ! ROS does not change with wind or slope
-      IF (SF%VEG_LSET_ROS_FIXED) THEN
-         SR_X_LS(I,J) = SF%VEG_LSET_ROS_00*NORMAL_FIRELINE(1) !spread rate components
-         SR_Y_LS(I,J) = SF%VEG_LSET_ROS_00*NORMAL_FIRELINE(2)
+      IF (SF_LOC%VEG_LSET_ROS_FIXED) THEN
+         SR_X_LS(I,J) = SF_LOC%VEG_LSET_ROS_00*NORMAL_FIRELINE(1) !spread rate components
+         SR_Y_LS(I,J) = SF_LOC%VEG_LSET_ROS_00*NORMAL_FIRELINE(2)
       ELSE
 
          ! Midflame wind for the Rothermel wind factor. Factor 60 converts U from m/s to m/min. The ellipse model uses the wind
@@ -727,10 +779,10 @@ FLUX_ILOOP: DO J=1,JBAR
 
          ! Compute wind factor affecting spread rate R(U) = R_0*(1+WIND_FACTOR)
 
-         IF (SF%I_RAMP_LS_WIND>0) THEN
-            WIND_FACTOR = EVALUATE_RAMP(UMF_MAG/60._EB,SF%I_RAMP_LS_WIND)
+         IF (SF_LOC%I_RAMP_LS_WIND>0) THEN
+            WIND_FACTOR = EVALUATE_RAMP(UMF_MAG/60._EB,SF_LOC%I_RAMP_LS_WIND)
          ELSE
-            WIND_FACTOR = SF%C_ROTH * ((3.281_EB * UMF_MAG)**SF%B_ROTH) * SF%BETA_ROTH ! Bova et al., Eq. A1
+            WIND_FACTOR = SF_LOC%C_ROTH * ((3.281_EB * UMF_MAG)**SF_LOC%B_ROTH) * SF_LOC%BETA_ROTH ! Bova et al., Eq. A1
          ENDIF
 
          SELECT CASE (LEVEL_SET_PROJECTION_INDEX)
@@ -771,7 +823,7 @@ FLUX_ILOOP: DO J=1,JBAR
                   ! to UMF calculated from the wind. Effective U has units of m/min in Wilson formula.
                   ! 0.3048 ~= 1/3.281
 
-                  UMF_TMP = 0.3048_EB/PHI_S*(PHI_S/(SF%C_ROTH*SF%BETA_ROTH))**(1._EB/SF%B_ROTH)
+                  UMF_TMP = 0.3048_EB/PHI_S*(PHI_S/(SF_LOC%C_ROTH*SF_LOC%BETA_ROTH))**(1._EB/SF_LOC%B_ROTH)
 
                   UMF_X = UMF_X + UMF_TMP*PHI_S_X(I,J)
                   UMF_Y = UMF_Y + UMF_TMP*PHI_S_Y(I,J)
@@ -791,7 +843,7 @@ FLUX_ILOOP: DO J=1,JBAR
                COS_THETA = COS(THETA_ELPS)
                SIN_THETA = SIN(THETA_ELPS)
 
-               ROS_TMP = SF%VEG_LSET_ROS_00*(1._EB + MAG_PHI)  ! Bova et al., Eq. A3
+               ROS_TMP = SF_LOC%VEG_LSET_ROS_00*(1._EB + MAG_PHI)  ! Bova et al., Eq. A3
 
                ! Magnitude of effective wind speed at midflame height must be in units of m/s here (U in Eq. A6, Bova et al.)
 
@@ -846,7 +898,7 @@ FLUX_ILOOP: DO J=1,JBAR
                PHI_S = SQRT(PHI_S_X(I,J)**2+PHI_S_Y(I,J)**2)
                IF (PHI_S>0._EB) &
                   MAG_PHI = MAG_PHI + MAX(0._EB,PHI_S_X(I,J)*NORMAL_FIRELINE(1)+PHI_S_Y(I,J)*NORMAL_FIRELINE(2))**2/PHI_S
-               ROS_TMP = SF%VEG_LSET_ROS_00*(1._EB + MAG_PHI)
+               ROS_TMP = SF_LOC%VEG_LSET_ROS_00*(1._EB + MAG_PHI)
                SR_X_LS(I,J) = ROS_TMP*NORMAL_FIRELINE(1)
                SR_Y_LS(I,J) = ROS_TMP*NORMAL_FIRELINE(2)
 
@@ -865,6 +917,7 @@ FLUX_ILOOP: DO J=1,JBAR
    ENDDO
 
 ENDDO FLUX_ILOOP
+!$OMP END PARALLEL DO
 
 END SUBROUTINE LEVEL_SET_SPREAD_RATE
 
@@ -877,51 +930,61 @@ END SUBROUTINE LEVEL_SET_SPREAD_RATE
 SUBROUTINE LEVEL_SET_ADVECT_FLUX
 
 INTEGER :: I,J
-REAL(EB), DIMENSION(:) :: Z(4)
-REAL(EB), POINTER, DIMENSION(:,:) :: FLUX_LS_P,F_X,F_Y
+REAL(EB) :: Z(4)
+REAL(EB), POINTER, DIMENSION(:,:) :: FLUX_LS_P,F_X,F_Y,PHI_P
 REAL(EB) :: DPHIDX,DPHIDY,SR_X_AVG,SR_Y_AVG
 
 F_X => LS_WORK1
 F_Y => LS_WORK2
 
 IF (PREDICTOR) THEN
-   PHI_LS_P => PHI_LS
+   PHI_P => PHI_LS
    FLUX_LS_P => FLUX0_LS
 ELSE
-   PHI_LS_P => PHI1_LS
+   PHI_P => PHI1_LS
    FLUX_LS_P => FLUX1_LS
 ENDIF
 
+!$OMP PARALLEL PRIVATE(I,J,Z,SR_X_AVG,SR_Y_AVG,DPHIDX,DPHIDY) IF(IBAR*JBAR>=1024)
+!$OMP DO SCHEDULE(STATIC)
 DO J=1,JBAR
    DO I=0,IBAR
-      Z(1) = PHI_LS_P(I-1,J)
-      Z(2) = PHI_LS_P(I  ,J)
-      Z(3) = PHI_LS_P(I+1,J)
-      Z(4) = PHI_LS_P(I+2,J)
+      Z(1) = PHI_P(I-1,J)
+      Z(2) = PHI_P(I  ,J)
+      Z(3) = PHI_P(I+1,J)
+      Z(4) = PHI_P(I+2,J)
       SR_X_AVG = 0.5_EB*(SR_X_LS(MIN(I+1,IBAR),J)+SR_X_LS(MAX(1,I),J))
       F_X(I,J) = SCALAR_FACE_VALUE_LS(SR_X_AVG,Z,LIMITER_LS)
    ENDDO
 ENDDO
+!$OMP END DO NOWAIT
 
+!$OMP DO SCHEDULE(STATIC)
 DO J=0,JBAR
    DO I=1,IBAR
-      Z(1) = PHI_LS_P(I,J-1)
-      Z(2) = PHI_LS_P(I,J  )
-      Z(3) = PHI_LS_P(I,J+1)
-      Z(4) = PHI_LS_P(I,J+2)
+      Z(1) = PHI_P(I,J-1)
+      Z(2) = PHI_P(I,J  )
+      Z(3) = PHI_P(I,J+1)
+      Z(4) = PHI_P(I,J+2)
       SR_Y_AVG = 0.5_EB*(SR_Y_LS(I,MIN(J+1,JBAR))+SR_Y_LS(I,MAX(1,J)))
       F_Y(I,J) = SCALAR_FACE_VALUE_LS(SR_Y_AVG,Z,LIMITER_LS)
    ENDDO
 ENDDO
+!$OMP END DO
 
+!$OMP DO SCHEDULE(STATIC)
 DO J=1,JBAR
+   !$OMP SIMD PRIVATE(DPHIDX,DPHIDY)
    DO I=1,IBAR
-      IF (.NOT. SURFACE(LS_SURF_INDEX(I,J))%VEG_LSET_SPREAD) CYCLE
-      DPHIDX = (F_X(I,J)-F_X(I-1,J))*RDX(I)
-      DPHIDY = (F_Y(I,J)-F_Y(I,J-1))*RDY(J)
-      FLUX_LS_P(I,J) = SR_X_LS(I,J)*DPHIDX + SR_Y_LS(I,J)*DPHIDY
+      IF (SURFACE(LS_SURF_INDEX(I,J))%VEG_LSET_SPREAD) THEN
+         DPHIDX = (F_X(I,J)-F_X(I-1,J))*RDX(I)
+         DPHIDY = (F_Y(I,J)-F_Y(I,J-1))*RDY(J)
+         FLUX_LS_P(I,J) = SR_X_LS(I,J)*DPHIDX + SR_Y_LS(I,J)*DPHIDY
+      ENDIF
    ENDDO
 ENDDO
+!$OMP END DO
+!$OMP END PARALLEL
 
 END SUBROUTINE LEVEL_SET_ADVECT_FLUX
 
@@ -1088,7 +1151,11 @@ swml = swlh*mlh + swlw*mlw
 
 ! Characteristic surface-to-volume ratio [R(71,72)]
 
-sigma = s2wt/swt
+IF (swt > TWENTY_EPSILON_EB) THEN
+   sigma = s2wt/swt
+ELSE
+   sigma = 1._EB
+ENDIF
 SF%VEG_LSET_SIGMA = sigma*0.01_EB  ! Convert from 1/m to 1/cm
 
 ! Mean bulk density [R(74)]
@@ -1133,7 +1200,7 @@ hnlh = 0.20482*w0lh*exp(-1640.42/svlh)
 hnlw = 0.20482*w0lw*exp(-1640.42/svlw)
 hnd = hnd1 + hnd2 + hnd3
 hnl = hnlh + hnlw
-if (swl==0._eb) then
+IF (HND <= TWENTY_EPSILON_EB .OR. HNL <= TWENTY_EPSILON_EB .OR. SWL <= TWENTY_EPSILON_EB) THEN
    bigW = 0._eb
 else
    bigW = hnd/hnl
@@ -1142,7 +1209,11 @@ endif
 ! Moisture content of "fine" dead fuel [Albini,p.89]
 
 hnmd   = hnd1*md1 + hnd2*md2 + hnd3*md3
-mfdead = hnmd/hnd
+if (hnd > twenty_epsilon_eb) then
+   mfdead = hnmd/hnd
+else
+   mfdead = 0._eb
+endif
 
 ! Moisture of extinction of living fuel [R(88),Albini,p.89]
 
@@ -1151,13 +1222,17 @@ mxlive = MAX(mxlive,mx) ! Ensure mxlive is at least mx
 
 ! Moisture ratios [R(65,66)]
 
-if (swl==0._eb) then
+if (swl <= twenty_epsilon_eb) then
    rml = 0._eb
 else
    rml = swml/(swl*mxlive)
 endif
 
-rmd = swmd/(swd*mx)
+if (swd > twenty_epsilon_eb) then
+   rmd = swmd/(swd*mx)
+else
+   rmd = 0._eb
+endif
 
 ! Limit moisture ratios to 1.0
 rmd = MIN(rmd,1._EB)
@@ -1204,18 +1279,27 @@ bigQlw = 581.5 + 2595.7*mlw
 ! Heat sink [R(77)]
 
 hskz = svd1*w0d1*epsd1*bigQd1 + svd2*w0d2*epsd2*bigQd2 + svd3*w0d3*epsd3*bigQd3 + svlh*w0lh*epslh*bigQlh + svlw*w0lw*epslw*bigQlw
-hsk  = rhob*hskz/swt
+if (swt > twenty_epsilon_eb) then
+   hsk = rhob*hskz/swt
+else
+   hsk = 0._eb
+endif
 
 ! Reaction intensity [R(27,58),Albini,p.89]
 
 bigIr = gamma*heat*etas*etaM
 
-IF (SF%VEG_LSET_FIREBASE_TIME<0._EB) SF%VEG_LSET_FIREBASE_TIME = 756._EB/SF%VEG_LSET_SIGMA   ! Albini (Eq. 14)
+IF (SF%VEG_LSET_FIREBASE_TIME<0._EB .AND. SF%VEG_LSET_SIGMA>TWENTY_EPSILON_EB) &
+   SF%VEG_LSET_FIREBASE_TIME = 756._EB/SF%VEG_LSET_SIGMA   ! Albini (Eq. 14)
 SF%BURN_DURATION = SF%VEG_LSET_FIREBASE_TIME
 
 ! Rate of spread [R(52)] and the rate of spread in the absence of wind and with no slope.
 
-ROS_NO_WIND_NO_SLOPE = (bigIr*xi)/hsk
+IF (hsk > TWENTY_EPSILON_EB) THEN
+   ROS_NO_WIND_NO_SLOPE = (bigIr*xi)/hsk
+ELSE
+   ROS_NO_WIND_NO_SLOPE = 0._EB
+ENDIF
 
 END FUNCTION ROS_NO_WIND_NO_SLOPE
 
@@ -1240,6 +1324,9 @@ TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 
 CALL POINT_TO_MESH(NM)
 
+!$OMP PARALLEL PRIVATE(IW,ICF,WC,CFA,BC,B1,SF,OUTPUT_INDEX) &
+!$OMP& IF(N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS+N_INTERNAL_CFACE_CELLS>=256)
+!$OMP DO SCHEDULE(STATIC)
 DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
    WC => WALL(IW)
    IF (WC%BOUNDARY_TYPE/=SOLID_BOUNDARY) CYCLE
@@ -1247,9 +1334,11 @@ DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
    B1 => BOUNDARY_PROP1(WC%B1_INDEX)
    SF => SURFACE(WC%SURF_INDEX)
    OUTPUT_INDEX = IW
-   CALL COMPUTE_FIRE_SPREAD_OUTPUTS
+   CALL COMPUTE_FIRE_SPREAD_OUTPUTS(BC,B1,SF,OUTPUT_INDEX)
 ENDDO
+!$OMP END DO NOWAIT
 
+!$OMP DO SCHEDULE(STATIC)
 DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
    CFA => CFACE(ICF)
    IF (CFA%BOUNDARY_TYPE/=SOLID_BOUNDARY) CYCLE
@@ -1257,8 +1346,10 @@ DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELL
    B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
    SF => SURFACE(CFA%SURF_INDEX)
    OUTPUT_INDEX = ICF-INTERNAL_CFACE_CELLS_LB+N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-   CALL COMPUTE_FIRE_SPREAD_OUTPUTS
+   CALL COMPUTE_FIRE_SPREAD_OUTPUTS(BC,B1,SF,OUTPUT_INDEX)
 ENDDO
+!$OMP END DO
+!$OMP END PARALLEL
 
 CONTAINS
 
@@ -1268,33 +1359,37 @@ CONTAINS
 !> In other cases, fire presence is detected in the cell adjacent to the solid face by evaluating
 !> HRRPUV against the default smokeview threshold.
 
-SUBROUTINE COMPUTE_FIRE_SPREAD_OUTPUTS
+SUBROUTINE COMPUTE_FIRE_SPREAD_OUTPUTS(BC_LOC,B1_LOC,SF_LOC,OUT_IDX)
 
+TYPE(BOUNDARY_COORD_TYPE), INTENT(IN) :: BC_LOC
+TYPE(BOUNDARY_PROP1_TYPE), INTENT(IN) :: B1_LOC
+TYPE(SURFACE_TYPE), INTENT(IN) :: SF_LOC
+INTEGER, INTENT(IN) :: OUT_IDX
 REAL(EB) :: HRRPUVCUT
-LOGICAl :: FIRE_PRESENT
+LOGICAL :: FIRE_PRESENT
 
 FIRE_PRESENT = .FALSE.
 HRRPUVCUT = 1.E3_EB*MIN(200._EB,20._EB/CHARACTERISTIC_CELL_SIZE)
-IF (Q(BC%IIG,BC%JJG,BC%KKG)>HRRPUVCUT) FIRE_PRESENT = .TRUE.
+IF (Q(BC_LOC%IIG,BC_LOC%JJG,BC_LOC%KKG)>HRRPUVCUT) FIRE_PRESENT = .TRUE.
 
 IF (STORE_FIRE_ARRIVAL) THEN
-   IF (SF%VEG_LSET_SPREAD) THEN
-      IF (FIRE_ARRIVAL_TIME(OUTPUT_INDEX)>9.E5_EB .AND. B1%T_IGN<9.E5_EB) FIRE_ARRIVAL_TIME(OUTPUT_INDEX) = B1%T_IGN
+   IF (SF_LOC%VEG_LSET_SPREAD) THEN
+      IF (FIRE_ARRIVAL_TIME(OUT_IDX)>9.E5_EB .AND. B1_LOC%T_IGN<9.E5_EB) FIRE_ARRIVAL_TIME(OUT_IDX) = B1_LOC%T_IGN
    ELSE
-      IF (FIRE_PRESENT .AND. FIRE_ARRIVAL_TIME(OUTPUT_INDEX)>9.E5_EB) FIRE_ARRIVAL_TIME(OUTPUT_INDEX) = T
+      IF (FIRE_PRESENT .AND. FIRE_ARRIVAL_TIME(OUT_IDX)>9.E5_EB) FIRE_ARRIVAL_TIME(OUT_IDX) = T
       ! reset if threshold is not met for 1/100th of a second
-      IF (.NOT. FIRE_PRESENT .AND. ABS(T-FIRE_ARRIVAL_TIME(OUTPUT_INDEX)) < 0.01_EB) FIRE_ARRIVAL_TIME(OUTPUT_INDEX) = 1.E6_EB
+      IF (.NOT. FIRE_PRESENT .AND. ABS(T-FIRE_ARRIVAL_TIME(OUT_IDX)) < 0.01_EB) FIRE_ARRIVAL_TIME(OUT_IDX) = 1.E6_EB
    ENDIF
 ENDIF
 
 IF (STORE_FIRE_RESIDENCE) THEN
-   IF (SF%VEG_LSET_SPREAD) THEN
-      IF (FIRE_RESIDENCE_TIME(OUTPUT_INDEX)<TWENTY_EPSILON_EB .AND. B1%T_IGN<9.E5_EB) &
-         FIRE_RESIDENCE_TIME(OUTPUT_INDEX) = B1%BURN_DURATION
+   IF (SF_LOC%VEG_LSET_SPREAD) THEN
+      IF (FIRE_RESIDENCE_TIME(OUT_IDX)<TWENTY_EPSILON_EB .AND. B1_LOC%T_IGN<9.E5_EB) &
+         FIRE_RESIDENCE_TIME(OUT_IDX) = B1_LOC%BURN_DURATION
    ELSE
-      IF (FIRE_PRESENT) FIRE_RESIDENCE_TIME(OUTPUT_INDEX) = FIRE_RESIDENCE_TIME(OUTPUT_INDEX) + DT
+      IF (FIRE_PRESENT) FIRE_RESIDENCE_TIME(OUT_IDX) = FIRE_RESIDENCE_TIME(OUT_IDX) + DT
       ! reset if threshold is not met for 1/100th of a second
-      IF (.NOT. FIRE_PRESENT .AND. FIRE_RESIDENCE_TIME(OUTPUT_INDEX)<0.01_EB) FIRE_RESIDENCE_TIME(OUTPUT_INDEX) = 0._EB
+      IF (.NOT. FIRE_PRESENT .AND. FIRE_RESIDENCE_TIME(OUT_IDX)<0.01_EB) FIRE_RESIDENCE_TIME(OUT_IDX) = 0._EB
    ENDIF
 ENDIF
 

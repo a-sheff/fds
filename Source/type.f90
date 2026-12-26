@@ -336,7 +336,7 @@ TYPE BOUNDARY_PROP1_TYPE
    REAL(EB) :: Q_IN_SMOOTH=0._EB     !< Smoothed incident flux for the S_Pyro method (kJ)
    REAL(EB) :: T_MATL_PART=0._EB     !< Time interval for current value in PART_MASS and PART_ENTHALPY arrays (s)
    REAL(EB) :: B_NUMBER=0._EB        !< B number for droplet or wall
-   REAL(EB) :: M_DOT_PART_ACTUAL     !< Mass flux of all particles (kg/m2/s)
+   REAL(EB) :: M_DOT_PART_ACTUAL=0._EB !< Mass flux of all particles (kg/m2/s)
    REAL(EB) :: Q_LEAK=0._EB          !< Heat production of leaking gas (W/m3)
    REAL(EB) :: VEL_ERR_NEW=0._EB     !< Velocity mismatch at mesh or solid boundary (m/s)
    REAL(EB) :: INT_FTP=0._EB         !< Flux time product integral (kJ/m2)^FTP_N
@@ -1055,11 +1055,13 @@ TYPE OMESH_TYPE
    TYPE (STORAGE_TYPE) :: CFACE_SEND_BUFFER,CFACE_RECV_BUFFER
    INTEGER :: N_CFACE_QUERY=0,N_CFACE_QUERY_DIM=0
    REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CFACE_QUERY_XYZ   !< Back-face intersection points (3,N) that NM needs NOM to resolve
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CFACE_QUERY_NBACK !< Back GEOMETRY triangle normal (3,N) used to orient the back CFACE search
+   !< Back GEOMETRY triangle normal (3,N) used to orient the back CFACE search
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: CFACE_QUERY_NBACK
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: CFACE_QUERY_FRONT !< Front CFACE index (in NM) associated with each query
 
    ! CC_IBM data exchange arrays:
-   ! NFEP_R(1:2) are unused (they counted the removed cut-face interpolation stencil); 3:5 are the cut-cell/edge stencils.
+   ! NFEP_R(1:2) are unused (they counted the removed cut-face interpolation stencil);
+   ! NFEP_R(3:5) are the cut-cell/edge stencils.
    INTEGER :: NFCC_S(2)=0, NFCC_R(2)=0, NCC_INT_R=0, NFEP_R(5)=0
    REAL(EB), ALLOCATABLE, DIMENSION(:) ::                &
          REAL_SEND_PKG112,REAL_SEND_PKG115,REAL_SEND_PKG12,REAL_SEND_PKG13,&

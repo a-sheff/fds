@@ -241,14 +241,16 @@ MODULE HYPRE_INTERFACE
    INTEGER, PARAMETER :: HYPRE_SOLVER_SETPRINTLEVEL = 0      ! 0=no output, 1=minimal, 2=verbose
    INTEGER, PARAMETER :: HYPRE_SOLVER_SETLOGGING = 0         ! 0=no logging, 1=solver stores intermediate info, norms, etc.
    INTEGER, PARAMETER :: HYPRE_PRECOND_SETPRINTLEVEL = 0     ! 0=no output, 1=minimal, 2=verbose
-   INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE = 8    ! 0   CLJP (Cleary-Luby-Jones-Plassmann) parallel coarsening
-                                                             ! 1   Classical Ruge-Stüben (RS) coarsening
-                                                             ! 3   Modified RS coarsening
-                                                             ! 6   Falgout coarsening (a combination of CLJP and RS)
-                                                             ! 8   PMIS (Parallel Modified Independent Set) coarsening
-                                                             ! 10  HMIS (Hybrid Modified Independent Set) coarsening
-                                                             ! 21  Falgout coarsening with aggressive coarsening
-   INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE = 18     ! 1   Gauss-Seidel, sequential (very slow in parallel)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE_CPU = 8   ! 8  PMIS (matches tuned CPU/GPU baseline)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE_CPU = 18    ! 18 L1-scaled Jacobi (matches tuned baseline)
+   INTEGER, PARAMETER :: HYPRE_PRECOND_COARSENINGTYPE = 8       ! 0   CLJP (Cleary-Luby-Jones-Plassmann) parallel coarsening
+                                                                ! 1   Classical Ruge-Stüben (RS) coarsening
+                                                                ! 3   Modified RS coarsening
+                                                                ! 6   Falgout coarsening (a combination of CLJP and RS)
+                                                                ! 8   PMIS (Parallel Modified Independent Set) coarsening
+                                                                ! 10  HMIS (Hybrid Modified Independent Set) coarsening
+                                                                ! 21  Falgout coarsening with aggressive coarsening
+   INTEGER, PARAMETER :: HYPRE_PRECOND_SETRELAXTYPE = 18        ! 1   Gauss-Seidel, sequential (very slow in parallel)
                                                              ! 2   Gauss-Seidel, interior points first (parallel variant)
                                                              ! 3   hybrid Gauss-Seidel or SOR, forward solve
                                                              ! 4   hybrid Gauss-Seidel or SOR, backward solve
@@ -263,17 +265,17 @@ MODULE HYPRE_INTERFACE
    INTEGER, PARAMETER :: HYPRE_PRECOND_MAXITER = 1           ! Max number of iterations for preconditioner
 
    TYPE HYPRE_ZM_TYPE
-      INTEGER(KIND=8) :: A_H                                 ! Matrix handle
-      INTEGER(KIND=8) :: F_H                                 ! RHS handle
-      INTEGER(KIND=8) :: X_H                                 ! Solution handle
-      INTEGER(KIND=8) :: PARCSR_A_H                          ! Parallel Compressed Sparse Row matrix object
-      INTEGER(KIND=8) :: PAR_F_H                             ! RHS object
-      INTEGER(KIND=8) :: PAR_X_H                             ! Solution object
-      INTEGER(KIND=8) :: SOLVER                              ! Solver handle
-      INTEGER(KIND=8) :: PRECOND                             ! Preconditioner handle
+      INTEGER(KIND=8) :: A_H = 0                             ! Matrix handle
+      INTEGER(KIND=8) :: F_H = 0                             ! RHS handle
+      INTEGER(KIND=8) :: X_H = 0                             ! Solution handle
+      INTEGER(KIND=8) :: PARCSR_A_H = 0                      ! Parallel Compressed Sparse Row matrix object
+      INTEGER(KIND=8) :: PAR_F_H = 0                         ! RHS object
+      INTEGER(KIND=8) :: PAR_X_H = 0                         ! Solution object
+      INTEGER(KIND=8) :: SOLVER = 0                          ! Solver handle
+      INTEGER(KIND=8) :: PRECOND = 0                         ! Preconditioner handle
       INTEGER, ALLOCATABLE, DIMENSION(:) :: INDICES          ! Row indices of rhs and solution vectors
-      INTEGER :: NUM_ITERATIONS                              ! Output number of iterations
-      REAL(KIND=8) :: FINAL_RES_NORM                         ! Final residual norm
+      INTEGER :: NUM_ITERATIONS = 0                          ! Output number of iterations
+      REAL(KIND=8) :: FINAL_RES_NORM = 0.D0                  ! Final residual norm
    END TYPE HYPRE_ZM_TYPE
 
    INTERFACE
@@ -286,6 +288,14 @@ MODULE HYPRE_INTERFACE
          INTEGER, INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_FINALIZE
 
+      INTEGER(C_INT) FUNCTION HYPRE_INITIALIZED() BIND(C,NAME='HYPRE_Initialized')
+         USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_INT
+      END FUNCTION HYPRE_INITIALIZED
+
+      INTEGER(C_INT) FUNCTION HYPRE_FINALIZED() BIND(C,NAME='HYPRE_Finalized')
+         USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_INT
+      END FUNCTION HYPRE_FINALIZED
+
       SUBROUTINE HYPRE_SETEXECUTIONPOLICY(EXEC_POLICY, IERR)
          INTEGER, INTENT(IN)  :: EXEC_POLICY
          INTEGER, INTENT(OUT) :: IERR
@@ -297,8 +307,13 @@ MODULE HYPRE_INTERFACE
       END SUBROUTINE HYPRE_SETMEMORYLOCATION
 
       SUBROUTINE HYPRE_IJMATRIXCREATE(COMM, I1, I2, I3, I4, A, IERR)
+#ifdef WITHOUT_MPIF08
+         USE MPI
+         INTEGER,         INTENT(IN)  :: COMM
+#else
          USE MPI_F08
          TYPE(MPI_COMM),  INTENT(IN)  :: COMM
+#endif
          INTEGER,         INTENT(IN)  :: I1,I2,I3,I4
          INTEGER(KIND=8), INTENT(OUT) :: A
          INTEGER,         INTENT(OUT) :: IERR
@@ -349,8 +364,13 @@ MODULE HYPRE_INTERFACE
       END SUBROUTINE HYPRE_IJMATRIXGETOBJECT
 
       SUBROUTINE HYPRE_IJVECTORCREATE(COMM, ILOWER, IUPPER, X, IERR)
+#ifdef WITHOUT_MPIF08
+         USE MPI
+         INTEGER,         INTENT(IN)  :: COMM
+#else
          USE MPI_F08
          TYPE(MPI_COMM),  INTENT(IN)  :: COMM
+#endif
          INTEGER,         INTENT(IN)  :: ILOWER,IUPPER
          INTEGER(KIND=8), INTENT(OUT) :: X
          INTEGER,         INTENT(OUT) :: IERR
@@ -407,8 +427,13 @@ MODULE HYPRE_INTERFACE
       END SUBROUTINE HYPRE_IJVECTORGETOBJECT
 
       SUBROUTINE HYPRE_PARCSRPCGCREATE(COMM, SOLVER, IERR)
+#ifdef WITHOUT_MPIF08
+         USE MPI
+         INTEGER,         INTENT(IN)  :: COMM
+#else
          USE MPI_F08
          TYPE(MPI_COMM),  INTENT(IN)  :: COMM
+#endif
          INTEGER(KIND=8), INTENT(OUT) :: SOLVER
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_PARCSRPCGCREATE
@@ -530,6 +555,35 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT)    :: IERR
       END SUBROUTINE HYPRE_PARCSRPCGGETFINALRELATIVE
 
+      SUBROUTINE HYPRE_CLEARALLERRORS(IERR)
+         INTEGER, INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_CLEARALLERRORS
+
+      FUNCTION HYPRE_DEVICEINITIALIZE_C() BIND(C, NAME='HYPRE_DeviceInitialize')
+         USE ISO_C_BINDING, ONLY: C_INT
+         INTEGER(C_INT) :: HYPRE_DEVICEINITIALIZE_C
+      END FUNCTION HYPRE_DEVICEINITIALIZE_C
+
+      SUBROUTINE HYPRE_IJMATRIXDESTROY(A, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: A
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_IJMATRIXDESTROY
+
+      SUBROUTINE HYPRE_IJVECTORDESTROY(X, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: X
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_IJVECTORDESTROY
+
+      SUBROUTINE HYPRE_BOOMERAMGDESTROY(PRECOND, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: PRECOND
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGDESTROY
+
+      SUBROUTINE HYPRE_PARCSRPCGDESTROY(SOLVER, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: SOLVER
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_PARCSRPCGDESTROY
+
       SUBROUTINE HYPRE_PARCSRMATRIXPRINT(PARCSR_A, FILE_NAME, FILE_NAME_SIZE, IERR)
          INTEGER(KIND=8), INTENT(IN)     :: PARCSR_A
          CHARACTER(*),    INTENT(IN)     :: FILE_NAME
@@ -551,7 +605,9 @@ MODULE HYPRE_INTERFACE
              HYPRE_SOLVER_SETLOGGING,             &  ! introduced by FDS interface
              HYPRE_PRECOND_SETPRINTLEVEL,         &  ! introduced by FDS interface
              HYPRE_PRECOND_COARSENINGTYPE,        &  ! introduced by FDS interface
+             HYPRE_PRECOND_COARSENINGTYPE_CPU,    &  ! introduced by FDS interface
              HYPRE_PRECOND_SETRELAXTYPE,          &  ! introduced by FDS interface
+             HYPRE_PRECOND_SETRELAXTYPE_CPU,      &  ! introduced by FDS interface
              HYPRE_PRECOND_NUMSWEEPS,             &  ! introduced by FDS interface
              HYPRE_PRECOND_TOL,                   &  ! introduced by FDS interface
              HYPRE_PRECOND_MAXITER,               &  ! introduced by FDS interface
@@ -572,9 +628,14 @@ MODULE HYPRE_INTERFACE
              HYPRE_EXEC_DEVICE,                   &  ! from HYPREf.h
              HYPRE_INITIALIZE,                    &  ! subroutine in HYPRE library
              HYPRE_FINALIZE,                      &  ! subroutine in HYPRE library
+             HYPRE_INITIALIZED,                   &  ! C binding in HYPRE library
+             HYPRE_FINALIZED,                     &  ! C binding in HYPRE library
+             HYPRE_CLEARALLERRORS,                &  ! subroutine in HYPRE library
+             HYPRE_DEVICEINITIALIZE_C,            &  ! C binding in HYPRE library
              HYPRE_SETEXECUTIONPOLICY,            &  ! subroutine in HYPRE library
              HYPRE_SETMEMORYLOCATION,             &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXCREATE,                &  ! subroutine in HYPRE library
+             HYPRE_IJMATRIXDESTROY,               &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXSETOBJECTTYPE,         &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXINITIALIZE,            &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXINITIALIZE_V2,         &  ! subroutine in HYPRE library
@@ -583,6 +644,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_IJMATRIXASSEMBLE,              &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXGETOBJECT,             &  ! subroutine in HYPRE library
              HYPRE_IJVECTORCREATE,                &  ! subroutine in HYPRE library
+             HYPRE_IJVECTORDESTROY,               &  ! subroutine in HYPRE library
              HYPRE_IJVECTORSETOBJECTTYPE,         &  ! subroutine in HYPRE library
              HYPRE_IJVECTORINITIALIZE,            &  ! subroutine in HYPRE library
              HYPRE_IJVECTORINITIALIZE_V2,         &  ! subroutine in HYPRE library
@@ -592,6 +654,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_IJVECTORASSEMBLE,              &  ! subroutine in HYPRE library
              HYPRE_IJVECTORGETOBJECT,             &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGCREATE,               &  ! subroutine in HYPRE library
+             HYPRE_PARCSRPCGDESTROY,              &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETMAXITER,           &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETTOL,               &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETATOL,              &  ! subroutine in HYPRE library
@@ -599,6 +662,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_PARCSRPCGSETPRINTLEVEL,        &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETLOGGING,           &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGCREATE,               &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGDESTROY,              &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETPRINTLEVEL,        &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETCOARSENTYPE,       &  ! subroutine in HYPRE library
              HYPRE_BOOMERAMGSETOLDDEFAULT,        &  ! subroutine in HYPRE library
@@ -615,3 +679,64 @@ MODULE HYPRE_INTERFACE
 
 END MODULE HYPRE_INTERFACE
 #endif /* WITH_HYPRE */
+
+#ifdef WITH_ACCELERATE
+MODULE ACCELERATE_INTERFACE
+
+   ! Apple Accelerate framework BLAS/LAPACK interfaces for macOS dense/banded solves
+   IMPLICIT NONE(TYPE,EXTERNAL)
+
+   INTERFACE
+      SUBROUTINE DGESV(N, NRHS, A, LDA, IPIV, B, LDB, INFO)
+         INTEGER,          INTENT(IN)    :: N, NRHS, LDA, LDB
+         INTEGER,          INTENT(OUT)   :: IPIV(*), INFO
+         DOUBLE PRECISION, INTENT(INOUT) :: A(LDA,*), B(LDB,*)
+      END SUBROUTINE DGESV
+
+      SUBROUTINE DPOSV(UPLO, N, NRHS, A, LDA, B, LDB, INFO)
+         CHARACTER(1),     INTENT(IN)    :: UPLO
+         INTEGER,          INTENT(IN)    :: N, NRHS, LDA, LDB
+         INTEGER,          INTENT(OUT)   :: INFO
+         DOUBLE PRECISION, INTENT(INOUT) :: A(LDA,*), B(LDB,*)
+      END SUBROUTINE DPOSV
+
+      SUBROUTINE DSYSV(UPLO, N, NRHS, A, LDA, IPIV, B, LDB, WORK, LWORK, INFO)
+         CHARACTER(1),     INTENT(IN)    :: UPLO
+         INTEGER,          INTENT(IN)    :: N, NRHS, LDA, LDB, LWORK
+         INTEGER,          INTENT(OUT)   :: IPIV(*), INFO
+         DOUBLE PRECISION, INTENT(INOUT) :: A(LDA,*), B(LDB,*), WORK(*)
+      END SUBROUTINE DSYSV
+
+      SUBROUTINE DPBSV(UPLO, N, KD, NRHS, AB, LDAB, B, LDB, INFO)
+         CHARACTER(1),     INTENT(IN)    :: UPLO
+         INTEGER,          INTENT(IN)    :: N, KD, NRHS, LDAB, LDB
+         INTEGER,          INTENT(OUT)   :: INFO
+         DOUBLE PRECISION, INTENT(INOUT) :: AB(LDAB,*), B(LDB,*)
+      END SUBROUTINE DPBSV
+
+      SUBROUTINE DGEMV(TRANS, M, N, ALPHA, A, LDA, X, INCX, BETA, Y, INCY)
+         CHARACTER(1),     INTENT(IN)    :: TRANS
+         INTEGER,          INTENT(IN)    :: M, N, LDA, INCX, INCY
+         DOUBLE PRECISION, INTENT(IN)    :: ALPHA, BETA, A(LDA,*), X(*)
+         DOUBLE PRECISION, INTENT(INOUT) :: Y(*)
+      END SUBROUTINE DGEMV
+
+      SUBROUTINE DAXPY(N, DA, DX, INCX, DY, INCY)
+         INTEGER,          INTENT(IN)    :: N, INCX, INCY
+         DOUBLE PRECISION, INTENT(IN)    :: DA, DX(*)
+         DOUBLE PRECISION, INTENT(INOUT) :: DY(*)
+      END SUBROUTINE DAXPY
+
+      DOUBLE PRECISION FUNCTION DDOT(N, DX, INCX, DY, INCY)
+         INTEGER,          INTENT(IN) :: N, INCX, INCY
+         DOUBLE PRECISION, INTENT(IN) :: DX(*), DY(*)
+      END FUNCTION DDOT
+
+      DOUBLE PRECISION FUNCTION DNRM2(N, X, INCX)
+         INTEGER,          INTENT(IN) :: N, INCX
+         DOUBLE PRECISION, INTENT(IN) :: X(*)
+      END FUNCTION DNRM2
+   END INTERFACE
+
+END MODULE ACCELERATE_INTERFACE
+#endif /* WITH_ACCELERATE */

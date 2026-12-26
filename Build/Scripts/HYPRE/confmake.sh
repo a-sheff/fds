@@ -1,4 +1,4 @@
-export HYPRE_INSTALL_PREFIX=$FIREMODELS/libs/hypre/$HYPRE_VERSION
+export HYPRE_INSTALL_PREFIX="$FIREMODELS/libs/hypre/$HYPRE_VERSION"
 
 if [[ "$FDS_BUILD_TARGET" == *"osx"* ]]; then
    # -ftrapping-math: COMP_CC is Apple clang, which defaults to -ffp-exception-behavior=ignore. Force GCC behavior.

@@ -11,6 +11,8 @@ USE COMP_FUNCTIONS, ONLY: GET_FILE_NUMBER,SHUTDOWN
 IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
 
+REAL(EB), ALLOCATABLE, SAVE, DIMENSION(:,:,:) :: TMP1_TF, TMP2_TF
+
 PUBLIC :: INIT_TURB_ARRAYS, VARDEN_DYNSMAG, &
           WALL_MODEL, COMPRESSION_WAVE, TENSOR_DIFFUSIVITY_MODEL, &
           SYNTHETIC_TURBULENCE, SYNTHETIC_EDDY_SETUP, DFSEM_SET_PRINCIPAL_FRAME, TEST_FILTER, &
@@ -498,6 +500,7 @@ S13 => WORK5
 S23 => WORK6
 SS  => WORK7
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(ONTHDIV,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -532,6 +535,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! second-order extrapolation to ghost cells
 
@@ -567,8 +571,10 @@ CALL TEST_FILTER(SHAT23,S23)
 
 ! calculate magnitude of test filtered strain rate
 
+!$OMP PARALLEL DO SCHEDULE(STATIC)
 DO K = 1,KBAR
    DO J = 1,JBAR
+      !$OMP SIMD
       DO I = 1,IBAR
          SSHAT(I,J,K) = SQRT(2._EB*(SHAT11(I,J,K)*SHAT11(I,J,K) + &
                                     SHAT22(I,J,K)*SHAT22(I,J,K) + &
@@ -579,6 +585,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! calculate the grid filtered stress tensor, beta
 
@@ -589,12 +596,16 @@ BETA12 => WORK4
 BETA13 => WORK5
 BETA23 => WORK6
 
-BETA11 = SS*S11
-BETA22 = SS*S22
-BETA33 = SS*S33
-BETA12 = SS*S12
-BETA13 = SS*S13
-BETA23 = SS*S23
+!$OMP PARALLEL DO SCHEDULE(STATIC)
+DO K = 0,KBP1
+   BETA11(:,:,K) = SS(:,:,K)*S11(:,:,K)
+   BETA22(:,:,K) = SS(:,:,K)*S22(:,:,K)
+   BETA33(:,:,K) = SS(:,:,K)*S33(:,:,K)
+   BETA12(:,:,K) = SS(:,:,K)*S12(:,:,K)
+   BETA13(:,:,K) = SS(:,:,K)*S13(:,:,K)
+   BETA23(:,:,K) = SS(:,:,K)*S23(:,:,K)
+ENDDO
+!$OMP END PARALLEL DO
 
 ! ghost values for beta_ij should be filled already
 
@@ -630,8 +641,10 @@ M12 => WORK4
 M13 => WORK5
 M23 => WORK6
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(TEMP_TERM)
 DO K = 1,KBAR
    DO J = 1,JBAR
+      !$OMP SIMD PRIVATE(TEMP_TERM)
       DO I = 1,IBAR
          TEMP_TERM = ALPHA*RHOPHAT(I,J,K)*SSHAT(I,J,K)
          M11(I,J,K) = 2._EB*(BETAHAT11(I,J,K) - TEMP_TERM*SHAT11(I,J,K))
@@ -643,6 +656,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! calculate the Leonard term, Lij
 
@@ -663,8 +677,10 @@ MMHAT => TURB_WORK1
 ML    => TURB_WORK2
 MLHAT => TURB_WORK2
 
+!$OMP PARALLEL DO SCHEDULE(STATIC)
 DO K = 1,KBAR
    DO J = 1,JBAR
+      !$OMP SIMD
       DO I = 1,IBAR
 
          ML(I,J,K) = M11(I,J,K)*L11(I,J,K) + M22(I,J,K)*L22(I,J,K) + M33(I,J,K)*L33(I,J,K) + &
@@ -676,6 +692,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost
 
@@ -687,6 +704,7 @@ CALL EX2G3D(MM,0._EB,1.E10_EB)
 WORK9=ML; CALL TEST_FILTER(MLHAT,WORK9)
 WORK9=MM; CALL TEST_FILTER(MMHAT,WORK9)
 
+!$OMP PARALLEL DO SCHEDULE(STATIC)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -705,9 +723,10 @@ DO K = 1,KBAR
             CSD2(I,J,K) = MLHAT(I,J,K)/MMHAT(I,J,K) ! (Cs*Delta)**2
          ENDIF
 
-      END DO
-   END DO
-END DO
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE VARDEN_DYNSMAG
 
@@ -749,12 +768,16 @@ RUV => TURB_WORK7
 RUW => TURB_WORK8
 RVW => TURB_WORK9
 
-RUU(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)
-RVV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RWW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
-RUV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RUW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
-RVW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
+!$OMP PARALLEL DO SCHEDULE(STATIC)
+DO K = 0,KBP1
+   RUU(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*UP(0:IBP1,0:JBP1,K)*UP(0:IBP1,0:JBP1,K)
+   RVV(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*VP(0:IBP1,0:JBP1,K)*VP(0:IBP1,0:JBP1,K)
+   RWW(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*WP(0:IBP1,0:JBP1,K)*WP(0:IBP1,0:JBP1,K)
+   RUV(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*UP(0:IBP1,0:JBP1,K)*VP(0:IBP1,0:JBP1,K)
+   RUW(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*UP(0:IBP1,0:JBP1,K)*WP(0:IBP1,0:JBP1,K)
+   RVW(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*VP(0:IBP1,0:JBP1,K)*WP(0:IBP1,0:JBP1,K)
+ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost cells
 
@@ -787,9 +810,13 @@ RU => TURB_WORK1 ! will be overwritten by RU_HAT
 RV => TURB_WORK2
 RW => TURB_WORK3
 
-RU(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*UP(0:IBP1,0:JBP1,0:KBP1)
-RV(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*VP(0:IBP1,0:JBP1,0:KBP1)
-RW(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*WP(0:IBP1,0:JBP1,0:KBP1)
+!$OMP PARALLEL DO SCHEDULE(STATIC)
+DO K = 0,KBP1
+   RU(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*UP(0:IBP1,0:JBP1,K)
+   RV(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*VP(0:IBP1,0:JBP1,K)
+   RW(0:IBP1,0:JBP1,K) = RHOP(0:IBP1,0:JBP1,K)*WP(0:IBP1,0:JBP1,K)
+ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost cells
 
@@ -816,8 +843,10 @@ L12 => TURB_WORK7
 L13 => TURB_WORK8
 L23 => TURB_WORK9
 
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(INV_RHOPHAT)
 DO K = 1,KBAR
    DO J = 1,JBAR
+      !$OMP SIMD PRIVATE(INV_RHOPHAT)
       DO I = 1,IBAR
          INV_RHOPHAT = 1._EB/RHOPHAT(I,J,K)
          L11(I,J,K) = RUU_HAT(I,J,K) - RU_HAT(I,J,K)*RU_HAT(I,J,K)*INV_RHOPHAT
@@ -829,6 +858,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE CALC_VARDEN_LEONARD_TERM
 
@@ -960,122 +990,116 @@ SUBROUTINE TEST_FILTER(HAT,ORIG)
 
 REAL(EB), INTENT(IN) :: ORIG(0:IBP1,0:JBP1,0:KBP1)
 REAL(EB), INTENT(OUT) :: HAT(0:IBP1,0:JBP1,0:KBP1)
-INTEGER :: I, J, K, L, M, N
-REAL(EB), PARAMETER :: K1DM(3)=(/1.0_EB,1.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DM(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DM(I)*K1DM(J)*K1DM(K)/27._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DT(3)=(/1.0_EB,2.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DT(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DT(I)*K1DT(J)*K1DT(K)/64._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DS(3)=(/1.0_EB,4.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DS(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DS(I)*K1DS(J)*K1DS(K)/216._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
+INTEGER :: I, J, K
+REAL(EB) :: W0, W1
 
-! Traverse bulk of mesh
-
-QUADRATURE_SELECT: SELECT CASE(TEST_FILTER_QUADRATURE)
-
-   CASE(TRAPEZOID_QUADRATURE) ! default
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DT(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
+SELECT CASE(TEST_FILTER_QUADRATURE)
+   CASE(TRAPEZOID_QUADRATURE)
+      W0 = 0.25_EB
+      W1 = 0.5_EB
    CASE(SIMPSON_QUADRATURE)
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DS(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
+      W0 = 1._EB/6._EB
+      W1 = 4._EB/6._EB
    CASE(MIDPOINT_QUADRATURE)
+      W0 = 1._EB/3._EB
+      W1 = 1._EB/3._EB
+   CASE DEFAULT
+      W0 = 0.25_EB
+      W1 = 0.5_EB
+END SELECT
 
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
+IF (.NOT.ALLOCATED(TMP1_TF)) THEN
+   ALLOCATE(TMP1_TF(1:IBAR,0:JBP1,0:KBP1), TMP2_TF(1:IBAR,1:JBAR,0:KBP1))
+ELSEIF (UBOUND(TMP1_TF,1)<IBAR .OR. UBOUND(TMP1_TF,2)<JBP1 .OR. UBOUND(TMP1_TF,3)<KBP1) THEN
+   DEALLOCATE(TMP1_TF, TMP2_TF)
+   ALLOCATE(TMP1_TF(1:IBAR,0:JBP1,0:KBP1), TMP2_TF(1:IBAR,1:JBAR,0:KBP1))
+ENDIF
 
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DM(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
+! Separable 3-pass 1D tensor-product filtering (algebraically identical to 3x3x3 stencil, unit stride in I)
 
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
+!$OMP PARALLEL IF(IBAR*JBAR*KBAR >= 8192)
 
-END SELECT QUADRATURE_SELECT
-
-! Traverse shell of mesh rather crudely.
-! Edges and corners are calculated several times.
-
-!$OMP PARALLEL
-!$OMP DO SCHEDULE(static)
+!$OMP DO SCHEDULE(STATIC)
 DO K = 0,KBP1
    DO J = 0,JBP1
-      HAT(0,J,K) = 2._EB * HAT(0+1,J,K) - HAT(0+2,J,K)
-      HAT(IBP1,J,K) = 2._EB * HAT(IBP1-1,J,K) - HAT(IBP1-2,J,K)
-   END DO
-END DO
+      !$OMP SIMD
+      DO I = 1,IBAR
+         TMP1_TF(I,J,K) = W0*ORIG(I-1,J,K) + W1*ORIG(I,J,K) + W0*ORIG(I+1,J,K)
+      ENDDO
+   ENDDO
+ENDDO
 !$OMP END DO
 
-!$OMP DO SCHEDULE(static)
+!$OMP DO SCHEDULE(STATIC)
 DO K = 0,KBP1
-   DO I = 0,IBP1
-      HAT(I,0,K) = 2._EB * HAT(I,0+1,K) - HAT(I,0+2,K)
-      HAT(I,JBP1,K) = 2._EB * HAT(I,JBP1-1,K) - HAT(I,JBP1-2,K)
-   END DO
-END DO
+   DO J = 1,JBAR
+      !$OMP SIMD
+      DO I = 1,IBAR
+         TMP2_TF(I,J,K) = W0*TMP1_TF(I,J-1,K) + W1*TMP1_TF(I,J,K) + W0*TMP1_TF(I,J+1,K)
+      ENDDO
+   ENDDO
+ENDDO
 !$OMP END DO
 
-!$OMP DO SCHEDULE(static)
-DO J = 0,JBP1
-   DO I = 0,IBP1
-      HAT(I,J,0) = 2._EB * HAT(I,J,0+1) - HAT(I,J,0+2)
-      HAT(I,J,KBP1) = 2._EB * HAT(I,J,KBP1-1) - HAT(I,J,KBP1-2)
-   END DO
-END DO
+!$OMP DO SCHEDULE(STATIC)
+DO K = 1,KBAR
+   DO J = 1,JBAR
+      !$OMP SIMD
+      DO I = 1,IBAR
+         HAT(I,J,K) = W0*TMP2_TF(I,J,K-1) + W1*TMP2_TF(I,J,K) + W0*TMP2_TF(I,J,K+1)
+      ENDDO
+   ENDDO
+ENDDO
 !$OMP END DO
+
+! Fill ghost shell safely in I -> J -> K order, guarding 1D/2D grids where *BAR == 1
+
+!$OMP DO SCHEDULE(STATIC)
+DO K = 1,KBAR
+   DO J = 1,JBAR
+      IF (IBAR >= 2) THEN
+         HAT(0,J,K)    = 2._EB*HAT(1,J,K)    - HAT(2,J,K)
+         HAT(IBP1,J,K) = 2._EB*HAT(IBAR,J,K) - HAT(IBAR-1,J,K)
+      ELSE
+         HAT(0,J,K)    = HAT(1,J,K)
+         HAT(IBP1,J,K) = HAT(IBAR,J,K)
+      ENDIF
+   ENDDO
+ENDDO
+!$OMP END DO
+
+!$OMP DO SCHEDULE(STATIC)
+DO K = 1,KBAR
+   IF (JBAR >= 2) THEN
+      DO I = 0,IBP1
+         HAT(I,0,K)    = 2._EB*HAT(I,1,K)    - HAT(I,2,K)
+         HAT(I,JBP1,K) = 2._EB*HAT(I,JBAR,K) - HAT(I,JBAR-1,K)
+      ENDDO
+   ELSE
+      DO I = 0,IBP1
+         HAT(I,0,K)    = HAT(I,1,K)
+         HAT(I,JBP1,K) = HAT(I,JBAR,K)
+      ENDDO
+   ENDIF
+ENDDO
+!$OMP END DO
+
+!$OMP DO SCHEDULE(STATIC)
+DO J = 0,JBP1
+   IF (KBAR >= 2) THEN
+      DO I = 0,IBP1
+         HAT(I,J,0)    = 2._EB*HAT(I,J,1)    - HAT(I,J,2)
+         HAT(I,J,KBP1) = 2._EB*HAT(I,J,KBAR) - HAT(I,J,KBAR-1)
+      ENDDO
+   ELSE
+      DO I = 0,IBP1
+         HAT(I,J,0)    = HAT(I,J,1)
+         HAT(I,J,KBP1) = HAT(I,J,KBAR)
+      ENDDO
+   ENDIF
+ENDDO
+!$OMP END DO
+
 !$OMP END PARALLEL
 
 END SUBROUTINE TEST_FILTER
@@ -1113,7 +1137,7 @@ SUBROUTINE WALE_VISCOSITY(NU_T,G_IJ,DELTA)
 
 REAL(EB), INTENT(OUT) :: NU_T
 REAL(EB), INTENT(IN) :: G_IJ(3,3),DELTA
-REAL(EB) :: S_IJ(3,3),G2_IJ(3,3),SD_IJ(3,3),S2,SD2,TRACE_G2,DENOM
+REAL(EB) :: S_IJ(3,3),G2_IJ(3,3),SD_IJ(3,3),S2,SD2,TRACE_G2,DENOM,S2_SQRT,SD2_SQRT,SD2_QRT
 INTEGER :: I,J,K
 
 ! Compute strain and the square of the velocity gradient tensor.
@@ -1142,9 +1166,12 @@ DO J=1,3
    ENDDO
 ENDDO
 
-DENOM = S2**2.5_EB + SD2**1.25_EB
+S2_SQRT  = SQRT(S2)
+SD2_SQRT = SQRT(SD2)
+SD2_QRT  = SQRT(SD2_SQRT)
+DENOM = S2*S2*S2_SQRT + SD2*SD2_QRT
 IF (DENOM>TWENTY_EPSILON_EB) THEN
-   NU_T = (C_WALE*DELTA)**2 * SD2**1.5_EB / DENOM
+   NU_T = (C_WALE*DELTA)**2 * (SD2*SD2_SQRT) / DENOM
 ELSE
    NU_T = 0._EB
 ENDIF
@@ -1192,7 +1219,7 @@ BOUNDARY_LAYER_CODE = LAMINAR_SMOOTH
 ! Step 2: compute turbulent (LES) stress
 
 ! Retain no slip when sand-grain roughness exceeds the distance to the velocity sample.
-LES_IF: IF (SIM_MODE/=DNS_MODE .AND. S<=Y_EXTERNAL_POINT) THEN
+LES_IF: IF (SIM_MODE/=DNS_MODE .AND. S<=Y_EXTERNAL_POINT .AND. ABS(U)>TWO_EPSILON_EB) THEN
 
    ! NOTE: 2 iterations converges TAU_W to roughly 5 % residual error
    !       3 iterations converges TAU_W to roughly 1 % residual error
@@ -1309,6 +1336,7 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
       ZZP=>ZZ
    ENDIF
 
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(RHOBAR,DUDX,DUDY,DUDZ,DZDX,DZDY,DZDZ,DX2,DY2,DZ2,KX)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=0,IBAR
@@ -1332,7 +1360,9 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(RHOBAR,DVDX,DVDY,DVDZ,DZDX,DZDY,DZDZ,DX2,DY2,DZ2,KY)
    DO K=1,KBAR
       DO J=0,JBAR
          DO I=1,IBAR
@@ -1356,7 +1386,9 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(RHOBAR,DWDX,DWDY,DWDZ,DZDX,DZDY,DZDZ,DX2,DY2,DZ2,KZ)
    DO K=0,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -1380,6 +1412,7 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
 ELSE SCALAR_FLUX_IF
 
@@ -1403,6 +1436,7 @@ ELSE SCALAR_FLUX_IF
       RHOP=>RHO
    ENDIF
 
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(RHOBAR,CPBAR,DUDX,DUDY,DUDZ,DTDX,DTDY,DTDZ,DX2,DY2,DZ2,KX)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=0,IBAR
@@ -1431,7 +1465,9 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(RHOBAR,CPBAR,DVDX,DVDY,DVDZ,DTDX,DTDY,DTDZ,DX2,DY2,DZ2,KY)
    DO K=1,KBAR
       DO J=0,JBAR
          DO I=1,IBAR
@@ -1460,7 +1496,9 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
+   !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(RHOBAR,CPBAR,DWDX,DWDY,DWDZ,DTDX,DTDY,DTDZ,DX2,DY2,DZ2,KZ)
    DO K=0,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -1489,6 +1527,7 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
 ENDIF SCALAR_FLUX_IF
 
@@ -1688,7 +1727,11 @@ SUBROUTINE SYNTHETIC_TURBULENCE(DT,T)
 
 USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
 USE PHYSICAL_FUNCTIONS, ONLY: GET_WIND_AT_HEIGHT
+#ifdef WITHOUT_MPIF08
+USE MPI
+#else
 USE MPI_F08
+#endif
 
 REAL(EB), INTENT(IN) :: DT,T
 INTEGER :: NE,NV,NT,II,JJ,KK,NM
@@ -2274,6 +2317,7 @@ DO KK=1,NX
       ENDDO
    ENDDO
 ENDDO
+CLOSE(FILE_NUM)
 
 ! subtract mean
 
@@ -2480,9 +2524,9 @@ DO k = 1,nn(3)
 
          WRITE (file_num,999) UU(I,J,K),VV(I,J,K),WW(I,J,K),0._EB,0._EB
 
-      END DO
-   END DO
-END DO
+      ENDDO
+   ENDDO
+ENDDO
 
 CLOSE (unit=file_num)
 
@@ -2505,9 +2549,9 @@ do k = 1,n
          tkeht(i,j,k) = 0.5_EB*( upht(i,j,k)*conjg(upht(i,j,k)) + &
                                  vpht(i,j,k)*conjg(vpht(i,j,k)) + &
                                  wpht(i,j,k)*conjg(wpht(i,j,k)) )
-      end do
-   end do
-end do
+      ENDDO
+   ENDDO
+ENDDO
 
 END SUBROUTINE complex_tke_f90
 
@@ -2533,9 +2577,9 @@ do k = 1,nn(3)
       do i = 1,nn(1)
          vht(i,j,k) = cmplx(v(i,j,k),0.0_EB,kind=EB)
          !tke = tke + 0.5_EB*v(i,j,k)**2
-      end do
-   end do
-end do
+      ENDDO
+   ENDDO
+ENDDO
 
 !tke = tke/real(nn(1)*nn(2)*nn(3),EB)
 
@@ -2557,9 +2601,9 @@ do k = 1,nn(3)
    do j = 1,nn(2)
       do i = 1,nn(1)
          vht(i,j,k) = vht(i,j,k)/nn(1)/nn(2)/nn(3)
-      end do
-   end do
-end do
+      ENDDO
+   ENDDO
+ENDDO
 
 !tke = 0._EB
 !do k = 1,nn(3)
@@ -2602,35 +2646,35 @@ kmax = n/2
 wn(0) = 0._EB
 do k = 1,n
    wn(k) = k0*k
-end do
+ENDDO
 
 do k = 0,n
    vt(k) = 0._EB
    num(k) = 0
-end do
+ENDDO
 
 etot = 0._EB
 
 do kx = 1,n
 
    rkx = real(kx-1,kind=EB)
-   if (rkx .gt. kmax) then
+   if (rkx > kmax) then
       rkx = n - rkx
-   end if
+   ENDIF
 
    do ky = 1,n
 
       rky = real(ky-1,kind=EB)
-      if (rky .gt. kmax) then
+      if (rky > kmax) then
          rky = n - rky
-      end if
+      ENDIF
 
       do kz = 1,n
 
          rkz = real(kz-1,kind=EB)
-         if (rkz .gt. kmax) then
+         if (rkz > kmax) then
             rkz = n - rkz
-         end if
+         ENDIF
 
          rk     = sqrt(rkx*rkx + rky*rky + rkz*rkz)
          k      = nint(rk)
@@ -2640,9 +2684,9 @@ do kx = 1,n
          etot   = etot + sqrt(temp)
          vt(k)  = vt(k) + sqrt(temp)*(L/(2*PI))
 
-      end do
-   end do
-end do
+      ENDDO
+   ENDDO
+ENDDO
 
 write(6,*) ' '
 write(6,*) ' Spectrum Internal Check-'
@@ -2654,7 +2698,7 @@ do k = 0,n
    write(6,*) k, num(k), wn(k), vt(k)
    ksum = ksum + num(k)
    vsum = vsum + vt(k)
-end do
+ENDDO
 
 write(6,*) ' ksum: ', ksum
 write(6,*) ' Total Energy (-) in spectrum: ', vsum
@@ -2669,7 +2713,7 @@ open (unit=file_num, file=filename, status='unknown', form='formatted')
 
 do k = 0,n
    write (file_num,*) wn(k),',',vt(k)
-end do
+ENDDO
 
 close (unit = file_num)
 
@@ -2820,10 +2864,10 @@ do k=1,nn(3)
    enddo
 enddo
 
-if(ndim.lt.1) return
+if(ndim<1) return
 ntot=2
 do idim=1,ndim
-   if(nn(idim).le.0) return
+   if(nn(idim)<=0) return
    ntot=ntot*nn(idim)
 enddo
 !
@@ -2833,7 +2877,7 @@ np1=2
 do idim=1,ndim
    n=nn(idim)
    np2=np1*n
-   if(n.gt.1) then
+   if(n>1) then
 !
 !     is n a power of two and if not, what are its factors
 !
@@ -2844,15 +2888,15 @@ do idim=1,ndim
       do
          iquot=m/idiv
          irem=m-idiv*iquot
-         if(iquot.lt.idiv .or. irem.ne.0) exit
+         if(iquot<idiv .or. irem/=0) exit
          ntwo=ntwo+ntwo
          ifact(iif)=idiv
          iif=iif+1
          m=iquot
       enddo
       inon2=iif
-      if(iquot.lt.idiv) then
-         if(irem.eq.0) then
+      if(iquot<idiv) then
+         if(irem==0) then
             ntwo=ntwo+ntwo
          else
             ifact(iif)=m
@@ -2862,8 +2906,8 @@ do idim=1,ndim
          do
             iquot=m/idiv
             irem=m-idiv*iquot
-            if(iquot.lt.idiv) exit
-            if(irem.eq.0) then
+            if(iquot<idiv) exit
+            if(irem==0) then
                ifact(iif)=idiv
                iif=iif+1
                m=iquot
@@ -2891,13 +2935,13 @@ do idim=1,ndim
       icase=1
       ifmin=1
       i1rng=np1
-      if(idim.lt.4 .and. iform.le.0) then
+      if(idim<4 .and. iform<=0) then
          icase=2
          i1rng=np0*(1+nprev/2)
-         if(idim.eq.1) then
+         if(idim==1) then
             icase=3
             i1rng=np1
-            if(ntwo.gt.np1) then
+            if(ntwo>np1) then
                icase=4
                ifmin=2
                ntwo=ntwo/2
@@ -2916,11 +2960,11 @@ do idim=1,ndim
 !     shuffle data by bit reversal, since n=2**k.  as the shuffling
 !     can be done by simple interchange, no working array is needed
 !
-      if(ntwo.ge.np2) then
+      if(ntwo>=np2) then
          np2hf=np2/2
          j=1
          do i2=1,np2,np1
-            if(j.lt.i2) then
+            if(j<i2) then
                i1max=i2+np1-2
                do i1=i2,i1max,2
                   do i3=i1,ntot,np2
@@ -2936,10 +2980,10 @@ do idim=1,ndim
             endif
             m=np2hf
             do
-               if(j.le.m) exit
+               if(j<=m) exit
                j=j-m
                m=m/2
-               if(m.lt.np1) exit
+               if(m<np1) exit
             enddo
             j=j+m
          enddo
@@ -2952,7 +2996,7 @@ do idim=1,ndim
             do i3=i1,ntot,np2
                j=i3
                loop_260: do i=1,nwork,2
-                  if(icase.eq.3) then
+                  if(icase==3) then
                      work(i)=data(j)
                      work(i+1)=data(j+1)
                   else
@@ -2964,11 +3008,11 @@ do idim=1,ndim
                   do
                      ifp1=ifp2/ifact(iif)
                      j=j+ifp1
-                     if(j-i3-ifp2.lt.0) cycle loop_260
+                     if(j-i3-ifp2<0) cycle loop_260
                      j=j-ifp2
                      ifp2=ifp1
                      iif=iif+1
-                     if(ifp2.le.np1) exit
+                     if(ifp2<=np1) exit
                   enddo
                enddo loop_260
                i2max=i3+np2-np1
@@ -2987,13 +3031,13 @@ do idim=1,ndim
 !     w=exp(isign*2*pi*sqrt(-1)*m/(4*mmax)).  check for w=isign*sqrt(-1)
 !     and repeat for w=w*(1+isign*sqrt(-1))/sqrt(2).
 !
-      if(ntwo.gt.np1) then
+      if(ntwo>np1) then
          np1tw=np1+np1
          ipar=ntwo/np1
-         do while(ipar.gt.2)
+         do while(ipar>2)
             ipar=ipar/4
          enddo
-         if(ipar.eq.2) then
+         if(ipar==2) then
             do i1=1,i1rng,2
                do k1=i1,ntot,np1tw
                   k2=k1+np1
@@ -3007,18 +3051,18 @@ do idim=1,ndim
             enddo
          endif
          mmax=np1
-         do while(mmax.lt.ntwo/2)
+         do while(mmax<ntwo/2)
             lmax=max(np1tw,mmax/2)
             loop_570: do l=np1,lmax,np1tw
                m=l
-               if(mmax.gt.np1) then
+               if(mmax>np1) then
                   theta=-twopi*REAL(l,EB)/REAL(4*mmax,EB)
-                  if(isign.ge.0) theta=-theta
+                  if(isign>=0) theta=-theta
                   wr=cos(theta)
                   wi=sin(theta)
                endif
                do
-                  if(mmax.gt.np1) then
+                  if(mmax>np1) then
                      w2r=wr*wr-wi*wi
                      w2i=2._EB*wr*wi
                      w3r=w2r*wr-w2i*wi
@@ -3026,23 +3070,23 @@ do idim=1,ndim
                   endif
                   loop_530: do i1=1,i1rng,2
                      kmin=i1+ipar*m
-                     if(mmax.le.np1) kmin=i1
+                     if(mmax<=np1) kmin=i1
                      kdif=ipar*mmax
                      do
                         kstep=4*kdif
-                        if(kstep.gt.ntwo) exit
+                        if(kstep>ntwo) exit
                         do k1=kmin,ntot,kstep
                            k2=k1+kdif
                            k3=k2+kdif
                            k4=k3+kdif
-                           if(mmax.le.np1) then
+                           if(mmax<=np1) then
                               u1r=data(k1)+data(k2)
                               u1i=data(k1+1)+data(k2+1)
                               u2r=data(k3)+data(k4)
                               u2i=data(k3+1)+data(k4+1)
                               u3r=data(k1)-data(k2)
                               u3i=data(k1+1)-data(k2+1)
-                              if(isign.lt.0) then
+                              if(isign<0) then
                                  u4r=data(k3+1)-data(k4+1)
                                  u4i=data(k4)-data(k3)
                               else
@@ -3062,7 +3106,7 @@ do idim=1,ndim
                               u2i=t3i+t4i
                               u3r=data(k1)-t2r
                               u3i=data(k1+1)-t2i
-                              if(isign.lt.0) then
+                              if(isign<0) then
                                  u4r=t3i-t4i
                                  u4i=t4r-t3r
                               else
@@ -3084,8 +3128,8 @@ do idim=1,ndim
                      enddo
                   enddo loop_530
                   m=m+lmax
-                  if(m.gt.mmax) exit
-                  if(isign.lt.0) then
+                  if(m>mmax) exit
+                  if(isign<0) then
                      tempr=wr
                      wr=(wr+wi)*rthlf
                      wi=(wi-tempr)*rthlf
@@ -3106,7 +3150,7 @@ do idim=1,ndim
 !     perform a fourier transform of length ifact(iif), making use of
 !     conjugate symmetries.
 !
-      if(ntwo.lt.np2) then
+      if(ntwo<np2) then
          ifp1=ntwo
          iif=inon2
          np1hf=np1/2
@@ -3115,7 +3159,7 @@ do idim=1,ndim
             j1min=np1+1
             do j1=j1min,ifp1,np1
                theta=-twopi*REAL(j1-1,EB)/REAL(ifp2,EB)
-               if(isign.ge.0) theta=-theta
+               if(isign>=0) theta=-theta
                wstpr=cos(theta)
                wstpi=sin(theta)
                wr=wstpr
@@ -3137,7 +3181,7 @@ do idim=1,ndim
                enddo
             enddo
             theta=-twopi/REAL(ifact(iif),EB)
-            if(isign.ge.0) theta=-theta
+            if(isign>=0) theta=-theta
             wstpr=cos(theta)
             wstpi=sin(theta)
             j2rng=ifp1*(1+ifact(iif)/2)
@@ -3152,7 +3196,7 @@ do idim=1,ndim
                            jmin=j3-j2+i3
                            jmax=jmin+ifp2-ifp1
                            i=1+(j3-i3)/np1hf
-                           if(j2.le.i3) then
+                           if(j2<=i3) then
                               sumr=0._EB
                               sumi=0._EB
                               do j=jmin,jmax,ifp1
@@ -3177,7 +3221,7 @@ do idim=1,ndim
                                  oldsr=tempr
                                  oldsi=tempi
                                  j=j-ifp1
-                                 if(j.le.jmin) exit
+                                 if(j<=jmin) exit
                               enddo
                               tempr=wr*sumr-oldsr+data(j)
                               tempi=wi*sumi
@@ -3190,7 +3234,7 @@ do idim=1,ndim
                            endif
                         enddo
                      enddo
-                     if(j2.le.i3) then
+                     if(j2<=i3) then
                         wr=wstpr
                         wi=wstpi
                      else
@@ -3211,7 +3255,7 @@ do idim=1,ndim
             enddo
             iif=iif+1
             ifp1=ifp2
-            if(ifp1.ge.np2) exit
+            if(ifp1>=np2) exit
          enddo
       endif
 !
@@ -3223,14 +3267,14 @@ do idim=1,ndim
          nhalf=n
          n=n+n
          theta=-twopi/REAL(n,EB)
-         if(isign.ge.0) theta=-theta
+         if(isign>=0) theta=-theta
          wstpr=cos(theta)
          wstpi=sin(theta)
          wr=wstpr
          wi=wstpi
          imin=3
          jmin=2*nhalf-1
-         do while(imin.lt.jmin)
+         do while(imin<jmin)
             j=jmin
             do i=imin,ntot,np2
                sumr=(data(i)+data(j))/2._EB
@@ -3251,7 +3295,7 @@ do idim=1,ndim
             wr=wr*wstpr-wi*wstpi
             wi=tempr*wstpi+wi*wstpr
          enddo
-         if(imin.eq.jmin .and. isign.lt.0) then
+         if(imin==jmin .and. isign<0) then
             do i=imin,ntot,np2
                data(i+1)=-data(i+1)
             enddo
@@ -3266,17 +3310,17 @@ do idim=1,ndim
             do
                i=i+2
                j=j-2
-               if(i.ge.imax) exit
+               if(i>=imax) exit
                data(j)=data(i)
                data(j+1)=-data(i+1)
             enddo
             data(j)=data(imin)-data(imin+1)
             data(j+1)=0._EB
-            if(i.ge.j) exit
+            if(i>=j) exit
             do
                i=i-2
                j=j-2
-               if(i.le.imin) exit
+               if(i<=imin) exit
                data(j)=data(i)
                data(j+1)=data(i+1)
             enddo
@@ -3292,15 +3336,15 @@ do idim=1,ndim
 !     conjugate symmetries.
 !
       case(2)
-         if(i1rng.lt.np1) then
+         if(i1rng<np1) then
             do i3=1,ntot,np2
                i2max=i3+np2-np1
                do i2=i3,i2max,np1
                   imin=i2+i1rng
                   imax=i2+np1-2
                   jmax=2*i3+np1-imin
-                  if(i2.gt.i3) jmax=jmax+np2
-                  if(idim.gt.2) then
+                  if(i2>i3) jmax=jmax+np2
+                  if(idim>2) then
                      j=jmax+np0
                      do i=imin,imax,2
                         data(i)=data(j)
