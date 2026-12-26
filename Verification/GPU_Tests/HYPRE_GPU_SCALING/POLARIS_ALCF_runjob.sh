@@ -35,8 +35,8 @@ echo "        Exec file: ${FDSEXEC}"
 echo "FDS_RANKS_PER_GPU: ${FDS_RANKS_PER_GPU}"
 echo "        Directory: `pwd`"
 echo "             Host: `hostname`"
-echo "started running at `date`" >> ${FDS_BASENAME}.qlog
+echo "started running at `date`" >> ../${FDS_BASENAME}.qlog
 # For applications that internally handle binding MPI/OpenMP processes to GPUs
-cd /home/isapchp/firemodels/firex/fds/Verification/GPU_Tests/HYPRE_GPU_SCALING
-mpiexec -n ${NTOTRANKS} --ppn ${NRANKS_PER_NODE} --depth=${NDEPTH} --cpu-bind depth --env OMP_NUM_THREADS=${NTHREADS} -env OMP_PLACES=threads ./set_affinity_gpu_polaris.sh ${FDSEXEC}  ${FDS_CASE_FILE}
+cd /home/isapchp/firemodels/firex/fds/Verification/GPU_Tests
+mpiexec -n ${NTOTRANKS} --ppn ${NRANKS_PER_NODE} --depth=${NDEPTH} --cpu-bind depth --env OMP_NUM_THREADS=${NTHREADS} -env OMP_PLACES=threads ./HYPRE_GPU_SCALING/set_affinity_gpu_polaris.sh ${FDSEXEC}  ${FDS_CASE_FILE}
 echo "finished running at `date`" >> ${FDS_BASENAME}.qlog

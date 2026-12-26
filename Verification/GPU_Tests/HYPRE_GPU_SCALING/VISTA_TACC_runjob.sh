@@ -42,6 +42,9 @@ echo "        Exec file: ${FDSEXEC}"
 echo "FDS_RANKS_PER_GPU: ${FDS_RANKS_PER_GPU}"
 echo "        Directory: `pwd`"
 echo "             Host: `hostname`"
+if [ -f "../${FDS_CASE_FILE}" ] && [ ! -f "${FDS_CASE_FILE}" ]; then
+    cd ..
+fi
 echo "started running at `date`" >> ${FDS_BASENAME}.qlog
 ibrun ${FDSEXEC} ${FDS_CASE_FILE}   
 echo "finished running at `date`" >> ${FDS_BASENAME}.qlog

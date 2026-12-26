@@ -320,6 +320,16 @@ $QFDS -p 8 -d Flowfields symmetry_test_mpi.fds
 $QFDS -p 8 -d Flowfields volume_flow_1.fds
 $QFDS -p 8 -d Flowfields volume_flow_2.fds
 
+$QFDS -p 8 -d GPU_Tests test_gpu.fds
+$QFDS -p 4 -d GPU_Tests test_4mesh.fds
+$QFDS -p 4 -d GPU_Tests test_4mesh_RS4.fds
+$QFDS -p 8 -d GPU_Tests test_8mesh_NOFRPG.fds
+$QFDS -p 8 -d GPU_Tests test_8mesh_RS2.fds
+$QFDS -p 16 -d GPU_Tests test_16mesh_NOFRPG.fds
+$QFDS -p 16 -d GPU_Tests test_16mesh_RS4.fds
+$QFDS -p 32 -d GPU_Tests test_32mesh_NOFRPG.fds
+$QFDS -p 32 -d GPU_Tests test_32mesh_RS8.fds
+
 $QFDS -d Heat_Transfer adiabatic_con_flux.fds
 $QFDS -d Heat_Transfer adiabatic_net_flux.fds
 $QFDS -p 4 -d Heat_Transfer checkerboard.fds
@@ -927,6 +937,8 @@ $QFDS -d Turbulence sem_reynolds_stress.fds
 $QFDS -d Turbulence sem_eddy_shape.fds
 $QFDS -d Turbulence sem_eddy_motion.fds
 $QFDS -d Turbulence ramp_prof_u_z.fds
+
+$QFDS -p 8 -d VTK storage.fds
 
 $QFDS -d WUI Bova_1a.fds
 $QFDS -d WUI Bova_1b.fds

@@ -54,8 +54,8 @@ echo "           CPARAM: ${CPARAM}"
 echo "   NTASKS_PER_GPU: ${NTASKS_PER_GPU}"
 echo "        Directory: `pwd`"
 echo "             Host: `hostname`"
-echo "started running at `date`" >> ${FDS_BASENAME}.qlog
-cd /ccs/home/isapchp/firemodels/firex/fds/Verification/GPU_Tests/HYPRE_GPU_SCALING
+echo "started running at `date`" >> ../${FDS_BASENAME}.qlog
+cd /ccs/home/isapchp/firemodels/firex/fds/Verification/GPU_Tests
 if [ "$NTASKS_PER_GPU" -eq 7 ]; then
 srun -n ${NTOTRANKS} -c ${CPARAM} -m block:block  --gpu-bind=closest  ${FDSEXEC} ${FDS_CASE_FILE}
 else

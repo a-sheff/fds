@@ -81,17 +81,12 @@ RESOURCE_MANAGER="SLURM"
 
 #*** get directory containing qfds.sh
 
-QFDS_PATH=$(dirname `which $0`)
-CURDIR=`pwd`
-cd $QFDS_PATH
-QFDS_DIR=`pwd`
+QFDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-#*** define toplevel of the repos
+#*** define toplevel of this repository and sibling repos
 
-FDSROOT=$QFDS_DIR/../../..
-cd $FDSROOT
-FDSROOT=`pwd`
-cd $CURDIR
+REPO_ROOT="$(cd "$QFDS_DIR/../.." && pwd)"
+FDSROOT="$(cd "$REPO_ROOT/.." && pwd)"
 
 #*** qfds.sh only works on a linux OS
 
@@ -139,8 +134,11 @@ USERMAX=
 dir=.
 benchmark=no
 showinput=0
-exe=
+exe="${QFDS_EXE:-}"
 explicit_exe=0
+if [ -n "$exe" ]; then
+  explicit_exe=1
+fi
 walltime=99-99:99:99
 ACCOUNT=
 MEMORY=
@@ -276,11 +274,11 @@ if [ "$use_default_casedir" != "" ]; then
   casedir=$infile
 fi
 if [ "$casedir" != "" ]; then
-  if [ ! -d $casedir ]; then
-    mkdir $casedir
+  if [ ! -d "$casedir" ]; then
+    mkdir -p "$casedir"
   fi
-  cp $in $casedir/.
-  cd $casedir
+  cp "$in" "$casedir/."
+  cd "$casedir" || exit 1
 fi
 
 #*** define executable
@@ -293,24 +291,24 @@ if [ "$use_devel" == "1" ]; then
 fi
 if [ "$use_intel_mpi" == "1" ]; then
   if [ "$exe" == "" ]; then
-    exe=$FDSROOT/fds/Build/impi_intel_linux$DB/fds_impi_intel_linux$DB
+    exe="$REPO_ROOT/Build/impi_intel_linux$DB/fds_impi_intel_linux$DB"
   fi
-  if [[ $n_openmp_threads -gt 1 ]]; then
-    exe=$FDSROOT/fds/Build/impi_intel_linux_openmp$DB/fds_impi_intel_linux_openmp$DB
+  if [[ $n_openmp_threads -gt 1 && "$explicit_exe" == "0" ]]; then
+    exe="$REPO_ROOT/Build/impi_intel_linux_openmp$DB/fds_impi_intel_linux_openmp$DB"
   fi
 fi
-if [ "$use_gnu_openmpi" == "1" ]; then
-  exe=$FDSROOT/fds/Build/ompi_gnu_linux$DB/fds_ompi_gnu_linux$DB
+if [[ "$use_gnu_openmpi" == "1" && "$explicit_exe" == "0" ]]; then
+  exe="$REPO_ROOT/Build/ompi_gnu_linux$DB/fds_ompi_gnu_linux$DB"
 fi
 if [ "$exe" == "" ]; then
-  exe=$FDSROOT/fds/Build/ompi_intel_linux$DB/fds_ompi_intel_linux$DB
+  exe="$REPO_ROOT/Build/ompi_intel_linux$DB/fds_ompi_intel_linux$DB"
 fi
 
 #*** Detect Intel MPI only when using a repository executable.
 
 if [[ "$explicit_exe" == "0" && -e "$exe" ]]; then
   if [ "$use_intel_mpi" == "" ]; then
-    is_intel_mpi=`echo "" | $exe 2>&1 >/dev/null | grep MPI | grep library | grep Intel | wc -l`
+    is_intel_mpi=`echo "" | "$exe" 2>&1 >/dev/null | grep MPI | grep library | grep Intel | wc -l`
     if [ "$is_intel_mpi" == "1" ]; then
          use_intel_mpi=1
     fi
@@ -328,22 +326,22 @@ if [ $n_mpi_processes_per_node -gt $n_mpi_processes ]; then
 fi
 let nodes="($n_mpi_processes+$n_mpi_processes_per_node-1)/$n_mpi_processes_per_node"
 
-cd $dir
-fulldir=`pwd`
+cd "$dir" || exit 1
+fulldir="$(pwd)"
 
 #*** define files
 
-outerr=$fulldir/$infile.err
-outlog=$fulldir/$infile.log
-qlog=$fulldir/$infile.qlog
-stopfile=$fulldir/$infile.stop
-stopcatfile=$fulldir/${infile}_cat.stop
-scriptlog=$fulldir/$infile.slog
-in_full_file=$fulldir/$in
+outerr="$fulldir/$infile.err"
+outlog="$fulldir/$infile.log"
+qlog="$fulldir/$infile.qlog"
+stopfile="$fulldir/$infile.stop"
+stopcatfile="$fulldir/${infile}_cat.stop"
+scriptlog="$fulldir/$infile.slog"
+in_full_file="$fulldir/$in"
 
 #*** make sure various files exist before running the case
 
-if ! [ -e $in_full_file ]; then
+if ! [ -e "$in_full_file" ]; then
   if [ "$showinput" == "0" ]; then
     echo "The input file, $in_full_file, does not exist. Run aborted."
     ABORT_RUN=y
@@ -352,7 +350,7 @@ fi
 
 if [ "$STOPFDS" == "" ]; then
   if [ "$exe" != "" ]; then
-    if ! [ -e $exe ]; then
+    if ! [ -e "$exe" ]; then
       if [ "$showinput" == "0" ]; then
         echo "The program, $exe, does not exist. Run aborted."
         ABORT_RUN=y
@@ -360,9 +358,9 @@ if [ "$STOPFDS" == "" ]; then
     fi
   fi
 
-  if [ -e $outlog ]; then
+  if [ -e "$outlog" ]; then
     echo "Removing log file: $outlog"
-    rm $outlog
+    rm -f "$outlog"
   fi
 
   if [ "$ABORT_RUN" == "y" ]; then
@@ -407,8 +405,8 @@ if [ "$RESOURCE_MANAGER" == "SLURM" ]; then
 
 cat << EOF >> $scriptfile
 #SBATCH -J $JOBPREFIX$infile
-#SBATCH -e $outerr
-#SBATCH -o $outlog
+#SBATCH -e "$outerr"
+#SBATCH -o "$outlog"
 #SBATCH --partition=$queue
 #SBATCH --ntasks=$n_mpi_processes
 #SBATCH --cpus-per-task=$n_openmp_threads
@@ -497,7 +495,7 @@ fi
 
 cat << EOF >> $scriptfile
 
-cd $fulldir
+cd "$fulldir"
 echo
 echo \`date\`
 EOF
@@ -514,16 +512,16 @@ fi
 cat << EOF >> $scriptfile
 echo "     Directory: \`pwd\`"
 echo "          Host: \`hostname\`"
-echo "----------------" >> $qlog
-echo "started running at \`date\`" >> $qlog
+echo "----------------" >> "$qlog"
+echo "started running at \`date\`" >> "$qlog"
 EOF
 
 cat << EOF >> $scriptfile
-$MPIRUN $exe $in 
+$MPIRUN "$exe" "$in"
 EOF
 
 cat << EOF >> $scriptfile
-echo "finished running at \`date\`" >> $qlog
+echo "finished running at \`date\`" >> "$qlog"
 EOF
 
 #*** output script file to screen if -v option was selected
@@ -547,16 +545,16 @@ fi
 
 #*** output info to screen
 
-echo "submitted at `date`"                          > $qlog
+echo "submitted at `date`"                          > "$qlog"
 
-echo "         Input file:$in"             | tee -a $qlog
+echo "         Input file:$in"             | tee -a "$qlog"
 if [ "$casedir" != "" ]; then
-  echo "         Input dir:$casedir"             | tee -a $qlog
+  echo "         Input dir:$casedir"             | tee -a "$qlog"
 fi
 
-echo "         Executable:$exe"            | tee -a $qlog
+echo "         Executable:$exe"            | tee -a "$qlog"
 if [ "$use_intel_mpi" != "" ]; then
-  echo "         Intel MPI"              | tee -a $qlog
+  echo "         Intel MPI"              | tee -a "$qlog"
 fi
 
 #*** output modules used when fds is run
@@ -565,24 +563,24 @@ CURRENT_LOADED_MODULES=`echo $LOADEDMODULES | tr ':' ' '`
 MODULES=$CURRENT_LOADED_MODULES
 
 if [ "$MODULES" != "" ]; then
-    echo "            Modules:$MODULES"                    | tee -a $qlog
+    echo "            Modules:$MODULES"                    | tee -a "$qlog"
 fi
-echo "   Resource Manager:$RESOURCE_MANAGER"             | tee -a $qlog
-echo "              Queue:$queue"                        | tee -a $qlog
-echo "              Nodes:$nodes"                        | tee -a $qlog
-echo "          Processes:$n_mpi_processes"              | tee -a $qlog
+echo "   Resource Manager:$RESOURCE_MANAGER"             | tee -a "$qlog"
+echo "              Queue:$queue"                        | tee -a "$qlog"
+echo "              Nodes:$nodes"                        | tee -a "$qlog"
+echo "          Processes:$n_mpi_processes"              | tee -a "$qlog"
 if test $n_openmp_threads -gt 1 ; then
-  echo "Threads per process:$n_openmp_threads"           | tee -a $qlog
+  echo "Threads per process:$n_openmp_threads"           | tee -a "$qlog"
 fi
 
 #*** run script
 
 echo
-chmod +x $scriptfile
+chmod +x "$scriptfile"
 
-$QSUB $scriptfile | tee -a $qlog
+$QSUB "$scriptfile" | tee -a "$qlog"
 
-cat $scriptfile > $scriptlog
-echo "#$QSUB $scriptfile" >> $scriptlog
-rm $scriptfile
+cat "$scriptfile" > "$scriptlog"
+echo "#$QSUB $scriptfile" >> "$scriptlog"
+rm -f "$scriptfile"
 

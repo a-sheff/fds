@@ -6,13 +6,18 @@
 # the Run_All. scripts, such as option flags, directory creation, and
 # FDS file copying.
 
-CURDIR=`pwd`
+CURDIR="$(pwd)"
 
-cd $SVNROOT/..
-
-cd $SVNROOT/Utilities/Scripts/
-SCRIPTDIR=`pwd`
-cd $CURDIR
+if [ -n "$SVNROOT" ]; then
+  cd "$SVNROOT/.." || exit 1
+  cd "$SVNROOT/Utilities/Scripts/" || exit 1
+  SCRIPTDIR="$(pwd)"
+  REPO_ROOT="$(cd "$SCRIPTDIR/../.." && pwd)"
+else
+  REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  SCRIPTDIR="$REPO_ROOT/Utilities/Scripts"
+fi
+cd "$CURDIR" || exit 1
 
 export BASEDIR=`pwd`
 export INDIR=Current_Results
@@ -34,17 +39,17 @@ if [ "`uname`" == "Darwin" ] ; then
 fi
 
 function get_full_path {
-  filepath=$1
+  filepath="$1"
 
-  if [[ $filepath == /* ]]; then
-    full_filepath=$filepath
+  if [[ "$filepath" == /* ]]; then
+    full_filepath="$filepath"
   else
-    dir_filepath=$(dirname  "${filepath}")
-    filename_filepath=$(basename  "${filepath}")
-    curdir=`pwd`
-    cd $dir_filepath
-    full_filepath=`pwd`/$filename_filepath
-    cd $curdir
+    dir_filepath="$(dirname "${filepath}")"
+    filename_filepath="$(basename "${filepath}")"
+    curdir="$(pwd)"
+    cd "$dir_filepath" || exit 1
+    full_filepath="$(pwd)/$filename_filepath"
+    cd "$curdir" || exit 1
   fi
 }
 
@@ -152,14 +157,16 @@ case $OPTION in
 esac
 done
 
+unset QFDS_EXE
 if [ "$EXE" != "" ]; then
-  get_full_path $EXE
-  EXE="-e $full_filepath"
+  get_full_path "$EXE"
+  export QFDS_EXE="$full_filepath"
 fi
 
-export QFDS="$SCRIPTDIR/qfds.sh $walltime $showcommandline $showscript $DV $INTEL $EXE"
+export PATH="$SCRIPTDIR:$REPO_ROOT/Verification/scripts:$PATH"
+export QFDS="qfds.sh $walltime $showcommandline $showscript $DV $INTEL"
 if [ "$CHECK" != "" ]; then
-  export QFDS="$SVNROOT/fds/Verification/scripts/Check_FDS_Cases.sh"
+  export QFDS="Check_FDS_Cases.sh"
 fi
 
 if [ "$QUEUE" != "" ]; then
@@ -180,25 +187,25 @@ if [ ! $STOPFDS ] ; then
   # Check for existence of $INDIR (Current_Results) directory
   if [ -d "$INDIR" ]; then
       # Check for files in $INDIR (Current_Results) directory
-      if [[ "$(ls -A $INDIR)" && "$OVERWRITE" == "" && "$DELETEFILES" == "" ]]; then
+      if [[ "$(ls -A "$INDIR")" && "$OVERWRITE" == "" && "$DELETEFILES" == "" ]]; then
           echo "The directory $INDIR already exists with files."
           echo "Use the -y option to REMOVE existing files or -z to OVERWRITE existing files"
           echo "Exiting."
           exit
-      elif [[ "$(ls -A $INDIR)" && "$DELETEFILES" == "1" ]]; then
-          rm $INDIR/*
+      elif [[ "$(ls -A "$INDIR")" && "$DELETEFILES" == "1" ]]; then
+          rm -f "$INDIR"/*
       fi
   # Create $INDIR (Current_Results) directory if it doesn't exist
   else
-     mkdir $INDIR
+     mkdir -p "$INDIR"
   fi
 fi
 
 if [ ! $DONOTCOPY ] ; then
   # Copy FDS input files to $INDIR (Current_Results) directory
-  cp $BASEDIR/FDS_Input_Files/*.fds $BASEDIR/$INDIR
-  HAVE_TXT=`git ls-files $BASEDIR/FDS_Input_Files/*.txt`
+  cp "$BASEDIR"/FDS_Input_Files/*.fds "$BASEDIR/$INDIR"
+  HAVE_TXT=$(git ls-files "$BASEDIR/FDS_Input_Files/*.txt" 2>/dev/null)
   if [ "$HAVE_TXT" != "" ]; then
-    cp $BASEDIR/FDS_Input_Files/*.txt $BASEDIR/$INDIR
+    cp "$BASEDIR"/FDS_Input_Files/*.txt "$BASEDIR/$INDIR"
   fi
 fi
