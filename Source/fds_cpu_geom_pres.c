@@ -75,10 +75,16 @@ extern int fds_fft_backend_kind(void);
 #define MAX_AMG_LEVELS           12
 #define AMG_COARSE_STOP_N        128
 #define AMG_COARSE_DIRECT_MAX_N  256
+#define DIST_COARSE_MAX_N        512
 #define FPCG_TRUNC_M             4
 #define OMP_MIN_N_SPMV           16384
 #define OMP_MIN_N_VEC            16384
 #define OMP_MIN_N_SMOOTH         24576
+
+/* Distributed MPI callback prototypes (implemented in Fortran m_fds_accel.f90; zero mpi.h dependency) */
+typedef void (*fds_geom_halo_start_fn)(int slot_id, const double *x_loc);
+typedef void (*fds_geom_halo_wait_fn)(int slot_id, double *x_halo);
+typedef void (*fds_geom_allreduce_sum_fn)(int slot_id, int count, double *buf);
 
 /* ============================================================================
  * Cross-Platform Mutex, Timer, and String Helpers
@@ -142,6 +148,10 @@ static int    g_vcycles         = 1;
 static int    g_amg_sweeps      = 1;
 static int    g_fft_rings       = 1;
 static int    g_fft_sweeps      = 1;
+static int    g_dist_mode       = 2;    /* 0=hybrid V-cycle, 1=additive coarse, 2=fine+seam (auto-coarse if floating) */
+static int    g_dist_seam       = 4;    /* 0=off, 1..4=symmetric L1-hybrid-SGS seam sweeps */
+static int    g_dist_neum       = 0;    /* 0=Dirichlet seam FFT (exact A_diag match), 1=Neumann seam FFT */
+static int    g_dist_pcg        = 1;    /* 1=exact linear FP64 PCG when all ranks use FFT-Schwarz (0=FPCG m=4) */
 
 static void resolve_env_locked(void) {
     if (g_env_ready) return;
@@ -197,6 +207,30 @@ static void resolve_env_locked(void) {
     const char *fs = getenv("FDS_CPU_GEOM_FFT_SWEEPS");
     if (fs && atoi(fs) >= 1 && atoi(fs) <= 3) {
         g_fft_sweeps = atoi(fs);
+    }
+
+    const char *dm = getenv("FDS_CPU_GEOM_DIST_MODE");
+    if (dm && dm[0] != '\0') {
+        int v = atoi(dm);
+        g_dist_mode = (v == 0) ? 0 : ((v == 1) ? 1 : 2);
+    }
+
+    const char *ds = getenv("FDS_CPU_GEOM_DIST_SEAM");
+    if (ds && ds[0] != '\0') {
+        int v = atoi(ds);
+        if (v < 0) v = 0;
+        if (v > 4) v = 4;
+        g_dist_seam = v;
+    }
+
+    const char *dn = getenv("FDS_CPU_GEOM_DIST_NEUM");
+    if (dn && dn[0] != '\0') {
+        g_dist_neum = (atoi(dn) != 0) ? 1 : 0;
+    }
+
+    const char *dp = getenv("FDS_CPU_GEOM_DIST_PCG");
+    if (dp && dp[0] != '\0') {
+        g_dist_pcg = (atoi(dp) != 0) ? 1 : 0;
     }
 }
 
@@ -988,6 +1022,150 @@ static void coarse_ldlt_solve(const CoarseLDLT *C, const float *b, float *x) {
     }
 }
 
+/* Exact FP64 dense symmetric complete-pivoting LDLT from packed upper triangle (n <= DIST_COARSE_MAX_N) */
+static int coarse_ldlt_factor_tri_fp64(CoarseLDLT *C, int n, const double *tri) {
+    memset(C, 0, sizeof(*C));
+    if (n <= 0 || n > DIST_COARSE_MAX_N || !tri) return 0;
+
+    size_t nn = (size_t)n * (size_t)n;
+    double *M = (double *)calloc(nn, sizeof(double));
+    C->L      = (double *)calloc(nn, sizeof(double));
+    C->perm   = (int *)malloc((size_t)n * sizeof(int));
+    C->inv_d  = (double *)calloc((size_t)n, sizeof(double));
+    C->tmp    = (double *)calloc((size_t)n, sizeof(double));
+    if (!M || !C->L || !C->perm || !C->inv_d || !C->tmp) {
+        free(M);
+        coarse_ldlt_free(C);
+        return 0;
+    }
+
+    size_t pos = 0;
+    double max_diag = 0.0;
+    for (int i = 0; i < n; ++i) {
+        C->perm[i] = i;
+        for (int j = i; j < n; ++j) {
+            double v = tri[pos++];
+            M[(size_t)i * (size_t)n + (size_t)j] = v;
+            M[(size_t)j * (size_t)n + (size_t)i] = v;
+        }
+        double d = M[(size_t)i * (size_t)n + (size_t)i];
+        if (d > max_diag) max_diag = d;
+    }
+    if (max_diag <= 1.0e-300) {
+        free(M);
+        coarse_ldlt_free(C);
+        return 0;
+    }
+
+    double max_row_sum = 0.0;
+    for (int i = 0; i < n; ++i) {
+        double rs = 0.0;
+        for (int j = 0; j < n; ++j) rs += M[(size_t)i * (size_t)n + (size_t)j];
+        if (fabs(rs) > max_row_sum) max_row_sum = fabs(rs);
+    }
+
+    const double piv_tol = 1.0e-12 * max_diag;
+    int rank = 0;
+
+    for (int k = 0; k < n; ++k) {
+        int piv = k;
+        double best = M[(size_t)k * (size_t)n + (size_t)k];
+        for (int i = k + 1; i < n; ++i) {
+            double di = M[(size_t)i * (size_t)n + (size_t)i];
+            if (di > best) {
+                best = di;
+                piv = i;
+            }
+        }
+        if (best <= piv_tol) break;
+
+        if (piv != k) {
+            int tp = C->perm[k]; C->perm[k] = C->perm[piv]; C->perm[piv] = tp;
+            for (int j = k; j < n; ++j) {
+                double t = M[(size_t)k * (size_t)n + (size_t)j];
+                M[(size_t)k * (size_t)n + (size_t)j] = M[(size_t)piv * (size_t)n + (size_t)j];
+                M[(size_t)piv * (size_t)n + (size_t)j] = t;
+            }
+            for (int i = k; i < n; ++i) {
+                double t = M[(size_t)i * (size_t)n + (size_t)k];
+                M[(size_t)i * (size_t)n + (size_t)k] = M[(size_t)i * (size_t)n + (size_t)piv];
+                M[(size_t)i * (size_t)n + (size_t)piv] = t;
+            }
+            for (int j = 0; j < k; ++j) {
+                double t = C->L[(size_t)k * (size_t)n + (size_t)j];
+                C->L[(size_t)k * (size_t)n + (size_t)j] = C->L[(size_t)piv * (size_t)n + (size_t)j];
+                C->L[(size_t)piv * (size_t)n + (size_t)j] = t;
+            }
+        }
+
+        double dk = M[(size_t)k * (size_t)n + (size_t)k];
+        double inv_dk = 1.0 / dk;
+        C->inv_d[k] = inv_dk;
+        C->L[(size_t)k * (size_t)n + (size_t)k] = 1.0;
+
+        for (int i = k + 1; i < n; ++i) {
+            C->L[(size_t)i * (size_t)n + (size_t)k] = M[(size_t)i * (size_t)n + (size_t)k] * inv_dk;
+        }
+        for (int i = k + 1; i < n; ++i) {
+            double mik = M[(size_t)i * (size_t)n + (size_t)k];
+            double *Mi = M + (size_t)i * (size_t)n;
+            for (int j = k + 1; j <= i; ++j) {
+                Mi[j] -= mik * C->L[(size_t)j * (size_t)n + (size_t)k];
+            }
+        }
+        for (int i = k + 1; i < n; ++i) {
+            for (int j = k + 1; j < i; ++j) {
+                M[(size_t)j * (size_t)n + (size_t)i] = M[(size_t)i * (size_t)n + (size_t)j];
+            }
+        }
+        rank++;
+    }
+
+    free(M);
+    C->n = n;
+    C->rank = rank;
+    C->zero_mean = (rank < n && max_row_sum < 1.0e-8 * max_diag) ? 1 : 0;
+    C->ready = (rank > 0) ? 1 : 0;
+    return C->ready;
+}
+
+static void coarse_ldlt_solve_fp64(const CoarseLDLT *C, const double *b, double *x) {
+    const int n = C->n;
+    const int r = C->rank;
+    double *y = C->tmp;
+
+    double b_mean = 0.0;
+    if (C->zero_mean) {
+        for (int i = 0; i < n; ++i) b_mean += b[i];
+        b_mean /= (double)n;
+    }
+
+    for (int k = 0; k < r; ++k) y[k] = b[C->perm[k]] - b_mean;
+
+    for (int k = 0; k < r; ++k) {
+        double sum = y[k];
+        const double *Lk = C->L + (size_t)k * (size_t)n;
+        for (int j = 0; j < k; ++j) sum -= Lk[j] * y[j];
+        y[k] = sum;
+    }
+    for (int k = 0; k < r; ++k) y[k] *= C->inv_d[k];
+    for (int k = r - 1; k >= 0; --k) {
+        double uk = y[k];
+        for (int i = k + 1; i < r; ++i) uk -= C->L[(size_t)i * (size_t)n + (size_t)k] * y[i];
+        y[k] = uk;
+    }
+
+    for (int k = 0; k < r; ++k) x[C->perm[k]] = y[k];
+    for (int k = r; k < n; ++k) x[C->perm[k]] = 0.0;
+
+    if (C->zero_mean) {
+        double x_mean = 0.0;
+        for (int i = 0; i < n; ++i) x_mean += x[i];
+        x_mean /= (double)n;
+        for (int i = 0; i < n; ++i) x[i] -= x_mean;
+    }
+}
+
 /* ============================================================================
  * Solver Data Structures (AMG Levels & Per-(NM, IPZ) Slot Cache)
  * ============================================================================ */
@@ -1092,6 +1270,41 @@ typedef struct {
     double *patch_res;        /* [n_patch] */
     double *patch_dz;         /* [n] */
 
+    /* Distributed multi-rank UGLMAT support (zero mpi.h; callbacks from Fortran) */
+    int     is_dist;
+    int     dist_row_lo;      /* 0-based global first row on this rank */
+    int     dist_n_glob;      /* Global row count across ZSL_COMM */
+    int     dist_n_halo;      /* Number of unique off-rank ghost columns */
+    int     dist_offd_nnz;    /* Nonzeros in A_offd */
+    int    *dist_halo_gcols;  /* [dist_n_halo] 0-based global col index of each ghost */
+    int    *offd_rp;          /* [n + 1] CSR row pointers of A_offd */
+    int    *offd_ci;          /* [dist_offd_nnz] local halo col in [0, dist_n_halo-1] */
+    double *offd_val;         /* [dist_offd_nnz] sign-aligned FP64 off-rank entries */
+    int     n_offd_rows;
+    int    *offd_active_rows; /* [n_offd_rows] local rows with off-rank couplings */
+    double *x_halo;           /* [dist_n_halo] ghost vector buffer */
+
+    /* Distributed seam smoother (rows touching A_offd + 1-ring local neighbors) */
+    int     n_seam;
+    int    *seam_rows;        /* [n_seam] sorted local row indices */
+    int     n_seam_touch;
+    int    *seam_touch_rows;  /* [n_seam_touch] local rows touched by A_diag * z_seam */
+    double *seam_dinv_l1;     /* [n_seam] 1.0 / (a_ii + sum_{j!=i} |a_ij|) */
+    double *seam_res;         /* [n_seam] */
+    double *dist_r1;          /* [n] scratch residual for 2-level preconditioner */
+    double *dist_w;           /* [n] scratch fine solution */
+
+    /* Distributed global 2-level coarse grid (A_c = P_c^T A P_c) */
+    int     dist_any_floating;
+    int     dist_all_fft;
+    int     dist_flags_synced;
+    int     has_coarse_dist;
+    int     coarse_n_glob;    /* Global coarse DOF count N_c */
+    int    *row_to_gagg;      /* [n] global coarse aggregate ID in [0, N_c-1] or -1 */
+    double *coarse_rhs;       /* [N_c] */
+    double *coarse_sol;       /* [N_c] */
+    CoarseLDLT dist_coarse_ldlt;
+
     /* Telemetry */
     double setup_sec;
     double solve_sec;
@@ -1122,8 +1335,8 @@ static void print_slot_stats(const CpuGeomSlot *s) {
                         ? "fft_pcg"
                         : (s->fft_fell_back ? "fp32_amg(fft_fallback)" : "fp32_amg");
     fprintf(stderr,
-            " [CPU_GEOM_PRES slot=%d %s %s n=%d] setup=%.1fms calls=%ld avg_it=%.2f solve=%.3fs (precond=%.3fs spmv=%.3fs, %.3fms/call) max_res=%.2e\n",
-            s->slot_id, s->is_ulmat ? "ULMAT" : "UGLMAT", mname, s->n,
+            " [CPU_GEOM_PRES slot=%d %s%s %s n=%d] setup=%.1fms calls=%ld avg_it=%.2f solve=%.3fs (precond=%.3fs spmv=%.3fs, %.3fms/call) max_res=%.2e\n",
+            s->slot_id, s->is_ulmat ? "ULMAT" : "UGLMAT", s->is_dist ? "-DIST" : "", mname, s->n,
             s->setup_sec * 1e3, s->solve_calls,
             (double)s->total_iters / (double)s->solve_calls,
             s->solve_sec, s->precond_sec, s->spmv_sec,
@@ -1155,6 +1368,22 @@ static void free_cpu_geom_slot(CpuGeomSlot *s) {
     free(s->patch_dinv_l1);
     free(s->patch_res);
     free(s->patch_dz);
+    free(s->dist_halo_gcols);
+    free(s->offd_rp);
+    free(s->offd_ci);
+    free(s->offd_val);
+    free(s->offd_active_rows);
+    free(s->x_halo);
+    free(s->seam_rows);
+    free(s->seam_touch_rows);
+    free(s->seam_dinv_l1);
+    free(s->seam_res);
+    free(s->dist_r1);
+    free(s->dist_w);
+    free(s->row_to_gagg);
+    free(s->coarse_rhs);
+    free(s->coarse_sol);
+    coarse_ldlt_free(&s->dist_coarse_ldlt);
     memset(s, 0, sizeof(*s));
 }
 
@@ -1631,12 +1860,18 @@ static int setup_fft_schwarz(
             if (row_nnz != n_exp + 1) {
                 match = 0;
             } else {
-                double d_tol = 1.0e-4 * (fabs(exp_diag) + 1.0e-30);
+                double offd_abs = 0.0;
+                if (s->is_dist && g_dist_neum && s->offd_rp && s->offd_val) {
+                    for (int k = s->offd_rp[r]; k < s->offd_rp[r + 1]; ++k) {
+                        offd_abs += fabs(s->offd_val[k]);
+                    }
+                }
+                double d_tol = 1.0e-4 * (fabs(exp_diag) + offd_abs + 1.0e-30);
                 for (int k = A0->row_ptr[r]; k < A0->row_ptr[r + 1]; ++k) {
                     int c = A0->col_idx[k];
                     double v = A0->val[k];
                     if (c == r) {
-                        if (fabs(v - exp_diag) > d_tol) { match = 0; break; }
+                        if (fabs((v - offd_abs) - exp_diag) > d_tol) { match = 0; break; }
                     } else {
                         int found = 0;
                         for (int e = 0; e < n_exp; ++e) {
@@ -3029,6 +3264,1240 @@ int fds_cpu_geom_pres_solve(int slot_id, int n, const double *rhs_in, double *x_
 }
 
 /* ============================================================================
+ * Distributed Multi-Rank UGLMAT Setup, 2-Level Coarse Grid, and Exact FP64 FPCG
+ * ============================================================================ */
+
+/* Fast O(nnz) unsmoothed piecewise-constant Galerkin coarsening: A_c = P0^T A P0 */
+static int build_p0_galerkin(const HostCSR *A, int n_agg, const int *agg, HostCSR *out_Ac, int **out_dpos) {
+    memset(out_Ac, 0, sizeof(*out_Ac));
+    if (n_agg <= 0 || !A || !agg) return 0;
+
+    int *row_head = (int *)malloc((size_t)n_agg * sizeof(int));
+    int *row_next = (int *)malloc((size_t)A->n * sizeof(int));
+    int *mark     = (int *)malloc((size_t)n_agg * sizeof(int));
+    int *cols_tmp = (int *)malloc((size_t)n_agg * sizeof(int));
+    double *acc   = (double *)calloc((size_t)n_agg, sizeof(double));
+    if (!row_head || !row_next || !mark || !cols_tmp || !acc) {
+        free(row_head); free(row_next); free(mark); free(cols_tmp); free(acc);
+        return 0;
+    }
+    for (int a = 0; a < n_agg; ++a) { row_head[a] = -1; mark[a] = -1; }
+    for (int i = 0; i < A->n; ++i) {
+        int a = agg[i];
+        if (a >= 0 && a < n_agg) {
+            row_next[i] = row_head[a];
+            row_head[a] = i;
+        }
+    }
+
+    int *rp = (int *)calloc((size_t)(n_agg + 1), sizeof(int));
+    size_t cap = (size_t)(n_agg * 16 > 64 ? n_agg * 16 : 64);
+    int *ci = (int *)malloc(cap * sizeof(int));
+    double *val = (double *)malloc(cap * sizeof(double));
+    if (!rp || !ci || !val) {
+        free(row_head); free(row_next); free(mark); free(cols_tmp); free(acc);
+        free(rp); free(ci); free(val);
+        return 0;
+    }
+
+    size_t out_nnz = 0;
+    for (int a = 0; a < n_agg; ++a) {
+        int len = 0;
+        for (int i = row_head[a]; i >= 0; i = row_next[i]) {
+            for (int k = A->row_ptr[i]; k < A->row_ptr[i + 1]; ++k) {
+                int j = A->col_idx[k];
+                int b = agg[j];
+                if (b < 0 || b >= n_agg) continue;
+                if (mark[b] != a) {
+                    mark[b] = a;
+                    cols_tmp[len++] = b;
+                    acc[b] = A->val[k];
+                } else {
+                    acc[b] += A->val[k];
+                }
+            }
+        }
+        if (out_nnz + (size_t)len + 1 > cap) {
+            size_t new_cap = cap * 2 + (size_t)len + 64;
+            int *nci = (int *)realloc(ci, new_cap * sizeof(int));
+            double *nv = (double *)realloc(val, new_cap * sizeof(double));
+            if (!nci || !nv) {
+                free(row_head); free(row_next); free(mark); free(cols_tmp); free(acc);
+                free(rp); free(nci ? nci : ci); free(nv ? nv : val);
+                return 0;
+            }
+            ci = nci; val = nv; cap = new_cap;
+        }
+        for (int t = 0; t < len; ++t) {
+            int b = cols_tmp[t];
+            ci[out_nnz] = b;
+            val[out_nnz] = acc[b];
+            out_nnz++;
+        }
+        rp[a + 1] = (int)out_nnz;
+    }
+
+    free(row_head); free(row_next); free(mark); free(cols_tmp); free(acc);
+
+    out_Ac->n = n_agg;
+    out_Ac->m = n_agg;
+    out_Ac->nnz = (int)out_nnz;
+    out_Ac->row_ptr = rp;
+    out_Ac->col_idx = ci;
+    out_Ac->val = val;
+    if (!host_csr_canonicalize_square(out_Ac, out_dpos)) {
+        host_csr_free(out_Ac);
+        return 0;
+    }
+    return 1;
+}
+
+/* Build local connected piecewise-constant coarse aggregates (<= target_n_agg) from A_diag */
+static int build_dist_local_aggregates(
+    const HostCSR *A_diag, const int *diag_pos,
+    int gauge_row, int target_n_agg,
+    int *out_agg_loc, int *out_n_agg)
+{
+    const int n = A_diag->n;
+    *out_n_agg = 0;
+    for (int i = 0; i < n; ++i) out_agg_loc[i] = -1;
+    if (n <= 0 || target_n_agg <= 0) return 1;
+
+    /* Copy A_diag into working CSR */
+    HostCSR A_cur;
+    A_cur.n = n; A_cur.m = n; A_cur.nnz = A_diag->nnz;
+    A_cur.row_ptr = (int *)malloc((size_t)(n + 1) * sizeof(int));
+    A_cur.col_idx = (int *)malloc((size_t)(A_diag->nnz > 0 ? A_diag->nnz : 1) * sizeof(int));
+    A_cur.val     = (double *)malloc((size_t)(A_diag->nnz > 0 ? A_diag->nnz : 1) * sizeof(double));
+    int *cur_dpos = (int *)malloc((size_t)n * sizeof(int));
+    int *fine_map = (int *)malloc((size_t)n * sizeof(int));
+    if (!A_cur.row_ptr || !A_cur.col_idx || !A_cur.val || !cur_dpos || !fine_map) {
+        host_csr_free(&A_cur); free(cur_dpos); free(fine_map);
+        return 0;
+    }
+    memcpy(A_cur.row_ptr, A_diag->row_ptr, (size_t)(n + 1) * sizeof(int));
+    if (A_diag->nnz > 0) {
+        memcpy(A_cur.col_idx, A_diag->col_idx, (size_t)A_diag->nnz * sizeof(int));
+        memcpy(A_cur.val, A_diag->val, (size_t)A_diag->nnz * sizeof(double));
+    }
+    memcpy(cur_dpos, diag_pos, (size_t)n * sizeof(int));
+    for (int i = 0; i < n; ++i) {
+        fine_map[i] = (i == gauge_row) ? -1 : i;
+    }
+
+    int cur_n = n;
+    for (int pass = 0; pass < 6 && cur_n > target_n_agg; ++pass) {
+        double *diag = (double *)malloc((size_t)cur_n * sizeof(double));
+        int *agg = (int *)malloc((size_t)cur_n * sizeof(int));
+        if (!diag || !agg) {
+            free(diag); free(agg);
+            host_csr_free(&A_cur); free(cur_dpos); free(fine_map);
+            return 0;
+        }
+        for (int i = 0; i < cur_n; ++i) {
+            double d = A_cur.val[cur_dpos[i]];
+            diag[i] = (d > 1.0e-30) ? d : 1.0;
+        }
+        double theta = (pass < 3) ? 0.08 : 0.0;
+        int n_agg = build_sa_aggregates(&A_cur, diag, theta, agg);
+        free(diag);
+
+        if (n_agg <= 0 || n_agg >= cur_n) {
+            free(agg);
+            break;
+        }
+        /* Avoid overshooting far below target_n_agg when cur_n is already reasonably small */
+        if (n_agg < target_n_agg / 2 && cur_n <= 4 * target_n_agg) {
+            free(agg);
+            break;
+        }
+        /* Compose fine -> new coarse map */
+        for (int i = 0; i < n; ++i) {
+            int f = fine_map[i];
+            fine_map[i] = (f >= 0 && f < cur_n) ? agg[f] : -1;
+        }
+        HostCSR A_next;
+        int *next_dpos = NULL;
+        int gok = build_p0_galerkin(&A_cur, n_agg, agg, &A_next, &next_dpos);
+        free(agg);
+        host_csr_free(&A_cur);
+        free(cur_dpos);
+        if (!gok) {
+            free(fine_map);
+            return 0;
+        }
+        A_cur = A_next;
+        cur_dpos = next_dpos;
+        cur_n = n_agg;
+    }
+
+    host_csr_free(&A_cur);
+    free(cur_dpos);
+
+    /* Compact active aggregate IDs to contiguous [0 .. n_out-1] and cap to target_n_agg */
+    int *remap = (int *)malloc((size_t)(cur_n > 0 ? cur_n : 1) * sizeof(int));
+    if (!remap) { free(fine_map); return 0; }
+    for (int a = 0; a < cur_n; ++a) remap[a] = -1;
+    int n_out = 0;
+    for (int i = 0; i < n; ++i) {
+        int a = fine_map[i];
+        if (a >= 0 && a < cur_n) {
+            if (remap[a] < 0) remap[a] = n_out++;
+            out_agg_loc[i] = remap[a];
+        } else {
+            out_agg_loc[i] = -1;
+        }
+    }
+    free(remap);
+    free(fine_map);
+
+    /* Safety fold if disconnected islands still exceeded target_n_agg */
+    if (n_out > target_n_agg && target_n_agg > 0) {
+        for (int i = 0; i < n; ++i) {
+            if (out_agg_loc[i] >= 0) {
+                out_agg_loc[i] = (int)(((int64_t)out_agg_loc[i] * (int64_t)target_n_agg) / (int64_t)n_out);
+                if (out_agg_loc[i] >= target_n_agg) out_agg_loc[i] = target_n_agg - 1;
+            }
+        }
+        n_out = target_n_agg;
+    }
+
+    *out_n_agg = n_out;
+    return 1;
+}
+
+static int flip_bc_lo_to_neumann(int bc) {
+    if (bc == 1) return 4; /* DD -> ND */
+    if (bc == 2) return 3; /* DN -> NN */
+    return bc;
+}
+
+static int flip_bc_hi_to_neumann(int bc) {
+    if (bc == 1) return 2; /* DD -> DN */
+    if (bc == 4) return 3; /* ND -> NN */
+    return bc;
+}
+
+/* Stage 1 of multi-rank UGLMAT setup: canonicalize A_diag + A_offd, build local preconditioner & local aggregates */
+int fds_cpu_geom_pres_dist_setup(
+    int slot_id,
+    int csr_flags,
+    int gauge_row,
+    int row_lo,
+    int n_loc,
+    int n_glob,
+    int n_halo,
+    const int *diag_rp_in,
+    const int *diag_ci_in,
+    const double *diag_val_in,
+    const int *offd_rp_in,
+    const int *offd_ci_in,
+    const double *offd_val_in,
+    const int *halo_gcols_in,
+    int fft_slot,
+    int ibar, int jbar, int kbar,
+    double dxi, double dyi, double dzi,
+    int lbc, int mbc, int nbc,
+    const double *hx_in,
+    const double *hy_in,
+    const double *hz_in,
+    const int *row_ijk_in,
+    int target_agg_loc,
+    int *out_n_agg_loc,
+    int *out_agg_loc)
+{
+    if (out_n_agg_loc) *out_n_agg_loc = 0;
+    int req_mode = fds_cpu_geom_get_solver_mode();
+    if (req_mode == CPU_GEOM_SOLVER_OFF || slot_id < 0 || n_loc < 1 || n_glob <= 1) return 0;
+
+    double t0 = now_sec();
+
+    HostCSR A0;
+    int *diag_pos0 = NULL;
+    if (!host_csr_expand_input(n_loc, csr_flags, diag_rp_in, diag_ci_in, diag_val_in, &A0, &diag_pos0)) {
+        return 0;
+    }
+
+    int n_pos_diag = 0, n_neg_diag = 0;
+    for (int i = 0; i < n_loc; ++i) {
+        double d = A0.val[diag_pos0[i]];
+        if (d > 1.0e-30) n_pos_diag++;
+        else if (d < -1.0e-30) n_neg_diag++;
+    }
+    int negated = 0;
+    if (n_neg_diag == n_loc && n_pos_diag == 0) {
+        negated = 1;
+        for (int k = 0; k < A0.nnz; ++k) A0.val[k] = -A0.val[k];
+    } else if (n_pos_diag != n_loc) {
+        host_csr_free(&A0);
+        free(diag_pos0);
+        return 0;
+    }
+
+    int offd_nnz = (offd_rp_in) ? offd_rp_in[n_loc] : 0;
+    if (offd_nnz < 0 || (offd_nnz > 0 && (!offd_ci_in || !offd_val_in || n_halo <= 0))) {
+        host_csr_free(&A0);
+        free(diag_pos0);
+        return 0;
+    }
+
+    int *offd_rp = (int *)calloc((size_t)(n_loc + 1), sizeof(int));
+    int *offd_ci = (int *)malloc((size_t)(offd_nnz > 0 ? offd_nnz : 1) * sizeof(int));
+    double *offd_val = (double *)malloc((size_t)(offd_nnz > 0 ? offd_nnz : 1) * sizeof(double));
+    int *halo_gcols = (int *)malloc((size_t)(n_halo > 0 ? n_halo : 1) * sizeof(int));
+    double *x_halo = (double *)calloc((size_t)(n_halo > 0 ? n_halo : 1), sizeof(double));
+    if (!offd_rp || !offd_ci || !offd_val || !halo_gcols || !x_halo) {
+        host_csr_free(&A0); free(diag_pos0);
+        free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+        return 0;
+    }
+    if (offd_rp_in) memcpy(offd_rp, offd_rp_in, (size_t)(n_loc + 1) * sizeof(int));
+    if (n_halo > 0 && halo_gcols_in) memcpy(halo_gcols, halo_gcols_in, (size_t)n_halo * sizeof(int));
+    for (int k = 0; k < offd_nnz; ++k) {
+        int c = offd_ci_in[k];
+        double v = offd_val_in[k];
+        if (c < 0 || c >= n_halo || !isfinite(v)) {
+            host_csr_free(&A0); free(diag_pos0);
+            free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+            return 0;
+        }
+        offd_ci[k] = c;
+        offd_val[k] = negated ? -v : v;
+    }
+
+    /* Count active off-rank rows and build 1-ring seam smoother set */
+    uint8_t *in_seam = (uint8_t *)calloc((size_t)n_loc, 1);
+    uint8_t *in_stouch = (uint8_t *)calloc((size_t)n_loc, 1);
+    int n_offd_rows = 0;
+    if (!in_seam || !in_stouch) {
+        host_csr_free(&A0); free(diag_pos0);
+        free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+        free(in_seam); free(in_stouch);
+        return 0;
+    }
+    for (int i = 0; i < n_loc; ++i) {
+        if (offd_rp[i + 1] > offd_rp[i]) {
+            n_offd_rows++;
+            in_seam[i] = 1;
+        }
+    }
+    int *offd_active_rows = (int *)malloc((size_t)(n_offd_rows > 0 ? n_offd_rows : 1) * sizeof(int));
+    if (!offd_active_rows) {
+        host_csr_free(&A0); free(diag_pos0);
+        free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+        free(in_seam); free(in_stouch);
+        return 0;
+    }
+    int op = 0;
+    for (int i = 0; i < n_loc; ++i) {
+        if (offd_rp[i + 1] > offd_rp[i]) offd_active_rows[op++] = i;
+    }
+
+    /* Expand seam by 1 ring in A_diag so seam smoother overlaps smoothly with subdomain interior */
+    memcpy(in_stouch, in_seam, (size_t)n_loc);
+    for (int i = 0; i < n_loc; ++i) {
+        if (!in_seam[i]) continue;
+        for (int k = A0.row_ptr[i]; k < A0.row_ptr[i + 1]; ++k) {
+            in_stouch[A0.col_idx[k]] = 1;
+        }
+    }
+    memcpy(in_seam, in_stouch, (size_t)n_loc);
+    int n_seam = 0;
+    for (int i = 0; i < n_loc; ++i) if (in_seam[i]) n_seam++;
+
+    /* seam_touch = seam U 1-ring in A_diag (support of A_diag * w_seam) */
+    memcpy(in_stouch, in_seam, (size_t)n_loc);
+    for (int i = 0; i < n_loc; ++i) {
+        if (!in_seam[i]) continue;
+        for (int k = A0.row_ptr[i]; k < A0.row_ptr[i + 1]; ++k) {
+            in_stouch[A0.col_idx[k]] = 1;
+        }
+    }
+    int n_seam_touch = 0;
+    for (int i = 0; i < n_loc; ++i) if (in_stouch[i]) n_seam_touch++;
+
+    int *seam_rows = (int *)malloc((size_t)(n_seam > 0 ? n_seam : 1) * sizeof(int));
+    int *seam_touch_rows = (int *)malloc((size_t)(n_seam_touch > 0 ? n_seam_touch : 1) * sizeof(int));
+    double *seam_dinv_l1 = (double *)malloc((size_t)(n_seam > 0 ? n_seam : 1) * sizeof(double));
+    double *seam_res = (double *)calloc((size_t)(n_seam > 0 ? n_seam : 1), sizeof(double));
+    if (!seam_rows || !seam_touch_rows || !seam_dinv_l1 || !seam_res) {
+        host_csr_free(&A0); free(diag_pos0);
+        free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+        free(offd_active_rows); free(in_seam); free(in_stouch);
+        free(seam_rows); free(seam_touch_rows); free(seam_dinv_l1); free(seam_res);
+        return 0;
+    }
+    int sp = 0, stp = 0;
+    for (int i = 0; i < n_loc; ++i) {
+        if (in_seam[i]) {
+            seam_rows[sp] = i;
+            double d_ii = A0.val[diag_pos0[i]];
+            double l1_offd = 0.0;
+            for (int k = offd_rp[i]; k < offd_rp[i + 1]; ++k) l1_offd += fabs(offd_val[k]);
+            /* Baker-Falgout-Kolev-Yang L1-Hybrid-SGS weight: diag + L1(off-rank) -> unconditionally SPD & 1.7x stronger than L1-Jacobi */
+            double denom = d_ii + l1_offd;
+            seam_dinv_l1[sp] = (denom > 1.0e-30) ? (1.0 / denom) : 0.0;
+            sp++;
+        }
+        if (in_stouch[i]) seam_touch_rows[stp++] = i;
+    }
+    free(in_seam);
+    free(in_stouch);
+
+    /* Active rows and average diagonal */
+    double sum_d0 = 0.0;
+    int *act_tmp = (int *)malloc((size_t)n_loc * sizeof(int));
+    if (!act_tmp) {
+        host_csr_free(&A0); free(diag_pos0);
+        free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+        free(offd_active_rows); free(seam_rows); free(seam_touch_rows); free(seam_dinv_l1); free(seam_res);
+        return 0;
+    }
+    int n_act = 0;
+    for (int i = 0; i < n_loc; ++i) {
+        sum_d0 += A0.val[diag_pos0[i]];
+        if ((A0.row_ptr[i + 1] - A0.row_ptr[i]) + (offd_rp[i + 1] - offd_rp[i]) > 1) {
+            act_tmp[n_act++] = i;
+        }
+    }
+    double avg_diag = (n_loc > 0) ? (sum_d0 / (double)n_loc) : 1.0;
+    int is_singular = (csr_flags & CSR_FLAG_SINGULAR) ? 1 : 0;
+    if (gauge_row >= 0 && gauge_row < n_loc) is_singular = 0;
+
+    /* Acquire/reset slot */
+    geom_lock();
+    if (slot_id >= g_slot_cap) {
+        int nc = slot_id + 32;
+        CpuGeomSlot **arr = (CpuGeomSlot **)calloc((size_t)nc, sizeof(CpuGeomSlot *));
+        if (!arr) {
+            geom_unlock();
+            host_csr_free(&A0); free(diag_pos0); free(act_tmp);
+            free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+            free(offd_active_rows); free(seam_rows); free(seam_touch_rows); free(seam_dinv_l1); free(seam_res);
+            return 0;
+        }
+        if (g_slots) {
+            memcpy(arr, g_slots, (size_t)g_slot_cap * sizeof(CpuGeomSlot *));
+            free(g_slots);
+        }
+        g_slots = arr;
+        g_slot_cap = nc;
+    }
+    if (!g_slots[slot_id]) {
+        g_slots[slot_id] = (CpuGeomSlot *)calloc(1, sizeof(CpuGeomSlot));
+    } else {
+        free_cpu_geom_slot(g_slots[slot_id]);
+    }
+    CpuGeomSlot *s = g_slots[slot_id];
+    geom_unlock();
+
+    if (!s) {
+        host_csr_free(&A0); free(diag_pos0); free(act_tmp);
+        free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+        free(offd_active_rows); free(seam_rows); free(seam_touch_rows); free(seam_dinv_l1); free(seam_res);
+        return 0;
+    }
+
+    s->slot_id = slot_id;
+    s->is_ulmat = 0;
+    s->is_dist = 1;
+    s->dist_row_lo = row_lo;
+    s->dist_n_glob = n_glob;
+    s->dist_n_halo = n_halo;
+    s->dist_offd_nnz = offd_nnz;
+    s->dist_halo_gcols = halo_gcols;
+    s->offd_rp = offd_rp;
+    s->offd_ci = offd_ci;
+    s->offd_val = offd_val;
+    s->n_offd_rows = n_offd_rows;
+    s->offd_active_rows = offd_active_rows;
+    s->x_halo = x_halo;
+    s->n_seam = n_seam;
+    s->seam_rows = seam_rows;
+    s->n_seam_touch = n_seam_touch;
+    s->seam_touch_rows = seam_touch_rows;
+    s->seam_dinv_l1 = seam_dinv_l1;
+    s->seam_res = seam_res;
+
+    s->requested_mode = req_mode;
+    s->n = n_loc;
+    s->nnz = A0.nnz;
+    s->negated = negated;
+    s->is_singular = is_singular;
+    s->gauge_row = (gauge_row >= 0 && gauge_row < n_loc) ? gauge_row : -1;
+
+    s->rp64 = A0.row_ptr;
+    s->ci64 = A0.col_idx;
+    s->val64 = A0.val;
+    s->diag_pos64 = diag_pos0;
+    s->dinv64 = (double *)malloc((size_t)n_loc * sizeof(double));
+    s->active_rows = act_tmp;
+    s->n_active = n_act;
+
+    s->x_prev  = (double *)calloc((size_t)n_loc, sizeof(double));
+    s->rhs64   = (double *)calloc((size_t)n_loc, sizeof(double));
+    s->r64     = (double *)calloc((size_t)n_loc, sizeof(double));
+    s->z64     = (double *)calloc((size_t)n_loc, sizeof(double));
+    s->Ap64    = (double *)calloc((size_t)n_loc, sizeof(double));
+    s->dist_r1 = (double *)calloc((size_t)n_loc, sizeof(double));
+    s->dist_w  = (double *)calloc((size_t)n_loc, sizeof(double));
+    int alloc_ok = (s->dinv64 && s->x_prev && s->rhs64 && s->r64 && s->z64 && s->Ap64 && s->dist_r1 && s->dist_w);
+    for (int k = 0; k < FPCG_TRUNC_M; ++k) {
+        s->p_hist[k]  = (double *)calloc((size_t)n_loc, sizeof(double));
+        s->Ap_hist[k] = (double *)calloc((size_t)n_loc, sizeof(double));
+        if (!s->p_hist[k] || !s->Ap_hist[k]) alloc_ok = 0;
+    }
+    if (!alloc_ok) {
+        free_cpu_geom_slot(s);
+        return 0;
+    }
+    for (int i = 0; i < n_loc; ++i) {
+        s->dinv64[i] = 1.0 / s->val64[s->diag_pos64[i]];
+    }
+
+    HostCSR A0_view;
+    A0_view.n = n_loc; A0_view.m = n_loc; A0_view.nnz = s->nnz;
+    A0_view.row_ptr = s->rp64; A0_view.col_idx = s->ci64; A0_view.val = s->val64;
+
+    int built = 0;
+    int lbc_use = lbc, mbc_use = mbc, nbc_use = nbc;
+    if (g_dist_neum && row_ijk_in && ibar >= 3 && jbar >= 3 && kbar >= 3 && n_offd_rows > 0) {
+        int f_offd[6] = { 0, 0, 0, 0, 0, 0 };
+        int f_tot[6]  = { 0, 0, 0, 0, 0, 0 };
+        for (int r = 0; r < n_loc; ++r) {
+            int ix = row_ijk_in[3 * r + 0];
+            int iy = row_ijk_in[3 * r + 1];
+            int iz = row_ijk_in[3 * r + 2];
+            int nb = (ix == 1) + (ix == ibar) + (iy == 1) + (iy == jbar) + (iz == 1) + (iz == kbar);
+            if (nb != 1) continue; /* Only count strict face-interior cells (never 1-cell perpendicular edges) */
+            int f = (ix == 1) ? 0 : ((ix == ibar) ? 1 : ((iy == 1) ? 2 : ((iy == jbar) ? 3 : ((iz == 1) ? 4 : 5))));
+            f_tot[f]++;
+            if (offd_rp[r + 1] > offd_rp[r]) f_offd[f]++;
+        }
+        if (f_tot[0] > 0 && 2 * f_offd[0] >= f_tot[0]) lbc_use = flip_bc_lo_to_neumann(lbc_use);
+        if (f_tot[1] > 0 && 2 * f_offd[1] >= f_tot[1]) lbc_use = flip_bc_hi_to_neumann(lbc_use);
+        if (f_tot[2] > 0 && 2 * f_offd[2] >= f_tot[2]) mbc_use = flip_bc_lo_to_neumann(mbc_use);
+        if (f_tot[3] > 0 && 2 * f_offd[3] >= f_tot[3]) mbc_use = flip_bc_hi_to_neumann(mbc_use);
+        if (f_tot[4] > 0 && 2 * f_offd[4] >= f_tot[4]) nbc_use = flip_bc_lo_to_neumann(nbc_use);
+        if (f_tot[5] > 0 && 2 * f_offd[5] >= f_tot[5]) nbc_use = flip_bc_hi_to_neumann(nbc_use);
+    }
+    s->dist_any_floating = ((lbc_use == 0 || lbc_use == 3) &&
+                            (mbc_use == 0 || mbc_use == 3) &&
+                            (nbc_use == 0 || nbc_use == 3) &&
+                            s->gauge_row < 0) ? 1 : 0;
+    s->dist_all_fft = 0;
+    s->dist_flags_synced = 0;
+
+    if (req_mode == CPU_GEOM_SOLVER_FFT_PCG) {
+        if (setup_fft_schwarz(s, &A0_view, fft_slot, ibar, jbar, kbar,
+                              dxi, dyi, dzi, lbc_use, mbc_use, nbc_use,
+                              hx_in, hy_in, hz_in, row_ijk_in)) {
+            s->active_mode = CPU_GEOM_SOLVER_FFT_PCG;
+            built = 1;
+        } else {
+            s->fft_fell_back = 1;
+        }
+    }
+    if (!built) {
+        if (!build_amg_hierarchy(s, &A0_view, s->diag_pos64, avg_diag)) {
+            free_cpu_geom_slot(s);
+            return 0;
+        }
+        s->active_mode = CPU_GEOM_SOLVER_FP32_AMG;
+    }
+
+    /* Build local aggregates for 2-level global coarse grid (optional; non-fatal if empty) */
+    if (out_agg_loc && out_n_agg_loc && target_agg_loc > 0) {
+        int n_agg_loc = 0;
+        if (build_dist_local_aggregates(&A0_view, s->diag_pos64, s->gauge_row, target_agg_loc,
+                                        out_agg_loc, &n_agg_loc)) {
+            *out_n_agg_loc = n_agg_loc;
+        }
+    }
+
+    s->setup_sec = now_sec() - t0;
+    s->ready = 1;
+    return 1;
+}
+
+/* Stage 2a of multi-rank UGLMAT setup: assemble local contribution to upper triangle of global A_c */
+int fds_cpu_geom_pres_dist_coarse_tri(
+    int slot_id,
+    int n_coarse_glob,
+    const int *row_gagg_in,
+    const int *halo_gagg_in,
+    double *tri_out)
+{
+    geom_lock();
+    CpuGeomSlot *s = (slot_id >= 0 && slot_id < g_slot_cap) ? g_slots[slot_id] : NULL;
+    if (!s || !s->ready || !s->is_dist || n_coarse_glob <= 0 || n_coarse_glob > DIST_COARSE_MAX_N || !row_gagg_in || !tri_out) {
+        geom_unlock();
+        return 0;
+    }
+    geom_unlock();
+
+    const int n = s->n;
+    const int nc = n_coarse_glob;
+    const size_t tri_len = ((size_t)nc * (size_t)(nc + 1)) / 2;
+    memset(tri_out, 0, tri_len * sizeof(double));
+
+    free(s->row_to_gagg);
+    free(s->coarse_rhs);
+    free(s->coarse_sol);
+    s->row_to_gagg = (int *)malloc((size_t)n * sizeof(int));
+    s->coarse_rhs  = (double *)calloc((size_t)nc, sizeof(double));
+    s->coarse_sol  = (double *)calloc((size_t)nc, sizeof(double));
+    if (!s->row_to_gagg || !s->coarse_rhs || !s->coarse_sol) {
+        free(s->row_to_gagg); s->row_to_gagg = NULL;
+        free(s->coarse_rhs);  s->coarse_rhs  = NULL;
+        free(s->coarse_sol);  s->coarse_sol  = NULL;
+        return 0;
+    }
+    memcpy(s->row_to_gagg, row_gagg_in, (size_t)n * sizeof(int));
+    s->coarse_n_glob = nc;
+
+    /* Helper macro: index of (a, b) with a <= b in packed upper triangle */
+    for (int i = 0; i < n; ++i) {
+        int a = row_gagg_in[i];
+        if (a < 0 || a >= nc) continue;
+        for (int k = s->rp64[i]; k < s->rp64[i + 1]; ++k) {
+            int j = s->ci64[k];
+            int b = row_gagg_in[j];
+            if (b < 0 || b >= nc) continue;
+            if (a <= b) {
+                size_t idx = (size_t)a * (size_t)nc - ((size_t)a * (size_t)(a - 1)) / 2 + (size_t)(b - a);
+                tri_out[idx] += s->val64[k];
+            }
+        }
+        for (int k = s->offd_rp[i]; k < s->offd_rp[i + 1]; ++k) {
+            int h = s->offd_ci[k];
+            int b = (halo_gagg_in) ? halo_gagg_in[h] : -1;
+            if (b < 0 || b >= nc) continue;
+            if (a <= b) {
+                size_t idx = (size_t)a * (size_t)nc - ((size_t)a * (size_t)(a - 1)) / 2 + (size_t)(b - a);
+                tri_out[idx] += s->offd_val[k];
+            }
+        }
+    }
+    return 1;
+}
+
+/* Stage 2b of multi-rank UGLMAT setup: factor globally reduced upper triangle of A_c */
+int fds_cpu_geom_pres_dist_coarse_factor(int slot_id, int n_coarse_glob, const double *tri_glob) {
+    geom_lock();
+    CpuGeomSlot *s = (slot_id >= 0 && slot_id < g_slot_cap) ? g_slots[slot_id] : NULL;
+    if (!s || !s->ready || !s->is_dist || n_coarse_glob != s->coarse_n_glob || !tri_glob) {
+        geom_unlock();
+        return 0;
+    }
+    geom_unlock();
+
+    double t0 = now_sec();
+    coarse_ldlt_free(&s->dist_coarse_ldlt);
+    int ok = coarse_ldlt_factor_tri_fp64(&s->dist_coarse_ldlt, n_coarse_glob, tri_glob);
+    s->has_coarse_dist = ok ? 1 : 0;
+    s->setup_sec += (now_sec() - t0);
+
+    if (g_stats && s->dist_row_lo == 0) {
+        fprintf(stderr,
+                " [CPU_GEOM_PRES DIST SETUP slot=%d %s n_loc=%d n_glob=%d n_halo=%d n_seam=%d n_patch=%d bc=(%d,%d,%d) coarse_N=%d(rank=%d) mode=%d seam=%d neum=%d pcg=%d] %.1f ms\n",
+                slot_id,
+                (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG) ? "fft_pcg" : "fp32_amg",
+                s->n, s->dist_n_glob, s->dist_n_halo, s->n_seam, s->n_patch,
+                s->fft_lbc, s->fft_mbc, s->fft_nbc,
+                s->coarse_n_glob, s->dist_coarse_ldlt.rank,
+                g_dist_mode, g_dist_seam, g_dist_neum, g_dist_pcg, s->setup_sec * 1e3);
+    }
+    return ok;
+}
+
+/* Overlapped distributed exact FP64 SpMV: y_loc = A_diag * x_loc + A_offd * x_halo */
+static void spmv_dist_fp64(
+    CpuGeomSlot *s,
+    const double * __restrict__ x_loc,
+    double * __restrict__ y_loc,
+    fds_geom_halo_start_fn halo_start,
+    fds_geom_halo_wait_fn halo_wait)
+{
+    if (halo_start) halo_start(s->slot_id, x_loc);
+    spmv_fp64(s->n, s->rp64, s->ci64, s->val64, x_loc, y_loc);
+    if (halo_wait) {
+        halo_wait(s->slot_id, s->x_halo);
+        if (s->dist_n_halo > 0) {
+            const int nr = s->n_offd_rows;
+            const int * __restrict__ orows = s->offd_active_rows;
+            const int * __restrict__ orp = s->offd_rp;
+            const int * __restrict__ oci = s->offd_ci;
+            const double * __restrict__ oval = s->offd_val;
+            const double * __restrict__ xh = s->x_halo;
+            for (int q = 0; q < nr; ++q) {
+                int i = orows[q];
+                double acc = 0.0;
+                for (int k = orp[i]; k < orp[i + 1]; ++k) acc += oval[k] * xh[oci[k]];
+                y_loc[i] += acc;
+            }
+        }
+    }
+}
+
+/* Apply local subdomain preconditioner (FFT-Schwarz or FP32-AMG) on A_diag */
+static void apply_local_diag_precond(CpuGeomSlot *s, const double *r_in, double *z_out, double r_norm) {
+    if (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG && s->has_fft_pc) {
+        apply_fft_schwarz_cpu(s, r_in, z_out);
+    } else {
+        apply_amg_precond_cpu(s, r_in, z_out, r_norm);
+    }
+}
+
+/* Symmetric distributed seam-smoothed fine solver: S -> M_diag -> S^T */
+static void apply_dist_fine_with_seam(
+    CpuGeomSlot *s,
+    const double *r_in,
+    double *w_out,
+    double r_norm,
+    fds_geom_halo_start_fn halo_start,
+    fds_geom_halo_wait_fn halo_wait)
+{
+    const int n = s->n;
+    if (g_dist_seam <= 0 || s->n_seam <= 0 || s->dist_n_halo <= 0) {
+        apply_local_diag_precond(s, r_in, w_out, r_norm);
+        return;
+    }
+
+    const int ns = s->n_seam;
+    const int nst = s->n_seam_touch;
+    const int * __restrict__ srows = s->seam_rows;
+    const int * __restrict__ strows = s->seam_touch_rows;
+    const double * __restrict__ sdinv = s->seam_dinv_l1;
+    const int * __restrict__ rp = s->rp64;
+    const int * __restrict__ ci = s->ci64;
+    const double * __restrict__ val = s->val64;
+    const int * __restrict__ orp = s->offd_rp;
+    const int * __restrict__ oci = s->offd_ci;
+    const double * __restrict__ oval = s->offd_val;
+
+    /* Step 1: Forward L1-Hybrid-SGS pre-smooth on seam rows from w = 0 (sw=0 needs ZERO halo exchange!) */
+    memset(w_out, 0, (size_t)n * sizeof(double));
+    for (int p = 0; p < ns; ++p) {
+        int i = srows[p];
+        double ax = 0.0;
+        for (int k = rp[i]; k < rp[i + 1]; ++k) ax += val[k] * w_out[ci[k]];
+        w_out[i] += sdinv[p] * (r_in[i] - ax);
+    }
+    for (int sw = 1; sw < g_dist_seam; ++sw) {
+        if (halo_start) halo_start(s->slot_id, w_out);
+        if (halo_wait)  halo_wait(s->slot_id, s->x_halo);
+        for (int p = 0; p < ns; ++p) {
+            int i = srows[p];
+            double ax = 0.0;
+            for (int k = rp[i]; k < rp[i + 1]; ++k) ax += val[k] * w_out[ci[k]];
+            for (int k = orp[i]; k < orp[i + 1]; ++k) ax += oval[k] * s->x_halo[oci[k]];
+            w_out[i] += sdinv[p] * (r_in[i] - ax);
+        }
+    }
+
+    /* Residual r_tmp = r_in - A * w_out (only seam_touch_rows differ from r_in; overlaps local compute with halo!) */
+    if (halo_start) halo_start(s->slot_id, w_out);
+    double *r_tmp = s->dist_r1;
+    memcpy(r_tmp, r_in, (size_t)n * sizeof(double));
+    for (int q = 0; q < nst; ++q) {
+        int i = strows[q];
+        double ax = 0.0;
+        for (int k = rp[i]; k < rp[i + 1]; ++k) ax += val[k] * w_out[ci[k]];
+        r_tmp[i] = r_in[i] - ax;
+    }
+    if (halo_wait) halo_wait(s->slot_id, s->x_halo);
+    for (int q = 0; q < s->n_offd_rows; ++q) {
+        int i = s->offd_active_rows[q];
+        double ax = 0.0;
+        for (int k = orp[i]; k < orp[i + 1]; ++k) ax += oval[k] * s->x_halo[oci[k]];
+        r_tmp[i] -= ax;
+    }
+
+    /* Step 2: Local subdomain solve on A_diag */
+    double *dw = s->dist_w;
+    apply_local_diag_precond(s, r_tmp, dw, r_norm);
+    for (int i = 0; i < n; ++i) w_out[i] += dw[i];
+
+    /* Step 3: Backward L1-Hybrid-SGS post-smooth on seam rows (exact transpose of Step 1 -> strictly SPD!) */
+    for (int sw = 0; sw < g_dist_seam; ++sw) {
+        if (halo_start) halo_start(s->slot_id, w_out);
+        if (halo_wait)  halo_wait(s->slot_id, s->x_halo);
+        for (int p = ns - 1; p >= 0; --p) {
+            int i = srows[p];
+            double ax = 0.0;
+            for (int k = rp[i]; k < rp[i + 1]; ++k) ax += val[k] * w_out[ci[k]];
+            for (int k = orp[i]; k < orp[i + 1]; ++k) ax += oval[k] * s->x_halo[oci[k]];
+            w_out[i] += sdinv[p] * (r_in[i] - ax);
+        }
+    }
+}
+
+/* Symmetric global coarse solve: z_c = P_c A_c^{-1} P_c^T r */
+static void apply_dist_coarse_only(
+    CpuGeomSlot *s,
+    const double *r_in,
+    double *ec_out,
+    fds_geom_allreduce_sum_fn allreduce_sum)
+{
+    const int n = s->n;
+    const int nc = s->coarse_n_glob;
+    const int *gagg = s->row_to_gagg;
+    double *rc = s->coarse_rhs;
+    memset(rc, 0, (size_t)nc * sizeof(double));
+    for (int i = 0; i < n; ++i) {
+        int a = gagg[i];
+        if (a >= 0) rc[a] += r_in[i];
+    }
+    allreduce_sum(s->slot_id, nc, rc);
+    coarse_ldlt_solve_fp64(&s->dist_coarse_ldlt, rc, ec_out);
+}
+
+static void apply_dist_precond_cpu(
+    CpuGeomSlot *s,
+    const double *r_in,
+    double *z_out,
+    double r_norm,
+    fds_geom_halo_start_fn halo_start,
+    fds_geom_halo_wait_fn halo_wait,
+    fds_geom_allreduce_sum_fn allreduce_sum)
+{
+    const int n = s->n;
+    if (!s->has_coarse_dist || (g_dist_mode == 2 && !s->dist_any_floating)) {
+        apply_dist_fine_with_seam(s, r_in, z_out, r_norm, halo_start, halo_wait);
+        return;
+    }
+
+    const int *gagg = s->row_to_gagg;
+    double *ec = s->coarse_sol;
+
+    if (g_dist_mode == 1 || g_dist_mode == 2) {
+        /* Additive 2-level Schwarz + symmetric seam smoother (ZERO extra full SpMVs) */
+        apply_dist_coarse_only(s, r_in, ec, allreduce_sum);
+        apply_dist_fine_with_seam(s, r_in, z_out, r_norm, halo_start, halo_wait);
+        for (int i = 0; i < n; ++i) {
+            int a = gagg[i];
+            if (a >= 0) z_out[i] += ec[a];
+        }
+    } else {
+        /* Symmetric Hybrid Multiplicative 2-level V-cycle: Coarse -> Fine(Seam+Local) -> Coarse */
+        apply_dist_coarse_only(s, r_in, ec, allreduce_sum);
+        for (int i = 0; i < n; ++i) {
+            int a = gagg[i];
+            z_out[i] = (a >= 0) ? ec[a] : 0.0;
+        }
+        spmv_dist_fp64(s, z_out, s->Ap64, halo_start, halo_wait);
+        for (int i = 0; i < n; ++i) s->Ap64[i] = r_in[i] - s->Ap64[i];
+
+        /* Use dist_w? Careful: apply_dist_fine_with_seam uses dist_r1 & dist_w internally!
+           So pass s->Ap64 as r_in and write fine correction into a safe vector (reuse z_out? No, need z_out!).
+           Accumulate z_c in s->Ap64? Better: store fine correction in s->rhs64? No, rhs64 holds global rhs!
+           Save z_c implicitly via ec[gagg[i]] (zero extra vector!) and write fine correction directly into z_out! */
+        apply_dist_fine_with_seam(s, s->Ap64, z_out, r_norm, halo_start, halo_wait);
+        for (int i = 0; i < n; ++i) {
+            int a = gagg[i];
+            if (a >= 0) z_out[i] += ec[a];
+        }
+        /* Post-coarse projection for exact symmetry */
+        spmv_dist_fp64(s, z_out, s->Ap64, halo_start, halo_wait);
+        for (int i = 0; i < n; ++i) s->Ap64[i] = r_in[i] - s->Ap64[i];
+        apply_dist_coarse_only(s, s->Ap64, ec, allreduce_sum);
+        for (int i = 0; i < n; ++i) {
+            int a = gagg[i];
+            if (a >= 0) z_out[i] += ec[a];
+        }
+    }
+}
+
+static void project_zero_mean_dist(const CpuGeomSlot *s, double *v, fds_geom_allreduce_sum_fn allreduce_sum) {
+    if (!s->is_singular) return;
+    double buf[2] = { 0.0, (double)s->n_active };
+    for (int a = 0; a < s->n_active; ++a) buf[0] += v[s->active_rows[a]];
+    allreduce_sum(s->slot_id, 2, buf);
+    if (buf[1] > 0.5) {
+        double mean = buf[0] / buf[1];
+        for (int a = 0; a < s->n_active; ++a) v[s->active_rows[a]] -= mean;
+    }
+}
+
+int fds_cpu_geom_pres_dist_solve(
+    int slot_id,
+    int n_loc,
+    const double *rhs_in,
+    double *x_out,
+    fds_geom_halo_start_fn halo_start,
+    fds_geom_halo_wait_fn halo_wait,
+    fds_geom_allreduce_sum_fn allreduce_sum)
+{
+    if (fds_cpu_geom_get_solver_mode() == CPU_GEOM_SOLVER_OFF) return 0;
+    if (!allreduce_sum) return 0;
+
+    geom_lock();
+    CpuGeomSlot *s = (slot_id >= 0 && slot_id < g_slot_cap) ? g_slots[slot_id] : NULL;
+    if (!s || !s->ready || !s->is_dist || s->n != n_loc) {
+        geom_unlock();
+        return 0;
+    }
+    geom_unlock();
+
+    double t0 = now_sec();
+    const int n = n_loc;
+
+    /* One-time collective sync of cross-rank dispatch flags so every rank takes identical code paths */
+    if (!s->dist_flags_synced) {
+        double sync_f[2] = {
+            (double)s->dist_any_floating,
+            (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG && s->has_fft_pc) ? 0.0 : 1.0
+        };
+        allreduce_sum(slot_id, 2, sync_f);
+        s->dist_any_floating = (sync_f[0] > 0.5) ? 1 : 0;
+        s->dist_all_fft      = (sync_f[1] < 0.5) ? 1 : 0;
+        s->dist_flags_synced = 1;
+    }
+
+    double *rhs = s->rhs64;
+    if (s->negated) {
+        for (int i = 0; i < n; ++i) rhs[i] = -rhs_in[i];
+    } else {
+        memcpy(rhs, rhs_in, (size_t)n * sizeof(double));
+    }
+    if (s->is_singular) project_zero_mean_dist(s, rhs, allreduce_sum);
+
+    double b_norm2 = dot_fp64(n, rhs, rhs);
+    allreduce_sum(slot_id, 1, &b_norm2);
+    double b_norm = sqrt(b_norm2);
+    if (!isfinite(b_norm)) {
+        memset(x_out, 0, (size_t)n * sizeof(double));
+        return 0;
+    }
+    if (b_norm <= 1.0e-300) {
+        memset(x_out, 0, (size_t)n * sizeof(double));
+        memset(s->x_prev, 0, (size_t)n * sizeof(double));
+        s->solve_calls++;
+        s->solve_sec += (now_sec() - t0);
+        return 1;
+    }
+
+    /* Warm start from persistent x_prev */
+    double *x = x_out;
+    memcpy(x, s->x_prev, (size_t)n * sizeof(double));
+    if (s->is_singular) project_zero_mean_dist(s, x, allreduce_sum);
+
+    spmv_dist_fp64(s, x, s->Ap64, halo_start, halo_wait);
+    double r_norm2 = 0.0;
+    for (int i = 0; i < n; ++i) {
+        double ri = rhs[i] - s->Ap64[i];
+        s->r64[i] = ri;
+        r_norm2 += ri * ri;
+    }
+    allreduce_sum(slot_id, 1, &r_norm2);
+    double r_norm = sqrt(r_norm2);
+    const double target = g_tol * b_norm;
+
+    if (!isfinite(r_norm) || r_norm > 1.5 * b_norm) {
+        memset(x, 0, (size_t)n * sizeof(double));
+        memcpy(s->r64, rhs, (size_t)n * sizeof(double));
+        r_norm = b_norm;
+    }
+
+    int it = 0;
+    int hist_len = 0;
+    int hist_pos = 0;
+    const int max_it = g_max_iter;
+    double t_pre_acc = 0.0, t_spmv_acc = 0.0;
+
+    /* Fast exact linear FP64 PCG path when all ranks use symmetric FFT-Schwarz (2 Allreduces/iter, full Krylov optimality) */
+    const int use_lin_pcg = (g_dist_pcg && s->dist_all_fft);
+    if (use_lin_pcg && r_norm > target) {
+        double * __restrict__ p_cg  = s->p_hist[0];
+        double * __restrict__ Ap_cg = s->Ap_hist[0];
+        double * __restrict__ z_cg  = s->z64;
+        double * __restrict__ r64   = s->r64;
+
+        double tp0 = now_sec();
+        apply_dist_precond_cpu(s, r64, z_cg, r_norm, halo_start, halo_wait, allreduce_sum);
+        if (s->is_singular) project_zero_mean_dist(s, z_cg, allreduce_sum);
+        t_pre_acc += (now_sec() - tp0);
+
+        double rz = dot_fp64(n, r64, z_cg);
+        allreduce_sum(slot_id, 1, &rz);
+        if (isfinite(rz) && rz > 1.0e-300) {
+            memcpy(p_cg, z_cg, (size_t)n * sizeof(double));
+            while (r_norm > target && it < max_it) {
+                double ts0 = now_sec();
+                spmv_dist_fp64(s, p_cg, Ap_cg, halo_start, halo_wait);
+                t_spmv_acc += (now_sec() - ts0);
+
+                double d3[3] = { 0.0, 0.0, 0.0 };
+                for (int i = 0; i < n; ++i) {
+                    double api = Ap_cg[i];
+                    d3[0] += p_cg[i] * api;
+                    d3[1] += r64[i] * api;
+                    d3[2] += api * api;
+                }
+                allreduce_sum(slot_id, 3, d3);
+                double pAp = d3[0];
+                if (!isfinite(pAp) || pAp <= 1.0e-300) break;
+
+                double alpha = rz / pAp;
+                for (int i = 0; i < n; ++i) {
+                    x[i]   += alpha * p_cg[i];
+                    r64[i] -= alpha * Ap_cg[i];
+                }
+                it++;
+
+                double rn2_est = r_norm * r_norm - 2.0 * alpha * d3[1] + alpha * alpha * d3[2];
+                if (rn2_est <= 4.0 * target * target || (it % 25) == 0 || it >= max_it) {
+                    if (s->is_singular) project_zero_mean_dist(s, x, allreduce_sum);
+                    double ts1 = now_sec();
+                    spmv_dist_fp64(s, x, s->Ap64, halo_start, halo_wait);
+                    t_spmv_acc += (now_sec() - ts1);
+                    double tr2 = 0.0;
+                    for (int i = 0; i < n; ++i) {
+                        double ri = rhs[i] - s->Ap64[i];
+                        r64[i] = ri;
+                        tr2 += ri * ri;
+                    }
+                    allreduce_sum(slot_id, 1, &tr2);
+                    r_norm = sqrt(tr2);
+                    if (r_norm <= target || it >= max_it) break;
+                }
+
+                double tp1 = now_sec();
+                apply_dist_precond_cpu(s, r64, z_cg, r_norm, halo_start, halo_wait, allreduce_sum);
+                if (s->is_singular) project_zero_mean_dist(s, z_cg, allreduce_sum);
+                t_pre_acc += (now_sec() - tp1);
+
+                double d2[2] = { 0.0, 0.0 };
+                for (int i = 0; i < n; ++i) {
+                    double ri = r64[i];
+                    d2[0] += ri * z_cg[i];
+                    d2[1] += ri * ri;
+                }
+                allreduce_sum(slot_id, 2, d2);
+                double rz_new = d2[0];
+                r_norm = sqrt(d2[1]);
+                if (r_norm <= target) {
+                    if (s->is_singular) project_zero_mean_dist(s, x, allreduce_sum);
+                    double ts1 = now_sec();
+                    spmv_dist_fp64(s, x, s->Ap64, halo_start, halo_wait);
+                    t_spmv_acc += (now_sec() - ts1);
+                    double tr2 = 0.0;
+                    for (int i = 0; i < n; ++i) {
+                        double ri = rhs[i] - s->Ap64[i];
+                        r64[i] = ri;
+                        tr2 += ri * ri;
+                    }
+                    allreduce_sum(slot_id, 1, &tr2);
+                    r_norm = sqrt(tr2);
+                    if (r_norm <= target) break;
+                }
+                if (!isfinite(rz_new) || rz_new <= 1.0e-300) break;
+                double beta = rz_new / rz;
+                for (int i = 0; i < n; ++i) p_cg[i] = z_cg[i] + beta * p_cg[i];
+                rz = rz_new;
+            }
+        }
+    }
+
+    while (r_norm > target && it < max_it) {
+        /* 1. Preconditioner: z = M^{-1} r */
+        double tp0 = now_sec();
+        apply_dist_precond_cpu(s, s->r64, s->z64, r_norm, halo_start, halo_wait, allreduce_sum);
+        if (s->is_singular) project_zero_mean_dist(s, s->z64, allreduce_sum);
+        t_pre_acc += (now_sec() - tp0);
+
+        /* 2. Fused Flexible PCG (Notay 2000) truncated A-orthogonalization (m = 4) */
+        double * __restrict__ p_cur = s->p_hist[hist_pos];
+        const double * __restrict__ z = s->z64;
+        if (hist_len == 0) {
+            memcpy(p_cur, z, (size_t)n * sizeof(double));
+        } else if (hist_len == 1) {
+            int i0 = (hist_pos - 1 + FPCG_TRUNC_M) % FPCG_TRUNC_M;
+            const double * __restrict__ Ap0 = s->Ap_hist[i0];
+            const double * __restrict__ p0  = s->p_hist[i0];
+            double d_buf[1] = { 0.0 };
+            for (int i = 0; i < n; ++i) d_buf[0] += z[i] * Ap0[i];
+            allreduce_sum(slot_id, 1, d_buf);
+            double b0 = -d_buf[0] / s->pAp_hist[i0];
+            for (int i = 0; i < n; ++i) p_cur[i] = z[i] + b0 * p0[i];
+        } else if (hist_len == 2) {
+            int i0 = (hist_pos - 1 + FPCG_TRUNC_M) % FPCG_TRUNC_M;
+            int i1 = (hist_pos - 2 + FPCG_TRUNC_M) % FPCG_TRUNC_M;
+            const double * __restrict__ Ap0 = s->Ap_hist[i0];
+            const double * __restrict__ Ap1 = s->Ap_hist[i1];
+            const double * __restrict__ p0  = s->p_hist[i0];
+            const double * __restrict__ p1  = s->p_hist[i1];
+            double d_buf[2] = { 0.0, 0.0 };
+            for (int i = 0; i < n; ++i) {
+                double zi = z[i];
+                d_buf[0] += zi * Ap0[i];
+                d_buf[1] += zi * Ap1[i];
+            }
+            allreduce_sum(slot_id, 2, d_buf);
+            double b0 = -d_buf[0] / s->pAp_hist[i0];
+            double b1 = -d_buf[1] / s->pAp_hist[i1];
+            for (int i = 0; i < n; ++i) p_cur[i] = z[i] + b0 * p0[i] + b1 * p1[i];
+        } else {
+            int i0 = (hist_pos - 1 + FPCG_TRUNC_M) % FPCG_TRUNC_M;
+            int i1 = (hist_pos - 2 + FPCG_TRUNC_M) % FPCG_TRUNC_M;
+            int i2 = (hist_pos - 3 + FPCG_TRUNC_M) % FPCG_TRUNC_M;
+            const double * __restrict__ Ap0 = s->Ap_hist[i0];
+            const double * __restrict__ Ap1 = s->Ap_hist[i1];
+            const double * __restrict__ Ap2 = s->Ap_hist[i2];
+            const double * __restrict__ p0  = s->p_hist[i0];
+            const double * __restrict__ p1  = s->p_hist[i1];
+            const double * __restrict__ p2  = s->p_hist[i2];
+            double d_buf[3] = { 0.0, 0.0, 0.0 };
+            for (int i = 0; i < n; ++i) {
+                double zi = z[i];
+                d_buf[0] += zi * Ap0[i];
+                d_buf[1] += zi * Ap1[i];
+                d_buf[2] += zi * Ap2[i];
+            }
+            allreduce_sum(slot_id, 3, d_buf);
+            double b0 = -d_buf[0] / s->pAp_hist[i0];
+            double b1 = -d_buf[1] / s->pAp_hist[i1];
+            double b2 = -d_buf[2] / s->pAp_hist[i2];
+            for (int i = 0; i < n; ++i) p_cur[i] = z[i] + b0 * p0[i] + b1 * p1[i] + b2 * p2[i];
+        }
+
+        /* 3. Exact distributed FP64 Ap = A * p_cur */
+        double * __restrict__ Ap_cur = s->Ap_hist[hist_pos];
+        double ts0 = now_sec();
+        spmv_dist_fp64(s, p_cur, Ap_cur, halo_start, halo_wait);
+        t_spmv_acc += (now_sec() - ts0);
+
+        double dots[2] = { 0.0, 0.0 };
+        double * __restrict__ r64 = s->r64;
+        for (int i = 0; i < n; ++i) {
+            double pi = p_cur[i];
+            dots[0] += pi * Ap_cur[i];
+            dots[1] += pi * r64[i];
+        }
+        allreduce_sum(slot_id, 2, dots);
+        double pAp = dots[0];
+        double pr  = dots[1];
+        if (pAp <= 1.0e-300 || !isfinite(pAp) || !isfinite(pr)) {
+            if (hist_len == 0) break;
+            hist_len = 0;
+            it++;
+            continue;
+        }
+
+        double alpha = pr / pAp;
+        s->pAp_hist[hist_pos] = pAp;
+
+        double rn2 = 0.0;
+        for (int i = 0; i < n; ++i) {
+            x[i] += alpha * p_cur[i];
+            double ri = r64[i] - alpha * Ap_cur[i];
+            r64[i] = ri;
+            rn2 += ri * ri;
+        }
+        allreduce_sum(slot_id, 1, &rn2);
+        r_norm = sqrt(rn2);
+        it++;
+
+        hist_pos = (hist_pos + 1) % FPCG_TRUNC_M;
+        if (hist_len < FPCG_TRUNC_M - 1) hist_len++;
+
+        if (r_norm <= target || (it % 25) == 0) {
+            if (s->is_singular) project_zero_mean_dist(s, x, allreduce_sum);
+            spmv_dist_fp64(s, x, s->Ap64, halo_start, halo_wait);
+            double tr2 = 0.0;
+            for (int i = 0; i < n; ++i) {
+                double ri = rhs[i] - s->Ap64[i];
+                s->r64[i] = ri;
+                tr2 += ri * ri;
+            }
+            allreduce_sum(slot_id, 1, &tr2);
+            r_norm = sqrt(tr2);
+            if (r_norm <= target) break;
+        }
+    }
+
+    if (s->is_singular) project_zero_mean_dist(s, x, allreduce_sum);
+    double rel_res = r_norm / b_norm;
+    const double strict_accept = (10.0 * g_tol > 1.0e-11) ? (10.0 * g_tol) : 1.0e-11;
+
+    /* Exact distributed FP64 Jacobi-CG rescue pass if stalled */
+    if (!isfinite(rel_res) || rel_res > strict_accept) {
+        if (!isfinite(rel_res)) {
+            memset(x, 0, (size_t)n * sizeof(double));
+            memcpy(s->r64, rhs, (size_t)n * sizeof(double));
+            r_norm = b_norm;
+        }
+        double *p_cg = s->p_hist[0];
+        double *z_cg = s->z64;
+        double *Ap_cg = s->Ap64;
+        for (int i = 0; i < n; ++i) z_cg[i] = s->r64[i] * s->dinv64[i];
+        if (s->is_singular) project_zero_mean_dist(s, z_cg, allreduce_sum);
+        memcpy(p_cg, z_cg, (size_t)n * sizeof(double));
+        double rz = dot_fp64(n, s->r64, z_cg);
+        allreduce_sum(slot_id, 1, &rz);
+        int rescue_max = (2 * s->dist_n_glob < 2000) ? (2 * s->dist_n_glob) : 2000;
+        if (rescue_max < 200) rescue_max = 200;
+
+        for (int rit = 0; rit < rescue_max && r_norm > target && isfinite(rz) && rz > 1.0e-300; ++rit) {
+            spmv_dist_fp64(s, p_cg, Ap_cg, halo_start, halo_wait);
+            double pAp = dot_fp64(n, p_cg, Ap_cg);
+            allreduce_sum(slot_id, 1, &pAp);
+            if (!isfinite(pAp) || pAp <= 1.0e-300) break;
+            double alpha = rz / pAp;
+            double rn2 = 0.0;
+            for (int i = 0; i < n; ++i) {
+                x[i] += alpha * p_cg[i];
+                double ri = s->r64[i] - alpha * Ap_cg[i];
+                s->r64[i] = ri;
+                rn2 += ri * ri;
+            }
+            allreduce_sum(slot_id, 1, &rn2);
+            r_norm = sqrt(rn2);
+            it++;
+            if (r_norm <= target) break;
+            for (int i = 0; i < n; ++i) z_cg[i] = s->r64[i] * s->dinv64[i];
+            if (s->is_singular) project_zero_mean_dist(s, z_cg, allreduce_sum);
+            double rz_new = dot_fp64(n, s->r64, z_cg);
+            allreduce_sum(slot_id, 1, &rz_new);
+            if (!isfinite(rz_new) || rz_new <= 1.0e-300) break;
+            double beta = rz_new / rz;
+            for (int i = 0; i < n; ++i) p_cg[i] = z_cg[i] + beta * p_cg[i];
+            rz = rz_new;
+        }
+        if (s->is_singular) project_zero_mean_dist(s, x, allreduce_sum);
+        spmv_dist_fp64(s, x, s->Ap64, halo_start, halo_wait);
+        double tr2 = 0.0;
+        for (int i = 0; i < n; ++i) {
+            double ri = rhs[i] - s->Ap64[i];
+            s->r64[i] = ri;
+            tr2 += ri * ri;
+        }
+        allreduce_sum(slot_id, 1, &tr2);
+        r_norm = sqrt(tr2);
+        rel_res = r_norm / b_norm;
+    }
+
+    const double hard_fail = (100.0 * g_tol > 1.0e-10) ? (100.0 * g_tol) : 1.0e-10;
+    if (!isfinite(rel_res) || rel_res > hard_fail) {
+        if (s->dist_row_lo == 0) {
+            fprintf(stderr, " WARNING(cpu_geom_pres dist): slot=%d did not converge (it=%d, rel_res=%.2e, tol=%.2e); falling back.\n",
+                    slot_id, it, rel_res, g_tol);
+        }
+        return 0;
+    }
+
+    memcpy(s->x_prev, x, (size_t)n * sizeof(double));
+    s->solve_calls++;
+    s->total_iters += it;
+    s->solve_sec += (now_sec() - t0);
+    s->precond_sec += t_pre_acc;
+    s->spmv_sec += t_spmv_acc;
+    if (rel_res > s->max_rel_res) s->max_rel_res = rel_res;
+    return 1;
+}
+
+/* ============================================================================
  * Fallback CSR Export & Lifecycle Cleanup
  * ============================================================================ */
 
@@ -3042,7 +4511,7 @@ int fds_cpu_geom_pres_get_csr_info(int slot_id, int *out_n, int *out_nnz) {
         return 0;
     }
     if (out_n) *out_n = s->n;
-    if (out_nnz) *out_nnz = s->nnz;
+    if (out_nnz) *out_nnz = s->nnz + (s->is_dist ? s->dist_offd_nnz : 0);
     geom_unlock();
     return 1;
 }
@@ -3054,12 +4523,30 @@ int fds_cpu_geom_pres_get_csr_data(int slot_id, int *out_rp, int *out_ci, double
         geom_unlock();
         return 0;
     }
-    memcpy(out_rp, s->rp64, (size_t)(s->n + 1) * sizeof(int));
-    memcpy(out_ci, s->ci64, (size_t)s->nnz * sizeof(int));
-    if (s->negated) {
-        for (int k = 0; k < s->nnz; ++k) out_val[k] = -s->val64[k];
+    if (!s->is_dist) {
+        memcpy(out_rp, s->rp64, (size_t)(s->n + 1) * sizeof(int));
+        memcpy(out_ci, s->ci64, (size_t)s->nnz * sizeof(int));
+        if (s->negated) {
+            for (int k = 0; k < s->nnz; ++k) out_val[k] = -s->val64[k];
+        } else {
+            memcpy(out_val, s->val64, (size_t)s->nnz * sizeof(double));
+        }
     } else {
-        memcpy(out_val, s->val64, (size_t)s->nnz * sizeof(double));
+        int pos = 0;
+        out_rp[0] = 0;
+        for (int i = 0; i < s->n; ++i) {
+            for (int k = s->rp64[i]; k < s->rp64[i + 1]; ++k) {
+                out_ci[pos]  = s->dist_row_lo + s->ci64[k];
+                out_val[pos] = s->negated ? -s->val64[k] : s->val64[k];
+                pos++;
+            }
+            for (int k = s->offd_rp[i]; k < s->offd_rp[i + 1]; ++k) {
+                out_ci[pos]  = s->dist_halo_gcols[s->offd_ci[k]];
+                out_val[pos] = s->negated ? -s->offd_val[k] : s->offd_val[k];
+                pos++;
+            }
+            out_rp[i + 1] = pos;
+        }
     }
     geom_unlock();
     return 1;
