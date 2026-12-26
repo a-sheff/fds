@@ -2201,12 +2201,11 @@ END SUBROUTINE SPECIES_ADVECTION_PART_1_NEW
 
 SUBROUTINE SPECIES_ADVECTION_PART_2(N,DP,R_H_G,U_DOT_DEL_RHO_Z)
 
-USE PHYSICAL_FUNCTIONS, ONLY: GET_SENSIBLE_ENTHALPY_Z
 INTEGER, INTENT(IN) :: N
 REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:) :: DP,R_H_G,U_DOT_DEL_RHO_Z
 REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:,:,:,:) :: FX_ZZ,FY_ZZ,FZ_ZZ
-REAL(EB) :: UN,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,RHO_Z_F,U_DEL_Z,H_S,RHO_Z_C
-INTEGER :: IC,I,J,K,IW
+REAL(EB) :: UN,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,RHO_Z_F,U_DEL_Z,H_S,RHO_Z_C,RCON_N,RDY_J,RDZ_K,TMP_C
+INTEGER :: IC,I,J,K,IW,ITG
 TYPE(SPECIES_MIXTURE_TYPE), POINTER :: SM
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -2269,34 +2268,76 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
 
 ENDDO WALL_LOOP
 
-!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,IC,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,RHO_Z_C,U_DEL_Z,H_S) IF(IBAR*JBAR*KBAR>=16384)
+RCON_N = SM%RCON
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,IC,ITG,RDY_J,RDZ_K,TMP_C,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,RHO_Z_C,U_DEL_Z,H_S) &
+!$OMP& IF(IBAR*JBAR*KBAR>=16384)
 DO K=1,KBAR
+   RDZ_K = RDZ(K)
    DO J=1,JBAR
-      DO I=1,IBAR
-         IC = CELL_INDEX(I,J,K)
-         IF (CELL(IC)%SOLID) THEN
-            IF (U_DOT_DEL_RHO_Z(I,J,K)/=0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
-            CYCLE
-         ENDIF
-         RHO_Z_C = RHOP(I,J,K)*ZZP(I,J,K,N)
-         DU_P = 0._EB
-         DU_M = 0._EB
-         DV_P = 0._EB
-         DV_M = 0._EB
-         DW_P = 0._EB
-         DW_M = 0._EB
-         IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_ZZ(I,J,K,N)   - RHO_Z_C)*UU(I,J,K)*R(I)
-         IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_ZZ(I-1,J,K,N) - RHO_Z_C)*UU(I-1,J,K)*R(I-1)
-         IF (CELL(IC)%WALL_INDEX( 2)==0) DV_P = (FY_ZZ(I,J,K,N)   - RHO_Z_C)*VV(I,J,K)
-         IF (CELL(IC)%WALL_INDEX(-2)==0) DV_M = (FY_ZZ(I,J-1,K,N) - RHO_Z_C)*VV(I,J-1,K)
-         IF (CELL(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_ZZ(I,J,K,N)   - RHO_Z_C)*WW(I,J,K)
-         IF (CELL(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_ZZ(I,J,K-1,N) - RHO_Z_C)*WW(I,J,K-1)
-         U_DEL_Z = U_DOT_DEL_RHO_Z(I,J,K) + (DU_P-DU_M)*RDX(I)*RRN(I) + (DV_P-DV_M)*RDY(J) + (DW_P-DW_M)*RDZ(K)
-         IF (U_DOT_DEL_RHO_Z(I,J,K)/=0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
-         CALL GET_SENSIBLE_ENTHALPY_Z(N,TMP(I,J,K),H_S)
-         DP(I,J,K) = DP(I,J,K) + (SM%RCON/RSUM(I,J,K) - H_S*R_H_G(I,J,K))* &
-                     ( DEL_RHO_D_DEL_Z(I,J,K,N) - U_DEL_Z )/RHOP(I,J,K)
-      ENDDO
+      RDY_J = RDY(J)
+      IF (.NOT.CYLINDRICAL) THEN
+         DO I=1,IBAR
+            IC = CELL_INDEX(I,J,K)
+            IF (IC == 0) THEN
+               RHO_Z_C = RHOP(I,J,K)*ZZP(I,J,K,N)
+               DU_P = (FX_ZZ(I,J,K,N)   - RHO_Z_C)*UU(I,J,K)
+               DU_M = (FX_ZZ(I-1,J,K,N) - RHO_Z_C)*UU(I-1,J,K)
+               DV_P = (FY_ZZ(I,J,K,N)   - RHO_Z_C)*VV(I,J,K)
+               DV_M = (FY_ZZ(I,J-1,K,N) - RHO_Z_C)*VV(I,J-1,K)
+               DW_P = (FZ_ZZ(I,J,K,N)   - RHO_Z_C)*WW(I,J,K)
+               DW_M = (FZ_ZZ(I,J,K-1,N) - RHO_Z_C)*WW(I,J,K-1)
+               U_DEL_Z = (DU_P-DU_M)*RDX(I) + (DV_P-DV_M)*RDY_J + (DW_P-DW_M)*RDZ_K
+               TMP_C = TMP(I,J,K)
+               ITG   = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_C)))
+               H_S   = H_SENS_Z(ITG,N) + (TMP_C-REAL(ITG,EB))*(H_SENS_Z(ITG+1,N)-H_SENS_Z(ITG,N))
+               DP(I,J,K) = DP(I,J,K) + (RCON_N/RSUM(I,J,K) - H_S*R_H_G(I,J,K))* &
+                           ( DEL_RHO_D_DEL_Z(I,J,K,N) - U_DEL_Z )/RHOP(I,J,K)
+            ELSE
+               IF (CELL(IC)%SOLID) THEN
+                  IF (ABS(U_DOT_DEL_RHO_Z(I,J,K))>0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
+                  CYCLE
+               ENDIF
+               RHO_Z_C = RHOP(I,J,K)*ZZP(I,J,K,N)
+               DU_P = 0._EB ; DU_M = 0._EB ; DV_P = 0._EB ; DV_M = 0._EB ; DW_P = 0._EB ; DW_M = 0._EB
+               IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_ZZ(I,J,K,N)   - RHO_Z_C)*UU(I,J,K)
+               IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_ZZ(I-1,J,K,N) - RHO_Z_C)*UU(I-1,J,K)
+               IF (CELL(IC)%WALL_INDEX( 2)==0) DV_P = (FY_ZZ(I,J,K,N)   - RHO_Z_C)*VV(I,J,K)
+               IF (CELL(IC)%WALL_INDEX(-2)==0) DV_M = (FY_ZZ(I,J-1,K,N) - RHO_Z_C)*VV(I,J-1,K)
+               IF (CELL(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_ZZ(I,J,K,N)   - RHO_Z_C)*WW(I,J,K)
+               IF (CELL(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_ZZ(I,J,K-1,N) - RHO_Z_C)*WW(I,J,K-1)
+               U_DEL_Z = U_DOT_DEL_RHO_Z(I,J,K) + (DU_P-DU_M)*RDX(I) + (DV_P-DV_M)*RDY_J + (DW_P-DW_M)*RDZ_K
+               IF (ABS(U_DOT_DEL_RHO_Z(I,J,K))>0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
+               TMP_C = TMP(I,J,K)
+               ITG   = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_C)))
+               H_S   = H_SENS_Z(ITG,N) + (TMP_C-REAL(ITG,EB))*(H_SENS_Z(ITG+1,N)-H_SENS_Z(ITG,N))
+               DP(I,J,K) = DP(I,J,K) + (RCON_N/RSUM(I,J,K) - H_S*R_H_G(I,J,K))* &
+                           ( DEL_RHO_D_DEL_Z(I,J,K,N) - U_DEL_Z )/RHOP(I,J,K)
+            ENDIF
+         ENDDO
+      ELSE
+         DO I=1,IBAR
+            IC = CELL_INDEX(I,J,K)
+            IF (CELL(IC)%SOLID) THEN
+               IF (ABS(U_DOT_DEL_RHO_Z(I,J,K))>0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
+               CYCLE
+            ENDIF
+            RHO_Z_C = RHOP(I,J,K)*ZZP(I,J,K,N)
+            DU_P = 0._EB ; DU_M = 0._EB ; DV_P = 0._EB ; DV_M = 0._EB ; DW_P = 0._EB ; DW_M = 0._EB
+            IF (CELL(IC)%WALL_INDEX( 1)==0) DU_P = (FX_ZZ(I,J,K,N)   - RHO_Z_C)*UU(I,J,K)*R(I)
+            IF (CELL(IC)%WALL_INDEX(-1)==0) DU_M = (FX_ZZ(I-1,J,K,N) - RHO_Z_C)*UU(I-1,J,K)*R(I-1)
+            IF (CELL(IC)%WALL_INDEX( 2)==0) DV_P = (FY_ZZ(I,J,K,N)   - RHO_Z_C)*VV(I,J,K)
+            IF (CELL(IC)%WALL_INDEX(-2)==0) DV_M = (FY_ZZ(I,J-1,K,N) - RHO_Z_C)*VV(I,J-1,K)
+            IF (CELL(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_ZZ(I,J,K,N)   - RHO_Z_C)*WW(I,J,K)
+            IF (CELL(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_ZZ(I,J,K-1,N) - RHO_Z_C)*WW(I,J,K-1)
+            U_DEL_Z = U_DOT_DEL_RHO_Z(I,J,K) + (DU_P-DU_M)*RDX(I)*RRN(I) + (DV_P-DV_M)*RDY_J + (DW_P-DW_M)*RDZ_K
+            IF (ABS(U_DOT_DEL_RHO_Z(I,J,K))>0._EB) U_DOT_DEL_RHO_Z(I,J,K) = 0._EB
+            TMP_C = TMP(I,J,K)
+            ITG   = MIN(I_MAX_TEMP-1,MAX(0,INT(TMP_C)))
+            H_S   = H_SENS_Z(ITG,N) + (TMP_C-REAL(ITG,EB))*(H_SENS_Z(ITG+1,N)-H_SENS_Z(ITG,N))
+            DP(I,J,K) = DP(I,J,K) + (RCON_N/RSUM(I,J,K) - H_S*R_H_G(I,J,K))* &
+                        ( DEL_RHO_D_DEL_Z(I,J,K,N) - U_DEL_Z )/RHOP(I,J,K)
+         ENDDO
+      ENDIF
    ENDDO
 ENDDO
 !$OMP END PARALLEL DO
@@ -3060,12 +3101,17 @@ REAL(EB), INTENT(INOUT) :: HX_R(0:IBAR,1:N_TOT),HY_PRV(1:IBAR,1:N_TOT),HY_CUR(1:
 
 INTEGER :: I,J,K,K0,N
 INTEGER :: ITX(0:IBAR),ITY(1:IBAR),ITZ(1:IBAR)
-REAL(EB) :: FRX(0:IBAR),FRY(1:IBAR),FRZ(1:IBAR),DP_ADD_R(1:IBAR),HX_1D(0:IBAR)
+REAL(EB) :: FRX(0:IBAR),FRY(1:IBAR),FRZ(1:IBAR),DP_ADD_R(1:IBAR),HX_1D(0:IBAR),RRX(1:IBAR)
 REAL(EB) :: TG,HS_V,HY_C,HZ_C,RDY_J,RDZ_K,RRX_I
+LOGICAL :: IS_CART
 
 IF (KBAR < 0) RETURN
 ! Silence unused HX_R/HY_CUR buffer args cleanly
 IF (SIZE(HX_R) < 0 .OR. SIZE(HY_CUR) < 0) RETURN
+IS_CART = (.NOT.CYLINDRICAL)
+DO I=1,IBAR
+   RRX(I) = RDX(I)*RRN(I)
+ENDDO
 
 ! Prime bottom face plane K0 = K_LO - 1 for HZ_PRV (row-strip N-outer, I-inner stride-1)
 K0 = K_LO - 1
@@ -3118,27 +3164,51 @@ DO K=K_LO,K_HI
       ENDDO
 
       ! Row-strip N-outer, I-inner: 100% contiguous stride-1 RD_X/Y/Z and DEL_RDZ!
-      DO N=1,N_TOT
-         DO I=0,IBAR
-            HS_V     = HS_TAB(ITX(I),N) + FRX(I)*(HS_TAB(ITX(I)+1,N) - HS_TAB(ITX(I),N))
-            HX_1D(I) = HS_V*RD_X(I,J,K,N)
+      IF (IS_CART) THEN
+         DO N=1,N_TOT
+            DO I=0,IBAR
+               HS_V     = HS_TAB(ITX(I),N) + FRX(I)*(HS_TAB(ITX(I)+1,N) - HS_TAB(ITX(I),N))
+               HX_1D(I) = HS_V*RD_X(I,J,K,N)
+            ENDDO
+            DO I=1,IBAR
+               HS_V  = HS_TAB(ITY(I),N) + FRY(I)*(HS_TAB(ITY(I)+1,N) - HS_TAB(ITY(I),N))
+               HY_C  = HS_V*RD_Y(I,J,K,N)
+               HS_V  = HS_TAB(ITZ(I),N) + FRZ(I)*(HS_TAB(ITZ(I)+1,N) - HS_TAB(ITZ(I),N))
+               HZ_C  = HS_V*RD_Z(I,J,K,N)
+               RRX_I = RDX(I)
+               DP_ADD_R(I) = DP_ADD_R(I) + (HX_1D(I) - HX_1D(I-1))*RRX_I + &
+                                           (HY_C     - HY_PRV(I,N))*RDY_J + &
+                                           (HZ_C     - HZ_PRV(I,J,N))*RDZ_K
+               DEL_RDZ(I,J,K,N) = (RD_X(I,J,K,N) - RD_X(I-1,J,K,N))*RRX_I + &
+                                  (RD_Y(I,J,K,N) - RD_Y(I,J-1,K,N))*RDY_J + &
+                                  (RD_Z(I,J,K,N) - RD_Z(I,J,K-1,N))*RDZ_K
+               HY_PRV(I,N)   = HY_C
+               HZ_PRV(I,J,N) = HZ_C
+            ENDDO
          ENDDO
-         DO I=1,IBAR
-            HS_V  = HS_TAB(ITY(I),N) + FRY(I)*(HS_TAB(ITY(I)+1,N) - HS_TAB(ITY(I),N))
-            HY_C  = HS_V*RD_Y(I,J,K,N)
-            HS_V  = HS_TAB(ITZ(I),N) + FRZ(I)*(HS_TAB(ITZ(I)+1,N) - HS_TAB(ITZ(I),N))
-            HZ_C  = HS_V*RD_Z(I,J,K,N)
-            RRX_I = RDX(I)*RRN(I)
-            DP_ADD_R(I) = DP_ADD_R(I) + (R_RAD(I)*HX_1D(I) - R_RAD(I-1)*HX_1D(I-1))*RRX_I + &
-                                        (HY_C              - HY_PRV(I,N)          )*RDY_J + &
-                                        (HZ_C              - HZ_PRV(I,J,N)        )*RDZ_K
-            DEL_RDZ(I,J,K,N) = (R_RAD(I)*RD_X(I,J,K,N) - R_RAD(I-1)*RD_X(I-1,J,K,N))*RRX_I + &
-                               (RD_Y(I,J,K,N)          - RD_Y(I,J-1,K,N)           )*RDY_J + &
-                               (RD_Z(I,J,K,N)          - RD_Z(I,J,K-1,N)           )*RDZ_K
-            HY_PRV(I,N)   = HY_C
-            HZ_PRV(I,J,N) = HZ_C
+      ELSE
+         DO N=1,N_TOT
+            DO I=0,IBAR
+               HS_V     = HS_TAB(ITX(I),N) + FRX(I)*(HS_TAB(ITX(I)+1,N) - HS_TAB(ITX(I),N))
+               HX_1D(I) = HS_V*RD_X(I,J,K,N)
+            ENDDO
+            DO I=1,IBAR
+               HS_V  = HS_TAB(ITY(I),N) + FRY(I)*(HS_TAB(ITY(I)+1,N) - HS_TAB(ITY(I),N))
+               HY_C  = HS_V*RD_Y(I,J,K,N)
+               HS_V  = HS_TAB(ITZ(I),N) + FRZ(I)*(HS_TAB(ITZ(I)+1,N) - HS_TAB(ITZ(I),N))
+               HZ_C  = HS_V*RD_Z(I,J,K,N)
+               RRX_I = RRX(I)
+               DP_ADD_R(I) = DP_ADD_R(I) + (R_RAD(I)*HX_1D(I) - R_RAD(I-1)*HX_1D(I-1))*RRX_I + &
+                                           (HY_C              - HY_PRV(I,N)          )*RDY_J + &
+                                           (HZ_C              - HZ_PRV(I,J,N)        )*RDZ_K
+               DEL_RDZ(I,J,K,N) = (R_RAD(I)*RD_X(I,J,K,N) - R_RAD(I-1)*RD_X(I-1,J,K,N))*RRX_I + &
+                                  (RD_Y(I,J,K,N)          - RD_Y(I,J-1,K,N)           )*RDY_J + &
+                                  (RD_Z(I,J,K,N)          - RD_Z(I,J,K-1,N)           )*RDZ_K
+               HY_PRV(I,N)   = HY_C
+               HZ_PRV(I,J,N) = HZ_C
+            ENDDO
          ENDDO
-      ENDDO
+      ENDIF
 
       DO I=1,IBAR
          DP(I,J,K) = DP(I,J,K) + DP_ADD_R(I)
@@ -3500,16 +3570,14 @@ ENTH_WALL_COMP: DO IW=1,NW
       DIVG_WALL_POOL(NM)%W_ACT(IW)  = 1
    ENDIF
 
-   ! (B) First off-wall clamped enthalpy flux delta
+   ! (B) First off-wall clamped enthalpy flux delta (fused single-pass pair evaluation)
    IF (WC%BOUNDARY_TYPE /= OPEN_BOUNDARY .AND. I_FLUX_LIMITER /= CENTRAL_LIMITER) THEN
       SELECT CASE(IOR)
          CASE( 1)
             IF (UU_P(II+1,JJ,KK) > 0._EB .AND. .NOT.(CELL(CELL_INDEX(II+1,JJ,KK))%WALL_INDEX(+1) > 0)) THEN
                FOI = II+1 ; FOJ = JJ ; FOK = KK ; OVEL = UU_P(FOI,FOJ,FOK)
-               F_BULK  = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,1,OVEL,0,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
-               F_CLAMP = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,1,OVEL,1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
+               CALL DIVG_EVAL_ENTH_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
+                  FOI,FOJ,FOK,1,OVEL,1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z,F_BULK,F_CLAMP)
                DFU = (F_CLAMP - F_BULK)*OVEL
                DIVG_WALL_POOL(NM)%D_OFF_M(IW) = -DFU*RDX(FOI) ; DIVG_WALL_POOL(NM)%D_OFF_P(IW) = DFU*RDX(FOI+1)
                DIVG_WALL_POOL(NM)%O_I(IW) = FOI ; DIVG_WALL_POOL(NM)%O_J(IW) = FOJ
@@ -3518,10 +3586,8 @@ ENTH_WALL_COMP: DO IW=1,NW
          CASE(-1)
             IF (UU_P(II-2,JJ,KK) < 0._EB .AND. .NOT.(CELL(CELL_INDEX(II-1,JJ,KK))%WALL_INDEX(-1) > 0)) THEN
                FOI = II-2 ; FOJ = JJ ; FOK = KK ; OVEL = UU_P(FOI,FOJ,FOK)
-               F_BULK  = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,1,OVEL, 0,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
-               F_CLAMP = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,1,OVEL,-1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
+               CALL DIVG_EVAL_ENTH_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
+                  FOI,FOJ,FOK,1,OVEL,-1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z,F_BULK,F_CLAMP)
                DFU = (F_CLAMP - F_BULK)*OVEL
                DIVG_WALL_POOL(NM)%D_OFF_M(IW) = -DFU*RDX(FOI) ; DIVG_WALL_POOL(NM)%D_OFF_P(IW) = DFU*RDX(FOI+1)
                DIVG_WALL_POOL(NM)%O_I(IW) = FOI ; DIVG_WALL_POOL(NM)%O_J(IW) = FOJ
@@ -3530,10 +3596,8 @@ ENTH_WALL_COMP: DO IW=1,NW
          CASE( 2)
             IF (VV_P(II,JJ+1,KK) > 0._EB .AND. .NOT.(CELL(CELL_INDEX(II,JJ+1,KK))%WALL_INDEX(+2) > 0)) THEN
                FOI = II ; FOJ = JJ+1 ; FOK = KK ; OVEL = VV_P(FOI,FOJ,FOK)
-               F_BULK  = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,2,OVEL,0,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
-               F_CLAMP = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,2,OVEL,1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
+               CALL DIVG_EVAL_ENTH_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
+                  FOI,FOJ,FOK,2,OVEL,1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z,F_BULK,F_CLAMP)
                DFU = (F_CLAMP - F_BULK)*OVEL
                DIVG_WALL_POOL(NM)%D_OFF_M(IW) = -DFU*RDY(FOJ) ; DIVG_WALL_POOL(NM)%D_OFF_P(IW) = DFU*RDY(FOJ+1)
                DIVG_WALL_POOL(NM)%O_I(IW) = FOI ; DIVG_WALL_POOL(NM)%O_J(IW) = FOJ
@@ -3542,10 +3606,8 @@ ENTH_WALL_COMP: DO IW=1,NW
          CASE(-2)
             IF (VV_P(II,JJ-2,KK) < 0._EB .AND. .NOT.(CELL(CELL_INDEX(II,JJ-1,KK))%WALL_INDEX(-2) > 0)) THEN
                FOI = II ; FOJ = JJ-2 ; FOK = KK ; OVEL = VV_P(FOI,FOJ,FOK)
-               F_BULK  = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,2,OVEL, 0,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
-               F_CLAMP = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,2,OVEL,-1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
+               CALL DIVG_EVAL_ENTH_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
+                  FOI,FOJ,FOK,2,OVEL,-1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z,F_BULK,F_CLAMP)
                DFU = (F_CLAMP - F_BULK)*OVEL
                DIVG_WALL_POOL(NM)%D_OFF_M(IW) = -DFU*RDY(FOJ) ; DIVG_WALL_POOL(NM)%D_OFF_P(IW) = DFU*RDY(FOJ+1)
                DIVG_WALL_POOL(NM)%O_I(IW) = FOI ; DIVG_WALL_POOL(NM)%O_J(IW) = FOJ
@@ -3554,10 +3616,8 @@ ENTH_WALL_COMP: DO IW=1,NW
          CASE( 3)
             IF (WW_P(II,JJ,KK+1) > 0._EB .AND. .NOT.(CELL(CELL_INDEX(II,JJ,KK+1))%WALL_INDEX(+3) > 0)) THEN
                FOI = II ; FOJ = JJ ; FOK = KK+1 ; OVEL = WW_P(FOI,FOJ,FOK)
-               F_BULK  = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,3,OVEL,0,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
-               F_CLAMP = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,3,OVEL,1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
+               CALL DIVG_EVAL_ENTH_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
+                  FOI,FOJ,FOK,3,OVEL,1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z,F_BULK,F_CLAMP)
                DFU = (F_CLAMP - F_BULK)*OVEL
                DIVG_WALL_POOL(NM)%D_OFF_M(IW) = -DFU*RDZ(FOK) ; DIVG_WALL_POOL(NM)%D_OFF_P(IW) = DFU*RDZ(FOK+1)
                DIVG_WALL_POOL(NM)%O_I(IW) = FOI ; DIVG_WALL_POOL(NM)%O_J(IW) = FOJ
@@ -3566,10 +3626,8 @@ ENTH_WALL_COMP: DO IW=1,NW
          CASE(-3)
             IF (WW_P(II,JJ,KK-2) < 0._EB .AND. .NOT.(CELL(CELL_INDEX(II,JJ,KK-1))%WALL_INDEX(-3) > 0)) THEN
                FOI = II ; FOJ = JJ ; FOK = KK-2 ; OVEL = WW_P(FOI,FOJ,FOK)
-               F_BULK  = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,3,OVEL, 0,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
-               F_CLAMP = DIVG_EVAL_ENTH_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
-                  FOI,FOJ,FOK,3,OVEL,-1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z)
+               CALL DIVG_EVAL_ENTH_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_MAX_TEMP,I_FLUX_LIMITER, &
+                  FOI,FOJ,FOK,3,OVEL,-1,RHOP_P,M_CUR%TMP,ZZP_P,H_SENS_Z,F_BULK,F_CLAMP)
                DFU = (F_CLAMP - F_BULK)*OVEL
                DIVG_WALL_POOL(NM)%D_OFF_M(IW) = -DFU*RDZ(FOK) ; DIVG_WALL_POOL(NM)%D_OFF_P(IW) = DFU*RDZ(FOK+1)
                DIVG_WALL_POOL(NM)%O_I(IW) = FOI ; DIVG_WALL_POOL(NM)%O_J(IW) = FOJ
@@ -3709,6 +3767,40 @@ DIVG_EVAL_ENTH_FACE = DIVG_FLUX_LIMIT_SCALAR(LIMITER,VEL,QM1,Q0,QP1,QP2)
 END FUNCTION DIVG_EVAL_ENTH_FACE
 
 
+PURE SUBROUTINE DIVG_EVAL_ENTH_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,LIMITER,FI,FJ,FK,IAX,VEL,CLAMP_DIR, &
+   RHOP,TMP_ARR,ZZP,HS_TAB,F_BULK,F_CLAMP)
+
+INTEGER, INTENT(IN) :: IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,LIMITER,FI,FJ,FK,IAX,CLAMP_DIR
+REAL(EB), INTENT(IN) :: VEL
+REAL(EB), INTENT(IN) :: RHOP(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1),TMP_ARR(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1)
+REAL(EB), INTENT(IN) :: ZZP(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1,1:N_TOT),HS_TAB(0:IMAX_T,1:N_TOT)
+REAL(EB), INTENT(OUT) :: F_BULK,F_CLAMP
+INTEGER :: DI,DJ,DK
+REAL(EB) :: QM1,Q0,QP1,QP2
+
+DI = 0 ; DJ = 0 ; DK = 0
+SELECT CASE(IAX)
+   CASE(1); DI = 1
+   CASE(2); DJ = 1
+   CASE(3); DK = 1
+END SELECT
+
+QM1 = DIVG_CELL_RHO_HS(IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,FI-DI  ,FJ-DJ  ,FK-DK  ,RHOP,TMP_ARR,ZZP,HS_TAB)
+Q0  = DIVG_CELL_RHO_HS(IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,FI     ,FJ     ,FK     ,RHOP,TMP_ARR,ZZP,HS_TAB)
+QP1 = DIVG_CELL_RHO_HS(IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,FI+DI  ,FJ+DJ  ,FK+DK  ,RHOP,TMP_ARR,ZZP,HS_TAB)
+QP2 = DIVG_CELL_RHO_HS(IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,FI+2*DI,FJ+2*DJ,FK+2*DK,RHOP,TMP_ARR,ZZP,HS_TAB)
+F_BULK = DIVG_FLUX_LIMIT_SCALAR(LIMITER,VEL,QM1,Q0,QP1,QP2)
+IF (CLAMP_DIR == 1 .AND. LIMITER /= CENTRAL_LIMITER) THEN
+   F_CLAMP = Q0
+ELSEIF (CLAMP_DIR == -1 .AND. LIMITER /= CENTRAL_LIMITER) THEN
+   F_CLAMP = QP1
+ELSE
+   F_CLAMP = F_BULK
+ENDIF
+
+END SUBROUTINE DIVG_EVAL_ENTH_FACE_PAIR
+
+
 PURE SUBROUTINE DIVG_ENTHALPY_ZSLAB_CHUNK(IBAR,JBAR,KBAR,IBP1,JBP1,KBP1,K_LO,K_HI,N_TOT,N_TR,N_CELLS,IMAX_T,LIMITER, &
    UU_A,VV_A,WW_A,RHOP_A,TMP_A,ZZP_A,HS_TAB,RDX,RDY,RDZ,CELL_INDEX,CELL_ARR,DP, &
    FZ_PRV,RHS_SLAB,FX_R,FY_PRV,FY_CUR,FZ_CUR)
@@ -3726,11 +3818,12 @@ REAL(EB), INTENT(INOUT) :: FZ_PRV(1:IBAR,1:JBAR),RHS_SLAB(-1:IBP1+1,-1:JBP1+1,4)
 REAL(EB), INTENT(INOUT) :: FX_R(0:IBAR),FY_PRV(1:IBAR),FY_CUR(1:IBAR),FZ_CUR(1:IBAR)
 
 INTEGER :: I,J,K,K0,IC,S_KM1,S_K0,S_KP1,S_KP2,S_TMP
-LOGICAL :: ALL_INT,USE_CHARM
+LOGICAL :: ALL_INT,USE_CHARM,USE_SUPERBEE
 REAL(EB) :: RDY_J,RDZ_K,HS0,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M
 
 IF (KBAR < 0) RETURN
-USE_CHARM = (LIMITER == CHARM_LIMITER)
+USE_CHARM    = (LIMITER == CHARM_LIMITER)
+USE_SUPERBEE = (LIMITER == SUPERBEE_LIMITER)
 S_KM1 = 1 ; S_K0 = 2 ; S_KP1 = 3 ; S_KP2 = 4
 
 CALL COMPUTE_RHS_PLANE(IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,K_LO-2,RHOP_A,TMP_A,ZZP_A,HS_TAB,RHS_SLAB(:,:,1))
@@ -3740,7 +3833,11 @@ CALL COMPUTE_RHS_PLANE(IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,K_LO+1,RHOP_A,TMP_A,ZZP_
 
 K0 = K_LO - 1
 DO J=1,JBAR
-   IF (USE_CHARM) THEN
+   IF (USE_SUPERBEE) THEN
+      CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(1,IBAR,WW_A(1:IBAR,J,K0), &
+         RHS_SLAB(1:IBAR,J,S_KM1),RHS_SLAB(1:IBAR,J,S_K0), &
+         RHS_SLAB(1:IBAR,J,S_KP1),RHS_SLAB(1:IBAR,J,S_KP2),FZ_PRV(1:IBAR,J))
+   ELSEIF (USE_CHARM) THEN
       CALL DIVG_FLUX_LIMIT_CHARM_1D(1,IBAR,WW_A(1:IBAR,J,K0), &
          RHS_SLAB(1:IBAR,J,S_KM1),RHS_SLAB(1:IBAR,J,S_K0), &
          RHS_SLAB(1:IBAR,J,S_KP1),RHS_SLAB(1:IBAR,J,S_KP2),FZ_PRV(1:IBAR,J))
@@ -3756,7 +3853,11 @@ DO K=K_LO,K_HI
    S_TMP = S_KM1 ; S_KM1 = S_K0 ; S_K0 = S_KP1 ; S_KP1 = S_KP2 ; S_KP2 = S_TMP
    CALL COMPUTE_RHS_PLANE(IBP1,JBP1,KBP1,N_TOT,N_TR,IMAX_T,K+2,RHOP_A,TMP_A,ZZP_A,HS_TAB,RHS_SLAB(:,:,S_KP2))
 
-   IF (USE_CHARM) THEN
+   IF (USE_SUPERBEE) THEN
+      CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(1,IBAR,VV_A(1:IBAR,0,K), &
+         RHS_SLAB(1:IBAR,-1,S_K0),RHS_SLAB(1:IBAR,0,S_K0), &
+         RHS_SLAB(1:IBAR, 1,S_K0),RHS_SLAB(1:IBAR,2,S_K0),FY_PRV(1:IBAR))
+   ELSEIF (USE_CHARM) THEN
       CALL DIVG_FLUX_LIMIT_CHARM_1D(1,IBAR,VV_A(1:IBAR,0,K), &
          RHS_SLAB(1:IBAR,-1,S_K0),RHS_SLAB(1:IBAR,0,S_K0), &
          RHS_SLAB(1:IBAR, 1,S_K0),RHS_SLAB(1:IBAR,2,S_K0),FY_PRV(1:IBAR))
@@ -3768,7 +3869,17 @@ DO K=K_LO,K_HI
 
    DO J=1,JBAR
       RDY_J = RDY(J)
-      IF (USE_CHARM) THEN
+      IF (USE_SUPERBEE) THEN
+         CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(0,IBAR,UU_A(0:IBAR,J,K), &
+            RHS_SLAB(-1:IBAR-1,J,S_K0),RHS_SLAB(0:IBAR  ,J,S_K0), &
+            RHS_SLAB( 1:IBAR+1,J,S_K0),RHS_SLAB(2:IBAR+2,J,S_K0),FX_R(0:IBAR))
+         CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(1,IBAR,VV_A(1:IBAR,J,K), &
+            RHS_SLAB(1:IBAR,J-1,S_K0),RHS_SLAB(1:IBAR,J  ,S_K0), &
+            RHS_SLAB(1:IBAR,J+1,S_K0),RHS_SLAB(1:IBAR,J+2,S_K0),FY_CUR(1:IBAR))
+         CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(1,IBAR,WW_A(1:IBAR,J,K), &
+            RHS_SLAB(1:IBAR,J,S_KM1),RHS_SLAB(1:IBAR,J,S_K0), &
+            RHS_SLAB(1:IBAR,J,S_KP1),RHS_SLAB(1:IBAR,J,S_KP2),FZ_CUR(1:IBAR))
+      ELSEIF (USE_CHARM) THEN
          CALL DIVG_FLUX_LIMIT_CHARM_1D(0,IBAR,UU_A(0:IBAR,J,K), &
             RHS_SLAB(-1:IBAR-1,J,S_K0),RHS_SLAB(0:IBAR  ,J,S_K0), &
             RHS_SLAB( 1:IBAR+1,J,S_K0),RHS_SLAB(2:IBAR+2,J,S_K0),FX_R(0:IBAR))
@@ -3790,15 +3901,34 @@ DO K=K_LO,K_HI
             RHS_SLAB(1:IBAR,J,S_KP1),RHS_SLAB(1:IBAR,J,S_KP2),FZ_CUR(1:IBAR))
       ENDIF
 
-      ALL_INT = .TRUE.
-      DO I=1,IBAR
-         IF (CELL_INDEX(I,J,K) /= 0) THEN
-            ALL_INT = .FALSE. ; EXIT
-         ENDIF
-      ENDDO
+      ! Scan interior I=2..IBAR-1 (I=1 and I=IBAR always have external domain walls so CELL_INDEX/=0)
+      ALL_INT = (IBAR >= 3 .AND. J > 1 .AND. J < JBAR .AND. K > 1 .AND. K < KBAR)
+      IF (ALL_INT) THEN
+         DO I=2,IBAR-1
+            IF (CELL_INDEX(I,J,K) /= 0) THEN
+               ALL_INT = .FALSE. ; EXIT
+            ENDIF
+         ENDDO
+      ENDIF
 
       IF (ALL_INT) THEN
-         DO I=1,IBAR
+         ! Boundary cell I=1
+         IC = CELL_INDEX(1,J,K)
+         IF (.NOT.CELL_ARR(IC)%SOLID) THEN
+            HS0  = RHS_SLAB(1,J,S_K0)
+            DU_P = 0._EB ; DU_M = 0._EB ; DV_P = 0._EB ; DV_M = 0._EB ; DW_P = 0._EB ; DW_M = 0._EB
+            IF (CELL_ARR(IC)%WALL_INDEX( 1)==0) DU_P = (FX_R(1)     - HS0)*UU_A(1,J,K)
+            IF (CELL_ARR(IC)%WALL_INDEX(-1)==0) DU_M = (FX_R(0)     - HS0)*UU_A(0,J,K)
+            IF (CELL_ARR(IC)%WALL_INDEX( 2)==0) DV_P = (FY_CUR(1)   - HS0)*VV_A(1,J,K)
+            IF (CELL_ARR(IC)%WALL_INDEX(-2)==0) DV_M = (FY_PRV(1)   - HS0)*VV_A(1,J-1,K)
+            IF (CELL_ARR(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_CUR(1)   - HS0)*WW_A(1,J,K)
+            IF (CELL_ARR(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_PRV(1,J) - HS0)*WW_A(1,J,K-1)
+            DP(1,J,K) = DP(1,J,K) - ((DU_P - DU_M)*RDX(1) + (DV_P - DV_M)*RDY_J + (DW_P - DW_M)*RDZ_K)
+         ENDIF
+         FY_PRV(1)   = FY_CUR(1)
+         FZ_PRV(1,J) = FZ_CUR(1)
+         ! Branchless SIMD interior cells I=2..IBAR-1
+         DO I=2,IBAR-1
             HS0  = RHS_SLAB(I,J,S_K0)
             DU_P = (FX_R(I)     - HS0)*UU_A(I  ,J,K)
             DU_M = (FX_R(I-1)   - HS0)*UU_A(I-1,J,K)
@@ -3810,6 +3940,21 @@ DO K=K_LO,K_HI
             FY_PRV(I)   = FY_CUR(I)
             FZ_PRV(I,J) = FZ_CUR(I)
          ENDDO
+         ! Boundary cell I=IBAR
+         IC = CELL_INDEX(IBAR,J,K)
+         IF (.NOT.CELL_ARR(IC)%SOLID) THEN
+            HS0  = RHS_SLAB(IBAR,J,S_K0)
+            DU_P = 0._EB ; DU_M = 0._EB ; DV_P = 0._EB ; DV_M = 0._EB ; DW_P = 0._EB ; DW_M = 0._EB
+            IF (CELL_ARR(IC)%WALL_INDEX( 1)==0) DU_P = (FX_R(IBAR)     - HS0)*UU_A(IBAR  ,J,K)
+            IF (CELL_ARR(IC)%WALL_INDEX(-1)==0) DU_M = (FX_R(IBAR-1)   - HS0)*UU_A(IBAR-1,J,K)
+            IF (CELL_ARR(IC)%WALL_INDEX( 2)==0) DV_P = (FY_CUR(IBAR)   - HS0)*VV_A(IBAR,J,K)
+            IF (CELL_ARR(IC)%WALL_INDEX(-2)==0) DV_M = (FY_PRV(IBAR)   - HS0)*VV_A(IBAR,J-1,K)
+            IF (CELL_ARR(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_CUR(IBAR)   - HS0)*WW_A(IBAR,J,K)
+            IF (CELL_ARR(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_PRV(IBAR,J) - HS0)*WW_A(IBAR,J,K-1)
+            DP(IBAR,J,K) = DP(IBAR,J,K) - ((DU_P - DU_M)*RDX(IBAR) + (DV_P - DV_M)*RDY_J + (DW_P - DW_M)*RDZ_K)
+         ENDIF
+         FY_PRV(IBAR)   = FY_CUR(IBAR)
+         FZ_PRV(IBAR,J) = FZ_CUR(IBAR)
       ELSE
          DO I=1,IBAR
             IC = CELL_INDEX(I,J,K)
@@ -3978,7 +4123,7 @@ SPEC_WALL_COMP: DO IW=1,NW
       DIVG_WALL_POOL(NM)%W_ACT(IW)  = 1
    ENDIF
 
-   ! (B) First off-wall clamped species advection flux delta
+   ! (B) First off-wall clamped species advection flux delta (fused single-pass pair evaluation)
    IF (WC%BOUNDARY_TYPE /= INTERPOLATED_BOUNDARY .AND. WC%BOUNDARY_TYPE /= OPEN_BOUNDARY .AND. &
        I_FLUX_LIMITER /= CENTRAL_LIMITER) THEN
       OAX = 0
@@ -3986,50 +4131,38 @@ SPEC_WALL_COMP: DO IW=1,NW
          CASE( 1)
             IF (UU_P(II+1,JJ,KK) > 0._EB .AND. .NOT.(CELL(CELL_INDEX(II+1,JJ,KK))%WALL_INDEX(+1) > 0)) THEN
                FOI = II+1 ; FOJ = JJ ; FOK = KK ; OVEL = UU_P(FOI,FOJ,FOK) ; OAX = 1
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,1,OVEL,0,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK)
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,1,OVEL,1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_CLAMP)
+               CALL DIVG_EVAL_SPEC_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
+                  FOI,FOJ,FOK,1,OVEL,1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK,F_CLAMP)
             ENDIF
          CASE(-1)
             IF (UU_P(II-2,JJ,KK) < 0._EB .AND. .NOT.(CELL(CELL_INDEX(II-1,JJ,KK))%WALL_INDEX(-1) > 0)) THEN
                FOI = II-2 ; FOJ = JJ ; FOK = KK ; OVEL = UU_P(FOI,FOJ,FOK) ; OAX = 1
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,1,OVEL, 0,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK)
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,1,OVEL,-1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_CLAMP)
+               CALL DIVG_EVAL_SPEC_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
+                  FOI,FOJ,FOK,1,OVEL,-1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK,F_CLAMP)
             ENDIF
          CASE( 2)
             IF (VV_P(II,JJ+1,KK) > 0._EB .AND. .NOT.(CELL(CELL_INDEX(II,JJ+1,KK))%WALL_INDEX(+2) > 0)) THEN
                FOI = II ; FOJ = JJ+1 ; FOK = KK ; OVEL = VV_P(FOI,FOJ,FOK) ; OAX = 2
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,2,OVEL,0,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK)
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,2,OVEL,1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_CLAMP)
+               CALL DIVG_EVAL_SPEC_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
+                  FOI,FOJ,FOK,2,OVEL,1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK,F_CLAMP)
             ENDIF
          CASE(-2)
             IF (VV_P(II,JJ-2,KK) < 0._EB .AND. .NOT.(CELL(CELL_INDEX(II,JJ-1,KK))%WALL_INDEX(-2) > 0)) THEN
                FOI = II ; FOJ = JJ-2 ; FOK = KK ; OVEL = VV_P(FOI,FOJ,FOK) ; OAX = 2
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,2,OVEL, 0,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK)
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,2,OVEL,-1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_CLAMP)
+               CALL DIVG_EVAL_SPEC_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
+                  FOI,FOJ,FOK,2,OVEL,-1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK,F_CLAMP)
             ENDIF
          CASE( 3)
             IF (WW_P(II,JJ,KK+1) > 0._EB .AND. .NOT.(CELL(CELL_INDEX(II,JJ,KK+1))%WALL_INDEX(+3) > 0)) THEN
                FOI = II ; FOJ = JJ ; FOK = KK+1 ; OVEL = WW_P(FOI,FOJ,FOK) ; OAX = 3
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,3,OVEL,0,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK)
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,3,OVEL,1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_CLAMP)
+               CALL DIVG_EVAL_SPEC_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
+                  FOI,FOJ,FOK,3,OVEL,1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK,F_CLAMP)
             ENDIF
          CASE(-3)
             IF (WW_P(II,JJ,KK-2) < 0._EB .AND. .NOT.(CELL(CELL_INDEX(II,JJ,KK-1))%WALL_INDEX(-3) > 0)) THEN
                FOI = II ; FOJ = JJ ; FOK = KK-2 ; OVEL = WW_P(FOI,FOJ,FOK) ; OAX = 3
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,3,OVEL, 0,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK)
-               CALL DIVG_EVAL_SPEC_FACE(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
-                  FOI,FOJ,FOK,3,OVEL,-1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_CLAMP)
+               CALL DIVG_EVAL_SPEC_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,I_FLUX_LIMITER,DO_MW,CLAMP_S1, &
+                  FOI,FOJ,FOK,3,OVEL,-1,RHOP_P,ZZP_P,MWR_Z(1:N_TR),MW_Z_ARR,F_BULK,F_CLAMP)
             ENDIF
       END SELECT
 
@@ -4221,12 +4354,13 @@ REAL(EB), INTENT(INOUT) :: MW_RSUM(0:IBAR),MW_RMAX(0:IBAR)
 
 INTEGER :: I,J,K,K0,N,IC,ITG,S_KM1,S_K0,S_KP1,S_KP2,S_TMP,N_START
 INTEGER :: IMAX_R(0:IBAR),ITG_R(1:IBAR)
-LOGICAL :: ALL_INT,USE_CHARM
+LOGICAL :: ALL_INT,USE_CHARM,USE_SUPERBEE
 REAL(EB) :: FRAC_R(1:IBAR),RRSUM_R(1:IBAR),RHG_R(1:IBAR),DP_ACC_R(1:IBAR)
 REAL(EB) :: RDY_J,RDZ_K,RZ0,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,U_DEL_Z,FRAC_G,H_S,DP_ACC,RSUM_G,RHG_G,RCON_N
 
 IF (KBAR < 0) RETURN
-USE_CHARM = (LIMITER == CHARM_LIMITER)
+USE_CHARM    = (LIMITER == CHARM_LIMITER)
+USE_SUPERBEE = (LIMITER == SUPERBEE_LIMITER)
 S_KM1 = 1 ; S_K0 = 2 ; S_KP1 = 3 ; S_KP2 = 4
 N_START = MERGE(0, 1, DO_MW)
 
@@ -4237,7 +4371,13 @@ CALL DIVG_COMPUTE_Q_PLANE(IBP1,JBP1,KBP1,N_TOT,N_TR,DO_MW,K_LO+1,RHOP_A,ZZP_A,MW
 
 K0 = K_LO - 1
 DO J=1,JBAR
-   IF (USE_CHARM) THEN
+   IF (USE_SUPERBEE) THEN
+      DO N=N_START,N_TR
+         CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(1,IBAR,WW_A(1:IBAR,J,K0), &
+            Q_SLAB(1:IBAR,J,N,S_KM1),Q_SLAB(1:IBAR,J,N,S_K0), &
+            Q_SLAB(1:IBAR,J,N,S_KP1),Q_SLAB(1:IBAR,J,N,S_KP2),FZ_CUR(1:IBAR,N))
+      ENDDO
+   ELSEIF (USE_CHARM) THEN
       DO N=N_START,N_TR
          CALL DIVG_FLUX_LIMIT_CHARM_1D(1,IBAR,WW_A(1:IBAR,J,K0), &
             Q_SLAB(1:IBAR,J,N,S_KM1),Q_SLAB(1:IBAR,J,N,S_K0), &
@@ -4269,7 +4409,13 @@ DO K=K_LO,K_HI
    S_TMP = S_KM1 ; S_KM1 = S_K0 ; S_K0 = S_KP1 ; S_KP1 = S_KP2 ; S_KP2 = S_TMP
    CALL DIVG_COMPUTE_Q_PLANE(IBP1,JBP1,KBP1,N_TOT,N_TR,DO_MW,K+2,RHOP_A,ZZP_A,MWR_Z,Q_SLAB(:,:,:,S_KP2))
 
-   IF (USE_CHARM) THEN
+   IF (USE_SUPERBEE) THEN
+      DO N=N_START,N_TR
+         CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(1,IBAR,VV_A(1:IBAR,0,K), &
+            Q_SLAB(1:IBAR,-1,N,S_K0),Q_SLAB(1:IBAR,0,N,S_K0), &
+            Q_SLAB(1:IBAR, 1,N,S_K0),Q_SLAB(1:IBAR,2,N,S_K0),FY_PRV(1:IBAR,N))
+      ENDDO
+   ELSEIF (USE_CHARM) THEN
       DO N=N_START,N_TR
          CALL DIVG_FLUX_LIMIT_CHARM_1D(1,IBAR,VV_A(1:IBAR,0,K), &
             Q_SLAB(1:IBAR,-1,N,S_K0),Q_SLAB(1:IBAR,0,N,S_K0), &
@@ -4293,7 +4439,13 @@ DO K=K_LO,K_HI
    DO J=1,JBAR
       RDY_J = RDY(J)
 
-      IF (USE_CHARM) THEN
+      IF (USE_SUPERBEE) THEN
+         DO N=N_START,N_TR
+            CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(0,IBAR,UU_A(0:IBAR,J,K), &
+               Q_SLAB(-1:IBAR-1,J,N,S_K0),Q_SLAB(0:IBAR  ,J,N,S_K0), &
+               Q_SLAB( 1:IBAR+1,J,N,S_K0),Q_SLAB(2:IBAR+2,J,N,S_K0),FX_R(0:IBAR,N))
+         ENDDO
+      ELSEIF (USE_CHARM) THEN
          DO N=N_START,N_TR
             CALL DIVG_FLUX_LIMIT_CHARM_1D(0,IBAR,UU_A(0:IBAR,J,K), &
                Q_SLAB(-1:IBAR-1,J,N,S_K0),Q_SLAB(0:IBAR  ,J,N,S_K0), &
@@ -4314,7 +4466,13 @@ DO K=K_LO,K_HI
          ENDDO
       ENDIF
 
-      IF (USE_CHARM) THEN
+      IF (USE_SUPERBEE) THEN
+         DO N=N_START,N_TR
+            CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(1,IBAR,VV_A(1:IBAR,J,K), &
+               Q_SLAB(1:IBAR,J-1,N,S_K0),Q_SLAB(1:IBAR,J  ,N,S_K0), &
+               Q_SLAB(1:IBAR,J+1,N,S_K0),Q_SLAB(1:IBAR,J+2,N,S_K0),FY_CUR(1:IBAR,N))
+         ENDDO
+      ELSEIF (USE_CHARM) THEN
          DO N=N_START,N_TR
             CALL DIVG_FLUX_LIMIT_CHARM_1D(1,IBAR,VV_A(1:IBAR,J,K), &
                Q_SLAB(1:IBAR,J-1,N,S_K0),Q_SLAB(1:IBAR,J  ,N,S_K0), &
@@ -4335,7 +4493,13 @@ DO K=K_LO,K_HI
          ENDDO
       ENDIF
 
-      IF (USE_CHARM) THEN
+      IF (USE_SUPERBEE) THEN
+         DO N=N_START,N_TR
+            CALL DIVG_FLUX_LIMIT_SUPERBEE_1D(1,IBAR,WW_A(1:IBAR,J,K), &
+               Q_SLAB(1:IBAR,J,N,S_KM1),Q_SLAB(1:IBAR,J,N,S_K0), &
+               Q_SLAB(1:IBAR,J,N,S_KP1),Q_SLAB(1:IBAR,J,N,S_KP2),FZ_CUR(1:IBAR,N))
+         ENDDO
+      ELSEIF (USE_CHARM) THEN
          DO N=N_START,N_TR
             CALL DIVG_FLUX_LIMIT_CHARM_1D(1,IBAR,WW_A(1:IBAR,J,K), &
                Q_SLAB(1:IBAR,J,N,S_KM1),Q_SLAB(1:IBAR,J,N,S_K0), &
@@ -4356,15 +4520,65 @@ DO K=K_LO,K_HI
          ENDDO
       ENDIF
 
-      ALL_INT = .TRUE.
-      DO I=1,IBAR
-         IF (CELL_INDEX(I,J,K) /= 0) THEN
-            ALL_INT = .FALSE. ; EXIT
-         ENDIF
-      ENDDO
+      ! Scan interior I=2..IBAR-1 (I=1 and I=IBAR always have external domain walls so CELL_INDEX/=0)
+      ALL_INT = (IBAR >= 3 .AND. J > 1 .AND. J < JBAR .AND. K > 1 .AND. K < KBAR)
+      IF (ALL_INT) THEN
+         DO I=2,IBAR-1
+            IF (CELL_INDEX(I,J,K) /= 0) THEN
+               ALL_INT = .FALSE. ; EXIT
+            ENDIF
+         ENDDO
+      ENDIF
 
       IF (ALL_INT) THEN
-         DO I=1,IBAR
+         ! Boundary cell I=1
+         IC = CELL_INDEX(1,J,K)
+         IF (.NOT.CELL_ARR(IC)%SOLID) THEN
+            ITG    = MIN(IMAX_T-1,MAX(0,INT(TMP_A(1,J,K))))
+            FRAC_G = TMP_A(1,J,K) - REAL(ITG,EB)
+            RSUM_G = 1._EB/RSUM_A(1,J,K)
+            RHG_G  = RHG_A(1,J,K)
+            DP_ACC = 0._EB
+            DO N=1,N_TR
+               RZ0  = Q_SLAB(1,J,N,S_K0)
+               DU_P = 0._EB ; DU_M = 0._EB ; DV_P = 0._EB ; DV_M = 0._EB ; DW_P = 0._EB ; DW_M = 0._EB
+               IF (CELL_ARR(IC)%WALL_INDEX( 1)==0) DU_P = (FX_R(1,N)     - RZ0)*UU_A(1,J,K)
+               IF (CELL_ARR(IC)%WALL_INDEX(-1)==0) DU_M = (FX_R(0,N)     - RZ0)*UU_A(0,J,K)
+               IF (CELL_ARR(IC)%WALL_INDEX( 2)==0) DV_P = (FY_CUR(1,N)   - RZ0)*VV_A(1,J,K)
+               IF (CELL_ARR(IC)%WALL_INDEX(-2)==0) DV_M = (FY_PRV(1,N)   - RZ0)*VV_A(1,J-1,K)
+               IF (CELL_ARR(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_CUR(1,N)   - RZ0)*WW_A(1,J,K)
+               IF (CELL_ARR(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_PRV(1,J,N) - RZ0)*WW_A(1,J,K-1)
+               U_DEL_Z = (DU_P - DU_M)*RDX(1) + (DV_P - DV_M)*RDY_J + (DW_P - DW_M)*RDZ_K
+               H_S     = HS_TAB(ITG,N) + FRAC_G*(HS_TAB(ITG+1,N) - HS_TAB(ITG,N))
+               DP_ACC  = DP_ACC + (RCON_Z(N)*RSUM_G - H_S*RHG_G)*(DEL_RDZ(1,J,K,N) - U_DEL_Z)
+            ENDDO
+            DP(1,J,K) = DP(1,J,K) + DP_ACC/RHOP_A(1,J,K)
+         ENDIF
+         ! Boundary cell I=IBAR
+         IC = CELL_INDEX(IBAR,J,K)
+         IF (.NOT.CELL_ARR(IC)%SOLID) THEN
+            ITG    = MIN(IMAX_T-1,MAX(0,INT(TMP_A(IBAR,J,K))))
+            FRAC_G = TMP_A(IBAR,J,K) - REAL(ITG,EB)
+            RSUM_G = 1._EB/RSUM_A(IBAR,J,K)
+            RHG_G  = RHG_A(IBAR,J,K)
+            DP_ACC = 0._EB
+            DO N=1,N_TR
+               RZ0  = Q_SLAB(IBAR,J,N,S_K0)
+               DU_P = 0._EB ; DU_M = 0._EB ; DV_P = 0._EB ; DV_M = 0._EB ; DW_P = 0._EB ; DW_M = 0._EB
+               IF (CELL_ARR(IC)%WALL_INDEX( 1)==0) DU_P = (FX_R(IBAR,N)     - RZ0)*UU_A(IBAR  ,J,K)
+               IF (CELL_ARR(IC)%WALL_INDEX(-1)==0) DU_M = (FX_R(IBAR-1,N)   - RZ0)*UU_A(IBAR-1,J,K)
+               IF (CELL_ARR(IC)%WALL_INDEX( 2)==0) DV_P = (FY_CUR(IBAR,N)   - RZ0)*VV_A(IBAR,J,K)
+               IF (CELL_ARR(IC)%WALL_INDEX(-2)==0) DV_M = (FY_PRV(IBAR,N)   - RZ0)*VV_A(IBAR,J-1,K)
+               IF (CELL_ARR(IC)%WALL_INDEX( 3)==0) DW_P = (FZ_CUR(IBAR,N)   - RZ0)*WW_A(IBAR,J,K)
+               IF (CELL_ARR(IC)%WALL_INDEX(-3)==0) DW_M = (FZ_PRV(IBAR,J,N) - RZ0)*WW_A(IBAR,J,K-1)
+               U_DEL_Z = (DU_P - DU_M)*RDX(IBAR) + (DV_P - DV_M)*RDY_J + (DW_P - DW_M)*RDZ_K
+               H_S     = HS_TAB(ITG,N) + FRAC_G*(HS_TAB(ITG+1,N) - HS_TAB(ITG,N))
+               DP_ACC  = DP_ACC + (RCON_Z(N)*RSUM_G - H_S*RHG_G)*(DEL_RDZ(IBAR,J,K,N) - U_DEL_Z)
+            ENDDO
+            DP(IBAR,J,K) = DP(IBAR,J,K) + DP_ACC/RHOP_A(IBAR,J,K)
+         ENDIF
+         ! Branchless SIMD interior cells I=2..IBAR-1
+         DO I=2,IBAR-1
             ITG_R(I)    = MIN(IMAX_T-1,MAX(0,INT(TMP_A(I,J,K))))
             FRAC_R(I)   = TMP_A(I,J,K) - REAL(ITG_R(I),EB)
             RRSUM_R(I)  = 1._EB/RSUM_A(I,J,K)
@@ -4373,7 +4587,9 @@ DO K=K_LO,K_HI
          ENDDO
          DO N=1,N_TR
             RCON_N = RCON_Z(N)
-            DO I=1,IBAR
+            FY_PRV(1,N)      = FY_CUR(1,N)
+            FZ_PRV(1,J,N)    = FZ_CUR(1,N)
+            DO I=2,IBAR-1
                RZ0  = Q_SLAB(I,J,N,S_K0)
                DU_P = (FX_R(I,N)     - RZ0)*UU_A(I  ,J,K)
                DU_M = (FX_R(I-1,N)   - RZ0)*UU_A(I-1,J,K)
@@ -4387,8 +4603,10 @@ DO K=K_LO,K_HI
                FY_PRV(I,N)   = FY_CUR(I,N)
                FZ_PRV(I,J,N) = FZ_CUR(I,N)
             ENDDO
+            FY_PRV(IBAR,N)   = FY_CUR(IBAR,N)
+            FZ_PRV(IBAR,J,N) = FZ_CUR(IBAR,N)
          ENDDO
-         DO I=1,IBAR
+         DO I=2,IBAR-1
             DP(I,J,K) = DP(I,J,K) + DP_ACC_R(I)/RHOP_A(I,J,K)
          ENDDO
       ELSE
@@ -4501,21 +4719,18 @@ R0  = RHOP_A(FI     ,FJ     ,FK     )
 RP1 = RHOP_A(FI+DI  ,FJ+DJ  ,FK+DK  )
 RP2 = RHOP_A(FI+2*DI,FJ+2*DJ,FK+2*DK)
 
-DO N=1,N_TR
-   QM1 = RM1*ZZP_A(FI-DI  ,FJ-DJ  ,FK-DK  ,N)
-   Q0  = R0 *ZZP_A(FI     ,FJ     ,FK     ,N)
-   QP1 = RP1*ZZP_A(FI+DI  ,FJ+DJ  ,FK+DK  ,N)
-   QP2 = RP2*ZZP_A(FI+2*DI,FJ+2*DJ,FK+2*DK,N)
-   F_OUT(N) = DIVG_FLUX_LIMIT_SCALAR(LIMITER,VEL,QM1,Q0,QP1,QP2)
-ENDDO
-
+Q0_M1 = 0._EB ; Q0_0 = 0._EB ; Q0_P1 = 0._EB ; Q0_P2 = 0._EB
 IF (DO_MW) THEN
-   Q0_M1 = 0._EB ; Q0_0 = 0._EB ; Q0_P1 = 0._EB ; Q0_P2 = 0._EB
-   DO M=1,N_TR
-      Q0_M1 = Q0_M1 + MWR_Z(M)*ZZP_A(FI-DI  ,FJ-DJ  ,FK-DK  ,M)
-      Q0_0  = Q0_0  + MWR_Z(M)*ZZP_A(FI     ,FJ     ,FK     ,M)
-      Q0_P1 = Q0_P1 + MWR_Z(M)*ZZP_A(FI+DI  ,FJ+DJ  ,FK+DK  ,M)
-      Q0_P2 = Q0_P2 + MWR_Z(M)*ZZP_A(FI+2*DI,FJ+2*DJ,FK+2*DK,M)
+   DO N=1,N_TR
+      QM1 = ZZP_A(FI-DI  ,FJ-DJ  ,FK-DK  ,N)
+      Q0  = ZZP_A(FI     ,FJ     ,FK     ,N)
+      QP1 = ZZP_A(FI+DI  ,FJ+DJ  ,FK+DK  ,N)
+      QP2 = ZZP_A(FI+2*DI,FJ+2*DJ,FK+2*DK,N)
+      Q0_M1 = Q0_M1 + MWR_Z(N)*QM1
+      Q0_0  = Q0_0  + MWR_Z(N)*Q0
+      Q0_P1 = Q0_P1 + MWR_Z(N)*QP1
+      Q0_P2 = Q0_P2 + MWR_Z(N)*QP2
+      F_OUT(N) = DIVG_FLUX_LIMIT_SCALAR(LIMITER,VEL,RM1*QM1,R0*Q0,RP1*QP1,RP2*QP2)
    ENDDO
    F0_VAL = DIVG_FLUX_LIMIT_SCALAR(LIMITER,VEL,RM1*Q0_M1,R0*Q0_0,RP1*Q0_P1,RP2*Q0_P2)
    RMAX_V = F_OUT(1) ; IDX_MAX = 1 ; RSUM_V = F_OUT(1)*MWR_Z(1)
@@ -4526,11 +4741,114 @@ IF (DO_MW) THEN
       ENDIF
    ENDDO
    F_OUT(IDX_MAX) = MW_Z(IDX_MAX)*MAX(0._EB, (F0_VAL - RSUM_V) + RMAX_V*MWR_Z(IDX_MAX))
-ELSEIF (CLAMP_S1) THEN
-   F_OUT(1) = MAX(0._EB, F_OUT(1))
+ELSE
+   DO N=1,N_TR
+      QM1 = RM1*ZZP_A(FI-DI  ,FJ-DJ  ,FK-DK  ,N)
+      Q0  = R0 *ZZP_A(FI     ,FJ     ,FK     ,N)
+      QP1 = RP1*ZZP_A(FI+DI  ,FJ+DJ  ,FK+DK  ,N)
+      QP2 = RP2*ZZP_A(FI+2*DI,FJ+2*DJ,FK+2*DK,N)
+      F_OUT(N) = DIVG_FLUX_LIMIT_SCALAR(LIMITER,VEL,QM1,Q0,QP1,QP2)
+   ENDDO
+   IF (CLAMP_S1) F_OUT(1) = MAX(0._EB, F_OUT(1))
 ENDIF
 
 END SUBROUTINE DIVG_EVAL_SPEC_FACE
+
+
+PURE SUBROUTINE DIVG_EVAL_SPEC_FACE_PAIR(IBP1,JBP1,KBP1,N_TOT,N_TR,LIMITER,DO_MW,CLAMP_S1, &
+   FI,FJ,FK,IAX,VEL,CLAMP_DIR,RHOP_A,ZZP_A,MWR_Z,MW_Z,F_BULK,F_CLAMP)
+
+INTEGER, INTENT(IN) :: IBP1,JBP1,KBP1,N_TOT,N_TR,LIMITER,FI,FJ,FK,IAX,CLAMP_DIR
+LOGICAL, INTENT(IN) :: DO_MW,CLAMP_S1
+REAL(EB), INTENT(IN) :: VEL
+REAL(EB), INTENT(IN) :: RHOP_A(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1)
+REAL(EB), INTENT(IN) :: ZZP_A(-1:IBP1+1,-1:JBP1+1,-1:KBP1+1,1:N_TOT)
+REAL(EB), INTENT(IN) :: MWR_Z(1:N_TR),MW_Z(1:N_TR)
+REAL(EB), INTENT(OUT) :: F_BULK(1:N_TR),F_CLAMP(1:N_TR)
+
+INTEGER :: DI,DJ,DK,N,M,IDX_MAX
+REAL(EB) :: RM1,R0,RP1,RP2,ZM1,Z0,ZP1,ZP2,Q0_M1,Q0_0,Q0_P1,Q0_P2,F0_VAL,RSUM_V,RMAX_V
+
+DI = 0 ; DJ = 0 ; DK = 0
+SELECT CASE(IAX)
+   CASE(1); DI = 1
+   CASE(2); DJ = 1
+   CASE(3); DK = 1
+END SELECT
+
+RM1 = RHOP_A(FI-DI  ,FJ-DJ  ,FK-DK  )
+R0  = RHOP_A(FI     ,FJ     ,FK     )
+RP1 = RHOP_A(FI+DI  ,FJ+DJ  ,FK+DK  )
+RP2 = RHOP_A(FI+2*DI,FJ+2*DJ,FK+2*DK)
+
+Q0_M1 = 0._EB ; Q0_0 = 0._EB ; Q0_P1 = 0._EB ; Q0_P2 = 0._EB
+DO N=1,N_TR
+   ZM1 = ZZP_A(FI-DI  ,FJ-DJ  ,FK-DK  ,N)
+   Z0  = ZZP_A(FI     ,FJ     ,FK     ,N)
+   ZP1 = ZZP_A(FI+DI  ,FJ+DJ  ,FK+DK  ,N)
+   ZP2 = ZZP_A(FI+2*DI,FJ+2*DJ,FK+2*DK,N)
+   IF (DO_MW) THEN
+      Q0_M1 = Q0_M1 + MWR_Z(N)*ZM1
+      Q0_0  = Q0_0  + MWR_Z(N)*Z0
+      Q0_P1 = Q0_P1 + MWR_Z(N)*ZP1
+      Q0_P2 = Q0_P2 + MWR_Z(N)*ZP2
+   ENDIF
+   F_BULK(N) = DIVG_FLUX_LIMIT_SCALAR(LIMITER,VEL,RM1*ZM1,R0*Z0,RP1*ZP1,RP2*ZP2)
+   IF (CLAMP_DIR == 1) THEN
+      F_CLAMP(N) = R0*Z0
+   ELSE
+      F_CLAMP(N) = RP1*ZP1
+   ENDIF
+ENDDO
+
+IF (DO_MW) THEN
+   F0_VAL = DIVG_FLUX_LIMIT_SCALAR(LIMITER,VEL,RM1*Q0_M1,R0*Q0_0,RP1*Q0_P1,RP2*Q0_P2)
+   RMAX_V = F_BULK(1) ; IDX_MAX = 1 ; RSUM_V = F_BULK(1)*MWR_Z(1)
+   DO M=2,N_TR
+      RSUM_V = RSUM_V + F_BULK(M)*MWR_Z(M)
+      IF (F_BULK(M) > RMAX_V) THEN
+         RMAX_V = F_BULK(M) ; IDX_MAX = M
+      ENDIF
+   ENDDO
+   F_BULK(IDX_MAX) = MW_Z(IDX_MAX)*MAX(0._EB, (F0_VAL - RSUM_V) + RMAX_V*MWR_Z(IDX_MAX))
+
+   F0_VAL = MERGE(R0*Q0_0, RP1*Q0_P1, CLAMP_DIR == 1)
+   RMAX_V = F_CLAMP(1) ; IDX_MAX = 1 ; RSUM_V = F_CLAMP(1)*MWR_Z(1)
+   DO M=2,N_TR
+      RSUM_V = RSUM_V + F_CLAMP(M)*MWR_Z(M)
+      IF (F_CLAMP(M) > RMAX_V) THEN
+         RMAX_V = F_CLAMP(M) ; IDX_MAX = M
+      ENDIF
+   ENDDO
+   F_CLAMP(IDX_MAX) = MW_Z(IDX_MAX)*MAX(0._EB, (F0_VAL - RSUM_V) + RMAX_V*MWR_Z(IDX_MAX))
+ELSEIF (CLAMP_S1) THEN
+   F_BULK(1)  = MAX(0._EB, F_BULK(1))
+   F_CLAMP(1) = MAX(0._EB, F_CLAMP(1))
+ENDIF
+
+END SUBROUTINE DIVG_EVAL_SPEC_FACE_PAIR
+
+
+PURE SUBROUTINE DIVG_FLUX_LIMIT_SUPERBEE_1D(I1,I2,VEL,QM1,Q0,QP1,QP2,F_OUT)
+
+INTEGER, INTENT(IN) :: I1,I2
+REAL(EB), INTENT(IN) :: VEL(I1:I2),QM1(I1:I2),Q0(I1:I2),QP1(I1:I2),QP2(I1:I2)
+REAL(EB), INTENT(OUT) :: F_OUT(I1:I2)
+INTEGER :: I
+LOGICAL :: POS
+REAL(EB) :: DU_LOC,ADU_LOC,DU_UP,SDU_UP
+
+DO I=I1,I2
+   POS     = (VEL(I) > 0._EB)
+   DU_LOC  = QP1(I) - Q0(I)
+   ADU_LOC = ABS(DU_LOC)
+   DU_UP   = MERGE(Q0(I) - QM1(I), QP2(I) - QP1(I), POS)
+   SDU_UP  = SIGN(1._EB,DU_LOC)*DU_UP
+   F_OUT(I) = MERGE(Q0(I), QP1(I), POS) + MERGE(0.5_EB, -0.5_EB, POS) * &
+              SIGN(MAX(0._EB, MIN(2._EB*SDU_UP, ADU_LOC), MIN(SDU_UP, 2._EB*ADU_LOC)), DU_LOC)
+ENDDO
+
+END SUBROUTINE DIVG_FLUX_LIMIT_SUPERBEE_1D
 
 
 PURE SUBROUTINE DIVG_FLUX_LIMIT_CHARM_1D(I1,I2,VEL,QM1,Q0,QP1,QP2,F_OUT)
@@ -4539,35 +4857,17 @@ INTEGER, INTENT(IN) :: I1,I2
 REAL(EB), INTENT(IN) :: VEL(I1:I2),QM1(I1:I2),Q0(I1:I2),QP1(I1:I2),QP2(I1:I2)
 REAL(EB), INTENT(OUT) :: F_OUT(I1:I2)
 INTEGER :: I
-REAL(EB) :: DU_LOC,DU_UP,S_SUM
+LOGICAL :: POS
+REAL(EB) :: DU_LOC,DU_UP,M_ACT,S_SUM,CORR
 
 DO I=I1,I2
+   POS    = (VEL(I) > 0._EB)
    DU_LOC = QP1(I) - Q0(I)
-   IF (VEL(I) > 0._EB) THEN
-      IF (DU_LOC == 0._EB) THEN
-         F_OUT(I) = Q0(I)
-      ELSE
-         DU_UP = Q0(I) - QM1(I)
-         IF (ABS(DU_UP) > TWENTY_EPSILON_EB .AND. DU_LOC*DU_UP > 0._EB) THEN
-            S_SUM = DU_LOC + DU_UP
-            F_OUT(I) = Q0(I) + 0.5_EB*(DU_LOC*DU_UP*(3._EB*DU_LOC + DU_UP))/(S_SUM*S_SUM)
-         ELSE
-            F_OUT(I) = Q0(I)
-         ENDIF
-      ENDIF
-   ELSE
-      IF (DU_LOC == 0._EB) THEN
-         F_OUT(I) = QP1(I)
-      ELSE
-         DU_UP = QP2(I) - QP1(I)
-         IF (ABS(DU_UP) > TWENTY_EPSILON_EB .AND. DU_LOC*DU_UP > 0._EB) THEN
-            S_SUM = DU_LOC + DU_UP
-            F_OUT(I) = QP1(I) - 0.5_EB*(DU_LOC*DU_UP*(3._EB*DU_LOC + DU_UP))/(S_SUM*S_SUM)
-         ELSE
-            F_OUT(I) = QP1(I)
-         ENDIF
-      ENDIF
-   ENDIF
+   DU_UP  = MERGE(Q0(I) - QM1(I), QP2(I) - QP1(I), POS)
+   M_ACT  = MERGE(1._EB, 0._EB, ABS(DU_UP) > TWENTY_EPSILON_EB) * MERGE(1._EB, 0._EB, DU_LOC*DU_UP > 0._EB)
+   S_SUM  = MERGE(DU_LOC + DU_UP, 1._EB, M_ACT > 0.5_EB)
+   CORR   = M_ACT * (0.5_EB*(DU_LOC*DU_UP*(3._EB*DU_LOC + DU_UP))/(S_SUM*S_SUM))
+   F_OUT(I) = MERGE(Q0(I) + CORR, QP1(I) - CORR, POS)
 ENDDO
 
 END SUBROUTINE DIVG_FLUX_LIMIT_CHARM_1D

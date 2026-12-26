@@ -207,13 +207,17 @@ WALL_CELL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
 
          B1 => BOUNDARY_PROP1(WC%B1_INDEX)
          VT => VENTS(WC%VENT_INDEX)
-         IF (ABS(B1%T_IGN-T_BEGIN)<=TWENTY_EPSILON_EB .AND. VT%PRESSURE_RAMP_INDEX >=1) THEN
-            TSI = T
+         IF (ABS(VT%DYNAMIC_PRESSURE) > 0._EB) THEN
+            IF (ABS(B1%T_IGN-T_BEGIN)<=TWENTY_EPSILON_EB .AND. VT%PRESSURE_RAMP_INDEX >=1) THEN
+               TSI = T
+            ELSE
+               TSI = T - T_BEGIN
+            ENDIF
+            TIME_RAMP_FACTOR = EVALUATE_RAMP(TSI,VT%PRESSURE_RAMP_INDEX)
+            P_EXTERNAL = TIME_RAMP_FACTOR*VT%DYNAMIC_PRESSURE/B1%RHO_F
          ELSE
-            TSI = T - T_BEGIN
+            P_EXTERNAL = 0._EB
          ENDIF
-         TIME_RAMP_FACTOR = EVALUATE_RAMP(TSI,VT%PRESSURE_RAMP_INDEX)
-         P_EXTERNAL = TIME_RAMP_FACTOR*VT%DYNAMIC_PRESSURE
 
          ! Synthetic eddy method for OPEN inflow boundaries
 
@@ -244,39 +248,39 @@ WALL_CELL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
          SELECT CASE(IOR)
             CASE( 1)
                IF (UU(0,J,K)<0._EB) THEN
-                  BXS(J,K) = P_EXTERNAL/B1%RHO_F + KRES(1,J,K)
+                  BXS(J,K) = P_EXTERNAL + KRES(1,J,K)
                ELSE
-                  BXS(J,K) = P_EXTERNAL/B1%RHO_F + H0
+                  BXS(J,K) = P_EXTERNAL + H0
                ENDIF
             CASE(-1)
                IF (UU(IBAR,J,K)>0._EB) THEN
-                  BXF(J,K) = P_EXTERNAL/B1%RHO_F + KRES(IBAR,J,K)
+                  BXF(J,K) = P_EXTERNAL + KRES(IBAR,J,K)
                ELSE
-                  BXF(J,K) = P_EXTERNAL/B1%RHO_F + H0
+                  BXF(J,K) = P_EXTERNAL + H0
                ENDIF
             CASE( 2)
                IF (VV(I,0,K)<0._EB) THEN
-                  BYS(I,K) = P_EXTERNAL/B1%RHO_F + KRES(I,1,K)
+                  BYS(I,K) = P_EXTERNAL + KRES(I,1,K)
                ELSE
-                  BYS(I,K) = P_EXTERNAL/B1%RHO_F + H0
+                  BYS(I,K) = P_EXTERNAL + H0
                ENDIF
             CASE(-2)
                IF (VV(I,JBAR,K)>0._EB) THEN
-                  BYF(I,K) = P_EXTERNAL/B1%RHO_F + KRES(I,JBAR,K)
+                  BYF(I,K) = P_EXTERNAL + KRES(I,JBAR,K)
                ELSE
-                  BYF(I,K) = P_EXTERNAL/B1%RHO_F + H0
+                  BYF(I,K) = P_EXTERNAL + H0
                ENDIF
             CASE( 3)
                IF (WW(I,J,0)<0._EB) THEN
-                  BZS(I,J) = P_EXTERNAL/B1%RHO_F + KRES(I,J,1)
+                  BZS(I,J) = P_EXTERNAL + KRES(I,J,1)
                ELSE
-                  BZS(I,J) = P_EXTERNAL/B1%RHO_F + H0
+                  BZS(I,J) = P_EXTERNAL + H0
                ENDIF
             CASE(-3)
                IF (WW(I,J,KBAR)>0._EB) THEN
-                  BZF(I,J) = P_EXTERNAL/B1%RHO_F + KRES(I,J,KBAR)
+                  BZF(I,J) = P_EXTERNAL + KRES(I,J,KBAR)
                ELSE
-                  BZF(I,J) = P_EXTERNAL/B1%RHO_F + H0
+                  BZF(I,J) = P_EXTERNAL + H0
                ENDIF
          END SELECT
 
@@ -828,10 +832,13 @@ SUBROUTINE PRESSURE_SOLVER_CHECK_RESIDUALS(NM)
 USE COMP_FUNCTIONS, ONLY: CURRENT_TIME
 USE GLOBAL_CONSTANTS, ONLY: SOLID_PHASE_ONLY,FREEZE_VELOCITY,PREDICTOR,CHECK_POISSON,ITERATE_BAROCLINIC_TERM,PRESSURE_ERROR_MAX,&
                             PRESSURE_ERROR_MAX_LOC,STORE_PRESSURE_POISSON_RESIDUAL,T_USED
+!$ USE OMP_LIB, ONLY: OMP_GET_THREAD_NUM, OMP_GET_NUM_THREADS
 INTEGER, INTENT(IN) :: NM
 REAL(EB), POINTER, DIMENSION(:,:,:) :: HP,RHOP,P,RESIDUAL
-INTEGER :: I,J,K
-REAL(EB) :: LHSS,RHSS,TNOW
+INTEGER :: I,J,K,K_LO,K_HI,TID,NTHREADS,K_BASE,K_REM,MAX_I_T,MAX_J_T,MAX_K_T,BEST_I,BEST_J,BEST_K
+REAL(EB) :: LHSS,RHSS,TNOW,RES_VAL,MAX_ERR_T,BEST_ERR
+REAL(EB) :: RDY_J,RDZ_K,RDYN_J,RDZN_K,RRX_I,PX_M,PX_P,PY_P,PZ_P,KX_M,KX_P,KY_P,KZ_P
+REAL(EB), ALLOCATABLE :: PY_M(:),KY_M(:),PZ_M(:,:),KZ_M(:,:)
 
 IF (SOLID_PHASE_ONLY) RETURN
 IF (FREEZE_VELOCITY)  RETURN
@@ -876,9 +883,13 @@ ENDIF
 IF (ITERATE_BAROCLINIC_TERM) THEN
 
    P => WORK7
-   RESIDUAL => WORK8(1:IBAR,1:JBAR,1:KBAR)
+   BEST_ERR = -1._EB
+   BEST_I = 1 ; BEST_J = 1 ; BEST_K = 1
 
-   !$OMP PARALLEL
+   !$OMP PARALLEL PRIVATE(TID,NTHREADS,K_BASE,K_REM,K_LO,K_HI,I,J,K,RHSS,LHSS,RES_VAL, &
+   !$OMP& MAX_ERR_T,MAX_I_T,MAX_J_T,MAX_K_T,RDY_J,RDZ_K,RDYN_J,RDZN_K,RRX_I, &
+   !$OMP& PX_M,PX_P,PY_P,PZ_P,KX_M,KX_P,KY_P,KZ_P,PY_M,KY_M,PZ_M,KZ_M) &
+   !$OMP& IF(IBAR*JBAR*KBAR>=16384)
 
    !$OMP DO SCHEDULE(STATIC)
    DO K=0,KBP1
@@ -890,34 +901,95 @@ IF (ITERATE_BAROCLINIC_TERM) THEN
    ENDDO
    !$OMP END DO
 
-   !$OMP DO COLLAPSE(3) SCHEDULE(STATIC) PRIVATE(I,J,K,RHSS,LHSS)
-   DO K=1,KBAR
+   TID = 0 ; NTHREADS = 1
+   !$ TID = OMP_GET_THREAD_NUM()
+   !$ NTHREADS = OMP_GET_NUM_THREADS()
+   K_BASE = KBAR / NTHREADS
+   K_REM  = MOD(KBAR, NTHREADS)
+   IF (TID < K_REM) THEN
+      K_LO = TID*(K_BASE + 1) + 1
+      K_HI = K_LO + K_BASE
+   ELSE
+      K_LO = K_REM*(K_BASE + 1) + (TID - K_REM)*K_BASE + 1
+      K_HI = K_LO + K_BASE - 1
+   ENDIF
+
+   MAX_ERR_T = -1._EB
+   MAX_I_T = 1 ; MAX_J_T = 1 ; MAX_K_T = 1
+
+   IF (K_LO <= K_HI) THEN
+      ALLOCATE(PY_M(1:IBAR),KY_M(1:IBAR),PZ_M(1:IBAR,1:JBAR),KZ_M(1:IBAR,1:JBAR))
+      ! Prime bottom Z-face plane K = K_LO - 1 (reuses each interior face flux twice -> halves FP64 divisions!)
+      RDZN_K = RDZN(K_LO - 1)
       DO J=1,JBAR
          DO I=1,IBAR
-            RHSS = ( R(I-1)*(FVX(I-1,J,K)-FVX_B(I-1,J,K)) - R(I)*(FVX(I,J,K)-FVX_B(I,J,K)) )*RDX(I)*RRN(I) &
-                 + (        (FVY(I,J-1,K)-FVY_B(I,J-1,K)) -      (FVY(I,J,K)-FVY_B(I,J,K)) )*RDY(J)        &
-                 + (        (FVZ(I,J,K-1)-FVZ_B(I,J,K-1)) -      (FVZ(I,J,K)-FVZ_B(I,J,K)) )*RDZ(K)        &
-                 - DDDT(I,J,K)
-            LHSS = ((P(I+1,J,K)-P(I,J,K))*RDXN(I)*R(I)    *2._EB/(RHOP(I+1,J,K)+RHOP(I,J,K)) - &
-                    (P(I,J,K)-P(I-1,J,K))*RDXN(I-1)*R(I-1)*2._EB/(RHOP(I-1,J,K)+RHOP(I,J,K)))*RDX(I)*RRN(I) &
-                 + ((P(I,J+1,K)-P(I,J,K))*RDYN(J)         *2._EB/(RHOP(I,J+1,K)+RHOP(I,J,K)) - &
-                    (P(I,J,K)-P(I,J-1,K))*RDYN(J-1)       *2._EB/(RHOP(I,J-1,K)+RHOP(I,J,K)))*RDY(J)        &
-                 + ((P(I,J,K+1)-P(I,J,K))*RDZN(K)         *2._EB/(RHOP(I,J,K+1)+RHOP(I,J,K)) - &
-                    (P(I,J,K)-P(I,J,K-1))*RDZN(K-1)       *2._EB/(RHOP(I,J,K-1)+RHOP(I,J,K)))*RDZ(K)        &
-                 + ((KRES(I+1,J,K)-KRES(I,J,K))*RDXN(I)*R(I) - (KRES(I,J,K)-KRES(I-1,J,K))*RDXN(I-1)*R(I-1) )*RDX(I)*RRN(I) &
-                 + ((KRES(I,J+1,K)-KRES(I,J,K))*RDYN(J)      - (KRES(I,J,K)-KRES(I,J-1,K))*RDYN(J-1)        )*RDY(J)        &
-                 + ((KRES(I,J,K+1)-KRES(I,J,K))*RDZN(K)      - (KRES(I,J,K)-KRES(I,J,K-1))*RDZN(K-1)        )*RDZ(K)
-            RESIDUAL(I,J,K) = ABS(RHSS-LHSS)
+            PZ_M(I,J) = (P(I,J,K_LO)-P(I,J,K_LO-1))*RDZN_K*2._EB/(RHOP(I,J,K_LO)+RHOP(I,J,K_LO-1))
+            KZ_M(I,J) = (KRES(I,J,K_LO)-KRES(I,J,K_LO-1))*RDZN_K
          ENDDO
       ENDDO
-   ENDDO
-   !$OMP END DO
+
+      DO K=K_LO,K_HI
+         RDZ_K  = RDZ(K)
+         RDZN_K = RDZN(K)
+         ! Prime Y-face row J = 0
+         RDYN_J = RDYN(0)
+         DO I=1,IBAR
+            PY_M(I) = (P(I,1,K)-P(I,0,K))*RDYN_J*2._EB/(RHOP(I,1,K)+RHOP(I,0,K))
+            KY_M(I) = (KRES(I,1,K)-KRES(I,0,K))*RDYN_J
+         ENDDO
+
+         DO J=1,JBAR
+            RDY_J  = RDY(J)
+            RDYN_J = RDYN(J)
+            PX_M = (P(1,J,K)-P(0,J,K))*RDXN(0)*R(0)*2._EB/(RHOP(1,J,K)+RHOP(0,J,K))
+            KX_M = (KRES(1,J,K)-KRES(0,J,K))*RDXN(0)*R(0)
+            DO I=1,IBAR
+               RRX_I = RDX(I)*RRN(I)
+               PX_P  = (P(I+1,J,K)-P(I,J,K))*RDXN(I)*R(I)*2._EB/(RHOP(I+1,J,K)+RHOP(I,J,K))
+               PY_P  = (P(I,J+1,K)-P(I,J,K))*RDYN_J*2._EB/(RHOP(I,J+1,K)+RHOP(I,J,K))
+               PZ_P  = (P(I,J,K+1)-P(I,J,K))*RDZN_K*2._EB/(RHOP(I,J,K+1)+RHOP(I,J,K))
+               KX_P  = (KRES(I+1,J,K)-KRES(I,J,K))*RDXN(I)*R(I)
+               KY_P  = (KRES(I,J+1,K)-KRES(I,J,K))*RDYN_J
+               KZ_P  = (KRES(I,J,K+1)-KRES(I,J,K))*RDZN_K
+               RHSS = ( R(I-1)*(FVX(I-1,J,K)-FVX_B(I-1,J,K)) - R(I)*(FVX(I,J,K)-FVX_B(I,J,K)) )*RRX_I &
+                    + (        (FVY(I,J-1,K)-FVY_B(I,J-1,K)) -      (FVY(I,J,K)-FVY_B(I,J,K)) )*RDY_J &
+                    + (        (FVZ(I,J,K-1)-FVZ_B(I,J,K-1)) -      (FVZ(I,J,K)-FVZ_B(I,J,K)) )*RDZ_K &
+                    - DDDT(I,J,K)
+               LHSS = (PX_P - PX_M)*RRX_I + (PY_P - PY_M(I))*RDY_J + (PZ_P - PZ_M(I,J))*RDZ_K &
+                    + (KX_P - KX_M)*RRX_I + (KY_P - KY_M(I))*RDY_J + (KZ_P - KZ_M(I,J))*RDZ_K
+               RES_VAL = ABS(RHSS-LHSS)
+               IF (STORE_PRESSURE_POISSON_RESIDUAL) PP_RESIDUAL(I,J,K) = RES_VAL
+               IF (RES_VAL > MAX_ERR_T) THEN
+                  MAX_ERR_T = RES_VAL
+                  MAX_I_T = I ; MAX_J_T = J ; MAX_K_T = K
+               ENDIF
+               PX_M      = PX_P
+               PY_M(I)   = PY_P
+               PZ_M(I,J) = PZ_P
+               KX_M      = KX_P
+               KY_M(I)   = KY_P
+               KZ_M(I,J) = KZ_P
+            ENDDO
+         ENDDO
+      ENDDO
+      DEALLOCATE(PY_M,KY_M,PZ_M,KZ_M)
+   ENDIF
+
+   !$OMP CRITICAL (PRES_RES_MAX)
+   IF (MAX_ERR_T > BEST_ERR .OR. &
+       (ABS(MAX_ERR_T - BEST_ERR) <= 0._EB .AND. &
+        (MAX_K_T < BEST_K .OR. (MAX_K_T == BEST_K .AND. (MAX_J_T < BEST_J .OR. (MAX_J_T == BEST_J .AND. MAX_I_T < BEST_I)))))) THEN
+      BEST_ERR = MAX_ERR_T
+      BEST_I = MAX_I_T ; BEST_J = MAX_J_T ; BEST_K = MAX_K_T
+   ENDIF
+   !$OMP END CRITICAL (PRES_RES_MAX)
 
    !$OMP END PARALLEL
 
-   PRESSURE_ERROR_MAX(NM) = MAXVAL(RESIDUAL)
-   PRESSURE_ERROR_MAX_LOC(:,NM) = MAXLOC(RESIDUAL)
-   IF (STORE_PRESSURE_POISSON_RESIDUAL) PP_RESIDUAL(1:IBAR,1:JBAR,1:KBAR)=RESIDUAL(1:IBAR,1:JBAR,1:KBAR)
+   PRESSURE_ERROR_MAX(NM) = MAX(0._EB, BEST_ERR)
+   PRESSURE_ERROR_MAX_LOC(1,NM) = BEST_I
+   PRESSURE_ERROR_MAX_LOC(2,NM) = BEST_J
+   PRESSURE_ERROR_MAX_LOC(3,NM) = BEST_K
 
 ENDIF
 
@@ -937,8 +1009,11 @@ USE FDS_ACCEL, ONLY: FDS_ACCEL_MESH_USES_ULMAT_FFT
 
 REAL(EB), INTENT(IN) :: DT
 INTEGER, INTENT(IN) :: NM
-INTEGER :: IW,IOR,II,JJ,KK,IIO,JJO,KKO,N_INT_CELLS,IIO1,IIO2,JJO1,JJO2,KKO1,KKO2
-REAL(EB) :: TNOW,UN_NEW,UN_NEW_OTHER,VELOCITY_ERROR,DUDT,DVDT,DWDT,ITERATIVE_FACTOR,DHFCT
+INTEGER :: IW,IOR,II,JJ,KK,IIO,JJO,KKO,N_INT_CELLS,IIO1,IIO2,JJO1,JJO2,KKO1,KKO2,BT
+REAL(EB) :: TNOW,UN_NEW,UN_NEW_OTHER,VELOCITY_ERROR,DUDT,DVDT,DWDT,ITERATIVE_FACTOR,DHFCT,DHFCT_SOLID,VEL_ERR_MAX, &
+            ABS_ERR,FAC_DT
+INTEGER :: ERR_LOC_I,ERR_LOC_J,ERR_LOC_K
+LOGICAL :: USE_GLMAT_DHFCT,IS_SOLID
 TYPE(OMESH_TYPE), POINTER :: OM
 TYPE(MESH_TYPE), POINTER :: M2
 TYPE(WALL_TYPE), POINTER :: WC
@@ -957,24 +1032,39 @@ IF (PREDICTOR) THEN
 ELSE
    ITERATIVE_FACTOR = 0.50_EB
 ENDIF
+FAC_DT = ITERATIVE_FACTOR / DT
 
-VELOCITY_ERROR_MAX(NM) = 0._EB
-WALL_WORK1 = 0._EB
+VEL_ERR_MAX = 0._EB
+ERR_LOC_I   = VELOCITY_ERROR_MAX_LOC(1,NM)
+ERR_LOC_J   = VELOCITY_ERROR_MAX_LOC(2,NM)
+ERR_LOC_K   = VELOCITY_ERROR_MAX_LOC(3,NM)
+WALL_WORK1  = 0._EB
+
+DHFCT_SOLID = 1._EB
+USE_GLMAT_DHFCT = .FALSE.
+SELECT CASE(PRES_FLAG)
+   CASE(UGLMAT_FLAG); DHFCT_SOLID = 0._EB
+   CASE(ULMAT_FLAG);  IF (.NOT.FDS_ACCEL_MESH_USES_ULMAT_FFT(NM)) DHFCT_SOLID = 0._EB
+   CASE(GLMAT_FLAG);  USE_GLMAT_DHFCT = .TRUE.
+END SELECT
 
 ! Loop over wall cells and check velocity error.
 
 CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
 
-   WC=>WALL(IW)
+   WC => WALL(IW)
+   BT =  WC%BOUNDARY_TYPE
 
-   IF (WC%BOUNDARY_TYPE/=SOLID_BOUNDARY        .AND. &
-       WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE CHECK_WALL_LOOP
-
-   IF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
-      EWC=>EXTERNAL_WALL(IW)
-      IF (EWC%AREA_RATIO<0.9_EB) CYCLE CHECK_WALL_LOOP
+   IF (BT == SOLID_BOUNDARY) THEN
+      IS_SOLID = .TRUE.
+   ELSEIF (BT == INTERPOLATED_BOUNDARY) THEN
+      EWC => EXTERNAL_WALL(IW)
+      IF (EWC%AREA_RATIO < 0.9_EB) CYCLE CHECK_WALL_LOOP
       OM => OMESH(EWC%NOM)
       M2 => MESHES(EWC%NOM)
+      IS_SOLID = .FALSE.
+   ELSE
+      CYCLE CHECK_WALL_LOOP
    ENDIF
 
    B1 => BOUNDARY_PROP1(WC%B1_INDEX)
@@ -986,16 +1076,17 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
    IOR = BC%IOR
 
    IF (CC_IBM) THEN
-      IF (ANY((/CCVAR(BC%IIG,BC%JJG,BC%KKG,CC_CGSC),CCVAR(II,JJ,KK,CC_CGSC)/)/=CC_GASPHASE)) CYCLE CHECK_WALL_LOOP
+      IF (CCVAR(BC%IIG,BC%JJG,BC%KKG,CC_CGSC)/=CC_GASPHASE .OR. CCVAR(II,JJ,KK,CC_CGSC)/=CC_GASPHASE) CYCLE CHECK_WALL_LOOP
    ENDIF
 
-   DHFCT = 1._EB
-   IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY) THEN
-      SELECT CASE(PRES_FLAG)
-      CASE(UGLMAT_FLAG); DHFCT=0._EB
-      CASE(ULMAT_FLAG); IF (.NOT.FDS_ACCEL_MESH_USES_ULMAT_FFT(NM)) DHFCT=0._EB
-      CASE(GLMAT_FLAG); IF (IW<=N_EXTERNAL_WALL_CELLS) DHFCT=0._EB
-      END SELECT
+   IF (IS_SOLID) THEN
+      IF (USE_GLMAT_DHFCT .AND. IW<=N_EXTERNAL_WALL_CELLS) THEN
+         DHFCT = 0._EB
+      ELSE
+         DHFCT = DHFCT_SOLID
+      ENDIF
+   ELSE
+      DHFCT = 1._EB
    ENDIF
 
    ! Update normal component of velocity at the mesh boundary
@@ -1032,13 +1123,17 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
       END SELECT
    ENDIF
 
-   ! At interpolated boundaries, compare updated normal component of velocity with that of the other mesh
+   ! Compare updated normal component of velocity with target (solid BC or neighboring mesh)
 
-   IF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
+   IF (IS_SOLID) THEN
+      IF (PREDICTOR) THEN
+         UN_NEW_OTHER = -SIGN(1._EB,REAL(IOR,EB))*B1%U_NORMAL_S
+      ELSE
+         UN_NEW_OTHER = -SIGN(1._EB,REAL(IOR,EB))*B1%U_NORMAL
+      ENDIF
+   ELSE
 
       UN_NEW_OTHER = 0._EB
-
-      EWC=>EXTERNAL_WALL(IW)
       IIO1 = EWC%IIO_MIN
       JJO1 = EWC%JJO_MIN
       KKO1 = EWC%KKO_MIN
@@ -1046,6 +1141,51 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
       JJO2 = EWC%JJO_MAX
       KKO2 = EWC%KKO_MAX
 
+      IF (IIO1 == IIO2 .AND. JJO1 == JJO2 .AND. KKO1 == KKO2) THEN
+         IF (PREDICTOR) THEN
+            SELECT CASE(IOR)
+               CASE( 1)
+                  DUDT = -OM%FVX(IIO1,JJO1,KKO1)   - M2%RDXN(IIO1)  *(OM%H(IIO1+1,JJO1,KKO1)-OM%H(IIO1,JJO1,KKO1))
+                  UN_NEW_OTHER = OM%U(IIO1,JJO1,KKO1)   + DT*DUDT
+               CASE(-1)
+                  DUDT = -OM%FVX(IIO1-1,JJO1,KKO1) - M2%RDXN(IIO1-1)*(OM%H(IIO1,JJO1,KKO1)-OM%H(IIO1-1,JJO1,KKO1))
+                  UN_NEW_OTHER = OM%U(IIO1-1,JJO1,KKO1) + DT*DUDT
+               CASE( 2)
+                  DVDT = -OM%FVY(IIO1,JJO1,KKO1)   - M2%RDYN(JJO1)  *(OM%H(IIO1,JJO1+1,KKO1)-OM%H(IIO1,JJO1,KKO1))
+                  UN_NEW_OTHER = OM%V(IIO1,JJO1,KKO1)   + DT*DVDT
+               CASE(-2)
+                  DVDT = -OM%FVY(IIO1,JJO1-1,KKO1) - M2%RDYN(JJO1-1)*(OM%H(IIO1,JJO1,KKO1)-OM%H(IIO1,JJO1-1,KKO1))
+                  UN_NEW_OTHER = OM%V(IIO1,JJO1-1,KKO1) + DT*DVDT
+               CASE( 3)
+                  DWDT = -OM%FVZ(IIO1,JJO1,KKO1)   - M2%RDZN(KKO1)  *(OM%H(IIO1,JJO1,KKO1+1)-OM%H(IIO1,JJO1,KKO1))
+                  UN_NEW_OTHER = OM%W(IIO1,JJO1,KKO1)   + DT*DWDT
+               CASE(-3)
+                  DWDT = -OM%FVZ(IIO1,JJO1,KKO1-1) - M2%RDZN(KKO1-1)*(OM%H(IIO1,JJO1,KKO1)-OM%H(IIO1,JJO1,KKO1-1))
+                  UN_NEW_OTHER = OM%W(IIO1,JJO1,KKO1-1) + DT*DWDT
+            END SELECT
+         ELSE
+            SELECT CASE(IOR)
+               CASE( 1)
+                  DUDT = -OM%FVX(IIO1,JJO1,KKO1)   - M2%RDXN(IIO1)  *(OM%HS(IIO1+1,JJO1,KKO1)-OM%HS(IIO1,JJO1,KKO1))
+                  UN_NEW_OTHER = 0.5_EB*(OM%U(IIO1,JJO1,KKO1)+OM%US(IIO1,JJO1,KKO1)     + DT*DUDT)
+               CASE(-1)
+                  DUDT = -OM%FVX(IIO1-1,JJO1,KKO1) - M2%RDXN(IIO1-1)*(OM%HS(IIO1,JJO1,KKO1)-OM%HS(IIO1-1,JJO1,KKO1))
+                  UN_NEW_OTHER = 0.5_EB*(OM%U(IIO1-1,JJO1,KKO1)+OM%US(IIO1-1,JJO1,KKO1) + DT*DUDT)
+               CASE( 2)
+                  DVDT = -OM%FVY(IIO1,JJO1,KKO1)   - M2%RDYN(JJO1)  *(OM%HS(IIO1,JJO1+1,KKO1)-OM%HS(IIO1,JJO1,KKO1))
+                  UN_NEW_OTHER = 0.5_EB*(OM%V(IIO1,JJO1,KKO1)+OM%VS(IIO1,JJO1,KKO1)     + DT*DVDT)
+               CASE(-2)
+                  DVDT = -OM%FVY(IIO1,JJO1-1,KKO1) - M2%RDYN(JJO1-1)*(OM%HS(IIO1,JJO1,KKO1)-OM%HS(IIO1,JJO1-1,KKO1))
+                  UN_NEW_OTHER = 0.5_EB*(OM%V(IIO1,JJO1-1,KKO1)+OM%VS(IIO1,JJO1-1,KKO1) + DT*DVDT)
+               CASE( 3)
+                  DWDT = -OM%FVZ(IIO1,JJO1,KKO1)   - M2%RDZN(KKO1)  *(OM%HS(IIO1,JJO1,KKO1+1)-OM%HS(IIO1,JJO1,KKO1))
+                  UN_NEW_OTHER = 0.5_EB*(OM%W(IIO1,JJO1,KKO1)+OM%WS(IIO1,JJO1,KKO1)     + DT*DWDT)
+               CASE(-3)
+                  DWDT = -OM%FVZ(IIO1,JJO1,KKO1-1) - M2%RDZN(KKO1-1)*(OM%HS(IIO1,JJO1,KKO1)-OM%HS(IIO1,JJO1,KKO1-1))
+                  UN_NEW_OTHER = 0.5_EB*(OM%W(IIO1,JJO1,KKO1-1)+OM%WS(IIO1,JJO1,KKO1-1) + DT*DWDT)
+            END SELECT
+         ENDIF
+      ELSE
       PREDICTOR_IF: IF (PREDICTOR) THEN
          IOR_SELECT_1: SELECT CASE(IOR)
             CASE( 1)
@@ -1162,42 +1302,39 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
          END SELECT IOR_SELECT_2
       ENDIF PREDICTOR_IF
 
-      N_INT_CELLS  = (EWC%IIO_MAX-EWC%IIO_MIN+1) * (EWC%JJO_MAX-EWC%JJO_MIN+1) * (EWC%KKO_MAX-EWC%KKO_MIN+1)
+      N_INT_CELLS  = (IIO2-IIO1+1) * (JJO2-JJO1+1) * (KKO2-KKO1+1)
       UN_NEW_OTHER = UN_NEW_OTHER/REAL(N_INT_CELLS,EB)
-
-   ENDIF
-
-   ! At solid boundaries, compare updated normal velocity with specified normal velocity
-
-   IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY) THEN
-      IF (PREDICTOR) THEN
-         UN_NEW_OTHER = -SIGN(1._EB,REAL(IOR,EB))*B1%U_NORMAL_S
-      ELSE
-         UN_NEW_OTHER = -SIGN(1._EB,REAL(IOR,EB))*B1%U_NORMAL
       ENDIF
+
    ENDIF
 
    ! Compute velocity difference
 
    VELOCITY_ERROR = UN_NEW - UN_NEW_OTHER
    B1%VEL_ERR_NEW = VELOCITY_ERROR
-   WALL_WORK1(IW) = -SIGN(1._EB,REAL(IOR,EB))*ITERATIVE_FACTOR*VELOCITY_ERROR/(B1%RDN*DT)
+   WALL_WORK1(IW) = -SIGN(1._EB,REAL(IOR,EB))*FAC_DT*VELOCITY_ERROR/B1%RDN
 
    ! Save maximum velocity error
 
-   IF (ABS(VELOCITY_ERROR)>VELOCITY_ERROR_MAX(NM)) THEN
-      VELOCITY_ERROR_MAX_LOC(1,NM) = II
-      VELOCITY_ERROR_MAX_LOC(2,NM) = JJ
-      VELOCITY_ERROR_MAX_LOC(3,NM) = KK
+   ABS_ERR = ABS(VELOCITY_ERROR)
+   IF (ABS_ERR > VEL_ERR_MAX) THEN
+      ERR_LOC_I = II
+      ERR_LOC_J = JJ
+      ERR_LOC_K = KK
       SELECT CASE(IOR)
-         CASE(-1) ; VELOCITY_ERROR_MAX_LOC(1,NM) = II-1
-         CASE(-2) ; VELOCITY_ERROR_MAX_LOC(2,NM) = JJ-1
-         CASE(-3) ; VELOCITY_ERROR_MAX_LOC(3,NM) = KK-1
+         CASE(-1) ; ERR_LOC_I = II-1
+         CASE(-2) ; ERR_LOC_J = JJ-1
+         CASE(-3) ; ERR_LOC_K = KK-1
       END SELECT
-      VELOCITY_ERROR_MAX(NM)       = ABS(VELOCITY_ERROR)
+      VEL_ERR_MAX = ABS_ERR
    ENDIF
 
 ENDDO CHECK_WALL_LOOP
+
+VELOCITY_ERROR_MAX(NM)       = VEL_ERR_MAX
+VELOCITY_ERROR_MAX_LOC(1,NM) = ERR_LOC_I
+VELOCITY_ERROR_MAX_LOC(2,NM) = ERR_LOC_J
+VELOCITY_ERROR_MAX_LOC(3,NM) = ERR_LOC_K
 
 T_USED(5)=T_USED(5)+CURRENT_TIME()-TNOW
 
