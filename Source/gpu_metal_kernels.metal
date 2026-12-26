@@ -58,7 +58,7 @@ inline df64 df_div(df64 a, df64 b)
     float q2 = r.x / b.x;
     r = df_sub(r, df_mul(b, df64(q2, 0.0f)));
     float q3 = r.x / b.x;
-    df64 res = quick_two_sum(q1, q2);
+    df64 res = two_sum(q1, q2);
     return df_add(res, df64(q3, 0.0f));
 }
 
@@ -93,12 +93,12 @@ struct FvdomParams
     float f_exp_weight_max;
     float rdtau_exp_weight;
     float two_eps;
+    uint n_uiid_sg;
     uint oct_off[8];
     uint oct_cnt[8];
-    uint xf_off[8];
-    uint yf_off[8];
-    uint zf_off[8];
-    uint n_uiid_sg;
+    ulong xf_off[8];
+    ulong yf_off[8];
+    ulong zf_off[8];
 };
 
 struct AngleDataFP32
@@ -173,7 +173,7 @@ kernel void fvdom_init_faces_fp32(
             const uint u_iw = uint(abs(iw));
             if (u_iw <= p.n_ext_wall) val = wall_emit[u_iw - 1u];
         }
-        il_xf[p.xf_off[oct] + a_loc + m_oct * (uy + p.jbar * uz)] = val;
+        il_xf[p.xf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)] = val;
     }
 
     if (idx < ik) {
@@ -189,7 +189,7 @@ kernel void fvdom_init_faces_fp32(
             const uint u_iw = uint(abs(iw));
             if (u_iw <= p.n_ext_wall) val = wall_emit[u_iw - 1u];
         }
-        il_yf[p.yf_off[oct] + a_loc + m_oct * (ux + p.ibar * uz)] = val;
+        il_yf[p.yf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)] = val;
     }
 
     if (idx < ij) {
@@ -205,7 +205,7 @@ kernel void fvdom_init_faces_fp32(
             const uint u_iw = uint(abs(iw));
             if (u_iw <= p.n_ext_wall) val = wall_emit[u_iw - 1u];
         }
-        il_zf[p.zf_off[oct] + a_loc + m_oct * (ux + p.ibar * uy)] = val;
+        il_zf[p.zf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)] = val;
     }
 }
 
@@ -251,7 +251,7 @@ kernel void fvdom_init_faces_df64(
             const uint u_iw = uint(abs(iw));
             if (u_iw <= p.n_ext_wall) val = wall_emit[u_iw - 1u];
         }
-        il_xf[p.xf_off[oct] + a_loc + m_oct * (uy + p.jbar * uz)] = val;
+        il_xf[p.xf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)] = val;
     }
 
     if (idx < ik) {
@@ -267,7 +267,7 @@ kernel void fvdom_init_faces_df64(
             const uint u_iw = uint(abs(iw));
             if (u_iw <= p.n_ext_wall) val = wall_emit[u_iw - 1u];
         }
-        il_yf[p.yf_off[oct] + a_loc + m_oct * (ux + p.ibar * uz)] = val;
+        il_yf[p.yf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)] = val;
     }
 
     if (idx < ij) {
@@ -283,7 +283,7 @@ kernel void fvdom_init_faces_df64(
             const uint u_iw = uint(abs(iw));
             if (u_iw <= p.n_ext_wall) val = wall_emit[u_iw - 1u];
         }
-        il_zf[p.zf_off[oct] + a_loc + m_oct * (ux + p.ibar * uy)] = val;
+        il_zf[p.zf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)] = val;
     }
 }
 
@@ -354,32 +354,32 @@ kernel void fvdom_sweep_fp32(
     const uint rdz_off = dz_off + p.kbar;
 
     const uint ew_b_off = p.n_ew + 1u;
-    const uint uiid_base = (oct * p.n_simd_max + sg_idx) * (p.ibar * p.jbar * p.kbar);
+    const ulong uiid_base = (ulong)(oct * p.n_simd_max + sg_idx) * (ulong)(p.ibar * p.jbar * p.kbar);
 
     float yf_reg[4][4];
     float zf_reg[4][4];
     float xu_reg[4][4];
 
     if (active) {
-        const uint xf_base = p.xf_off[oct];
-        const uint yf_base = p.yf_off[oct];
-        const uint zf_base = p.zf_off[oct];
+        const ulong xf_base = p.xf_off[oct];
+        const ulong yf_base = p.yf_off[oct];
+        const ulong zf_base = p.zf_off[oct];
         for (uint lz = 0u; lz < lz_end; ++lz) {
             const uint uz = uz0 + lz;
             for (uint ly = 0u; ly < ly_end; ++ly) {
                 const uint uy = uy0 + ly;
-                xu_reg[lz][ly] = il_xf[xf_base + a_loc + m_oct * (uy + p.jbar * uz)];
+                xu_reg[lz][ly] = il_xf[xf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)];
             }
             for (uint lx = 0u; lx < lx_end; ++lx) {
                 const uint ux = ux0 + lx;
-                yf_reg[lz][lx] = il_yf[yf_base + a_loc + m_oct * (ux + p.ibar * uz)];
+                yf_reg[lz][lx] = il_yf[yf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)];
             }
         }
         for (uint ly = 0u; ly < ly_end; ++ly) {
             const uint uy = uy0 + ly;
             for (uint lx = 0u; lx < lx_end; ++lx) {
                 const uint ux = ux0 + lx;
-                zf_reg[ly][lx] = il_zf[zf_base + a_loc + m_oct * (ux + p.ibar * uy)];
+                zf_reg[ly][lx] = il_zf[zf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)];
             }
         }
     }
@@ -440,29 +440,31 @@ kernel void fvdom_sweep_fp32(
                         float fy = 2.0f;
                         float fz = 2.0f;
                         if (p.rad_diff_scheme == 3u && kap > p.two_eps) {
-                            const float cx_i = dx_i * ang.rdlx;
-                            const float fx_arg = min(kap * cx_i, p.f_exp_weight_max);
-                            const uint itx = min(uint(fx_arg), p.n_ew);
-                            fx = ew_ab[itx] + fx_arg * ew_ab[ew_b_off + itx];
-                            if (kap * cx_i >= p.f_exp_weight_max) {
-                                const float tau = kap * cx_i / p.rdtau_exp_weight;
+                            const float kx = kap * (dx_i * ang.rdlx);
+                            if (kx >= p.f_exp_weight_max) {
+                                const float tau = kx / p.rdtau_exp_weight;
                                 fx = tau / (tau - 1.0f);
+                            } else {
+                                const uint itx = min(uint(kx), p.n_ew);
+                                fx = ew_ab[itx] + kx * ew_ab[ew_b_off + itx];
                             }
 
-                            const float fy_arg = min(kap * cy_j, p.f_exp_weight_max);
-                            const uint ity = min(uint(fy_arg), p.n_ew);
-                            fy = ew_ab[ity] + fy_arg * ew_ab[ew_b_off + ity];
-                            if (kap * cy_j >= p.f_exp_weight_max) {
-                                const float tau = kap * cy_j / p.rdtau_exp_weight;
+                            const float ky = kap * cy_j;
+                            if (ky >= p.f_exp_weight_max) {
+                                const float tau = ky / p.rdtau_exp_weight;
                                 fy = tau / (tau - 1.0f);
+                            } else {
+                                const uint ity = min(uint(ky), p.n_ew);
+                                fy = ew_ab[ity] + ky * ew_ab[ew_b_off + ity];
                             }
 
-                            const float fz_arg = min(kap * cz_k, p.f_exp_weight_max);
-                            const uint itz = min(uint(fz_arg), p.n_ew);
-                            fz = ew_ab[itz] + fz_arg * ew_ab[ew_b_off + itz];
-                            if (kap * cz_k >= p.f_exp_weight_max) {
-                                const float tau = kap * cz_k / p.rdtau_exp_weight;
+                            const float kz = kap * cz_k;
+                            if (kz >= p.f_exp_weight_max) {
+                                const float tau = kz / p.rdtau_exp_weight;
                                 fz = tau / (tau - 1.0f);
+                            } else {
+                                const uint itz = min(uint(kz), p.n_ew);
+                                fz = ew_ab[itz] + kz * ew_ab[ew_b_off + itz];
                             }
                         }
 
@@ -497,8 +499,10 @@ kernel void fvdom_sweep_fp32(
                                 if (mask_z) { zd = 0.0f; fz = 1.0f; fzd = 0.0f; }
                                 const float a_sum = ax * fxd + ay * fyd + az * fzd;
                                 const float aiu_sum = ax * fx * xu + ay * fy * yu + az * fz * zu;
-                                const float r_neg = 1.0f / (a_sum + kap * vc * ang.rsa);
-                                ilv = max(0.0f, r_neg * (aiu_sum + vc * ang.src_fac * src));
+                                const float denom_n = a_sum + kap * vc * ang.rsa;
+                                ilv = (denom_n > p.two_eps)
+                                    ? max(0.0f, (aiu_sum + vc * ang.src_fac * src) / denom_n)
+                                    : 0.0f;
                                 if (!mask_x) xd = fx * ilv - (fx - 1.0f) * xu;
                                 if (!mask_y) yd = fy * ilv - (fy - 1.0f) * yu;
                                 if (!mask_z) zd = fz * ilv - (fz - 1.0f) * zu;
@@ -512,21 +516,24 @@ kernel void fvdom_sweep_fp32(
                         const int iwx_dn = cell_wall[6u * c + f_x_dn];
                         if (iwx_dn != 0) {
                             const uint u_iw = uint(abs(iwx_dn));
-                            wall_il_cap[ang.orig_a + p.na * (u_iw - 1u)] = (iwx_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : xd;
+                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
+                                (iwx_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : xd;
                         }
                     }
                     if (p.has_internal_walls != 0u || uy == p.jbar - 1u) {
                         const int iwy_dn = cell_wall[6u * c + f_y_dn];
                         if (iwy_dn != 0) {
                             const uint u_iw = uint(abs(iwy_dn));
-                            wall_il_cap[ang.orig_a + p.na * (u_iw - 1u)] = (iwy_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : yd;
+                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
+                                (iwy_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : yd;
                         }
                     }
                     if (p.has_internal_walls != 0u || uz == p.kbar - 1u) {
                         const int iwz_dn = cell_wall[6u * c + f_z_dn];
                         if (iwz_dn != 0) {
                             const uint u_iw = uint(abs(iwz_dn));
-                            wall_il_cap[ang.orig_a + p.na * (u_iw - 1u)] = (iwz_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : zd;
+                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
+                                (iwz_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : zd;
                         }
                     }
                 }
@@ -534,7 +541,7 @@ kernel void fvdom_sweep_fp32(
                 const float contrib = active ? (ang.w * ilc) : 0.0f;
                 const float g_simd = simd_sum(contrib);
                 if (lane == 0u) {
-                    uiid_sg[uiid_base + c] = g_simd;
+                    uiid_sg[uiid_base + (ulong)c] = g_simd;
                 }
 
                 if (active) {
@@ -550,25 +557,25 @@ kernel void fvdom_sweep_fp32(
     }
 
     if (active) {
-        const uint xf_base = p.xf_off[oct];
-        const uint yf_base = p.yf_off[oct];
-        const uint zf_base = p.zf_off[oct];
+        const ulong xf_base = p.xf_off[oct];
+        const ulong yf_base = p.yf_off[oct];
+        const ulong zf_base = p.zf_off[oct];
         for (uint lz = 0u; lz < lz_end; ++lz) {
             const uint uz = uz0 + lz;
             for (uint ly = 0u; ly < ly_end; ++ly) {
                 const uint uy = uy0 + ly;
-                il_xf[xf_base + a_loc + m_oct * (uy + p.jbar * uz)] = xu_reg[lz][ly];
+                il_xf[xf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)] = xu_reg[lz][ly];
             }
             for (uint lx = 0u; lx < lx_end; ++lx) {
                 const uint ux = ux0 + lx;
-                il_yf[yf_base + a_loc + m_oct * (ux + p.ibar * uz)] = yf_reg[lz][lx];
+                il_yf[yf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)] = yf_reg[lz][lx];
             }
         }
         for (uint ly = 0u; ly < ly_end; ++ly) {
             const uint uy = uy0 + ly;
             for (uint lx = 0u; lx < lx_end; ++lx) {
                 const uint ux = ux0 + lx;
-                il_zf[zf_base + a_loc + m_oct * (ux + p.ibar * uy)] = zf_reg[ly][lx];
+                il_zf[zf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)] = zf_reg[ly][lx];
             }
         }
     }
@@ -641,7 +648,7 @@ kernel void fvdom_sweep_df64(
     const uint rdz_off = dz_off + p.kbar;
 
     const uint ew_b_off = p.n_ew + 1u;
-    const uint uiid_base = (oct * p.n_simd_max + sg_idx) * (p.ibar * p.jbar * p.kbar);
+    const ulong uiid_base = (ulong)(oct * p.n_simd_max + sg_idx) * (ulong)(p.ibar * p.jbar * p.kbar);
     const df64 il_ghost = df64(p.il_ghost_hi, p.il_ghost_lo);
     const df64 one_df = df64(1.0f, 0.0f);
     const df64 two_df = df64(2.0f, 0.0f);
@@ -651,25 +658,25 @@ kernel void fvdom_sweep_df64(
     df64 xu_reg[4][4];
 
     if (active) {
-        const uint xf_base = p.xf_off[oct];
-        const uint yf_base = p.yf_off[oct];
-        const uint zf_base = p.zf_off[oct];
+        const ulong xf_base = p.xf_off[oct];
+        const ulong yf_base = p.yf_off[oct];
+        const ulong zf_base = p.zf_off[oct];
         for (uint lz = 0u; lz < lz_end; ++lz) {
             const uint uz = uz0 + lz;
             for (uint ly = 0u; ly < ly_end; ++ly) {
                 const uint uy = uy0 + ly;
-                xu_reg[lz][ly] = il_xf[xf_base + a_loc + m_oct * (uy + p.jbar * uz)];
+                xu_reg[lz][ly] = il_xf[xf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)];
             }
             for (uint lx = 0u; lx < lx_end; ++lx) {
                 const uint ux = ux0 + lx;
-                yf_reg[lz][lx] = il_yf[yf_base + a_loc + m_oct * (ux + p.ibar * uz)];
+                yf_reg[lz][lx] = il_yf[yf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)];
             }
         }
         for (uint ly = 0u; ly < ly_end; ++ly) {
             const uint uy = uy0 + ly;
             for (uint lx = 0u; lx < lx_end; ++lx) {
                 const uint ux = ux0 + lx;
-                zf_reg[ly][lx] = il_zf[zf_base + a_loc + m_oct * (ux + p.ibar * uy)];
+                zf_reg[ly][lx] = il_zf[zf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)];
             }
         }
     }
@@ -797,7 +804,7 @@ kernel void fvdom_sweep_df64(
                                                             df_mul(df_mul(az, fz), zu));
                                 const df64 denom_n = df_add(a_sum, df_mul(df_mul(kap, vc), ang.rsa));
                                 const df64 num_n = df_add(aiu_sum, df_mul(df_mul(vc, ang.src_fac), src));
-                                ilv = df_max0(df_div(num_n, denom_n));
+                                ilv = (denom_n.x > p.two_eps) ? df_max0(df_div(num_n, denom_n)) : df64(0.0f, 0.0f);
                                 if (!mask_x) xd = df_sub(df_mul(fx, ilv), df_mul(df_sub(fx, one_df), xu));
                                 if (!mask_y) yd = df_sub(df_mul(fy, ilv), df_mul(df_sub(fy, one_df), yu));
                                 if (!mask_z) zd = df_sub(df_mul(fz, ilv), df_mul(df_sub(fz, one_df), zu));
@@ -810,21 +817,24 @@ kernel void fvdom_sweep_df64(
                         const int iwx_dn = cell_wall[6u * c + f_x_dn];
                         if (iwx_dn != 0) {
                             const uint u_iw = uint(abs(iwx_dn));
-                            wall_il_cap[ang.orig_a + p.na * (u_iw - 1u)] = (iwx_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : xd;
+                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
+                                (iwx_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : xd;
                         }
                     }
                     if (p.has_internal_walls != 0u || uy == p.jbar - 1u) {
                         const int iwy_dn = cell_wall[6u * c + f_y_dn];
                         if (iwy_dn != 0) {
                             const uint u_iw = uint(abs(iwy_dn));
-                            wall_il_cap[ang.orig_a + p.na * (u_iw - 1u)] = (iwy_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : yd;
+                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
+                                (iwy_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : yd;
                         }
                     }
                     if (p.has_internal_walls != 0u || uz == p.kbar - 1u) {
                         const int iwz_dn = cell_wall[6u * c + f_z_dn];
                         if (iwz_dn != 0) {
                             const uint u_iw = uint(abs(iwz_dn));
-                            wall_il_cap[ang.orig_a + p.na * (u_iw - 1u)] = (iwz_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : zd;
+                            wall_il_cap[(ulong)ang.orig_a + (ulong)p.na * (ulong)(u_iw - 1u)] =
+                                (iwz_dn < 0 || p.rad_diff_scheme == 1u) ? ilc : zd;
                         }
                     }
                 }
@@ -836,7 +846,7 @@ kernel void fvdom_sweep_df64(
                     acc = df_add(acc, df64(ox, oy));
                 }
                 if (lane == 0u) {
-                    uiid_sg[uiid_base + c] = acc;
+                    uiid_sg[uiid_base + (ulong)c] = acc;
                 }
 
                 if (active) {
@@ -852,25 +862,25 @@ kernel void fvdom_sweep_df64(
     }
 
     if (active) {
-        const uint xf_base = p.xf_off[oct];
-        const uint yf_base = p.yf_off[oct];
-        const uint zf_base = p.zf_off[oct];
+        const ulong xf_base = p.xf_off[oct];
+        const ulong yf_base = p.yf_off[oct];
+        const ulong zf_base = p.zf_off[oct];
         for (uint lz = 0u; lz < lz_end; ++lz) {
             const uint uz = uz0 + lz;
             for (uint ly = 0u; ly < ly_end; ++ly) {
                 const uint uy = uy0 + ly;
-                il_xf[xf_base + a_loc + m_oct * (uy + p.jbar * uz)] = xu_reg[lz][ly];
+                il_xf[xf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)] = xu_reg[lz][ly];
             }
             for (uint lx = 0u; lx < lx_end; ++lx) {
                 const uint ux = ux0 + lx;
-                il_yf[yf_base + a_loc + m_oct * (ux + p.ibar * uz)] = yf_reg[lz][lx];
+                il_yf[yf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)] = yf_reg[lz][lx];
             }
         }
         for (uint ly = 0u; ly < ly_end; ++ly) {
             const uint uy = uy0 + ly;
             for (uint lx = 0u; lx < lx_end; ++lx) {
                 const uint ux = ux0 + lx;
-                il_zf[zf_base + a_loc + m_oct * (ux + p.ibar * uy)] = zf_reg[ly][lx];
+                il_zf[zf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)] = zf_reg[ly][lx];
             }
         }
     }
@@ -890,7 +900,7 @@ kernel void fvdom_reduce_uiid_fp32(
         const uint n_sg = (p.oct_cnt[oct] + 31u) / 32u;
         const uint oct_base = oct * p.n_simd_max;
         for (uint sg = 0u; sg < n_sg; ++sg) {
-            sum += uiid_sg[(oct_base + sg) * ncells + c];
+            sum += uiid_sg[(ulong)(oct_base + sg) * (ulong)ncells + (ulong)c];
         }
     }
     uiid_out[c] = sum;
@@ -910,7 +920,7 @@ kernel void fvdom_reduce_uiid_df64(
         const uint n_sg = (p.oct_cnt[oct] + 31u) / 32u;
         const uint oct_base = oct * p.n_simd_max;
         for (uint sg = 0u; sg < n_sg; ++sg) {
-            sum = df_add(sum, uiid_sg[(oct_base + sg) * ncells + c]);
+            sum = df_add(sum, uiid_sg[(ulong)(oct_base + sg) * (ulong)ncells + (ulong)c]);
         }
     }
     uiid_out[c] = sum;
