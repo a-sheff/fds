@@ -929,7 +929,9 @@ INTEGER :: NUMBER_FSK_QUADS=16    !< Number of FSK Gauss-Legendre quadrature poi
 INTEGER :: BAND_INCREMENT=1       !< Number of radiation calls to cycle across spectral bands
 INTEGER :: BAND_INC_COUNTER=0     !< Running counter for band-interleaved RTE sweeps
 INTEGER :: TARGET_PMC_RAYS=128    !< Number of backward QMC rays per target wall cell
+INTEGER :: S3_RADIATION_TABLE_ID=0 !< Active S3 conical Laguerre quadrature table ID (0 = lat-lon fallback)
 LOGICAL :: AUTO_TARGET_PMC=.FALSE. !< Enable reverse PMC automatically on solid target wall cells
+LOGICAL :: S3_QUADRATURE=.TRUE.   !< Use S3 conical Laguerre spherical quadratures and MILP sub-cycle K-colorings
 
 END MODULE RADCONS
 
