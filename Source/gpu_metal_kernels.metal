@@ -187,7 +187,7 @@ kernel void fvdom_init_faces_fp32(
         const uint uz = idx / p.jbar;
         const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
         const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
-        const uint fidx = xf_side * jk + (iy + p.jbar * iz);
+        const ulong fidx = (ulong)xf_side * (ulong)jk + (ulong)(iy + p.jbar * iz);
         float val = xf_bval[fidx];
         if (p.has_interp != 0u) {
             const int islot = xf_interp_slot[fidx];
@@ -201,7 +201,7 @@ kernel void fvdom_init_faces_fp32(
         const uint uz = idx / p.ibar;
         const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
         const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
-        const uint fidx = yf_side * ik + (ix + p.ibar * iz);
+        const ulong fidx = (ulong)yf_side * (ulong)ik + (ulong)(ix + p.ibar * iz);
         float val = yf_bval[fidx];
         if (p.has_interp != 0u) {
             const int islot = yf_interp_slot[fidx];
@@ -215,7 +215,7 @@ kernel void fvdom_init_faces_fp32(
         const uint uy = idx / p.ibar;
         const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
         const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
-        const uint fidx = zf_side * ij + (ix + p.ibar * iy);
+        const ulong fidx = (ulong)zf_side * (ulong)ij + (ulong)(ix + p.ibar * iy);
         float val = zf_bval[fidx];
         if (p.has_interp != 0u) {
             const int islot = zf_interp_slot[fidx];
@@ -265,7 +265,7 @@ kernel void fvdom_init_faces_df64(
         const uint uz = idx / p.jbar;
         const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
         const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
-        const uint fidx = xf_side * jk + (iy + p.jbar * iz);
+        const ulong fidx = (ulong)xf_side * (ulong)jk + (ulong)(iy + p.jbar * iz);
         df64 val = xf_bval[fidx];
         if (p.has_interp != 0u) {
             const int islot = xf_interp_slot[fidx];
@@ -279,7 +279,7 @@ kernel void fvdom_init_faces_df64(
         const uint uz = idx / p.ibar;
         const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
         const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
-        const uint fidx = yf_side * ik + (ix + p.ibar * iz);
+        const ulong fidx = (ulong)yf_side * (ulong)ik + (ulong)(ix + p.ibar * iz);
         df64 val = yf_bval[fidx];
         if (p.has_interp != 0u) {
             const int islot = yf_interp_slot[fidx];
@@ -293,7 +293,7 @@ kernel void fvdom_init_faces_df64(
         const uint uy = idx / p.ibar;
         const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
         const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
-        const uint fidx = zf_side * ij + (ix + p.ibar * iy);
+        const ulong fidx = (ulong)zf_side * (ulong)ij + (ulong)(ix + p.ibar * iy);
         df64 val = zf_bval[fidx];
         if (p.has_interp != 0u) {
             const int islot = zf_interp_slot[fidx];
@@ -463,7 +463,7 @@ kernel void fvdom_sweep_fp32(
                         float fm1z = 1.0f;
                         if (p.rad_diff_scheme == 3u && kap > p.two_eps_f) {
                             const float kx = kap * (dx_i * ang.rx);
-                            if (kx >= p.f_exp_weight_max_f) {
+                            if (!isfinite(kx) || kx >= p.f_exp_weight_max_f) {
                                 const float tau = kx / p.rdtau_exp_weight_f;
                                 fm1x = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
                                 fx = 1.0f + fm1x;
@@ -474,7 +474,7 @@ kernel void fvdom_sweep_fp32(
                             }
 
                             const float ky = kap * cy;
-                            if (ky >= p.f_exp_weight_max_f) {
+                            if (!isfinite(ky) || ky >= p.f_exp_weight_max_f) {
                                 const float tau = ky / p.rdtau_exp_weight_f;
                                 fm1y = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
                                 fy = 1.0f + fm1y;
@@ -485,7 +485,7 @@ kernel void fvdom_sweep_fp32(
                             }
 
                             const float kz = kap * cz;
-                            if (kz >= p.f_exp_weight_max_f) {
+                            if (!isfinite(kz) || kz >= p.f_exp_weight_max_f) {
                                 const float tau = kz / p.rdtau_exp_weight_f;
                                 fm1z = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
                                 fz = 1.0f + fm1z;
@@ -764,7 +764,7 @@ kernel void fvdom_sweep_df64(
                         df64 fm1z = one_df;
                         if (p.rad_diff_scheme == 3u && df_is_neg(df_sub(p.two_eps_df, kap))) {
                             const df64 kx = df_mul(kap, df_mul(dx_i, ang.rx));
-                            if (!df_is_neg(df_sub(kx, p.f_exp_weight_max_df))) {
+                            if (!isfinite(kx.x) || !df_is_neg(df_sub(kx, p.f_exp_weight_max_df))) {
                                 const df64 tau = df_div(kx, p.rdtau_exp_weight_df);
                                 fm1x = (!isfinite(tau.x) || tau.x >= 1.0e20f)
                                      ? df64(0.0f, 0.0f)
@@ -777,7 +777,7 @@ kernel void fvdom_sweep_df64(
                             }
 
                             const df64 ky = df_mul(kap, cy);
-                            if (!df_is_neg(df_sub(ky, p.f_exp_weight_max_df))) {
+                            if (!isfinite(ky.x) || !df_is_neg(df_sub(ky, p.f_exp_weight_max_df))) {
                                 const df64 tau = df_div(ky, p.rdtau_exp_weight_df);
                                 fm1y = (!isfinite(tau.x) || tau.x >= 1.0e20f)
                                      ? df64(0.0f, 0.0f)
@@ -790,7 +790,7 @@ kernel void fvdom_sweep_df64(
                             }
 
                             const df64 kz = df_mul(kap, cz);
-                            if (!df_is_neg(df_sub(kz, p.f_exp_weight_max_df))) {
+                            if (!isfinite(kz.x) || !df_is_neg(df_sub(kz, p.f_exp_weight_max_df))) {
                                 const df64 tau = df_div(kz, p.rdtau_exp_weight_df);
                                 fm1z = (!isfinite(tau.x) || tau.x >= 1.0e20f)
                                      ? df64(0.0f, 0.0f)

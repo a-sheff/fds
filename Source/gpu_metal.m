@@ -269,7 +269,7 @@ static const char* kFdsMetalKernelSource =
 "        const uint uz = idx / p.jbar;\n"
 "        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);\n"
 "        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);\n"
-"        const uint fidx = xf_side * jk + (iy + p.jbar * iz);\n"
+"        const ulong fidx = (ulong)xf_side * (ulong)jk + (ulong)(iy + p.jbar * iz);\n"
 "        float val = xf_bval[fidx];\n"
 "        if (p.has_interp != 0u) {\n"
 "            const int islot = xf_interp_slot[fidx];\n"
@@ -283,7 +283,7 @@ static const char* kFdsMetalKernelSource =
 "        const uint uz = idx / p.ibar;\n"
 "        const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);\n"
 "        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);\n"
-"        const uint fidx = yf_side * ik + (ix + p.ibar * iz);\n"
+"        const ulong fidx = (ulong)yf_side * (ulong)ik + (ulong)(ix + p.ibar * iz);\n"
 "        float val = yf_bval[fidx];\n"
 "        if (p.has_interp != 0u) {\n"
 "            const int islot = yf_interp_slot[fidx];\n"
@@ -297,7 +297,7 @@ static const char* kFdsMetalKernelSource =
 "        const uint uy = idx / p.ibar;\n"
 "        const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);\n"
 "        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);\n"
-"        const uint fidx = zf_side * ij + (ix + p.ibar * iy);\n"
+"        const ulong fidx = (ulong)zf_side * (ulong)ij + (ulong)(ix + p.ibar * iy);\n"
 "        float val = zf_bval[fidx];\n"
 "        if (p.has_interp != 0u) {\n"
 "            const int islot = zf_interp_slot[fidx];\n"
@@ -347,7 +347,7 @@ static const char* kFdsMetalKernelSource =
 "        const uint uz = idx / p.jbar;\n"
 "        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);\n"
 "        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);\n"
-"        const uint fidx = xf_side * jk + (iy + p.jbar * iz);\n"
+"        const ulong fidx = (ulong)xf_side * (ulong)jk + (ulong)(iy + p.jbar * iz);\n"
 "        df64 val = xf_bval[fidx];\n"
 "        if (p.has_interp != 0u) {\n"
 "            const int islot = xf_interp_slot[fidx];\n"
@@ -361,7 +361,7 @@ static const char* kFdsMetalKernelSource =
 "        const uint uz = idx / p.ibar;\n"
 "        const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);\n"
 "        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);\n"
-"        const uint fidx = yf_side * ik + (ix + p.ibar * iz);\n"
+"        const ulong fidx = (ulong)yf_side * (ulong)ik + (ulong)(ix + p.ibar * iz);\n"
 "        df64 val = yf_bval[fidx];\n"
 "        if (p.has_interp != 0u) {\n"
 "            const int islot = yf_interp_slot[fidx];\n"
@@ -375,7 +375,7 @@ static const char* kFdsMetalKernelSource =
 "        const uint uy = idx / p.ibar;\n"
 "        const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);\n"
 "        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);\n"
-"        const uint fidx = zf_side * ij + (ix + p.ibar * iy);\n"
+"        const ulong fidx = (ulong)zf_side * (ulong)ij + (ulong)(ix + p.ibar * iy);\n"
 "        df64 val = zf_bval[fidx];\n"
 "        if (p.has_interp != 0u) {\n"
 "            const int islot = zf_interp_slot[fidx];\n"
@@ -545,7 +545,7 @@ static const char* kFdsMetalKernelSource =
 "                        float fm1z = 1.0f;\n"
 "                        if (p.rad_diff_scheme == 3u && kap > p.two_eps_f) {\n"
 "                            const float kx = kap * (dx_i * ang.rx);\n"
-"                            if (kx >= p.f_exp_weight_max_f) {\n"
+"                            if (!isfinite(kx) || kx >= p.f_exp_weight_max_f) {\n"
 "                                const float tau = kx / p.rdtau_exp_weight_f;\n"
 "                                fm1x = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));\n"
 "                                fx = 1.0f + fm1x;\n"
@@ -556,7 +556,7 @@ static const char* kFdsMetalKernelSource =
 "                            }\n"
 "\n"
 "                            const float ky = kap * cy;\n"
-"                            if (ky >= p.f_exp_weight_max_f) {\n"
+"                            if (!isfinite(ky) || ky >= p.f_exp_weight_max_f) {\n"
 "                                const float tau = ky / p.rdtau_exp_weight_f;\n"
 "                                fm1y = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));\n"
 "                                fy = 1.0f + fm1y;\n"
@@ -567,7 +567,7 @@ static const char* kFdsMetalKernelSource =
 "                            }\n"
 "\n"
 "                            const float kz = kap * cz;\n"
-"                            if (kz >= p.f_exp_weight_max_f) {\n"
+"                            if (!isfinite(kz) || kz >= p.f_exp_weight_max_f) {\n"
 "                                const float tau = kz / p.rdtau_exp_weight_f;\n"
 "                                fm1z = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));\n"
 "                                fz = 1.0f + fm1z;\n"
@@ -846,7 +846,7 @@ static const char* kFdsMetalKernelSource =
 "                        df64 fm1z = one_df;\n"
 "                        if (p.rad_diff_scheme == 3u && df_is_neg(df_sub(p.two_eps_df, kap))) {\n"
 "                            const df64 kx = df_mul(kap, df_mul(dx_i, ang.rx));\n"
-"                            if (!df_is_neg(df_sub(kx, p.f_exp_weight_max_df))) {\n"
+"                            if (!isfinite(kx.x) || !df_is_neg(df_sub(kx, p.f_exp_weight_max_df))) {\n"
 "                                const df64 tau = df_div(kx, p.rdtau_exp_weight_df);\n"
 "                                fm1x = (!isfinite(tau.x) || tau.x >= 1.0e20f)\n"
 "                                     ? df64(0.0f, 0.0f)\n"
@@ -859,7 +859,7 @@ static const char* kFdsMetalKernelSource =
 "                            }\n"
 "\n"
 "                            const df64 ky = df_mul(kap, cy);\n"
-"                            if (!df_is_neg(df_sub(ky, p.f_exp_weight_max_df))) {\n"
+"                            if (!isfinite(ky.x) || !df_is_neg(df_sub(ky, p.f_exp_weight_max_df))) {\n"
 "                                const df64 tau = df_div(ky, p.rdtau_exp_weight_df);\n"
 "                                fm1y = (!isfinite(tau.x) || tau.x >= 1.0e20f)\n"
 "                                     ? df64(0.0f, 0.0f)\n"
@@ -872,7 +872,7 @@ static const char* kFdsMetalKernelSource =
 "                            }\n"
 "\n"
 "                            const df64 kz = df_mul(kap, cz);\n"
-"                            if (!df_is_neg(df_sub(kz, p.f_exp_weight_max_df))) {\n"
+"                            if (!isfinite(kz.x) || !df_is_neg(df_sub(kz, p.f_exp_weight_max_df))) {\n"
 "                                const df64 tau = df_div(kz, p.rdtau_exp_weight_df);\n"
 "                                fm1z = (!isfinite(tau.x) || tau.x >= 1.0e20f)\n"
 "                                     ? df64(0.0f, 0.0f)\n"
@@ -1382,14 +1382,17 @@ static int fds_metal_fvdom_sweep_impl(
 {
     @autoreleasepool {
         if (!g_available) return 0;
-        if (ibar <= 0 || jbar <= 0 || kbar <= 0 || na_total <= 0) return 0;
+        if (ibar <= 0 || jbar <= 0 || kbar <= 0 || na_total <= 0 ||
+            n_exp_weight < 0 || n_special < 0 || n_cap < 0 || n_slot < 0) return 0;
 
         const int is_df64 = use_fp32 ? 0 : 1;
         const size_t elem_sz = is_df64 ? sizeof(simd_float2) : sizeof(float);
         const uint32_t ui = (uint32_t)ibar;
         const uint32_t uj = (uint32_t)jbar;
         const uint32_t uk = (uint32_t)kbar;
-        const uint64_t n_cells64 = (uint64_t)ui * (uint64_t)uj * (uint64_t)uk;
+        const uint64_t ij_sz = (uint64_t)ui * (uint64_t)uj;
+        if (ij_sz == 0ULL || ij_sz > (uint64_t)UINT32_MAX) return 0;
+        const uint64_t n_cells64 = ij_sz * (uint64_t)uk;
         if (n_cells64 == 0ULL || n_cells64 > (uint64_t)UINT32_MAX) return 0;
         const size_t n_cells = (size_t)n_cells64;
         const uint32_t ntx = (ui + 3u) / 4u;
@@ -1398,7 +1401,6 @@ static int fds_metal_fvdom_sweep_impl(
 
         const uint64_t jk_sz = (uint64_t)uj * (uint64_t)uk;
         const uint64_t ik_sz = (uint64_t)ui * (uint64_t)uk;
-        const uint64_t ij_sz = (uint64_t)ui * (uint64_t)uj;
 
         FvdomParamsHost P;
         memset(&P, 0, sizeof(P));
@@ -1424,15 +1426,22 @@ static int fds_metal_fvdom_sweep_impl(
         uint32_t max_oct_cnt = 0u;
         uint64_t xf_acc = 0u, yf_acc = 0u, zf_acc = 0u;
         for (int o = 0; o < 8; ++o) {
-            const uint32_t cnt = (uint32_t)(oct_cnt[o] > 0 ? oct_cnt[o] : 0);
-            P.oct_off[o] = (uint32_t)oct_off[o];
+            if (oct_cnt[o] < 0 || oct_off[o] < 0) return 0;
+            const uint32_t cnt = (uint32_t)oct_cnt[o];
+            const uint32_t off = (uint32_t)oct_off[o];
+            if ((uint64_t)off + (uint64_t)cnt > (uint64_t)na_total) return 0;
+            P.oct_off[o] = off;
             P.oct_cnt[o] = cnt;
             P.xf_off[o] = xf_acc;
             P.yf_off[o] = yf_acc;
             P.zf_off[o] = zf_acc;
-            xf_acc += (uint64_t)cnt * jk_sz;
-            yf_acc += (uint64_t)cnt * ik_sz;
-            zf_acc += (uint64_t)cnt * ij_sz;
+            const uint64_t x_add = (uint64_t)cnt * jk_sz;
+            const uint64_t y_add = (uint64_t)cnt * ik_sz;
+            const uint64_t z_add = (uint64_t)cnt * ij_sz;
+            if (x_add > UINT64_MAX - xf_acc || y_add > UINT64_MAX - yf_acc || z_add > UINT64_MAX - zf_acc) return 0;
+            xf_acc += x_add;
+            yf_acc += y_add;
+            zf_acc += z_add;
             if (cnt > max_oct_cnt) max_oct_cnt = cnt;
             const uint32_t nsg = (cnt + 31u) / 32u;
             if (nsg > n_simd_max) n_simd_max = nsg;
@@ -1467,9 +1476,6 @@ static int fds_metal_fvdom_sweep_impl(
 
         if (mc.topoStamp != topo_stamp || mc.isDf64 != is_df64 ||
             mc.ibar != ui || mc.jbar != uj || mc.kbar != uk) {
-            mc.ibar = ui; mc.jbar = uj; mc.kbar = uk;
-            mc.ntx = ntx; mc.nty = nty; mc.ntz = ntz;
-
             const uint32_t n_diag = ntx + nty + ntz - 2u;
             const uint32_t total_tiles = ntx * nty * ntz;
             uint32_t *offs = (uint32_t *)calloc((size_t)n_diag, sizeof(uint32_t));
@@ -1585,6 +1591,8 @@ static int fds_metal_fvdom_sweep_impl(
                 }
             }
             mc.hasInteriorCap = has_int_cap;
+            mc.ibar = ui; mc.jbar = uj; mc.kbar = uk;
+            mc.ntx = ntx; mc.nty = nty; mc.ntz = ntz;
             mc.topoStamp = topo_stamp;
             mc.isDf64 = is_df64;
         }
