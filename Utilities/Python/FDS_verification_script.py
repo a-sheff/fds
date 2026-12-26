@@ -33,6 +33,7 @@ print('burke_schumann...');                      safe_run("./scripts/burke_schum
 print('cat_propane_depo...');                    safe_run("./scripts/cat_propane_depo.py")
 print('convective_cooling_convergence...');      safe_run("./scripts/convective_cooling_convergence.py")
 print('flame_species...');                       safe_run("./scripts/flame_species.py")
+print('geom_ht3d_convergence...');               safe_run("./scripts/geom_ht3d_convergence.py")
 print("ns2d...");                                safe_run("./scripts/ns2d.py")
 print("quality_summary_check...");               safe_run("./scripts/quality_summary_check.py")
 print("radiation_box...");                       safe_run("./scripts/radiation_box.py")
