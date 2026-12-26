@@ -3019,87 +3019,62 @@ ENDDO
 
 ! Set FVX, FVY and FVZ to drive velocity components at solid boundaries within obstructions towards zero
 
-IF (PREDICTOR) THEN
-   OBST_LOOP_P: DO N=1,N_OBST
-      OB=>OBSTRUCTION(N)
-      DO K=OB%K1+1,OB%K2
-         DO J=OB%J1+1,OB%J2
-            DO I=OB%I1  ,OB%I2
-               IC1 = CELL_INDEX(I,J,K)
-               IC2 = CELL_INDEX(I+1,J,K)
-               IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
+OBST_LOOP: DO N=1,N_OBST
+
+   OB=>OBSTRUCTION(N)
+
+   DO K=OB%K1+1,OB%K2
+      DO J=OB%J1+1,OB%J2
+         DO I=OB%I1  ,OB%I2
+            IC1 = CELL_INDEX(I,J,K)
+            IC2 = CELL_INDEX(I+1,J,K)
+            IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
+               IF (PREDICTOR) THEN
                   DUUDT = -RFODT*U(I,J,K)
-                  FVX(I,J,K) = -RDXN(I)*(HP(I+1,J,K)-HP(I,J,K)) - DUUDT
-               ENDIF
-            ENDDO
-         ENDDO
-      ENDDO
-      DO K=OB%K1+1,OB%K2
-         DO J=OB%J1  ,OB%J2
-            DO I=OB%I1+1,OB%I2
-               IC1 = CELL_INDEX(I,J,K)
-               IC2 = CELL_INDEX(I,J+1,K)
-               IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
-                  DVVDT = -RFODT*V(I,J,K)
-                  FVY(I,J,K) = -RDYN(J)*(HP(I,J+1,K)-HP(I,J,K)) - DVVDT
-               ENDIF
-            ENDDO
-         ENDDO
-      ENDDO
-      DO K=OB%K1  ,OB%K2
-         DO J=OB%J1+1,OB%J2
-            DO I=OB%I1+1,OB%I2
-               IC1 = CELL_INDEX(I,J,K)
-               IC2 = CELL_INDEX(I,J,K+1)
-               IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
-                  DWWDT = -RFODT*W(I,J,K)
-                  FVZ(I,J,K) = -RDZN(K)*(HP(I,J,K+1)-HP(I,J,K)) - DWWDT
-               ENDIF
-            ENDDO
-         ENDDO
-      ENDDO
-   ENDDO OBST_LOOP_P
-ELSE
-   OBST_LOOP_C: DO N=1,N_OBST
-      OB=>OBSTRUCTION(N)
-      DO K=OB%K1+1,OB%K2
-         DO J=OB%J1+1,OB%J2
-            DO I=OB%I1  ,OB%I2
-               IC1 = CELL_INDEX(I,J,K)
-               IC2 = CELL_INDEX(I+1,J,K)
-               IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
+               ELSE
                   DUUDT = -RFODT*(U(I,J,K)+US(I,J,K))
-                  FVX(I,J,K) = -RDXN(I)*(HP(I+1,J,K)-HP(I,J,K)) - DUUDT
                ENDIF
-            ENDDO
+               FVX(I,J,K) = -RDXN(I)*(HP(I+1,J,K)-HP(I,J,K)) - DUUDT
+            ENDIF
          ENDDO
       ENDDO
-      DO K=OB%K1+1,OB%K2
-         DO J=OB%J1  ,OB%J2
-            DO I=OB%I1+1,OB%I2
-               IC1 = CELL_INDEX(I,J,K)
-               IC2 = CELL_INDEX(I,J+1,K)
-               IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
+   ENDDO
+
+   DO K=OB%K1+1,OB%K2
+      DO J=OB%J1  ,OB%J2
+         DO I=OB%I1+1,OB%I2
+            IC1 = CELL_INDEX(I,J,K)
+            IC2 = CELL_INDEX(I,J+1,K)
+            IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
+               IF (PREDICTOR) THEN
+                  DVVDT = -RFODT*V(I,J,K)
+               ELSE
                   DVVDT = -RFODT*(V(I,J,K)+VS(I,J,K))
-                  FVY(I,J,K) = -RDYN(J)*(HP(I,J+1,K)-HP(I,J,K)) - DVVDT
                ENDIF
-            ENDDO
+               FVY(I,J,K) = -RDYN(J)*(HP(I,J+1,K)-HP(I,J,K)) - DVVDT
+            ENDIF
          ENDDO
       ENDDO
-      DO K=OB%K1  ,OB%K2
-         DO J=OB%J1+1,OB%J2
-            DO I=OB%I1+1,OB%I2
-               IC1 = CELL_INDEX(I,J,K)
-               IC2 = CELL_INDEX(I,J,K+1)
-               IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
+   ENDDO
+
+   DO K=OB%K1  ,OB%K2
+      DO J=OB%J1+1,OB%J2
+         DO I=OB%I1+1,OB%I2
+            IC1 = CELL_INDEX(I,J,K)
+            IC2 = CELL_INDEX(I,J,K+1)
+            IF (CELL(IC1)%SOLID .AND. CELL(IC2)%SOLID) THEN
+               IF (PREDICTOR) THEN
+                  DWWDT = -RFODT*W(I,J,K)
+               ELSE
                   DWWDT = -RFODT*(W(I,J,K)+WS(I,J,K))
-                  FVZ(I,J,K) = -RDZN(K)*(HP(I,J,K+1)-HP(I,J,K)) - DWWDT
                ENDIF
-            ENDDO
+               FVZ(I,J,K) = -RDZN(K)*(HP(I,J,K+1)-HP(I,J,K)) - DWWDT
+            ENDIF
          ENDDO
       ENDDO
-   ENDDO OBST_LOOP_C
-ENDIF
+   ENDDO
+
+ENDDO OBST_LOOP
 
 ! Hoist mesh-constant DHFCT outside WALL_LOOP
 DHFCT_BASE = 1._EB
@@ -3700,7 +3675,7 @@ REAL(EB), INTENT(IN) :: T
 INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: APPLY_TO_ESTIMATED_VARIABLES
 REAL(EB) :: MUA,TSI,WGT,T_NOW,RAMP_T,OMW,MU_WALL,RHO_WALL,SLIP_COEF,VEL_T, &
-            UUP(2),UUM(2),DXX(2),RDXX(2),MU_DUIDXJ(-2:2),DUIDXJ(-2:2),PROFILE_FACTOR,VEL_GAS,VEL_GHOST, &
+            UUP(2),UUM(2),DXX(2),MU_DUIDXJ(-2:2),DUIDXJ(-2:2),PROFILE_FACTOR,VEL_GAS,VEL_GHOST, &
             MU_DUIDXJ_USE(2),DUIDXJ_USE(2),VEL_EDDY,U_TAU,Y_PLUS,U_NORM, &
             DRAG_FACTOR,HT_SCALE_FACTOR,VEG_HT,VEL_N,UN_OTHER,ROUGHNESS_EFF,DT_HOT_CJ,W_HOT_CJ,INV_RSQ_MW1
 INTEGER :: NOM(2),IIO(2),JJO(2),KKO(2),IE,IIOO,JJOO,KKOO,II,JJ,KK,IEC,IOR,IW,IWM,IWP,ICMM,ICMP,ICPM,ICPP,ICD,ICDO,IVL,I_SGN, &
@@ -3856,32 +3831,26 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
 
    COMPONENT: SELECT CASE(IEC)
       CASE(1) COMPONENT
-         UUP(1)  = VV(II,JJ,KK+1)
-         UUM(1)  = VV(II,JJ,KK)
-         UUP(2)  = WW(II,JJ+1,KK)
-         UUM(2)  = WW(II,JJ,KK)
-         DXX(1)  = DY(JJ)
-         DXX(2)  = DZ(KK)
-         RDXX(1) = RDY(JJ)
-         RDXX(2) = RDZ(KK)
+         UUP(1) = VV(II,JJ,KK+1)
+         UUM(1) = VV(II,JJ,KK)
+         UUP(2) = WW(II,JJ+1,KK)
+         UUM(2) = WW(II,JJ,KK)
+         DXX(1) = DY(JJ)
+         DXX(2) = DZ(KK)
       CASE(2) COMPONENT
-         UUP(1)  = WW(II+1,JJ,KK)
-         UUM(1)  = WW(II,JJ,KK)
-         UUP(2)  = UU(II,JJ,KK+1)
-         UUM(2)  = UU(II,JJ,KK)
-         DXX(1)  = DZ(KK)
-         DXX(2)  = DX(II)
-         RDXX(1) = RDZ(KK)
-         RDXX(2) = RDX(II)
+         UUP(1) = WW(II+1,JJ,KK)
+         UUM(1) = WW(II,JJ,KK)
+         UUP(2) = UU(II,JJ,KK+1)
+         UUM(2) = UU(II,JJ,KK)
+         DXX(1) = DZ(KK)
+         DXX(2) = DX(II)
       CASE(3) COMPONENT
-         UUP(1)  = UU(II,JJ+1,KK)
-         UUM(1)  = UU(II,JJ,KK)
-         UUP(2)  = VV(II+1,JJ,KK)
-         UUM(2)  = VV(II,JJ,KK)
-         DXX(1)  = DX(II)
-         DXX(2)  = DY(JJ)
-         RDXX(1) = RDX(II)
-         RDXX(2) = RDY(JJ)
+         UUP(1) = UU(II,JJ+1,KK)
+         UUM(1) = UU(II,JJ,KK)
+         UUP(2) = VV(II+1,JJ,KK)
+         UUM(2) = VV(II,JJ,KK)
+         DXX(1) = DX(II)
+         DXX(2) = DY(JJ)
    END SELECT COMPONENT
 
    ! Indicate that the velocity gradients in the two orthogonal directions have not been changed yet
@@ -3977,9 +3946,17 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
          ! If there is a solid wall separating the two adjacent wall cells, cycle out of the loop. On an interpolated boundary,
          ! the ghost value still comes from the neighboring mesh, but the gradients are not altered.
 
-         SOLID_SEPARATED = &
-            (WALL(IWMI)%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. SURFACE(WALL(IWM)%SURF_INDEX)%VELOCITY_BC_INDEX/=FREE_SLIP_BC) .OR. &
-            (WALL(IWPI)%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. SURFACE(WALL(IWP)%SURF_INDEX)%VELOCITY_BC_INDEX/=FREE_SLIP_BC)
+         SOLID_SEPARATED = .FALSE.
+         IF (IWMI > 0) THEN
+            IF (WALL(IWMI)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
+               IF (SURFACE(WALL(IWM)%SURF_INDEX)%VELOCITY_BC_INDEX /= FREE_SLIP_BC) SOLID_SEPARATED = .TRUE.
+            ENDIF
+         ENDIF
+         IF (.NOT. SOLID_SEPARATED .AND. IWPI > 0) THEN
+            IF (WALL(IWPI)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
+               IF (SURFACE(WALL(IWP)%SURF_INDEX)%VELOCITY_BC_INDEX /= FREE_SLIP_BC) SOLID_SEPARATED = .TRUE.
+            ENDIF
+         ENDIF
          IF (SOLID_SEPARATED .AND. .NOT.(NOM(ICD)/=0 .AND. &
              (BOUNDARY_TYPE_M==INTERPOLATED_BOUNDARY .OR. BOUNDARY_TYPE_P==INTERPOLATED_BOUNDARY) .AND. &
              BOUNDARY_TYPE_M/=SOLID_BOUNDARY .AND. BOUNDARY_TYPE_P/=SOLID_BOUNDARY)) CYCLE ORIENTATION_LOOP
@@ -4287,7 +4264,7 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
                CASE (NO_SLIP_BC) BOUNDARY_CONDITION
 
                   VEL_GHOST = 2._EB*VEL_T - VEL_GAS
-                  DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)*RDXX(ICD)
+                  DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/DXX(ICD)
                   MU_DUIDXJ(ICD_SGN) = MUA*DUIDXJ(ICD_SGN)
                   ALTERED_GRADIENT(ICD_SGN) = .TRUE.
 
@@ -4299,7 +4276,7 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
 
                   IF ((IWM==0.OR.IWP==0) .AND. .NOT.ED%EXTERNAL) THEN  ! Special case for a corner
                      VEL_GHOST = 2._EB*VEL_T - VEL_GAS
-                     DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)*RDXX(ICD)
+                     DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/DXX(ICD)
                      MU_DUIDXJ(ICD_SGN) = MUA*DUIDXJ(ICD_SGN)
                   ELSE
                      ITMP = MAX(0,MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIGM,JJGM,KKGM)+TMP(IIGP,JJGP,KKGP)))))
@@ -4314,7 +4291,7 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
                      ENDIF
                      CALL WALL_MODEL(SLIP_COEF,U_TAU,Y_PLUS,MU_WALL/RHO_WALL,ROUGHNESS_EFF,0.5_EB*DXX(ICD),VEL_GAS-VEL_T)
                      VEL_GHOST = VEL_T + SLIP_COEF*(VEL_GAS-VEL_T)
-                     DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)*RDXX(ICD)
+                     DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/DXX(ICD)
                      MU_DUIDXJ(ICD_SGN) = RHO_WALL*U_TAU**2 * SIGN(1._EB,DUIDXJ(ICD_SGN))
                   ENDIF
                   ALTERED_GRADIENT(ICD_SGN) = .TRUE.
