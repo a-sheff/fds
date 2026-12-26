@@ -584,11 +584,15 @@ INTEGER, PARAMETER :: ULMAT_FLAG=3                               !< Integer pres
 INTEGER, PARAMETER :: MKL_PARDISO_FLAG=1                         !< Integer matrix solver library flag for MKL PARDISO
 INTEGER, PARAMETER :: MKL_CPARDISO_FLAG=1                        !< Integer matrix solver library flag for MKL CLUSTER PARDISO
 INTEGER, PARAMETER :: HYPRE_FLAG=2                               !< Integer matrix solver library flag for HYPRE
+INTEGER, PARAMETER :: POLY_PCG_FLAG=3                            !< Integer matrix solver library flag for Chebyshev polynomial PCG
 #ifdef WITH_HYPRE_DEVICE
 LOGICAL :: HYPRE_DEVICE_RUN=.TRUE.                               !< Offload hypre solver to GPU if available, otherwise run on CPU
 #else
 LOGICAL :: HYPRE_DEVICE_RUN=.FALSE.                              !< Offload hypre solver to GPU if available, otherwise run on CPU
 #endif
+INTEGER :: POLY_DEGREE=10                                        !< Polynomial preconditioner degree (0 or 2..10)
+INTEGER :: POLY_MAXIT=600                                        !< Maximum outer iterations for polynomial PCG solver
+REAL(EB) :: POLY_TOL=1.0E-10_EB                                  !< Relative residual tolerance for polynomial PCG solver
 INTEGER :: ULMAT_SOLVER_LIBRARY=MKL_PARDISO_FLAG                 !< Integer ULMAT library flag (defaults to MKL PARDISO)
 INTEGER :: UGLMAT_SOLVER_LIBRARY=MKL_CPARDISO_FLAG               !< Integer UGLMAT library flag (defaults to MKL CPARDISO)
 INTEGER :: PRES_FLAG = FFT_FLAG                                  !< Pressure solver
@@ -983,7 +987,9 @@ INTEGER :: NRT                    !< Number of radiation theta angles
 INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
+INTEGER :: S3_RADIATION_TABLE_ID=0 !< Active S3 conical Laguerre quadrature table ID (0 = lat-lon fallback)
 
+LOGICAL :: S3_QUADRATURE=.TRUE.   !< Use S3 conical Laguerre spherical quadratures and MILP sub-cycle K-colorings
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
 
