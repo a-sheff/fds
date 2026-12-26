@@ -4993,13 +4993,35 @@ SUBROUTINE TIMEOUT(RNAME,NR,RR)
 REAL(EB) :: START_TIME,WAIT_TIME
 INTEGER, INTENT(IN) :: NR
 TYPE (MPI_REQUEST), DIMENSION(:) :: RR
-INTEGER :: ERRORCODE,N_POLL
+INTEGER :: ERRORCODE,N_POLL,ENV_LEN,ENV_STAT
 LOGICAL :: FLAG
+LOGICAL, SAVE :: TIMEOUT_ENV_INIT = .FALSE., STRICT_MPI_TIMEOUT = .FALSE.
+CHARACTER(32) :: ENV_VAL
 CHARACTER(*) :: RNAME
 
-IF (.NOT.PROFILING) THEN
+IF (NR <= 0) RETURN
 
-   ! Normally, PROFILING=F and this branch continually tests the communication and cancels the requests if too much time elapses.
+IF (.NOT.TIMEOUT_ENV_INIT) THEN
+   TIMEOUT_ENV_INIT = .TRUE.
+   ENV_VAL = ' '
+   CALL GET_ENVIRONMENT_VARIABLE('FDS_MPI_STRICT_TIMEOUT',ENV_VAL,LENGTH=ENV_LEN,STATUS=ENV_STAT)
+   IF (ENV_STAT == 0 .AND. ENV_LEN > 0) THEN
+      SELECT CASE (TRIM(ADJUSTL(ENV_VAL)))
+         CASE ('1','t','T','true','TRUE','on','ON','yes','YES')
+            STRICT_MPI_TIMEOUT = .TRUE.
+      END SELECT
+   ENDIF
+ENDIF
+
+IF (PROFILING .OR. (.NOT.STRICT_MPI_TIMEOUT .AND. MPI_TIMEOUT >= 599.9_EB)) THEN
+
+   ! Avoid busy-spin MPI_TESTALL allocation storms in mpi_f08 bindings unless a short MPI_TIMEOUT or strict mode is requested.
+
+   CALL MPI_WAITALL(NR,RR(1:NR),MPI_STATUSES_IGNORE,IERR)
+
+ELSE
+
+   ! Continually test the communication and cancel the requests if too much time elapses.
 
    CALL MPI_TESTALL(NR,RR(1:NR),FLAG,MPI_STATUSES_IGNORE,IERR)
    IF (.NOT.FLAG) THEN
@@ -5021,12 +5043,6 @@ IF (.NOT.PROFILING) THEN
          ENDIF
       ENDDO
    ENDIF
-
-ELSE
-
-   ! If PROFILING=T, do not do MPI_TESTALL because too many calls to this routine swamps the tracing and profiling.
-
-   CALL MPI_WAITALL(NR,RR(1:NR),MPI_STATUSES_IGNORE,IERR)
 
 ENDIF
 
