@@ -458,32 +458,41 @@ kernel void fvdom_sweep_fp32(
                         float fx = 2.0f;
                         float fy = 2.0f;
                         float fz = 2.0f;
+                        float fm1x = 1.0f;
+                        float fm1y = 1.0f;
+                        float fm1z = 1.0f;
                         if (p.rad_diff_scheme == 3u && kap > p.two_eps_f) {
                             const float kx = kap * (dx_i * ang.rx);
                             if (kx >= p.f_exp_weight_max_f) {
                                 const float tau = kx / p.rdtau_exp_weight_f;
-                                fx = tau / (tau - 1.0f);
+                                fm1x = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
+                                fx = 1.0f + fm1x;
                             } else {
                                 const uint itx = min(uint(kx), p.n_ew);
                                 fx = ew_ab[itx] + kx * ew_ab[ew_b_off + itx];
+                                fm1x = fx - 1.0f;
                             }
 
                             const float ky = kap * cy;
                             if (ky >= p.f_exp_weight_max_f) {
                                 const float tau = ky / p.rdtau_exp_weight_f;
-                                fy = tau / (tau - 1.0f);
+                                fm1y = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
+                                fy = 1.0f + fm1y;
                             } else {
                                 const uint ity = min(uint(ky), p.n_ew);
                                 fy = ew_ab[ity] + ky * ew_ab[ew_b_off + ity];
+                                fm1y = fy - 1.0f;
                             }
 
                             const float kz = kap * cz;
                             if (kz >= p.f_exp_weight_max_f) {
                                 const float tau = kz / p.rdtau_exp_weight_f;
-                                fz = tau / (tau - 1.0f);
+                                fm1z = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
+                                fz = 1.0f + fm1z;
                             } else {
                                 const uint itz = min(uint(kz), p.n_ew);
                                 fz = ew_ab[itz] + kz * ew_ab[ew_b_off + itz];
+                                fm1z = fz - 1.0f;
                             }
                         }
 
@@ -493,15 +502,15 @@ kernel void fvdom_sweep_fp32(
                         const float rap = 1.0f / (bx + by + bz + kap * ang.rsa);
                         ilc = rap * (bx * xul + by * yul + bz * zul + ang.src_fac * src);
                         if (sp > 0) ilc = max(0.0f, ilc);
-                        xd = fx * ilc - (fx - 1.0f) * xul;
-                        yd = fy * ilc - (fy - 1.0f) * yul;
-                        zd = fz * ilc - (fz - 1.0f) * zul;
+                        xd = fx * ilc - fm1x * xul;
+                        yd = fy * ilc - fm1y * yul;
+                        zd = fz * ilc - fm1z * zul;
 
                         if (min(min(ilc, xd), min(yd, zd)) < 0.0f) {
                             float ilv = max(0.0f, ilc);
-                            xd = fx * ilv - (fx - 1.0f) * xul;
-                            yd = fy * ilv - (fy - 1.0f) * yul;
-                            zd = fz * ilv - (fz - 1.0f) * zul;
+                            xd = fx * ilv - fm1x * xul;
+                            yd = fy * ilv - fm1y * yul;
+                            zd = fz * ilv - fm1z * zul;
                             bool m0 = false, m1 = false, m2 = false;
                             float fwx = fx, fwy = fy, fwz = fz;
                             float fwxd = fx, fwyd = fy, fwzd = fz;
@@ -520,9 +529,9 @@ kernel void fvdom_sweep_fp32(
                                 ilv = (denom_n > p.two_eps_f)
                                     ? max(0.0f, (aiusum + ang.src_fac * src) / denom_n)
                                     : 0.0f;
-                                if (!m0) xd = fwx * ilv - (fwx - 1.0f) * xul;
-                                if (!m1) yd = fwy * ilv - (fwy - 1.0f) * yul;
-                                if (!m2) zd = fwz * ilv - (fwz - 1.0f) * zul;
+                                if (!m0) xd = fwx * ilv - fm1x * xul;
+                                if (!m1) yd = fwy * ilv - fm1y * yul;
+                                if (!m2) zd = fwz * ilv - fm1z * zul;
                             }
                             ilc = ilv;
                         }
@@ -742,32 +751,47 @@ kernel void fvdom_sweep_df64(
                         df64 fx = two_df;
                         df64 fy = two_df;
                         df64 fz = two_df;
+                        df64 fm1x = one_df;
+                        df64 fm1y = one_df;
+                        df64 fm1z = one_df;
                         if (p.rad_diff_scheme == 3u && df_is_neg(df_sub(p.two_eps_df, kap))) {
                             const df64 kx = df_mul(kap, df_mul(dx_i, ang.rx));
                             if (!df_is_neg(df_sub(kx, p.f_exp_weight_max_df))) {
                                 const df64 tau = df_div(kx, p.rdtau_exp_weight_df);
-                                fx = df_div(tau, df_sub(tau, one_df));
+                                fm1x = (!isfinite(tau.x) || tau.x >= 1.0e20f)
+                                     ? df64(0.0f, 0.0f)
+                                     : df_div(one_df, df_sub(tau, one_df));
+                                fx = df_add(one_df, fm1x);
                             } else {
                                 const uint itx = min(uint(kx.x), p.n_ew);
                                 fx = df_add(ew_ab[itx], df_mul(kx, ew_ab[ew_b_off + itx]));
+                                fm1x = df_sub(fx, one_df);
                             }
 
                             const df64 ky = df_mul(kap, cy);
                             if (!df_is_neg(df_sub(ky, p.f_exp_weight_max_df))) {
                                 const df64 tau = df_div(ky, p.rdtau_exp_weight_df);
-                                fy = df_div(tau, df_sub(tau, one_df));
+                                fm1y = (!isfinite(tau.x) || tau.x >= 1.0e20f)
+                                     ? df64(0.0f, 0.0f)
+                                     : df_div(one_df, df_sub(tau, one_df));
+                                fy = df_add(one_df, fm1y);
                             } else {
                                 const uint ity = min(uint(ky.x), p.n_ew);
                                 fy = df_add(ew_ab[ity], df_mul(ky, ew_ab[ew_b_off + ity]));
+                                fm1y = df_sub(fy, one_df);
                             }
 
                             const df64 kz = df_mul(kap, cz);
                             if (!df_is_neg(df_sub(kz, p.f_exp_weight_max_df))) {
                                 const df64 tau = df_div(kz, p.rdtau_exp_weight_df);
-                                fz = df_div(tau, df_sub(tau, one_df));
+                                fm1z = (!isfinite(tau.x) || tau.x >= 1.0e20f)
+                                     ? df64(0.0f, 0.0f)
+                                     : df_div(one_df, df_sub(tau, one_df));
+                                fz = df_add(one_df, fm1z);
                             } else {
                                 const uint itz = min(uint(kz.x), p.n_ew);
                                 fz = df_add(ew_ab[itz], df_mul(kz, ew_ab[ew_b_off + itz]));
+                                fm1z = df_sub(fz, one_df);
                             }
                         }
 
@@ -779,15 +803,15 @@ kernel void fvdom_sweep_df64(
                                                   df_add(df_mul(bz, zul), df_mul(ang.src_fac, src)));
                         ilc = df_div(numer, denom);
                         if (sp > 0) ilc = df_max0(ilc);
-                        xd = df_sub(df_mul(fx, ilc), df_mul(df_sub(fx, one_df), xul));
-                        yd = df_sub(df_mul(fy, ilc), df_mul(df_sub(fy, one_df), yul));
-                        zd = df_sub(df_mul(fz, ilc), df_mul(df_sub(fz, one_df), zul));
+                        xd = df_sub(df_mul(fx, ilc), df_mul(fm1x, xul));
+                        yd = df_sub(df_mul(fy, ilc), df_mul(fm1y, yul));
+                        zd = df_sub(df_mul(fz, ilc), df_mul(fm1z, zul));
 
                         if (df_is_neg(ilc) || df_is_neg(xd) || df_is_neg(yd) || df_is_neg(zd)) {
                             df64 ilv = df_max0(ilc);
-                            xd = df_sub(df_mul(fx, ilv), df_mul(df_sub(fx, one_df), xul));
-                            yd = df_sub(df_mul(fy, ilv), df_mul(df_sub(fy, one_df), yul));
-                            zd = df_sub(df_mul(fz, ilv), df_mul(df_sub(fz, one_df), zul));
+                            xd = df_sub(df_mul(fx, ilv), df_mul(fm1x, xul));
+                            yd = df_sub(df_mul(fy, ilv), df_mul(fm1y, yul));
+                            zd = df_sub(df_mul(fz, ilv), df_mul(fm1z, zul));
                             bool m0 = false, m1 = false, m2 = false;
                             df64 fwx = fx, fwy = fy, fwz = fz;
                             df64 fwxd = fx, fwyd = fy, fwzd = fz;
@@ -807,9 +831,9 @@ kernel void fvdom_sweep_df64(
                                 ilv = df_is_neg(df_sub(p.two_eps_df, denom_n))
                                     ? df_max0(df_div(df_add(aiusum, df_mul(ang.src_fac, src)), denom_n))
                                     : df64(0.0f, 0.0f);
-                                if (!m0) xd = df_sub(df_mul(fwx, ilv), df_mul(df_sub(fwx, one_df), xul));
-                                if (!m1) yd = df_sub(df_mul(fwy, ilv), df_mul(df_sub(fwy, one_df), yul));
-                                if (!m2) zd = df_sub(df_mul(fwz, ilv), df_mul(df_sub(fwz, one_df), zul));
+                                if (!m0) xd = df_sub(df_mul(fwx, ilv), df_mul(fm1x, xul));
+                                if (!m1) yd = df_sub(df_mul(fwy, ilv), df_mul(fm1y, yul));
+                                if (!m2) zd = df_sub(df_mul(fwz, ilv), df_mul(fm1z, zul));
                             }
                             ilc = ilv;
                         }

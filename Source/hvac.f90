@@ -1634,7 +1634,7 @@ IF (USE_CACHE .AND. LU_CACHE_N == N_MAT .AND. ALLOCATED(LU_CACHE_REF)) THEN
    CACHE_HIT = .TRUE.
    CHECK_LOOP: DO J = 1, N_MAT
       DO I = 1, N_MAT
-         IF (ABS(A_IN(I,J) - LU_CACHE_REF(I,J)) > TINY_EB) THEN
+         IF (.NOT.(ABS(A_IN(I,J) - LU_CACHE_REF(I,J)) <= TINY_EB)) THEN
             CACHE_HIT = .FALSE.
             EXIT CHECK_LOOP
          ENDIF
@@ -1677,7 +1677,7 @@ IF (.NOT. CACHE_HIT) THEN
             ENDIF
          ENDDO
          LU_CACHE_IPIV(K) = PIV
-         IF (MAX_VAL <= TINY_EB) THEN
+         IF (.NOT.(MAX_VAL > TINY_EB)) THEN
             INFO = K
             EXIT
          ENDIF
@@ -1712,7 +1712,7 @@ IF (.NOT. CACHE_HIT) THEN
             ENDIF
          ENDDO
          IPIV_WORK(K) = PIV
-         IF (MAX_VAL <= TINY_EB) THEN
+         IF (.NOT.(MAX_VAL > TINY_EB)) THEN
             INFO = K
             EXIT
          ENDIF

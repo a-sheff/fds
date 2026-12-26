@@ -553,7 +553,11 @@ EXTRA_PLOT3D_FILES: DO
             WRITE(6,*)"*** fatal error: index for variable ",MV," not entered"
             STOP
          ENDIF
-         IF (I .LT. 1 .OR. I .GT. N_ENTRIES .OR. .NOT. FILE_EXISTS(I)) THEN
+         IF (I .LT. 1 .OR. I .GT. N_ENTRIES) THEN
+            WRITE(6,*) '*** fatal error: invalid slice file index ', I
+            STOP
+         ENDIF
+         IF (.NOT. FILE_EXISTS(I)) THEN
             WRITE(6,*) '*** fatal error: invalid slice file index ', I
             STOP
          ENDIF
@@ -764,7 +768,11 @@ EXTRA_PLOT3D_FILES: DO
    
             WRITE(6,'(A,I2)') ' Enter boundary file index for variable',MV
             READ(LU_IN,*) I
-            IF (I .LT. 1 .OR. I .GT. N_ENTRIES .OR. .NOT. FILE_EXISTS(I)) THEN
+            IF (I .LT. 1 .OR. I .GT. N_ENTRIES) THEN
+               WRITE(6,*) '*** Fatal error: invalid boundary file index ', I
+               STOP
+            ENDIF
+            IF (.NOT. FILE_EXISTS(I)) THEN
                WRITE(6,*) '*** Fatal error: invalid boundary file index ', I
                STOP
             ENDIF

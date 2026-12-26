@@ -58,9 +58,13 @@ INTEGER(C_INT64_T) :: GPU_MEM_BUDGET = 0_C_INT64_T
 INTEGER(C_INT64_T), ALLOCATABLE :: MESH_TOPO_STAMP(:)
 
 ! Persistent host-side scratch buffers for angle octant grouping (and OMP_TARGET fallback)
+REAL(EB), PARAMETER :: RDL_GPU_MAX = 1.E20_EB
 REAL(C_DOUBLE), ALLOCATABLE :: EXT_PACK(:),SRC_PACK(:)
 REAL(C_DOUBLE), ALLOCATABLE :: AX_A(:),AY_A(:),AZ_A(:),RX_A(:),RY_A(:),RZ_A(:),RSA_A(:),SFAC_A(:),W_A(:)
 INTEGER(C_INT), ALLOCATABLE :: ORIG_IA(:)
+#ifdef WITH_OMP_TARGET
+REAL(EB), ALLOCATABLE, TARGET :: CAP_FALLBACK(:,:)
+#endif
 
 #ifdef WITH_METAL_GPU
 INTERFACE
@@ -200,6 +204,9 @@ IF (ALLOCATED(RSA_A)) DEALLOCATE(RSA_A)
 IF (ALLOCATED(SFAC_A)) DEALLOCATE(SFAC_A)
 IF (ALLOCATED(W_A)) DEALLOCATE(W_A)
 IF (ALLOCATED(ORIG_IA)) DEALLOCATE(ORIG_IA)
+#ifdef WITH_OMP_TARGET
+IF (ALLOCATED(CAP_FALLBACK)) DEALLOCATE(CAP_FALLBACK)
+#endif
 
 GPU_AVAILABLE   = .FALSE.
 GPU_INITIALIZED = .FALSE.
@@ -355,7 +362,6 @@ INTEGER(C_INT64_T) :: II64
 #endif
 #ifdef WITH_OMP_TARGET
 INTEGER(C_INT) :: OCT_STEPS(3,8)
-REAL(EB), ALLOCATABLE, TARGET, SAVE :: CAP_FALLBACK(:,:)
 LOGICAL :: ALLOW_OMP_TARGET
 CHARACTER(32) :: ENV_VAL
 INTEGER :: ENV_LEN,ENV_STAT
@@ -418,12 +424,12 @@ DO IA=1,NA
    AY_A(POS) = ABS(DLY(NN))
    AZ_A(POS) = ABS(DLZ(NN))
    IF (RAD_DIFF_SCHEME == 3) THEN
-      RX_VAL = RDLANG_MAX * RDTAU_EXP_WEIGHT
-      RY_VAL = RDLANG_MAX * RDTAU_EXP_WEIGHT
-      RZ_VAL = RDLANG_MAX * RDTAU_EXP_WEIGHT
-      IF (ABS(DLANG(1,NN)) > TWO_EPSILON_EB) RX_VAL = RDTAU_EXP_WEIGHT / ABS(DLANG(1,NN))
-      IF (ABS(DLANG(2,NN)) > TWO_EPSILON_EB) RY_VAL = RDTAU_EXP_WEIGHT / ABS(DLANG(2,NN))
-      IF (ABS(DLANG(3,NN)) > TWO_EPSILON_EB) RZ_VAL = RDTAU_EXP_WEIGHT / ABS(DLANG(3,NN))
+      RX_VAL = MIN(RDLANG_MAX * RDTAU_EXP_WEIGHT, RDL_GPU_MAX)
+      RY_VAL = RX_VAL
+      RZ_VAL = RX_VAL
+      IF (ABS(DLANG(1,NN)) > TWO_EPSILON_EB) RX_VAL = MIN(RDTAU_EXP_WEIGHT / ABS(DLANG(1,NN)), RDL_GPU_MAX)
+      IF (ABS(DLANG(2,NN)) > TWO_EPSILON_EB) RY_VAL = MIN(RDTAU_EXP_WEIGHT / ABS(DLANG(2,NN)), RDL_GPU_MAX)
+      IF (ABS(DLANG(3,NN)) > TWO_EPSILON_EB) RZ_VAL = MIN(RDTAU_EXP_WEIGHT / ABS(DLANG(3,NN)), RDL_GPU_MAX)
    ELSE
       RX_VAL = 0._EB
       RY_VAL = 0._EB
@@ -593,7 +599,7 @@ IF (GPU_AVAILABLE) THEN
          INT(NA,C_INT),INT(RAD_DIFF_SCHEME,C_INT),INT(N_EXP_WEIGHT,C_INT), &
          USE_FP32,TOPO_STAMP,HAS_SPEC_I,HAS_INT_I,INT(N_SPECIAL,C_INT),INT(N_CAP,C_INT),INT(N_SLOT,C_INT), &
          REAL(RDTAU_EXP_WEIGHT,C_DOUBLE),REAL(F_EXP_WEIGHT_MAX,C_DOUBLE), &
-         REAL(IL_AMBIENT,C_DOUBLE),REAL(TWO_EPSILON_EB,C_DOUBLE), &
+         REAL(IL_AMBIENT,C_DOUBLE),REAL(TWENTY_EPSILON_EB,C_DOUBLE), &
          DX,DY,DZ,RDX,RDY,RDZ,EXP_A,EXP_B, &
          CELL_SPEC,SPEC_WALLS,CELL_CAP,CAP_SLOT,CAP_KIND, &
          OCT_OFF,OCT_COUNTS)
@@ -870,21 +876,36 @@ IF (OMP_TARGET_OFFLOAD) THEN
                            IF (RAD_DIFF_SCHEME == 3 .AND. KAP > TWENTY_EPSILON_EB) THEN
                               FRAW = KAP*DX(I)*RX_IN(IA)
                               IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
-                                 TAU = FRAW/RDTAU_EXP_WEIGHT; FX = TAU/(TAU - 1._EB)
+                                 TAU = FRAW/RDTAU_EXP_WEIGHT
+                                 IF (TAU >= 1.E30_EB) THEN
+                                    FX = 1._EB
+                                 ELSE
+                                    FX = 1._EB + 1._EB/(TAU - 1._EB)
+                                 ENDIF
                               ELSE
                                  IT = MIN(N_EXP_WEIGHT,MAX(0,INT(FRAW)))
                                  FX = EXP_A(IT) + FRAW*EXP_B(IT)
                               ENDIF
                               FRAW = KAP*DY(J)*RY_IN(IA)
                               IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
-                                 TAU = FRAW/RDTAU_EXP_WEIGHT; FY = TAU/(TAU - 1._EB)
+                                 TAU = FRAW/RDTAU_EXP_WEIGHT
+                                 IF (TAU >= 1.E30_EB) THEN
+                                    FY = 1._EB
+                                 ELSE
+                                    FY = 1._EB + 1._EB/(TAU - 1._EB)
+                                 ENDIF
                               ELSE
                                  IT = MIN(N_EXP_WEIGHT,MAX(0,INT(FRAW)))
                                  FY = EXP_A(IT) + FRAW*EXP_B(IT)
                               ENDIF
                               FRAW = KAP*DZ(K)*RZ_IN(IA)
                               IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
-                                 TAU = FRAW/RDTAU_EXP_WEIGHT; FZ = TAU/(TAU - 1._EB)
+                                 TAU = FRAW/RDTAU_EXP_WEIGHT
+                                 IF (TAU >= 1.E30_EB) THEN
+                                    FZ = 1._EB
+                                 ELSE
+                                    FZ = 1._EB + 1._EB/(TAU - 1._EB)
+                                 ENDIF
                               ELSE
                                  IT = MIN(N_EXP_WEIGHT,MAX(0,INT(FRAW)))
                                  FZ = EXP_A(IT) + FRAW*EXP_B(IT)
