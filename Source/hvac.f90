@@ -1605,20 +1605,31 @@ END SUBROUTINE MATRIX_SOLVE
 SUBROUTINE SOLVE_HVAC_LINEAR_SYSTEM(N_MAT,A_IN,B_IO,USE_CACHE,IERR)
 
 USE MATH_FUNCTIONS, ONLY: GAUSSJ
+USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
 INTEGER, INTENT(IN) :: N_MAT
 REAL(EB), INTENT(IN) :: A_IN(N_MAT,N_MAT)
 REAL(EB), INTENT(INOUT) :: B_IO(N_MAT)
 LOGICAL, INTENT(IN) :: USE_CACHE
 INTEGER, INTENT(OUT) :: IERR
-INTEGER :: I,J,CAP,INFO
+INTEGER :: I,J,K,CAP,INFO
 #ifndef WITH_ACCELERATE
-INTEGER :: K,PIV,IPIV_TMP
+INTEGER :: PIV,IPIV_TMP
 REAL(EB) :: MAX_VAL,PIV_FACTOR,TMP_VAL
 #endif
 LOGICAL :: CACHE_HIT
 
 IERR = 0
 IF (N_MAT <= 0) RETURN
+
+DO J = 1, N_MAT
+   DO I = 1, N_MAT
+      IF (.NOT.IEEE_IS_FINITE(A_IN(I,J))) THEN
+         IF (USE_CACHE) LU_CACHE_N = 0
+         IERR = 1
+         RETURN
+      ENDIF
+   ENDDO
+ENDDO
 
 IF (.NOT. ALLOCATED(RHS_WORK)) THEN
    CAP = MAX(64, N_MAT)
@@ -1661,23 +1672,48 @@ IF (.NOT. CACHE_HIT) THEN
 #ifdef WITH_ACCELERATE
    IF (USE_CACHE) THEN
       CALL DGETRF(N_MAT,N_MAT,LU_CACHE_FACT,SIZE(LU_CACHE_FACT,1),LU_CACHE_IPIV,INFO)
+      IF (INFO == 0) THEN
+         DO K = 1, N_MAT
+            IF (.NOT.IEEE_IS_FINITE(LU_CACHE_FACT(K,K)) .OR. ABS(LU_CACHE_FACT(K,K)) <= TINY_EB) THEN
+               INFO = K
+               EXIT
+            ENDIF
+         ENDDO
+      ENDIF
    ELSE
       CALL DGETRF(N_MAT,N_MAT,LHS_WORK,SIZE(LHS_WORK,1),IPIV_WORK,INFO)
+      IF (INFO == 0) THEN
+         DO K = 1, N_MAT
+            IF (.NOT.IEEE_IS_FINITE(LHS_WORK(K,K)) .OR. ABS(LHS_WORK(K,K)) <= TINY_EB) THEN
+               INFO = K
+               EXIT
+            ENDIF
+         ENDDO
+      ENDIF
    ENDIF
 #else
    INFO = 0
    IF (USE_CACHE) THEN
       DO K = 1, N_MAT
          PIV = K
+         IF (.NOT.IEEE_IS_FINITE(LU_CACHE_FACT(K,K))) THEN
+            INFO = K
+            EXIT
+         ENDIF
          MAX_VAL = ABS(LU_CACHE_FACT(K,K))
          DO I = K+1, N_MAT
+            IF (.NOT.IEEE_IS_FINITE(LU_CACHE_FACT(I,K))) THEN
+               INFO = K
+               EXIT
+            ENDIF
             IF (ABS(LU_CACHE_FACT(I,K)) > MAX_VAL) THEN
                MAX_VAL = ABS(LU_CACHE_FACT(I,K))
                PIV = I
             ENDIF
          ENDDO
+         IF (INFO /= 0) EXIT
          LU_CACHE_IPIV(K) = PIV
-         IF (.NOT.(MAX_VAL > TINY_EB)) THEN
+         IF (MAX_VAL <= TINY_EB) THEN
             INFO = K
             EXIT
          ENDIF
@@ -1694,25 +1730,39 @@ IF (.NOT. CACHE_HIT) THEN
          ENDDO
          DO J = K+1, N_MAT
             TMP_VAL = LU_CACHE_FACT(K,J)
+            IF (.NOT.IEEE_IS_FINITE(TMP_VAL)) THEN
+               INFO = K
+               EXIT
+            ENDIF
             IF (ABS(TMP_VAL) <= TINY_EB) CYCLE
             !$OMP SIMD
             DO I = K+1, N_MAT
                LU_CACHE_FACT(I,J) = LU_CACHE_FACT(I,J) - LU_CACHE_FACT(I,K) * TMP_VAL
             ENDDO
          ENDDO
+         IF (INFO /= 0) EXIT
       ENDDO
    ELSE
       DO K = 1, N_MAT
          PIV = K
+         IF (.NOT.IEEE_IS_FINITE(LHS_WORK(K,K))) THEN
+            INFO = K
+            EXIT
+         ENDIF
          MAX_VAL = ABS(LHS_WORK(K,K))
          DO I = K+1, N_MAT
+            IF (.NOT.IEEE_IS_FINITE(LHS_WORK(I,K))) THEN
+               INFO = K
+               EXIT
+            ENDIF
             IF (ABS(LHS_WORK(I,K)) > MAX_VAL) THEN
                MAX_VAL = ABS(LHS_WORK(I,K))
                PIV = I
             ENDIF
          ENDDO
+         IF (INFO /= 0) EXIT
          IPIV_WORK(K) = PIV
-         IF (.NOT.(MAX_VAL > TINY_EB)) THEN
+         IF (MAX_VAL <= TINY_EB) THEN
             INFO = K
             EXIT
          ENDIF
@@ -1729,12 +1779,17 @@ IF (.NOT. CACHE_HIT) THEN
          ENDDO
          DO J = K+1, N_MAT
             TMP_VAL = LHS_WORK(K,J)
+            IF (.NOT.IEEE_IS_FINITE(TMP_VAL)) THEN
+               INFO = K
+               EXIT
+            ENDIF
             IF (ABS(TMP_VAL) <= TINY_EB) CYCLE
             !$OMP SIMD
             DO I = K+1, N_MAT
                LHS_WORK(I,J) = LHS_WORK(I,J) - LHS_WORK(I,K) * TMP_VAL
             ENDDO
          ENDDO
+         IF (INFO /= 0) EXIT
       ENDDO
    ENDIF
 #endif
@@ -1782,7 +1837,7 @@ IF (USE_CACHE) THEN
       ENDDO
    ENDDO
    DO K = N_MAT, 1, -1
-      IF (ABS(LU_CACHE_FACT(K,K)) <= TINY_EB) THEN
+      IF (.NOT.IEEE_IS_FINITE(LU_CACHE_FACT(K,K)) .OR. ABS(LU_CACHE_FACT(K,K)) <= TINY_EB) THEN
          LU_CACHE_N = 0
          IERR = K
          RETURN
@@ -1813,7 +1868,7 @@ ELSE
       ENDDO
    ENDDO
    DO K = N_MAT, 1, -1
-      IF (ABS(LHS_WORK(K,K)) <= TINY_EB) THEN
+      IF (.NOT.IEEE_IS_FINITE(LHS_WORK(K,K)) .OR. ABS(LHS_WORK(K,K)) <= TINY_EB) THEN
          IERR = K
          RETURN
       ENDIF

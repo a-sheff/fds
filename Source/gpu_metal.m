@@ -45,7 +45,7 @@ typedef struct {
     float    f_exp_weight_max_f;
     float    rdtau_exp_weight_f;
     float    two_eps_f;
-    uint32_t pad0;
+    uint32_t has_interior_cap;
     uint32_t pad1;
     simd_float2 il_ambient_df;
     simd_float2 f_exp_weight_max_df;
@@ -185,7 +185,7 @@ static const char* kFdsMetalKernelSource =
 "    float f_exp_weight_max_f;\n"
 "    float rdtau_exp_weight_f;\n"
 "    float two_eps_f;\n"
-"    uint pad0;\n"
+"    uint has_interior_cap;\n"
 "    uint pad1;\n"
 "    df64 il_ambient_df;\n"
 "    df64 f_exp_weight_max_df;\n"
@@ -620,18 +620,26 @@ static const char* kFdsMetalKernelSource =
 "                    }\n"
 "                }\n"
 "\n"
-"                const uint cap_meta = cell_cap[c];\n"
-"                if (cap_meta != 0u && active) {\n"
-"                    const uint cnt = cap_meta >> 24;\n"
-"                    const uint start = cap_meta & 0xFFFFFFu;\n"
-"                    for (uint k = 0u; k < cnt; ++k) {\n"
-"                        const uint sl = cap_slot[start + k];\n"
-"                        const uchar kd = cap_kind[start + k];\n"
-"                        float cval = ilc;\n"
-"                        if (kd == 1u) cval = xd;\n"
-"                        else if (kd == 2u) cval = yd;\n"
-"                        else if (kd == 3u) cval = zd;\n"
-"                        cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;\n"
+"                if (active && (p.has_interior_cap != 0u || ux == p.ibar - 1u || uy == p.jbar - 1u || uz == p.kbar - 1u)) {\n"
+"                    const uint cap_meta = cell_cap[c];\n"
+"                    if (cap_meta != 0u) {\n"
+"                        const uint cnt = cap_meta >> 24;\n"
+"                        const uint start = cap_meta & 0xFFFFFFu;\n"
+"                        for (uint k = 0u; k < cnt; ++k) {\n"
+"                            const uchar kd_raw = cap_kind[start + k];\n"
+"                            if ((kd_raw & 4u) != 0u) {\n"
+"                                const uint axis = (uint)((kd_raw >> 3) & 3u);\n"
+"                                const uint want = (uint)((kd_raw >> 5) & 1u);\n"
+"                                if (((oct >> axis) & 1u) != want) continue;\n"
+"                            }\n"
+"                            const uint sl = cap_slot[start + k];\n"
+"                            const uchar kd = kd_raw & 3u;\n"
+"                            float cval = ilc;\n"
+"                            if (kd == 1u) cval = xd;\n"
+"                            else if (kd == 2u) cval = yd;\n"
+"                            else if (kd == 3u) cval = zd;\n"
+"                            cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;\n"
+"                        }\n"
 "                    }\n"
 "                }\n"
 "\n"
@@ -922,18 +930,26 @@ static const char* kFdsMetalKernelSource =
 "                    }\n"
 "                }\n"
 "\n"
-"                const uint cap_meta = cell_cap[c];\n"
-"                if (cap_meta != 0u && active) {\n"
-"                    const uint cnt = cap_meta >> 24;\n"
-"                    const uint start = cap_meta & 0xFFFFFFu;\n"
-"                    for (uint k = 0u; k < cnt; ++k) {\n"
-"                        const uint sl = cap_slot[start + k];\n"
-"                        const uchar kd = cap_kind[start + k];\n"
-"                        df64 cval = ilc;\n"
-"                        if (kd == 1u) cval = xd;\n"
-"                        else if (kd == 2u) cval = yd;\n"
-"                        else if (kd == 3u) cval = zd;\n"
-"                        cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;\n"
+"                if (active && (p.has_interior_cap != 0u || ux == p.ibar - 1u || uy == p.jbar - 1u || uz == p.kbar - 1u)) {\n"
+"                    const uint cap_meta = cell_cap[c];\n"
+"                    if (cap_meta != 0u) {\n"
+"                        const uint cnt = cap_meta >> 24;\n"
+"                        const uint start = cap_meta & 0xFFFFFFu;\n"
+"                        for (uint k = 0u; k < cnt; ++k) {\n"
+"                            const uchar kd_raw = cap_kind[start + k];\n"
+"                            if ((kd_raw & 4u) != 0u) {\n"
+"                                const uint axis = (uint)((kd_raw >> 3) & 3u);\n"
+"                                const uint want = (uint)((kd_raw >> 5) & 1u);\n"
+"                                if (((oct >> axis) & 1u) != want) continue;\n"
+"                            }\n"
+"                            const uint sl = cap_slot[start + k];\n"
+"                            const uchar kd = kd_raw & 3u;\n"
+"                            df64 cval = ilc;\n"
+"                            if (kd == 1u) cval = xd;\n"
+"                            else if (kd == 2u) cval = yd;\n"
+"                            else if (kd == 3u) cval = zd;\n"
+"                            cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;\n"
+"                        }\n"
 "                    }\n"
 "                }\n"
 "\n"
@@ -1037,6 +1053,7 @@ static const char* kFdsMetalKernelSource =
 @property (nonatomic, assign) int64_t topoStamp;
 @property (nonatomic, assign) int isDf64;
 @property (nonatomic, assign) uint32_t hasSpecial;
+@property (nonatomic, assign) uint32_t hasInteriorCap;
 @property (nonatomic, assign) uint32_t nDiag;
 @property (nonatomic, assign) uint32_t *diagOffset;
 @property (nonatomic, assign) uint32_t *diagCount;
@@ -1372,7 +1389,9 @@ static int fds_metal_fvdom_sweep_impl(
         const uint32_t ui = (uint32_t)ibar;
         const uint32_t uj = (uint32_t)jbar;
         const uint32_t uk = (uint32_t)kbar;
-        const size_t n_cells = (size_t)ui * (size_t)uj * (size_t)uk;
+        const uint64_t n_cells64 = (uint64_t)ui * (uint64_t)uj * (uint64_t)uk;
+        if (n_cells64 == 0ULL || n_cells64 > (uint64_t)UINT32_MAX) return 0;
+        const size_t n_cells = (size_t)n_cells64;
         const uint32_t ntx = (ui + 3u) / 4u;
         const uint32_t nty = (uj + 3u) / 4u;
         const uint32_t ntz = (uk + 3u) / 4u;
@@ -1422,12 +1441,25 @@ static int fds_metal_fvdom_sweep_impl(
         P.n_simd_max = n_simd_max;
 
         const size_t n_uiid_sg = (size_t)(8u * n_simd_max);
-        const size_t slot_cnt = (size_t)(n_slot > 0 ? n_slot : 1);
-        const uint64_t est_bytes =
-            (xf_acc + yf_acc + zf_acc +
-             (uint64_t)n_uiid_sg * (uint64_t)n_cells +
-             3ULL * (uint64_t)n_cells +
-             (uint64_t)slot_cnt * (uint64_t)na_total) * (uint64_t)elem_sz;
+        const uint64_t slot_cnt64 = (uint64_t)(n_slot > 0 ? n_slot : 1);
+        const uint64_t na64 = (uint64_t)na_total;
+        if (slot_cnt64 > UINT64_MAX / na64) return 0;
+        const uint64_t cap_elems64 = slot_cnt64 * na64;
+        if (cap_elems64 > (uint64_t)SIZE_MAX / (uint64_t)elem_sz) return 0;
+        if ((uint64_t)n_uiid_sg > UINT64_MAX / n_cells64) return 0;
+        const uint64_t uiid_sg_elems64 = (uint64_t)n_uiid_sg * n_cells64;
+        if (uiid_sg_elems64 > (uint64_t)SIZE_MAX / (uint64_t)elem_sz) return 0;
+        if (xf_acc > (uint64_t)SIZE_MAX / (uint64_t)elem_sz ||
+            yf_acc > (uint64_t)SIZE_MAX / (uint64_t)elem_sz ||
+            zf_acc > (uint64_t)SIZE_MAX / (uint64_t)elem_sz) return 0;
+        const uint64_t max_elems = UINT64_MAX / (uint64_t)elem_sz;
+        uint64_t tot_elems = xf_acc;
+        if (yf_acc > max_elems - tot_elems) return 0; tot_elems += yf_acc;
+        if (zf_acc > max_elems - tot_elems) return 0; tot_elems += zf_acc;
+        if (uiid_sg_elems64 > max_elems - tot_elems) return 0; tot_elems += uiid_sg_elems64;
+        if (3ULL * n_cells64 > max_elems - tot_elems) return 0; tot_elems += 3ULL * n_cells64;
+        if (cap_elems64 > max_elems - tot_elems) return 0; tot_elems += cap_elems64;
+        const uint64_t est_bytes = tot_elems * (uint64_t)elem_sz;
         if (g_mem_budget_bytes > 0 && est_bytes > (uint64_t)g_mem_budget_bytes) return 0;
 
         FdsMeshStaticCache *mc = get_mesh_cache(mesh_id);
@@ -1526,10 +1558,38 @@ static int fds_metal_fvdom_sweep_impl(
                 memcpy(mc.capSlot.buf.contents, cap_slot, (size_t)n_cap * sizeof(uint32_t));
                 memcpy(mc.capKind.buf.contents, cap_kind, (size_t)n_cap * sizeof(uint8_t));
             }
+            uint32_t has_int_cap = 0u;
+            if (n_cap > 0) {
+                for (uint32_t iz = 0u; iz < uk && !has_int_cap; ++iz) {
+                    for (uint32_t iy = 0u; iy < uj && !has_int_cap; ++iy) {
+                        const size_t row_base = (size_t)ui * ((size_t)iy + (size_t)uj * (size_t)iz);
+                        for (uint32_t ix = 0u; ix < ui; ++ix) {
+                            const uint32_t cm = cell_cap[row_base + (size_t)ix];
+                            if (cm == 0u) continue;
+                            const uint32_t cnt = cm >> 24;
+                            const uint32_t start = cm & 0xFFFFFFu;
+                            for (uint32_t k = 0u; k < cnt; ++k) {
+                                const uint8_t kd_raw = cap_kind[start + k];
+                                if ((kd_raw & 4u) == 0u) { has_int_cap = 1u; break; }
+                                const uint32_t axis = (uint32_t)((kd_raw >> 3) & 3u);
+                                const uint32_t want = (uint32_t)((kd_raw >> 5) & 1u);
+                                int on_ext_face = 0;
+                                if (axis == 0u) on_ext_face = want ? (ix == 0u) : (ix == ui - 1u);
+                                else if (axis == 1u) on_ext_face = want ? (iy == 0u) : (iy == uj - 1u);
+                                else if (axis == 2u) on_ext_face = want ? (iz == 0u) : (iz == uk - 1u);
+                                if (!on_ext_face) { has_int_cap = 1u; break; }
+                            }
+                            if (has_int_cap) break;
+                        }
+                    }
+                }
+            }
+            mc.hasInteriorCap = has_int_cap;
             mc.topoStamp = topo_stamp;
             mc.isDf64 = is_df64;
         }
         P.has_special = (has_special || mc.hasSpecial) ? 1u : 0u;
+        P.has_interior_cap = mc.hasInteriorCap;
 
         if (g_exp_cached_n != n_exp_weight || g_exp_cached_df64 != is_df64) {
             const size_t exp_cnt = (size_t)n_exp_weight + 1u;
@@ -1556,7 +1616,7 @@ static int fds_metal_fvdom_sweep_impl(
             !ensure_buffer(g_il_zf, (size_t)zf_acc * elem_sz) ||
             !ensure_buffer(g_uiid_sg, n_uiid_sg * n_cells * elem_sz) ||
             !ensure_buffer(g_dyn[FDS_DYN_UIID_OUT], n_cells * elem_sz) ||
-            !ensure_buffer(g_dyn[FDS_DYN_CAP_OUT], slot_cnt * (size_t)na_total * elem_sz)) {
+            !ensure_buffer(g_dyn[FDS_DYN_CAP_OUT], (size_t)cap_elems64 * elem_sz)) {
             return 0;
         }
 

@@ -103,7 +103,7 @@ struct FvdomParams
     float f_exp_weight_max_f;
     float rdtau_exp_weight_f;
     float two_eps_f;
-    uint pad0;
+    uint has_interior_cap;
     uint pad1;
     df64 il_ambient_df;
     df64 f_exp_weight_max_df;
@@ -538,18 +538,26 @@ kernel void fvdom_sweep_fp32(
                     }
                 }
 
-                const uint cap_meta = cell_cap[c];
-                if (cap_meta != 0u && active) {
-                    const uint cnt = cap_meta >> 24;
-                    const uint start = cap_meta & 0xFFFFFFu;
-                    for (uint k = 0u; k < cnt; ++k) {
-                        const uint sl = cap_slot[start + k];
-                        const uchar kd = cap_kind[start + k];
-                        float cval = ilc;
-                        if (kd == 1u) cval = xd;
-                        else if (kd == 2u) cval = yd;
-                        else if (kd == 3u) cval = zd;
-                        cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;
+                if (active && (p.has_interior_cap != 0u || ux == p.ibar - 1u || uy == p.jbar - 1u || uz == p.kbar - 1u)) {
+                    const uint cap_meta = cell_cap[c];
+                    if (cap_meta != 0u) {
+                        const uint cnt = cap_meta >> 24;
+                        const uint start = cap_meta & 0xFFFFFFu;
+                        for (uint k = 0u; k < cnt; ++k) {
+                            const uchar kd_raw = cap_kind[start + k];
+                            if ((kd_raw & 4u) != 0u) {
+                                const uint axis = (uint)((kd_raw >> 3) & 3u);
+                                const uint want = (uint)((kd_raw >> 5) & 1u);
+                                if (((oct >> axis) & 1u) != want) continue;
+                            }
+                            const uint sl = cap_slot[start + k];
+                            const uchar kd = kd_raw & 3u;
+                            float cval = ilc;
+                            if (kd == 1u) cval = xd;
+                            else if (kd == 2u) cval = yd;
+                            else if (kd == 3u) cval = zd;
+                            cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;
+                        }
                     }
                 }
 
@@ -840,18 +848,26 @@ kernel void fvdom_sweep_df64(
                     }
                 }
 
-                const uint cap_meta = cell_cap[c];
-                if (cap_meta != 0u && active) {
-                    const uint cnt = cap_meta >> 24;
-                    const uint start = cap_meta & 0xFFFFFFu;
-                    for (uint k = 0u; k < cnt; ++k) {
-                        const uint sl = cap_slot[start + k];
-                        const uchar kd = cap_kind[start + k];
-                        df64 cval = ilc;
-                        if (kd == 1u) cval = xd;
-                        else if (kd == 2u) cval = yd;
-                        else if (kd == 3u) cval = zd;
-                        cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;
+                if (active && (p.has_interior_cap != 0u || ux == p.ibar - 1u || uy == p.jbar - 1u || uz == p.kbar - 1u)) {
+                    const uint cap_meta = cell_cap[c];
+                    if (cap_meta != 0u) {
+                        const uint cnt = cap_meta >> 24;
+                        const uint start = cap_meta & 0xFFFFFFu;
+                        for (uint k = 0u; k < cnt; ++k) {
+                            const uchar kd_raw = cap_kind[start + k];
+                            if ((kd_raw & 4u) != 0u) {
+                                const uint axis = (uint)((kd_raw >> 3) & 3u);
+                                const uint want = (uint)((kd_raw >> 5) & 1u);
+                                if (((oct >> axis) & 1u) != want) continue;
+                            }
+                            const uint sl = cap_slot[start + k];
+                            const uchar kd = kd_raw & 3u;
+                            df64 cval = ilc;
+                            if (kd == 1u) cval = xd;
+                            else if (kd == 2u) cval = yd;
+                            else if (kd == 3u) cval = zd;
+                            cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;
+                        }
                     }
                 }
 
