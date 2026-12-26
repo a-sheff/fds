@@ -545,7 +545,7 @@ static const char *kFallbackMetalSource =
 "                        float fm1z = 1.0f;\n"
 "                        if (p.rad_diff_scheme == 3u && kap > p.two_eps) {\n"
 "                            const float kx = kap * (dx_i * ang.rdlx);\n"
-"                            if (kx >= p.f_exp_weight_max) {\n"
+"                            if (!isfinite(kx) || kx >= p.f_exp_weight_max) {\n"
 "                                const float tau = kx / p.rdtau_exp_weight;\n"
 "                                fm1x = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));\n"
 "                                fx = 1.0f + fm1x;\n"
@@ -556,7 +556,7 @@ static const char *kFallbackMetalSource =
 "                            }\n"
 "\n"
 "                            const float ky = kap * cy_j;\n"
-"                            if (ky >= p.f_exp_weight_max) {\n"
+"                            if (!isfinite(ky) || ky >= p.f_exp_weight_max) {\n"
 "                                const float tau = ky / p.rdtau_exp_weight;\n"
 "                                fm1y = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));\n"
 "                                fy = 1.0f + fm1y;\n"
@@ -567,7 +567,7 @@ static const char *kFallbackMetalSource =
 "                            }\n"
 "\n"
 "                            const float kz = kap * cz_k;\n"
-"                            if (kz >= p.f_exp_weight_max) {\n"
+"                            if (!isfinite(kz) || kz >= p.f_exp_weight_max) {\n"
 "                                const float tau = kz / p.rdtau_exp_weight;\n"
 "                                fm1z = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));\n"
 "                                fz = 1.0f + fm1z;\n"
@@ -1354,7 +1354,8 @@ int fds_gpu_metal_fvdom_sweep(
     double il_ghost, double f_exp_max, double rdtau_ew, double two_eps,
     const int *oct_off, const int *oct_cnt)
 {
-    if (!g_ready || ibar <= 0 || jbar <= 0 || kbar <= 0 || na <= 0) return 0;
+    if (!g_ready || ibar <= 0 || jbar <= 0 || kbar <= 0 || na <= 0 ||
+        n_ew < 0 || n_ext_wall < 0 || n_wall_tot < 0 || n_ext_wall > n_wall_tot) return 0;
 
     int ok = 0;
     fenv_t saved_fenv;
@@ -1393,24 +1394,37 @@ int fds_gpu_metal_fvdom_sweep(
             p.two_eps = (float)two_eps;
 
             uint32_t n_simd_max = 1u;
-            uint32_t max_oct_cnt = 1u;
+            uint32_t max_oct_cnt = 0u;
             uint64_t xf_acc = 0u, yf_acc = 0u, zf_acc = 0u;
             uint64_t jk = (uint64_t)u_j * (uint64_t)u_k;
             uint64_t ik = (uint64_t)u_i * (uint64_t)u_k;
-            uint64_t ij = (uint64_t)u_i * (uint64_t)u_j;
+            uint64_t ij = ij64;
+            int oct_bad = 0;
             for (int o = 0; o < 8; ++o) {
-                p.oct_off[o] = (uint32_t)oct_off[o];
-                p.oct_cnt[o] = (uint32_t)oct_cnt[o];
+                if (oct_cnt[o] < 0 || oct_off[o] < 0) { oct_bad = 1; break; }
+                uint32_t cnt = (uint32_t)oct_cnt[o];
+                uint32_t off = (uint32_t)oct_off[o];
+                if ((uint64_t)off + (uint64_t)cnt > (uint64_t)na) { oct_bad = 1; break; }
+                p.oct_off[o] = off;
+                p.oct_cnt[o] = cnt;
                 p.xf_off[o] = xf_acc;
                 p.yf_off[o] = yf_acc;
                 p.zf_off[o] = zf_acc;
-                xf_acc += (uint64_t)p.oct_cnt[o] * jk;
-                yf_acc += (uint64_t)p.oct_cnt[o] * ik;
-                zf_acc += (uint64_t)p.oct_cnt[o] * ij;
-                if (p.oct_cnt[o] > max_oct_cnt) max_oct_cnt = p.oct_cnt[o];
-                uint32_t nsg = (p.oct_cnt[o] + 31u) / 32u;
+                uint64_t x_add = (uint64_t)cnt * jk;
+                uint64_t y_add = (uint64_t)cnt * ik;
+                uint64_t z_add = (uint64_t)cnt * ij;
+                if (x_add > UINT64_MAX - xf_acc || y_add > UINT64_MAX - yf_acc || z_add > UINT64_MAX - zf_acc) {
+                    oct_bad = 1;
+                    break;
+                }
+                xf_acc += x_add;
+                yf_acc += y_add;
+                zf_acc += z_add;
+                if (cnt > max_oct_cnt) max_oct_cnt = cnt;
+                uint32_t nsg = (cnt + 31u) / 32u;
                 if (nsg > n_simd_max) n_simd_max = nsg;
             }
+            if (oct_bad || max_oct_cnt == 0u) break;
             p.n_simd_max = n_simd_max;
             p.n_uiid_sg = 8u * n_simd_max;
 
@@ -1420,11 +1434,9 @@ int fds_gpu_metal_fvdom_sweep(
                 (uint64_t)zf_acc > (uint64_t)SIZE_MAX / elem_sz) break;
             if ((uint64_t)p.n_uiid_sg > (uint64_t)SIZE_MAX / elem_sz / ncells64) break;
             size_t ncells = (size_t)ncells64;
-            uint64_t wcap_cnt64 = 1ULL;
-            if (n_wall_tot > 0) {
-                if ((uint64_t)na > (uint64_t)SIZE_MAX / elem_sz / (uint64_t)n_wall_tot) break;
-                wcap_cnt64 = (uint64_t)na * (uint64_t)n_wall_tot;
-            }
+            uint64_t wcap_walls = (uint64_t)(n_wall_tot > 0 ? n_wall_tot : 1);
+            if ((uint64_t)na > (uint64_t)SIZE_MAX / elem_sz / wcap_walls) break;
+            uint64_t wcap_cnt64 = (uint64_t)na * wcap_walls;
             if (!get_buffer_internal(FDS_BUF_XF, (size_t)xf_acc * elem_sz)) break;
             if (!get_buffer_internal(FDS_BUF_YF, (size_t)yf_acc * elem_sz)) break;
             if (!get_buffer_internal(FDS_BUF_ZF, (size_t)zf_acc * elem_sz)) break;

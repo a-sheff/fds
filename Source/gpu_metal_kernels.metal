@@ -444,7 +444,7 @@ kernel void fvdom_sweep_fp32(
                         float fm1z = 1.0f;
                         if (p.rad_diff_scheme == 3u && kap > p.two_eps) {
                             const float kx = kap * (dx_i * ang.rdlx);
-                            if (kx >= p.f_exp_weight_max) {
+                            if (!isfinite(kx) || kx >= p.f_exp_weight_max) {
                                 const float tau = kx / p.rdtau_exp_weight;
                                 fm1x = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
                                 fx = 1.0f + fm1x;
@@ -455,7 +455,7 @@ kernel void fvdom_sweep_fp32(
                             }
 
                             const float ky = kap * cy_j;
-                            if (ky >= p.f_exp_weight_max) {
+                            if (!isfinite(ky) || ky >= p.f_exp_weight_max) {
                                 const float tau = ky / p.rdtau_exp_weight;
                                 fm1y = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
                                 fy = 1.0f + fm1y;
@@ -466,7 +466,7 @@ kernel void fvdom_sweep_fp32(
                             }
 
                             const float kz = kap * cz_k;
-                            if (kz >= p.f_exp_weight_max) {
+                            if (!isfinite(kz) || kz >= p.f_exp_weight_max) {
                                 const float tau = kz / p.rdtau_exp_weight;
                                 fm1z = (!isfinite(tau) || tau >= 1.0e20f) ? 0.0f : (1.0f / (tau - 1.0f));
                                 fz = 1.0f + fm1z;
