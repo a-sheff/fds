@@ -5626,8 +5626,8 @@ IPZ_LOOP : DO IPZ=0,N_ZONE_GLOBMAT
    IF(ZSL%NUNKH_LOCAL > 0) THEN
       METAL_UGLMAT_OK = .FALSE.
       CPU_UGLMAT_OK   = .FALSE.
-      IF (ZSL%NUNKH_LOCAL == ZSL%NUNKH_TOTAL .AND. ZSL%NUNKH_LOCAL > 1) THEN
-         G_SINGLE_MESH = (NMESHES == 1 .AND. LOWER_MESH_INDEX == UPPER_MESH_INDEX)
+      IF (ZSL%NUNKH_TOTAL > 1) THEN
+         G_SINGLE_MESH = (LOWER_MESH_INDEX == UPPER_MESH_INDEX)
          G_NM = LOWER_MESH_INDEX
          IF (G_SINGLE_MESH) THEN
             ALLOCATE(G_ROW_IJK(3, ZSL%NUNKH_LOCAL)); G_ROW_IJK = 0
@@ -5651,11 +5651,21 @@ IPZ_LOOP : DO IPZ=0,N_ZONE_GLOBMAT
          ELSE
             ALLOCATE(G_ROW_IJK(3, 1)); G_ROW_IJK = 0
          ENDIF
-         METAL_UGLMAT_OK = APPLE_GEOM_UGLMAT_SETUP(IPZ, ZSL, (ZSL%MTYPE==SYMM_INDEFINITE), &
-                                                   G_SINGLE_MESH, G_NM, G_ROW_IJK)
+         IF (ZSL%NUNKH_LOCAL == ZSL%NUNKH_TOTAL) THEN
+            METAL_UGLMAT_OK = APPLE_GEOM_UGLMAT_SETUP(IPZ, ZSL, (ZSL%MTYPE==SYMM_INDEFINITE), &
+                                                      (NMESHES == 1 .AND. G_SINGLE_MESH), G_NM, G_ROW_IJK)
+         ENDIF
          IF (.NOT.METAL_UGLMAT_OK) THEN
+#ifdef WITH_HYPRE
             CPU_UGLMAT_OK = FDS_ACCEL_CPU_GEOM_UGLMAT_SETUP(IPZ, ZSL, (ZSL%MTYPE==SYMM_INDEFINITE), &
-                                                            G_SINGLE_MESH, G_NM, G_ROW_IJK, .TRUE.)
+                                                            G_SINGLE_MESH, G_NM, G_ROW_IJK, .TRUE., &
+                                                            OPT_COMM=ZSL_COMM(IPZ)%COMM)
+#else
+            IF (ZSL%NUNKH_LOCAL == ZSL%NUNKH_TOTAL) THEN
+               CPU_UGLMAT_OK = FDS_ACCEL_CPU_GEOM_UGLMAT_SETUP(IPZ, ZSL, (ZSL%MTYPE==SYMM_INDEFINITE), &
+                                                               G_SINGLE_MESH, G_NM, G_ROW_IJK, .TRUE.)
+            ENDIF
+#endif
          ENDIF
          DEALLOCATE(G_ROW_IJK)
       ENDIF
@@ -6962,38 +6972,35 @@ IF (ITERATE_BAROCLINIC_TERM) THEN
    P(0:IBP1,0:JBP1,0:KBP1) = RHOP(0:IBP1,0:JBP1,0:KBP1)*(HP(0:IBP1,0:JBP1,0:KBP1)-KRES(0:IBP1,0:JBP1,0:KBP1))
    RESIDUAL => WORK8(1:IBAR,1:JBAR,1:KBAR); RESIDUAL = 0._EB
    IF(CC_IBM) CALL COMPUTE_LINKED_CUTFACE_BAROCLINIC(NM)
-   !$OMP PARALLEL PRIVATE(I,J,K,RHSS,LHSS,IMFCT,JMFCT,KMFCT,IPFCT,JPFCT,KPFCT)
+   !$OMP PARALLEL PRIVATE(I,J,K,IC,RHSS,LHSS,IMFCT,JMFCT,KMFCT,IPFCT,JPFCT,KPFCT)
    !$OMP DO COLLAPSE(3) SCHEDULE(STATIC)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
-            IF(CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-            IMFCT = 1._EB; JMFCT = 1._EB; KMFCT = 1._EB; IPFCT = 1._EB; JPFCT = 1._EB; KPFCT = 1._EB
+            IC = CELL_INDEX(I,J,K)
+            IF(CELL(IC)%SOLID) CYCLE
             IF (CC_IBM) THEN
                IF(CCVAR(I,J,K,CC_CGSC)==IS_SOLID) CYCLE
 
                IF(CCVAR(I,J,K,CC_CGSC)==IS_CUTCFE) THEN
-               CALL UNSTRUCTURED_POISSON_RESIDUAL(NM,I,J,K,HP,RHOP,P,RESIDUAL(I,J,K),DO_SEPARABLE=.FALSE.);    CYCLE
-               ELSEIF (ANY(CCVAR((/I-1,I+1/),J,K,CC_CGSC)==IS_CUTCFE) .OR. &
-                       ANY(CCVAR(I,(/J-1,J+1/),K,CC_CGSC)==IS_CUTCFE) .OR. &
-                       ANY(CCVAR(I,J,(/K-1,K+1/),CC_CGSC)==IS_CUTCFE)) THEN
-               CALL UNSTRUCTURED_POISSON_RESIDUAL_RC(NM,I,J,K,HP,RHOP,P,RESIDUAL(I,J,K),DO_SEPARABLE=.FALSE.); CYCLE
+                  CALL UNSTRUCTURED_POISSON_RESIDUAL(NM,I,J,K,HP,RHOP,P,RESIDUAL(I,J,K),DO_SEPARABLE=.FALSE.);    CYCLE
+               ELSEIF (CCVAR(I-1,J,K,CC_CGSC)==IS_CUTCFE .OR. CCVAR(I+1,J,K,CC_CGSC)==IS_CUTCFE .OR. &
+                       CCVAR(I,J-1,K,CC_CGSC)==IS_CUTCFE .OR. CCVAR(I,J+1,K,CC_CGSC)==IS_CUTCFE .OR. &
+                       CCVAR(I,J,K-1,CC_CGSC)==IS_CUTCFE .OR. CCVAR(I,J,K+1,CC_CGSC)==IS_CUTCFE) THEN
+                  CALL UNSTRUCTURED_POISSON_RESIDUAL_RC(NM,I,J,K,HP,RHOP,P,RESIDUAL(I,J,K),DO_SEPARABLE=.FALSE.); CYCLE
                ENDIF
-
-               IF(FCVAR(I-1,J  ,K  ,CC_FGSC,IAXIS)==IS_SOLID) IMFCT = 0._EB
-               IF(FCVAR(I  ,J  ,K  ,CC_FGSC,IAXIS)==IS_SOLID) IPFCT = 0._EB
-               IF(FCVAR(I  ,J-1,K  ,CC_FGSC,JAXIS)==IS_SOLID) JMFCT = 0._EB
-               IF(FCVAR(I  ,J  ,K  ,CC_FGSC,JAXIS)==IS_SOLID) JPFCT = 0._EB
-               IF(FCVAR(I  ,J  ,K-1,CC_FGSC,KAXIS)==IS_SOLID) KMFCT = 0._EB
-               IF(FCVAR(I  ,J  ,K  ,CC_FGSC,KAXIS)==IS_SOLID) KPFCT = 0._EB
             ENDIF
             ! If surrounding wall_cell is type SOLID_BOUNDARY set FCT gradient factor to zero:
-            IMFCT = GRADIENT_WEIGHT(NM, I, J, K, -1)
-            IPFCT = GRADIENT_WEIGHT(NM, I, J, K,  1)
-            JMFCT = GRADIENT_WEIGHT(NM, I, J, K, -2)
-            JPFCT = GRADIENT_WEIGHT(NM, I, J, K,  2)
-            KMFCT = GRADIENT_WEIGHT(NM, I, J, K, -3)
-            KPFCT = GRADIENT_WEIGHT(NM, I, J, K,  3)
+            IF (IC == 0) THEN
+               IMFCT = 1._EB; IPFCT = 1._EB; JMFCT = 1._EB; JPFCT = 1._EB; KMFCT = 1._EB; KPFCT = 1._EB
+            ELSE
+               IMFCT = GRADIENT_WEIGHT(NM, I, J, K, -1)
+               IPFCT = GRADIENT_WEIGHT(NM, I, J, K,  1)
+               JMFCT = GRADIENT_WEIGHT(NM, I, J, K, -2)
+               JPFCT = GRADIENT_WEIGHT(NM, I, J, K,  2)
+               KMFCT = GRADIENT_WEIGHT(NM, I, J, K, -3)
+               KPFCT = GRADIENT_WEIGHT(NM, I, J, K,  3)
+            ENDIF
             RHSS =(R(I-1)*(FVX(I-1,J,K)-FVX_B(I-1,J,K)*IMFCT) - R(I)*(FVX(I,J,K)-FVX_B(I,J,K)*IPFCT) )*RDX(I)*RRN(I)&
                  +(       (FVY(I,J-1,K)-FVY_B(I,J-1,K)*JMFCT) -      (FVY(I,J,K)-FVY_B(I,J,K)*JPFCT) )*RDY(J)       &
                  +(       (FVZ(I,J,K-1)-FVZ_B(I,J,K-1)*KMFCT) -      (FVZ(I,J,K)-FVZ_B(I,J,K)*KPFCT) )*RDZ(K)       &
