@@ -206,15 +206,16 @@ for p in range(len(Pr)):
     I = np.where(eta <= etamax)[0]
     theta = np.zeros(len(I))
 
+    _trapz = getattr(np, "trapezoid", None) or np.trapz
     for i in range(len(I)):
         ieta = I[i]
         num = 0.0
         for j in range(ieta + 1):
-            intf = np.trapz(f[:j + 1]) * deta
+            intf = _trapz(f[:j + 1]) * deta
             num = num + np.exp(-Pr[p] / 2.0 * intf) * deta
         denom = num
         for j in range(ieta + 1, neta):
-            intf = np.trapz(f[:j + 1]) * deta
+            intf = _trapz(f[:j + 1]) * deta
             denom = denom + np.exp(-Pr[p] / 2.0 * intf) * deta
         theta[i] = (num - deta) / (denom - deta)
 
