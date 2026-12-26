@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 
+if (${CMAKE_SOURCE_DIR} STREQUAL ${CMAKE_BINARY_DIR})
+    message(FATAL_ERROR "In-place build not allowed! Please use a separate build directory.")
+endif()
+
 project(
     fds
     VERSION 6.11.2
@@ -14,16 +18,22 @@ option(USE_SUNDIALS        "Use the sundials library"                 ON)
 option(USE_SYSTEM_SUNDIALS "Use the sundials library from the system" OFF)
 
 option(USE_OPENMP          "Use OpenMP"                               ON)
+option(USE_OMP_TARGET      "Use OpenMP target offload (or host fallback)" OFF)
+option(USE_ACCELERATE      "Use Apple Accelerate framework on macOS"  ${APPLE})
+option(USE_METAL_GPU       "Use Apple Metal GPU acceleration (macOS arm64)" OFF)
+option(USE_LTO             "Enable LTO for GNU Release builds"        ON)
 option(USE_WIN_IPO         "Enable /Qipo IPO for Windows Intel Release builds" OFF)
 set(GNU_LINUX_ARCH "-march=x86-64-v3" CACHE STRING "Architecture flag for x86_64 Linux GNU Release builds")
-set(LTO_FLAGS "-flto=auto" CACHE STRING "LTO flags for Linux GNU Release builds")
+set(OSX_ARM64_ARCH "-mcpu=apple-m1" CACHE STRING "Architecture flag for macOS arm64 GNU Release builds")
+set(LTO_FLAGS "-flto=auto" CACHE STRING "LTO flags for GNU Release builds")
+set(OMP_TARGET_OFFLOAD_FLAGS "" CACHE STRING "Optional OpenMP target offload compiler/linker flags")
 
 # The existing FDS makefile links MKL statically, but this is optional and can
 # be changed to dynamic
 set(MKL_LINK static CACHE STRING "Linking method for MKL (static or dynamic)")
 set_property(CACHE MKL_LINK PROPERTY STRINGS static dynamic)
 
-add_executable(fds
+set(_fds_sources
     Source/vers.f90
     Source/main.f90
     Source/prec.f90
@@ -59,6 +69,11 @@ add_executable(fds
     Source/read.f90
     Source/divg.f90
 )
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/gpu_accel.f90")
+    list(APPEND _fds_sources Source/gpu_accel.f90)
+endif()
+
+add_executable(fds ${_fds_sources})
 target_include_directories(fds PRIVATE .)
 
 # Get various properties about the time and git revision. These can be
@@ -108,6 +123,11 @@ target_compile_definitions(fds PRIVATE BUILDDATE_PP="${_fds_build_date}")
 target_compile_definitions(fds PRIVATE GITHASH_PP="${GIT_HASH}${GIT_STAT}-${GIT_BRANCH}")
 target_compile_definitions(fds PRIVATE GITDATE_PP="${GIT_DATE}")
 
+# Enable C when system HYPRE targets reference MPI::MPI_C
+if (USE_HYPRE AND USE_SYSTEM_HYPRE)
+    enable_language(C)
+endif()
+
 # Use MPI (mandatory)
 find_package(MPI REQUIRED)
 target_link_libraries(fds PRIVATE MPI::MPI_Fortran)
@@ -130,16 +150,96 @@ if (MKL_FOUND)
     target_link_libraries(fds PRIVATE MKL::MKL)
 endif()
 
-if (USE_OPENMP)
-    # Use OpenMP
-    find_package(OpenMP REQUIRED)
+if (USE_OPENMP OR USE_OMP_TARGET)
+    # Use OpenMP (Fortran only; C/OBJC compilers like AppleClang do not need libomp)
+    find_package(OpenMP REQUIRED COMPONENTS Fortran)
     target_link_libraries(fds PUBLIC OpenMP::OpenMP_Fortran)
+endif()
+
+if (USE_OMP_TARGET)
+    target_compile_definitions(fds PRIVATE WITH_OMP_TARGET)
+    if (NOT OMP_TARGET_OFFLOAD_FLAGS STREQUAL "")
+        separate_arguments(_fds_omp_target_flags NATIVE_COMMAND "${OMP_TARGET_OFFLOAD_FLAGS}")
+        foreach(_ot_flag IN LISTS _fds_omp_target_flags)
+            target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:${_ot_flag}>)
+            target_link_options(fds PRIVATE ${_ot_flag})
+        endforeach()
+    endif()
+endif()
+
+set(_fds_accelerate_enabled OFF)
+if (APPLE AND USE_ACCELERATE)
+    find_library(ACCELERATE_FRAMEWORK Accelerate)
+    if (ACCELERATE_FRAMEWORK)
+        target_compile_definitions(fds PRIVATE WITH_ACCELERATE)
+        target_link_options(fds PRIVATE "SHELL:-framework Accelerate")
+        set(_fds_accelerate_enabled ON)
+    endif()
+endif()
+
+if (APPLE AND USE_METAL_GPU AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(_fds_metal_sources_ready OFF)
+    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/gpu_accel.f90" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/gpu_metal.m")
+        set(_fds_metal_sources_ready ON)
+    endif()
+    find_program(XCRUN_EXECUTABLE xcrun)
+    set(_fds_xcrun_metal_ok FALSE)
+    if (XCRUN_EXECUTABLE)
+        execute_process(
+            COMMAND "${XCRUN_EXECUTABLE}" --find metal
+            OUTPUT_VARIABLE _fds_metal_compiler
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _fds_metal_rc
+        )
+        if (_fds_metal_rc EQUAL 0 AND NOT _fds_metal_compiler STREQUAL "")
+            set(_fds_xcrun_metal_ok TRUE)
+        endif()
+    endif()
+    if (_fds_metal_sources_ready AND _fds_xcrun_metal_ok)
+        enable_language(OBJC)
+        target_sources(fds PRIVATE Source/gpu_metal.m)
+        set_source_files_properties(Source/gpu_metal.m PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc;-mmacosx-version-min=13.0"
+        )
+        find_library(METAL_FRAMEWORK Metal REQUIRED)
+        find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
+        find_library(ACCELERATE_FRAMEWORK Accelerate REQUIRED)
+        target_compile_definitions(fds PRIVATE WITH_METAL_GPU)
+        if (NOT _fds_accelerate_enabled)
+            target_compile_definitions(fds PRIVATE WITH_ACCELERATE)
+            target_link_options(fds PRIVATE "SHELL:-framework Accelerate")
+        endif()
+        target_link_options(fds PRIVATE "SHELL:-framework Metal" "SHELL:-framework Foundation")
+        target_link_libraries(fds PRIVATE objc)
+        if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/gpu_metal_kernels.metal")
+            add_custom_command(
+                OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gpu_metal_kernels.air"
+                COMMAND "${XCRUN_EXECUTABLE}" metal -fno-fast-math -c "${CMAKE_CURRENT_SOURCE_DIR}/Source/gpu_metal_kernels.metal" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu_metal_kernels.air"
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Source/gpu_metal_kernels.metal"
+                COMMENT "Compiling Metal shader kernels"
+            )
+            add_custom_command(
+                OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/fds_metal_kernels.metallib"
+                COMMAND "${XCRUN_EXECUTABLE}" metallib "${CMAKE_CURRENT_BINARY_DIR}/gpu_metal_kernels.air" -o "${CMAKE_CURRENT_BINARY_DIR}/fds_metal_kernels.metallib"
+                DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gpu_metal_kernels.air"
+                COMMENT "Linking Metal shader library"
+            )
+            add_custom_target(fds_metal_kernels ALL
+                DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/fds_metal_kernels.metallib"
+            )
+            add_dependencies(fds fds_metal_kernels)
+        endif()
+    else()
+        message(STATUS "USE_METAL_GPU=ON requested, but Metal toolchain or Wave-3 Metal sources not found; skipping Metal GPU backend.")
+    endif()
 endif()
 
 # Set compiler flags for various compilers
 set(_is_release "$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>")
 if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(fds PRIVATE -cpp -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics)
+    target_compile_options(fds PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-cpp> $<$<COMPILE_LANGUAGE:Fortran>:-std=f2018> $<$<COMPILE_LANGUAGE:Fortran>:-frecursive> $<$<COMPILE_LANGUAGE:Fortran>:-ffpe-summary=none> $<$<COMPILE_LANGUAGE:Fortran>:-fall-intrinsics>)
+    target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:-fno-unsafe-math-optimizations>)
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT GNU_LINUX_ARCH STREQUAL "")
             separate_arguments(_fds_gnu_linux_arch_list NATIVE_COMMAND "${GNU_LINUX_ARCH}")
@@ -148,13 +248,21 @@ if (CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
                 target_link_options(fds PRIVATE $<${_is_release}:${_arch_flag}>)
             endforeach()
         endif()
-        if (NOT LTO_FLAGS STREQUAL "")
-            separate_arguments(_fds_lto_flags_list NATIVE_COMMAND "${LTO_FLAGS}")
-            foreach(_lto_flag IN LISTS _fds_lto_flags_list)
-                target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:${_lto_flag}>)
-                target_link_options(fds PRIVATE $<${_is_release}:${_lto_flag}>)
+    elseif (APPLE)
+        if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT OSX_ARM64_ARCH STREQUAL "")
+            separate_arguments(_fds_osx_arm64_arch_list NATIVE_COMMAND "${OSX_ARM64_ARCH}")
+            foreach(_arch_flag IN LISTS _fds_osx_arm64_arch_list)
+                target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:${_arch_flag}>)
+                target_link_options(fds PRIVATE $<${_is_release}:${_arch_flag}>)
             endforeach()
         endif()
+    endif()
+    if ((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND USE_LTO AND NOT LTO_FLAGS STREQUAL "")
+        separate_arguments(_fds_lto_flags_list NATIVE_COMMAND "${LTO_FLAGS}")
+        foreach(_lto_flag IN LISTS _fds_lto_flags_list)
+            target_compile_options(fds PRIVATE $<$<AND:${_is_release},$<COMPILE_LANGUAGE:Fortran>>:${_lto_flag}>)
+            target_link_options(fds PRIVATE $<${_is_release}:${_lto_flag}>)
+        endforeach()
     endif()
 elseif(CMAKE_Fortran_COMPILER_ID STREQUAL "Intel" OR CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
     target_compile_options(fds PRIVATE -fpp )
@@ -224,7 +332,11 @@ if(USE_HYPRE)
             # version
             set(HYPRE_VERSION "${HYPRE_GIT_VERSION}")
         endif()
-        target_link_libraries(fds PRIVATE HYPRE)
+        if(TARGET HYPRE::HYPRE)
+            target_link_libraries(fds PRIVATE HYPRE::HYPRE)
+        elseif(TARGET HYPRE)
+            target_link_libraries(fds PRIVATE HYPRE)
+        endif()
         target_compile_definitions(fds PRIVATE WITH_HYPRE)
         target_compile_definitions(fds PRIVATE HYPRE_PP="${HYPRE_VERSION}")
     endif()

@@ -2345,13 +2345,15 @@ ELSE DO_SEPARABLE_IF
             IF( RC_FACE(IRC)%IWC>0 .AND. &
                 ANY(WALL(RC_FACE(IRC)%IWC)%BOUNDARY_TYPE==(/SOLID_BOUNDARY,NULL_BOUNDARY,MIRROR_BOUNDARY/)) ) &
                 CYCLE IFC_LOOP_2
-         ENDIF
-         IF(CC_FV_UNKF_RC(NM,IRC)>0) THEN
-            FN_B = F_LINK(CC_FV_UNKF_RC(NM,IRC))
+            IF(CC_FV_UNKF_RC(NM,IRC)>0) THEN
+               FN_B = F_LINK(CC_FV_UNKF_RC(NM,IRC))
+            ELSE
+               CALL GET_RCFACE_BAROCLINIC_TORQUE(NM,PRFCT,IRC,CCM1,CCP1,FN_B,HP,RHOP)
+            ENDIF
+            IDX = GET_FV_FACE_RDN(NM,RC_FACE(IRC)%FC,1._EB/(X2-X1))
          ELSE
-            CALL GET_RCFACE_BAROCLINIC_TORQUE(NM,PRFCT,IRC,CCM1,CCP1,FN_B,HP,RHOP)
+            IDX = 1._EB/(X2-X1)
          ENDIF
-         IDX = GET_FV_FACE_RDN(NM,RC_FACE(IRC)%FC,1._EB/(X2-X1))
          CCM1 = (X2-XFC)*IDX; CCP1 = (XFC-X1)*IDX; RHOF = CCM1*RHO1 + CCP1*RHO2
          FN   = FCT * ( (P2/RHO2-P1/RHO1+KR2-KR1)*IDX + FN_B )  ! (Grad(p/rho)-p*Grad(1/rho)+Grad(Kres))
       CASE(CC_FTYPE_CFGAS) ! GASPHASE CUT FACE:
@@ -2473,7 +2475,11 @@ CF_LOOP : DO LCF=1,SIZE(MESHES(NM)%CF_GAS)
       IF_=MESHES(NM)%CUT_FACE(ICF)%FC(JCF)
       FV%FACE%FN_B(IF_)=FRC_B
    ENDDO
-   CF%FV_B = CC_FV_CUTFACE_MOM_AREA(NM,ICF,CC_FV_MOM_FN_B) / AT
+   IF (AT > TWENTY_EPSILON_EB) THEN
+      CF%FV_B = CC_FV_CUTFACE_MOM_AREA(NM,ICF,CC_FV_MOM_FN_B) / AT
+   ELSE
+      CF%FV_B = 0._EB
+   ENDIF
 ENDDO CF_LOOP
 
 ! 2. Get Baroclinic torque terms for RC-faces:
@@ -5842,7 +5848,7 @@ IF (.NOT.PROFILING) THEN
       CALL MPI_TESTALL(NR,RR(1:NR),FLAG,MPI_STATUSES_IGNORE,IERR)
       WAIT_TIME = MPI_WTIME() - START_TIME
       IF (WAIT_TIME>MPI_TIMEOUT) THEN
-         WRITE(LU_ERR,'(A,A,A,I6,A,A)') 'CC_TIMEOUT Error: ',TRIM(RNAME),' timed out for MPI process ',MY_RANK
+         WRITE(LU_ERR,'(A,A,A,I0)') 'CC_TIMEOUT Error: ',TRIM(RNAME),' timed out for MPI process ',MY_RANK
          CALL MPI_ABORT(MPI_COMM_WORLD,0,IERR)
       ENDIF
    ENDDO
@@ -6637,6 +6643,8 @@ ENDIF
 LES_IF : IF (SIM_MODE/=DNS_MODE) THEN
 
    ! WALE model on cells belonging to cut-cell region:
+!$OMP PARALLEL DO COLLAPSE(2) IF(IBAR*JBAR*KBAR >= 4096) &
+!$OMP PRIVATE(I,J,K,DELTA,DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,A_IJ,NU_EDDY) SCHEDULE(DYNAMIC,4)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -6666,6 +6674,7 @@ LES_IF : IF (SIM_MODE/=DNS_MODE) THEN
          ENDDO
       ENDDO
    ENDDO
+!$OMP END PARALLEL DO
 
 ENDIF LES_IF
 
@@ -7944,9 +7953,6 @@ IF(MY_RANK==0 .AND. GET_CUTCELLS_VERBOSE) THEN
    WRITE(LU_ERR,*) 'GEOMETRY intersection computation THRESHOLD GEOMEPS=',GEOMEPS
 ENDIF
 
-! Set CCVOL_LINK an epsilon higher than defined value to have all cells/faces around defined value linked.
-CCVOL_LINK = CCVOL_LINK + GEOMEPS
-
 CC_SETUP_DRIVER = 'SET_CVS_3D'
 IF (MY_RANK==0 .AND. GET_CUTCELLS_VERBOSE) THEN
    WRITE(LU_ERR,'(A,A)') ' CC setup driver: ',TRIM(CC_SETUP_DRIVER)
@@ -8984,7 +8990,7 @@ REAL(EB), POINTER, DIMENSION(:,:) :: PBAR_P
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
 REAL(EB) :: RDT,CCM1,CCP1,IDX,H_S,TNOW,RHOPV(-2:1),TMPV(-1:0),PRFCT,PRFCTV, &
             CPV(-1:0)
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
+REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES)
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW
 TYPE(SPECIES_MIXTURE_TYPE), POINTER :: SM
 TYPE(CC_FV_TYPE), POINTER :: FV
@@ -9086,8 +9092,6 @@ SELECT CASE(PREDICTOR)
       ZZP => ZZ
 END SELECT
 
-ALLOCATE(ZZ_GET(N_TRACKED_SPECIES))
-
 ! Add species diffusion terms to divergence expression and compute diffusion term for species equations
 SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
 
@@ -9158,6 +9162,7 @@ CP    => WORK5
 R_H_G => WORK9
 RTRM  => WORK1
 ! Regular cells:
+!$OMP PARALLEL DO IF(SIZE(M%TH_REG,2) >= 256) PRIVATE(L,I,J,K,ZZ_GET)
 DO L=1,SIZE(M%TH_REG,2)
    I=M%TH_REG(IAXIS,L); J=M%TH_REG(JAXIS,L); K=M%TH_REG(KAXIS,L)
    ZZ_GET(1:N_TRACKED_SPECIES) = ZZP(I,J,K,1:N_TRACKED_SPECIES)
@@ -9166,6 +9171,7 @@ DO L=1,SIZE(M%TH_REG,2)
    RTRM(I,J,K)  = R_H_G(I,J,K)/RHOP(I,J,K)
    DPVOL(I,J,K) = RTRM(I,J,K)*DPVOL(I,J,K)
 ENDDO
+!$OMP END PARALLEL DO
 
 ! Cut-cells: per-piece R_H_G / RTRM live on the IG CV row. Do not CSR-mean
 ! onto the owner ICV — that index is the master's IG, so a mean would clobber
@@ -9313,7 +9319,6 @@ ENDIF MMS_IF
 
    ! Preserve volume-integrated member contributions until every local mesh has completed.
    ! FINALIZE_FV_L2_THERMODYNAMIC_ROWS performs the global UNKZ reduction and scatter.
-   DEALLOCATE(ZZ_GET)
    T_USED(14) = T_USED(14) + CURRENT_TIME() - TNOW
    IF (TIME_CC_IBM) &
       T_CC_USED(CC_DIVERGENCE_PART_1_TIME_INDEX) = T_CC_USED(CC_DIVERGENCE_PART_1_TIME_INDEX) + CURRENT_TIME() - TNOW
@@ -13709,7 +13714,7 @@ ORIENTATION_LOOP: DO IS=1,3
 
       ICF = FCVAR(IIF,JJF,KKF,CC_IDCF,FAXIS)
       !IF ( CUT_FACE(ICF)%ALPHA_CF < 0.05_EB ) CYCLE ! Cycle if cut-face size is less than 0.001 cartesian face.
-      IF ( CUT_FACE(ICF)%ALPHA_CF > CCVOL_LINK ) THEN ! Large cut-face.
+      IF ( CUT_FACE(ICF)%ALPHA_CF > CCVOL_LINK + GEOMEPS ) THEN ! Large cut-face.
          VEL_GAS     = UF
          DXN_STRM_UB = DF
       ELSE
@@ -14049,7 +14054,7 @@ REAL(EB), INTENT(IN), POINTER, DIMENSION(:,:,:) :: RHOP
 
 ! Local Variables:
 INTEGER  :: ICF,LCF,IRC,I,J,K,X1AXIS,JCF,ICC,JCC,ISIDE,IF_,IFACE
-REAL(EB) :: TNOW, RRHO, X1F, IDX, CCM1, CCP1, RHOV(-1:0), RHO0V(-1:0), FVCC, PRFCT
+REAL(EB) :: TNOW, RRHO, X1F, IDX, CCM1, CCP1, RHOV(-1:0), RHO0V(-1:0), FVCC, PRFCT, AREA_SUM
 TYPE(CC_FV_TYPE), POINTER :: FV
 
 IF ( FREEZE_VELOCITY .OR. SOLID_PHASE_ONLY ) RETURN
@@ -14093,7 +14098,12 @@ CUTFACE_LOOP_0 : DO LCF=1,SIZE(MESHES(NM)%CF_GAS)
       ! RHO_FACE =  CCM1*RHOV(-1) +  CCP1*RHOV(0); RHO0_FACE= CCM1*RHO0V(-1) + CCP1*RHO0V(0)
       FVCC = FVCC + CF%AREA(JCF)*((CCM1*RHO0V(-1)+CCP1*RHO0V(0))/(CCM1*RHOV(-1)+CCP1*RHOV(0)))
    ENDDO
-   FVCC = FVCC/SUM(CF%AREA(1:CF%NFACE))
+   AREA_SUM = SUM(CF%AREA(1:CF%NFACE))
+   IF (AREA_SUM > TWENTY_EPSILON_EB) THEN
+      FVCC = FVCC/AREA_SUM
+   ELSE
+      FVCC = 0._EB
+   ENDIF
    ! Apply unstructured - cartesian correction:
    SELECT CASE(X1AXIS)
    CASE(IAXIS)
@@ -15133,6 +15143,7 @@ CHECK_WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
       END SELECT IOR_SELECT_2
    ENDIF PREDICTOR_IF
 
+   IF (DA_OTHER <= TWENTY_EPSILON_EB) CYCLE CHECK_WALL_LOOP
    UN_NEW_OTHER = UN_NEW_OTHER/DA_OTHER
 
    ! Compute velocity difference
@@ -22502,14 +22513,14 @@ MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          CC_LINKED = .FALSE.
          DO LOHI=LOW_IND,HIGH_IND
             ICC = CF%CELL_LIST(2,LOHI,JCF); JCC = CF%CELL_LIST(3,LOHI,JCF); CC => M%CUT_CELL(ICC)
-            CCVOL_THRES = CCVOL_LINK * (M%DX(CC%IJK(IAXIS))*M%DY(CC%IJK(JAXIS))*M%DZ(CC%IJK(KAXIS)))
+            CCVOL_THRES = (CCVOL_LINK + GEOMEPS) * (M%DX(CC%IJK(IAXIS))*M%DY(CC%IJK(JAXIS))*M%DZ(CC%IJK(KAXIS)))
             IF (CC%VOLUME(JCC)<=CCVOL_THRES) THEN
                CC_LINKED=.TRUE.
                EXIT
             ENDIF
          ENDDO
          ! If surrounding cut-cells not linked, face UNKF not numbered and Area over threshold, add to NUNK_F:
-         IF(CC_FV_UNKF_CF(NM,ICF,JCF)<1 .AND. CF%AREA(JCF)>CCVOL_LINK*ACRT .AND. .NOT.CC_LINKED) THEN
+         IF(CC_FV_UNKF_CF(NM,ICF,JCF)<1 .AND. CF%AREA(JCF)>(CCVOL_LINK + GEOMEPS)*ACRT .AND. .NOT.CC_LINKED) THEN
             M%NUNK_F = M%NUNK_F + 1
             CALL STORE_UNKF_CF(ICF,JCF,M%NUNK_F)
             CF%LINK_LEV(JCF) = 0
@@ -23139,7 +23150,7 @@ IF (.NOT.FORCE) THEN
       IF (SNAP(N)) THEN
          IF (GI(7,T)==0) GI(7,T) = GI(6,T)
          GI(7,P) = GI(7,T)
-      ELSEIF (MUT(N) .AND. GR(8,P)+GR(8,T)>CCVOL_LINK*GR(9,P) .AND. GI(7,T)==0) THEN
+      ELSEIF (MUT(N) .AND. GR(8,P)+GR(8,T)>(CCVOL_LINK+GEOMEPS)*GR(9,P) .AND. GI(7,T)==0) THEN
          GI(7,T) = GI(6,T)
          GI(7,P) = GI(6,T)
       ENDIF
@@ -23148,7 +23159,8 @@ IF (.NOT.FORCE) THEN
       P = PP(N); T = TT(N)
       IF (P<1 .OR. T<1) CYCLE
       IF (SNAP(N) .OR. .NOT.MUT(N) .OR. GI(7,P)>0 .OR. GI(7,T)<1) CYCLE
-      IF (GR(8,P)+GR(8,T)>CCVOL_LINK*GR(9,P) .OR. GR(8,T)+GR(8,GI(8,P))>CCVOL_LINK*GR(9,T)) GI(7,P) = GI(7,T)
+      IF (GR(8,P)+GR(8,T)>(CCVOL_LINK+GEOMEPS)*GR(9,P) .OR. GR(8,T)+GR(8,GI(8,P))>(CCVOL_LINK+GEOMEPS)*GR(9,T)) &
+         GI(7,P) = GI(7,T)
    ENDDO
    RETURN
 ENDIF

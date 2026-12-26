@@ -19,7 +19,7 @@ TYPE THERMO_DATA_TYPE
    REAL(EB) :: A(7,3)=0._EB                   !< Polynomial data for gas CP (plus H and S if NASA7 or NASA9)
    REAL(EB) :: B(2,3)=0._EB                   !< B(1,:) is enthalpy (kJ/mol) at band bottoms, 
                                               !  B(2,:) is entropy (kJ/mol/K) at band bottoms
-   INTEGER :: BANDS_L                         !< Number of temperature bands in CP_L data
+   INTEGER :: BANDS_L=1                       !< Number of temperature bands in CP_L data
    REAL(EB) :: T_L(3)=0._EB                   !< Band end points for CP_L (K)
    REAL(EB) :: A_L(7,2)=0._EB                 !< Polynomial data for CP_L
    REAL(EB) :: H_V                            !< Heat of vaporization (kJ/kg)
@@ -61,7 +61,11 @@ DO I = 1,SIZE(THERMO_DATA)-2
    ENDIF
 ENDDO
 
-IF (PRESENT(EXPLICIT_G_F) .AND. (THERMO_DATA(IND)%POLY=='NASA9' .OR. THERMO_DATA(IND)%POLY=='NASA7')) EXPLICIT_G_F = .TRUE.
+IF (PRESENT(EXPLICIT_G_F)) THEN
+   IF (IND > 0) THEN
+      IF (THERMO_DATA(IND)%POLY=='NASA9' .OR. THERMO_DATA(IND)%POLY=='NASA7') EXPLICIT_G_F = .TRUE.
+   ENDIF
+ENDIF
 
 END SUBROUTINE GET_PROP_INDEX
 

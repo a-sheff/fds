@@ -2759,6 +2759,9 @@ USE OUTPUT_CLOCKS, ONLY: RADF_CLOCK,RADF_COUNTER
 USE MESH_POINTERS
 USE RADCONS
 USE RADCAL_VAR
+USE GPU_ACCEL, ONLY: GPU_ACCEL_BUMP_TOPO,GPU_ACCEL_FVDOM_SHOULD_RUN,GPU_ACCEL_FVDOM_SWEEP
+USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_INT,C_INT8_T,C_INT32_T,C_INT64_T,C_FLOAT,C_PTR,C_F_POINTER
+!$ USE OMP_LIB, ONLY: OMP_GET_MAX_THREADS,OMP_GET_THREAD_NUM
 
 IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
@@ -2806,6 +2809,7 @@ INTEGER, PARAMETER :: LC_AY=4,LC_AZ=5         !< Line constants: projected face 
 INTEGER, PARAMETER :: LC_CY=6,LC_CZ=7         !< Line constants: optical depth factors
 INTEGER, PARAMETER :: LC_RSA=8,LC_SRC=9       !< Line constants: solid angle, source factor
 INTEGER, PARAMETER :: LC_W=10                 !< Line constants: weight in the integrated intensity
+REAL(EB), PARAMETER :: MAX_UIID_THR_ELEMS=1.6E7_EB !< Cap thread-private UIID buffer (~128 MB)
 REAL(EB), PARAMETER :: RDLANG_MAX=1.E100_EB   !< Stands for 1/|direction cosine| of a direction normal to the axis
 
 TYPE RAD_MESH_WORK_TYPE
@@ -2824,6 +2828,15 @@ TYPE RAD_MESH_WORK_TYPE
    INTEGER :: SLOT_OMESH=0                                 !< Slot before those of the cells seen by other meshes
    INTEGER :: SLOT_PART=0                                  !< Slot before those of the particles with an orientation
    INTEGER :: SLOT_RADF=0                                  !< Slot before those of the cells of the radiation files
+   INTEGER(C_INT64_T) :: GPU_TOPO_STAMP=0_C_INT64_T        !< Incremented by RTE_SWEEP_SETUP when geometry/caps change
+   INTEGER(C_INT64_T) :: GPU_BUILT_STAMP=-1_C_INT64_T      !< Last GPU_TOPO_STAMP cached in GPU topology arrays
+   INTEGER(C_INT), ALLOCATABLE :: GPU_CELL_SPEC(:)         !< Per-cell special/solid flag for GPU sweep
+   INTEGER(C_INT), ALLOCATABLE :: GPU_SPEC_WALLS(:,:)      !< (6,N_SPECIAL) upwind internal wall indices
+   INTEGER(C_INT32_T), ALLOCATABLE :: GPU_CELL_CAP(:)      !< Packed capture count/offset per cell
+   INTEGER(C_INT32_T), ALLOCATABLE :: GPU_CAP_SLOT(:)      !< Zero-based slot index per capture
+   INTEGER(C_INT8_T), ALLOCATABLE :: GPU_CAP_KIND(:)       !< Capture kind (0=cell,1=x,2=y,3=z)
+   INTEGER :: GPU_N_SPECIAL=0                              !< Number of non-solid special cells
+   INTEGER :: GPU_N_CAP=0                                  !< Total interior captures cached for GPU
 END TYPE RAD_MESH_WORK_TYPE
 
 TYPE(RAD_MESH_WORK_TYPE), ALLOCATABLE, DIMENSION(:), TARGET :: RAD_MESH_WORK
@@ -3306,12 +3319,18 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
       !Adjust values from /cm to /m
       RADCAL_SPECIES2KAPPA =  RADCAL_SPECIES2KAPPA * 100._EB
       CALL RCDEALLOC  ! Deallocate RadCal arrays
+      IF (ALLOCATED(SEGMENT_LENGTH_M))      DEALLOCATE(SEGMENT_LENGTH_M)
+      IF (ALLOCATED(TOTAL_PRESSURE_ATM))    DEALLOCATE(TOTAL_PRESSURE_ATM)
+      IF (ALLOCATED(TEMP_GAS))              DEALLOCATE(TEMP_GAS)
+      IF (ALLOCATED(PARTIAL_PRESSURES_ATM)) DEALLOCATE(PARTIAL_PRESSURES_ATM)
 
    ENDIF BUILD_KAPPA_ARRAY
 
    ! Trap any errors
 
-   IF (ANY(RADCAL_SPECIES2KAPPA<0._EB)) CALL SHUTDOWN('ERROR: KAPPA < 0 in RADCAL')
+   IF (ALLOCATED(RADCAL_SPECIES2KAPPA)) THEN
+      IF (ANY(RADCAL_SPECIES2KAPPA<0._EB)) CALL SHUTDOWN('ERROR: KAPPA < 0 in RADCAL')
+   ENDIF
 
 ENDIF MAKE_KAPPA_ARRAYS
 
@@ -3710,7 +3729,11 @@ IF (SOLID_PARTICLES) THEN
             DLO = DLO - (ORIENTATION_VECTOR(1,IO)*DLX(N) + ORIENTATION_VECTOR(2,IO)*DLY(N) + ORIENTATION_VECTOR(3,IO)*DLZ(N))
       ENDDO
       NEAREST_RADIATION_ANGLE(IO) = MINLOC(DLO_ORIENTATION(IO,1:NRA),DIM=1)
-      VIEW_ANGLE_FACTOR(IO) = PI/DLO
+      IF (DLO>TWENTY_EPSILON_EB) THEN
+         VIEW_ANGLE_FACTOR(IO) = PI/DLO
+      ELSE
+         VIEW_ANGLE_FACTOR(IO) = 0._EB
+      ENDIF
    ENDDO
 ENDIF
 T_USED(9)=T_USED(9)+CURRENT_TIME()-TNOW
@@ -4352,7 +4375,7 @@ USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
 REAL(EB) :: RAP, AX, AXU, AXD, AYU, AYD, AZ, VC, RU, RD, RP, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,DLO,COS_DLO, &
-            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3)
+            RAD_Q_LOC,KFST4_LOC,KFST4_CELL,ALPHA_CC,SUMILW,NVECL(3)
 
 INTEGER  :: N,NN,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
@@ -4369,10 +4392,10 @@ REAL(EB) :: XID,YJD,ZKD,KAPPA_PART_SINGLE,DLF,DLA(3),TSI,TMP_EXTERIOR,TEMP_ORIEN
             COS_DLO_ARR(NUMBER_RADIATION_ANGLES)
 REAL(EB) :: BVAL(N_LANE)                             ! Intensities leaving a wall cell for the angles swept together
 REAL(EB) :: W_LANE(N_LANE)                           ! Weights of these angles in the integrated intensity
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
+REAL(EB) :: ZZ_GET(N_TRACKED_SPECIES)
 REAL(EB) :: DT_AVG                                   ! Averaging interval of the running average on this mesh (s)
 INTEGER :: IID,JJD,KKD,IP
-LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP
+LOGICAL :: UPDATE_INTENSITY, IS_PARTICLE_ORIENTATION_RAMP, HAS_MIRROR_BOUNDARY, USE_MESH_BATCH
 LOGICAL :: GHOST_VALUE                               ! The intensity leaving a wall cell is that of its ghost cell
 TYPE (OMESH_TYPE), POINTER :: M2
 TYPE(SURFACE_TYPE), POINTER :: SF
@@ -4389,10 +4412,16 @@ TYPE(INITIALIZATION_TYPE), POINTER :: IN
 CHARACTER(20) :: FORMT
 
 ! Variables added for the WSGG model
-REAL(EB) :: X_H2O, X_CO2, MOL_RAT,PARTIAL_P,R_MIXTURE,TOTAL_P
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: Z_ARRAY
+REAL(EB) :: X_H2O, X_CO2, MOL_RAT, MOL_RAT_AMB, PARTIAL_P, R_MIXTURE, TOTAL_P
+REAL(EB) :: Z_ARRAY(N_TRACKED_SPECIES), Z_ARRAY_LOC(N_TRACKED_SPECIES)
 
-ALLOCATE(Z_ARRAY(N_TRACKED_SPECIES))
+MOL_RAT_AMB = 0._EB
+IF (WSGG_MODEL) THEN
+   Z_ARRAY(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0
+   R_MIXTURE = RSUM0
+   MOL_RAT_AMB = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/ &
+                 (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB)
+ENDIF
 
 ! The meshes NM_FIRST to NM_LAST are solved together: every phase below loops over them, and the angles of each
 ! update are swept as tasks of one mesh and a few angles.
@@ -4480,12 +4509,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
    IF (NUMBER_SPECTRAL_BANDS==1) THEN
       BBFA = 1._EB
    ELSEIF (WSGG_MODEL) THEN
-      ! Computing the temperature coefficient in the WSGG model at ambient temperature
-      Z_ARRAY(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0     ! Mass frac of the tracked species in ambient
-      R_MIXTURE = RSUM0                                                           ! Specific gas constant of ambient
-      MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
-         (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB) ! Molar ratio
-      BBFA = A_WSGG(TMPA,MOL_RAT,IBND)
+      BBFA = A_WSGG(TMPA,MOL_RAT_AMB,IBND)
    ELSE
       BBFA = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TMPA)
    ENDIF
@@ -4508,12 +4532,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             BBF = 1._EB
             QR_W = 0._EB
          ELSEIF (WSGG_MODEL) THEN
-            ! Computing the temperature coefficient in the WSGG model at ambient temperature
-            Z_ARRAY(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0     ! Mass frac of the tracked species in ambient
-            R_MIXTURE = RSUM0                                                           ! Specific gas constant of ambient
-            MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
-               (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB) ! Molar ratio
-            BBF = A_WSGG(RADTMP,MOL_RAT,IBND)
+            BBF = A_WSGG(RADTMP,MOL_RAT_AMB,IBND)
          ELSE
             BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),RADTMP)
          ENDIF
@@ -4566,9 +4585,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       ELSEIF (N_RADCAL_ARRAY_SIZE>0) THEN
 
-         !$OMP PARALLEL PRIVATE(ZZ_GET)
-         ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
-         !$OMP DO SCHEDULE(STATIC)
+         !$OMP PARALLEL DO PRIVATE(I,J,K,ZZ_GET) SCHEDULE(STATIC)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
@@ -4581,73 +4598,87 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                ENDDO
             ENDDO
          ENDDO
-         !$OMP END DO
-         DEALLOCATE(ZZ_GET)
-         !$OMP END PARALLEL
+         !$OMP END PARALLEL DO
       ENDIF
 
       ! Compute source term KFST4_GAS = KAPPA*4*SIGMA*TMP**4
 
       WIDE_BAND_MODEL_IF: IF (WIDE_BAND_MODEL) THEN
 
-         ALPHA_CC = 1._EB
+         RAD_Q_LOC = 0._EB
+         KFST4_LOC = 0._EB
+         !$OMP PARALLEL DO PRIVATE(I,J,K,ALPHA_CC,IC,BBF,VOL,KFST4_CELL) &
+         !$OMP& REDUCTION(+:RAD_Q_LOC,KFST4_LOC) SCHEDULE(STATIC)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
                   IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  ALPHA_CC = 1._EB
                   IF (CC_IBM) THEN
-                     ALPHA_CC = 1._EB
                      IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
                      IC = CCVAR(I,J,K,CC_IDCC)
                      IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
                   ENDIF
                   BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TMP(I,J,K))
-                  KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
-                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
+                  KFST4_CELL = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
                      VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                     RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                     KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     RAD_Q_LOC = RAD_Q_LOC + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                     KFST4_LOC = KFST4_LOC + KFST4_CELL*VOL
+                     IF (RTE_SOURCE_CORRECTION) KFST4_CELL = KFST4_CELL*RTE_SOURCE_CORRECTION_FACTOR
                   ENDIF
+                  KFST4_GAS(I,J,K) = KFST4_CELL
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END PARALLEL DO
+         RAD_Q_SUM = RAD_Q_SUM + RAD_Q_LOC
+         KFST4_SUM = KFST4_SUM + KFST4_LOC
 
       ELSEIF (WSGG_MODEL) THEN WIDE_BAND_MODEL_IF
 
-         ALPHA_CC = 1._EB
+         RAD_Q_LOC = 0._EB
+         KFST4_LOC = 0._EB
+         !$OMP PARALLEL DO PRIVATE(I,J,K,ALPHA_CC,IC,Z_ARRAY_LOC,R_MIXTURE,X_H2O,X_CO2,MOL_RAT,TOTAL_P, &
+         !$OMP& PARTIAL_P,BBF,SOOT_MASS_FRACTION,VOL,KFST4_CELL) REDUCTION(+:RAD_Q_LOC,KFST4_LOC) SCHEDULE(STATIC)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
                   IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  ALPHA_CC = 1._EB
                   IF (CC_IBM) THEN
-                     ALPHA_CC = 1._EB
                      IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
                      IC = CCVAR(I,J,K,CC_IDCC)
                      IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
                   ENDIF
-                  Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)                  ! Mass frac of the tracked species
-                  R_MIXTURE = RSUM(I,J,K)                                                       ! Specific gas constant of the mixture
-                  X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)
-                  X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)
-                  MOL_RAT = X_H2O/(X_CO2 + TWENTY_EPSILON_EB)                                      ! Molar ratio
-                  TOTAL_P = PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K))    ! Total pressure
-                  PARTIAL_P = TOTAL_P*(X_H2O + X_CO2)/P_STP                                     ! Partial press of the CO2-H2O mixture
-                  BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)                                         ! Temp coefficient for the jth gas
+                  Z_ARRAY_LOC(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                  R_MIXTURE = RSUM(I,J,K)
+                  X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY_LOC,R_MIXTURE)
+                  X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY_LOC,R_MIXTURE)
+                  MOL_RAT = X_H2O/(X_CO2 + TWENTY_EPSILON_EB)
+                  TOTAL_P = PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K))
+                  PARTIAL_P = TOTAL_P*(X_H2O + X_CO2)/P_STP
+                  BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)
                   SOOT_MASS_FRACTION = 0._EB
-                  IF (SOOT_INDEX>0) CALL GET_MASS_FRACTION(Z_ARRAY,SOOT_INDEX,SOOT_MASS_FRACTION)
+                  IF (SOOT_INDEX>0) CALL GET_MASS_FRACTION(Z_ARRAY_LOC,SOOT_INDEX,SOOT_MASS_FRACTION)
 
-                  KAPPA_GAS(I,J,K) = KAPPA_WSGG(X_H2O, X_CO2,MOL_RAT,PARTIAL_P,IBND) + &
-                                     KAPPA_SOOT(RHO(I,J,K)*SOOT_MASS_FRACTION,TMP(I,J,K))       ! Absorp coeff for the jth gas
+                  KAPPA_GAS(I,J,K) = KAPPA_WSGG(X_H2O,X_CO2,MOL_RAT,PARTIAL_P,IBND) + &
+                                     KAPPA_SOOT(RHO(I,J,K)*SOOT_MASS_FRACTION,TMP(I,J,K))
 
-                  KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
-                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
+                  KFST4_CELL = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
                      VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                     RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                     KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     RAD_Q_LOC = RAD_Q_LOC + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                     KFST4_LOC = KFST4_LOC + KFST4_CELL*VOL
+                     IF (RTE_SOURCE_CORRECTION) KFST4_CELL = KFST4_CELL*RTE_SOURCE_CORRECTION_FACTOR
                   ENDIF
+                  KFST4_GAS(I,J,K) = KFST4_CELL
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END PARALLEL DO
+         RAD_Q_SUM = RAD_Q_SUM + RAD_Q_LOC
+         KFST4_SUM = KFST4_SUM + KFST4_LOC
 
       ELSE WIDE_BAND_MODEL_IF
 
@@ -4657,45 +4688,40 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             ! Only apply the correction to KFST4_GAS for gray gas model
 
-            !$OMP PARALLEL PRIVATE(RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC) SHARED(RAD_Q_SUM,KFST4_SUM)
-
-            RAD_Q_SUM_PARTIAL = 0._EB
-            KFST4_SUM_PARTIAL = 0._EB
-            ALPHA_CC = 1._EB
-
-            !$OMP DO PRIVATE(VOL,IC)
+            RAD_Q_LOC = 0._EB
+            KFST4_LOC = 0._EB
+            !$OMP PARALLEL DO PRIVATE(I,J,K,ALPHA_CC,IC,VOL,KFST4_CELL) &
+            !$OMP& REDUCTION(+:RAD_Q_LOC,KFST4_LOC) SCHEDULE(STATIC)
             DO K=1,KBAR
                DO J=1,JBAR
                   DO I=1,IBAR
                      IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                     ALPHA_CC = 1._EB
                      IF (CC_IBM) THEN
-                        ALPHA_CC = 1._EB
                         IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
                         IC = CCVAR(I,J,K,CC_IDCC)
                         IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
                      ENDIF
-                     KFST4_GAS(I,J,K) = KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                     KFST4_CELL = KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                      IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
                         VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                        RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + (CHI_R(I,J,K)*Q(I,J,K)+KAPPA_GAS(I,J,K)*G_ABS(I,J,K))*VOL
-                        KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_GAS(I,J,K)*VOL
+                        RAD_Q_LOC = RAD_Q_LOC + (CHI_R(I,J,K)*Q(I,J,K)+KAPPA_GAS(I,J,K)*G_ABS(I,J,K))*VOL
+                        KFST4_LOC = KFST4_LOC + KFST4_CELL*VOL
+                        KFST4_CELL = KFST4_CELL*RTE_SOURCE_CORRECTION_FACTOR
                      ENDIF
+                     KFST4_GAS(I,J,K) = KFST4_CELL
                   ENDDO
                ENDDO
             ENDDO
-            !$OMP END DO
-
-            !$OMP CRITICAL
-            RAD_Q_SUM = RAD_Q_SUM + RAD_Q_SUM_PARTIAL
-            KFST4_SUM = KFST4_SUM + KFST4_SUM_PARTIAL
-            !$OMP END CRITICAL
-
-            !$OMP END PARALLEL
+            !$OMP END PARALLEL DO
+            RAD_Q_SUM = RAD_Q_SUM + RAD_Q_LOC
+            KFST4_SUM = KFST4_SUM + KFST4_LOC
 
          ELSE RTE_SOURCE_CORRECTION_IF  ! OPTICALLY_THIN
 
             ! Use specified radiative fraction
 
+            !$OMP PARALLEL DO COLLAPSE(3) SCHEDULE(STATIC)
             DO K=1,KBAR
                DO J=1,JBAR
                   DO I=1,IBAR
@@ -4707,28 +4733,11 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   ENDDO
                ENDDO
             ENDDO
+            !$OMP END PARALLEL DO
 
          ENDIF RTE_SOURCE_CORRECTION_IF
 
       ENDIF WIDE_BAND_MODEL_IF
-
-      ! Correct the source term in the RTE based on user-specified RADIATIVE_FRACTION on REAC
-
-      IF (RTE_SOURCE_CORRECTION) THEN
-         !$OMP PARALLEL DO COLLAPSE(3)
-         DO K=1,KBAR
-            DO J=1,JBAR
-               DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-                  IF (CC_IBM) THEN
-                     IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
-                  ENDIF
-                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) KFST4_GAS(I,J,K) = KFST4_GAS(I,J,K)*RTE_SOURCE_CORRECTION_FACTOR
-               ENDDO
-            ENDDO
-         ENDDO
-         !$OMP END PARALLEL DO
-      ENDIF
 
       ! Add the radiative emission of a user-specified volumetric heat release rate to the source term
 
@@ -4741,11 +4750,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
          IF (NUMBER_SPECTRAL_BANDS==1) THEN
             BBF = 1._EB
          ELSEIF (WSGG_MODEL) THEN
-            Z_ARRAY(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0
-            R_MIXTURE = RSUM0
-            MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
-               (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB)
-            BBF = A_WSGG(RADTMP,MOL_RAT,IBND)
+            BBF = A_WSGG(RADTMP,MOL_RAT_AMB,IBND)
          ELSE
             BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),RADTMP)
          ENDIF
@@ -4800,27 +4805,28 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
          ! Compute boundary condition intensity emissivity*sigma*Tw**4/pi or emissivity*QRADOUT/pi for wall with internal radiation
 
-         BBF = 1.0_EB
+         !$OMP PARALLEL DO PRIVATE(IW,WC,B1,BC,BBF,Z_ARRAY_LOC,R_MIXTURE,MOL_RAT) SCHEDULE(STATIC)
          DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
             WC => WALL(IW)
             IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
             B1 => BOUNDARY_PROP1(WC%B1_INDEX)
-            BC    => BOUNDARY_COORD(WC%BC_INDEX)
+            BC => BOUNDARY_COORD(WC%BC_INDEX)
             IF (WC%BOUNDARY_TYPE == OPEN_BOUNDARY) THEN
                OUTRAD_W(IW) = BBFA*RPI*SIGMA*TMPA**4
             ELSE
+               BBF = 1.0_EB
                IF (WIDE_BAND_MODEL) BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),B1%TMP_F)
                IF (WSGG_MODEL) THEN
-                  Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(BC%IIG,BC%JJG,BC%KKG,1:N_TRACKED_SPECIES)
+                  Z_ARRAY_LOC(1:N_TRACKED_SPECIES) = ZZ(BC%IIG,BC%JJG,BC%KKG,1:N_TRACKED_SPECIES)
                   R_MIXTURE = RSUM(BC%IIG,BC%JJG,BC%KKG)
-                  MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
-                     (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE) + TWENTY_EPSILON_EB)
-                  BBF = A_WSGG(B1%TMP_F,MOL_RAT,IBND) ! Temperature coefficient for the jth gray gas in the boundary
-               ENDIF                                     ! (use information of the cell adjacent to the boundary)
-               SF  => SURFACE(WC%SURF_INDEX)
+                  MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY_LOC,R_MIXTURE)/ &
+                            (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY_LOC,R_MIXTURE) + TWENTY_EPSILON_EB)
+                  BBF = A_WSGG(B1%TMP_F,MOL_RAT,IBND)
+               ENDIF
                OUTRAD_W(IW) = BBF*RPI*B1%Q_RAD_OUT
             ENDIF
          ENDDO
+         !$OMP END PARALLEL DO
 
          BBF = 1.0_EB
          DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
@@ -4831,16 +4837,16 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             IF (WSGG_MODEL) THEN
                Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(BC%IIG,BC%JJG,BC%KKG,1:N_TRACKED_SPECIES)
                R_MIXTURE = RSUM(BC%IIG,BC%JJG,BC%KKG)
-               MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
-                  (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE) + TWENTY_EPSILON_EB)
+               MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/ &
+                         (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE) + TWENTY_EPSILON_EB)
                BBF = A_WSGG(B1%TMP_F,MOL_RAT,IBND)
             ENDIF
-            SF => SURFACE(CFA%SURF_INDEX)
             OUTRAD_F(ICF) = BBF*RPI*B1%Q_RAD_OUT
          ENDDO
 
          ! Compute boundary condition term incoming radiation integral
 
+         !$OMP PARALLEL DO PRIVATE(IW,WC,BC,BR) SCHEDULE(STATIC)
          DO IW = 1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
             WC => WALL(IW)
             IF (WC%BOUNDARY_TYPE/=SOLID_BOUNDARY) CYCLE
@@ -4848,6 +4854,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             BR => BOUNDARY_RADIA(WC%BR_INDEX)
             INRAD_W(IW) = SUM(-DLN(BC%IOR,:)*BR%BAND(IBND)%ILW(:), 1, DLN(BC%IOR,:)<0._EB)
          ENDDO
+         !$OMP END PARALLEL DO
 
          DO ICF = INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
             CFA => CFACE(ICF)
@@ -4970,6 +4977,34 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             TASK_SIZE(N_TASK) = N_BATCH
             HEAD_M(NM_NEXT)   = IA + N_BATCH
          ENDDO TASK_BUILD_LOOP
+
+         USE_MESH_BATCH = (NM_FIRST==NM_LAST) .AND. (.NOT.TWO_D) .AND. (.NOT.CYLINDRICAL)
+         IF (USE_MESH_BATCH) THEN
+            CALL SET_RADIATION_MESH(NM_FIRST)
+            IF (RW%CAP_PTR(1)>RW%CAP_PTR(0)) USE_MESH_BATCH = .FALSE.
+            IF (KBA_SWEEP) THEN
+               IF (SIZE(KBA_MESH(NM_FIRST)%RECV)>0 .OR. SIZE(KBA_MESH(NM_FIRST)%SEND)>0) USE_MESH_BATCH = .FALSE.
+            ENDIF
+            IF (USE_MESH_BATCH) THEN
+               HAS_MIRROR_BOUNDARY = .FALSE.
+               DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+                  IF (WALL(IW)%BOUNDARY_TYPE==MIRROR_BOUNDARY) THEN
+                     HAS_MIRROR_BOUNDARY = .TRUE.
+                     EXIT
+                  ENDIF
+               ENDDO
+               IF (HAS_MIRROR_BOUNDARY) USE_MESH_BATCH = .FALSE.
+            ENDIF
+         ENDIF
+
+         MESH_BATCH_IF: IF (USE_MESH_BATCH) THEN
+
+            M_UIID = ANGLE_INC_COUNTER
+            IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) M_UIID = IBND
+            CALL FVDOM_SWEEP_MESH_BATCH(NM,IBND,BBFA,N_TASK,TASK_HEAD(1:N_TASK),TASK_SIZE(1:N_TASK), &
+                                        MESH_ORDER(1:NA,NM),NA,T,EXTCOE,RTE_SOURCE,OUTRAD_W,INRAD_W,IL,UIID(:,:,:,M_UIID))
+
+         ELSE MESH_BATCH_IF
 
          TASK_LOOP: DO IT = 1,N_TASK  ! Sweep through the control angles of every mesh
 
@@ -5370,6 +5405,8 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
          ENDDO TASK_LOOP
 
+         ENDIF MESH_BATCH_IF
+
       ENDDO UPDATE_LOOP
 
       WALL_FLUX_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
@@ -5428,18 +5465,28 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
          ! With the running average, the band absorbs its mean G, updated here after the band's final solve
-         G_BAND => UIID(:,:,:,IBND)
+         G_BAND(0:IBP1,0:JBP1,0:KBP1) => MESHES(NM)%UIID(:,:,:,IBND)
          IF (USE_G_MEAN) THEN
             IF (RAD_ITER==RADIATION_ITERATIONS) &
-               CALL RUNNING_MEAN(MESHES(NM)%UIID_MEAN(:,:,:,IBND),UIID(:,:,:,IBND),GAS_MEAN_WEIGHT(T,NM))
-            G_BAND => MESHES(NM)%UIID_MEAN(:,:,:,IBND)
+               CALL RUNNING_MEAN(MESHES(NM)%UIID_MEAN(:,:,:,IBND),MESHES(NM)%UIID(:,:,:,IBND),GAS_MEAN_WEIGHT(T,NM))
+            G_BAND(0:IBP1,0:JBP1,0:KBP1) => MESHES(NM)%UIID_MEAN(:,:,:,IBND)
          ENDIF
-         QR = QR + KAPPA_GAS*G_BAND-KFST4_GAS
-         IF (STORE_RADIATION_TERMS) THEN
-            RADIATION_EMISSION   = RADIATION_EMISSION + KFST4_GAS
-            RADIATION_ABSORPTION = RADIATION_ABSORPTION + KAPPA_GAS*G_BAND
-         ENDIF
-         IF (N_LP_ARRAY_INDICES>0 .AND. PARTICLES_EXISTED) QR_W = QR_W + KAPPA_PART*G_BAND - KFST4_PART
+         !$OMP PARALLEL DO COLLAPSE(3) SCHEDULE(STATIC)
+         DO K=0,KBP1
+            DO J=0,JBP1
+               DO I=0,IBP1
+                  QR(I,J,K) = QR(I,J,K) + KAPPA_GAS(I,J,K)*G_BAND(I,J,K) - KFST4_GAS(I,J,K)
+                  IF (STORE_RADIATION_TERMS) THEN
+                     RADIATION_EMISSION(I,J,K)   = RADIATION_EMISSION(I,J,K) + KFST4_GAS(I,J,K)
+                     RADIATION_ABSORPTION(I,J,K) = RADIATION_ABSORPTION(I,J,K) + KAPPA_GAS(I,J,K)*G_BAND(I,J,K)
+                  ENDIF
+                  IF (N_LP_ARRAY_INDICES>0 .AND. PARTICLES_EXISTED) &
+                     QR_W(I,J,K) = QR_W(I,J,K) + KAPPA_PART(I,J,K)*G_BAND(I,J,K) - KFST4_PART(I,J,K)
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END PARALLEL DO
+         NULLIFY(G_BAND)
       ENDIF
    ENDDO BAND_QR_LOOP
 
@@ -5575,7 +5622,7 @@ FINISH_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
          OPEN(LU_RADF(N,NM),FILE=FN_RADF(N,NM),FORM='FORMATTED',STATUS='OLD',POSITION='APPEND')
          WRITE(LU_RADF(N,NM),'(/A)') 'TIME'
          WRITE(LU_RADF(N,NM),'(F8.2)') T
-         WRITE(LU_RADF(N,NM),'(/A)') 'INTENSITIES' 
+         WRITE(LU_RADF(N,NM),'(/A)') 'INTENSITIES'
          WRITE(FORMT,'(A,I4,A)') '(',NUMBER_RADIATION_ANGLES+2,'F12.2)'
          DO K=RF%K1,RF%K2,RF%K_STEP
             DO J=RF%J1,RF%J2,RF%J_STEP
@@ -5596,26 +5643,6 @@ ENDDO FINISH_LOOP
 DEALLOCATE(MESH_ORDER,HEAD_M,TASK_MESH,TASK_HEAD,TASK_SIZE)
 
 END SUBROUTINE RADIATION_FVM
-
-!> \brief Provide the temporary orientation of a particle, given a ramp.
-SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION(T, ORIENTATION_RAMP_INDEX, TEMP_ORIENTATION)
-
-REAL(EB), INTENT(IN)  :: T
-INTEGER,  INTENT(IN)  :: ORIENTATION_RAMP_INDEX(3)
-REAL(EB), INTENT(OUT) :: TEMP_ORIENTATION(3)
-
-REAL(EB) :: NORM
-
-TEMP_ORIENTATION(1) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(1))
-TEMP_ORIENTATION(2) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(2))
-TEMP_ORIENTATION(3) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(3))
-
-NORM = SQRT(SUM(TEMP_ORIENTATION**2)) + TWENTY_EPSILON_EB
-
-TEMP_ORIENTATION = TEMP_ORIENTATION / NORM
-
-END SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION
-
 
 
 !> \brief Add user-specified HRRPUV to the heat release rate term, Q, or its radiative emission to the source term of the RTE
@@ -5694,6 +5721,27 @@ ENDDO
 END SUBROUTINE ADD_VOLUMETRIC_HEAT_SOURCE
 
 END SUBROUTINE COMPUTE_RADIATION
+
+
+!> \brief Provide the temporary orientation of a particle, given a ramp.
+
+SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION(T,ORIENTATION_RAMP_INDEX,TEMP_ORIENTATION)
+
+USE MATH_FUNCTIONS, ONLY : EVALUATE_RAMP
+REAL(EB), INTENT(IN)  :: T
+INTEGER,  INTENT(IN)  :: ORIENTATION_RAMP_INDEX(3)
+REAL(EB), INTENT(OUT) :: TEMP_ORIENTATION(3)
+REAL(EB) :: NORM
+
+TEMP_ORIENTATION(1) = EVALUATE_RAMP(T,ORIENTATION_RAMP_INDEX(1))
+TEMP_ORIENTATION(2) = EVALUATE_RAMP(T,ORIENTATION_RAMP_INDEX(2))
+TEMP_ORIENTATION(3) = EVALUATE_RAMP(T,ORIENTATION_RAMP_INDEX(3))
+
+NORM = SQRT(SUM(TEMP_ORIENTATION**2)) + TWENTY_EPSILON_EB
+
+TEMP_ORIENTATION = TEMP_ORIENTATION / NORM
+
+END SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION
 
 
 !> \brief Running average of the integrated intensity G (UII_MEAN) and of the incident radiative flux on walls and CFACEs
@@ -6117,6 +6165,8 @@ PASS_LOOP: DO PASS=1,2
 
 ENDDO PASS_LOOP
 
+CALL GPU_ACCEL_BUMP_TOPO(NM,RW%GPU_TOPO_STAMP)
+
 CONTAINS
 
 !> \brief Count (first pass) or store (second pass) a listed cell under its line of cells; line 0 takes the ghost cells
@@ -6142,6 +6192,1053 @@ END SUBROUTINE ADD_CELL
 END SUBROUTINE RTE_SWEEP_SETUP
 
 
+!> \brief Angle-batch-parallel 3D Cartesian FVDOM sweep on a single mesh (M8 GPU & OpenMP CPU dispatch boundary)
+!> \details Wave 3 M8 GPU contract: when USE_GPU .AND. IBAR*JBAR*KBAR >= GPU_MIN_CELLS (honoring GPU_RADI_FP32),
+!>          dispatch the clean explicit arrays EXTCOE, RTE_SOURCE, OUTRAD_W, INRAD_W, UIID_M, ANGLE_ORDER(1:NA),
+!>          DX/DY/DZ/RDX/RDY/RDZ, DLX/DLY/DLZ/DLANG/RSA, EXP_WEIGHT_A/B to GPU_ACCEL FVDOM sweep kernel.
+!> \param NM Mesh number; MESH_POINTERS must point to NM
+!> \param IBND Spectral band index
+!> \param BBFA Ambient blackbody fraction for band IBND
+!> \param N_TASK Number of N_LANE-sized angle batches
+!> \param TASK_HEAD Start offset of each batch in ANGLE_ORDER
+!> \param TASK_SIZE Number of angles in each batch (<= N_LANE)
+!> \param ANGLE_ORDER Ordered radiation angle indices for this update
+!> \param NA Number of angles in ANGLE_ORDER
+!> \param T Current simulation time (s)
+!> \param EXTCOE Extinction coefficient (1/m)
+!> \param RTE_SOURCE Angle-independent RTE source term
+!> \param OUTRAD_W Outgoing wall radiative flux term
+!> \param INRAD_W Incoming wall radiative flux integral
+!> \param IL Ghost/solid cell intensities
+!> \param UIID_M Accumulated integrated intensity
+
+SUBROUTINE FVDOM_SWEEP_MESH_BATCH(NM,IBND,BBFA,N_TASK,TASK_HEAD,TASK_SIZE,ANGLE_ORDER,NA,T, &
+                                  EXTCOE,RTE_SOURCE,OUTRAD_W,INRAD_W,IL,UIID_M)
+
+USE MATH_FUNCTIONS, ONLY : EVALUATE_RAMP
+USE CC_SCALARS, ONLY : GET_CFACE_RAD_NVEC
+INTEGER, INTENT(IN) :: NM,IBND,N_TASK,NA,TASK_HEAD(N_TASK),TASK_SIZE(N_TASK),ANGLE_ORDER(NA)
+REAL(EB), INTENT(IN) :: BBFA,T
+REAL(EB), INTENT(IN), DIMENSION(0:IBP1,0:JBP1,0:KBP1) :: EXTCOE,RTE_SOURCE
+REAL(EB), INTENT(INOUT), DIMENSION(0:IBP1,0:JBP1,0:KBP1) :: IL,UIID_M
+REAL(EB), INTENT(IN) :: OUTRAD_W(:)
+REAL(EB), INTENT(INOUT) :: INRAD_W(:)
+REAL(EB) :: IL_AMBIENT,W_SUM,W_TOTAL,TSI,TMP_EXTERIOR,DLF,DLA(3),DLO,COS_DLO,TEMP_ORIENTATION(3)
+REAL(EB) :: INRAD_OLD,INRAD_NEW,BVAL(N_LANE),W_LANE(N_LANE),ADLX(N_LANE),ADLY(N_LANE),ADLZ(N_LANE)
+REAL(EB) :: RDLX(N_LANE),RDLY(N_LANE),RDLZ(N_LANE),LC(N_LANE,N_LC),AC(N_LANE,2,IBAR),CSXMAX(IBAR)
+REAL(EB) :: ILINE(N_LANE,IBAR),XLINE(N_LANE,IBAR),ILUP(N_LANE,IBAR)
+REAL(EB), ALLOCATABLE :: IL_XF_LOC(:,:,:),IL_YF_LOC(:,:,:),IL_ZF_LOC(:,:,:),IL_SLOT_LOC(:,:)
+REAL(EB), ALLOCATABLE :: UIID_THR(:,:,:,:),INRAD_W_BASE(:),DINRAD_W_THR(:,:),OPEN_ILW_THR(:,:)
+REAL(EB), ALLOCATABLE :: INRAD_F_BASE(:),DINRAD_F_THR(:,:)
+INTEGER :: NLIST(N_LANE),IOR_UP(3),IT,L,N,NN,I,J,K,IW,ICF,II,JJ,KK,IOR,NOM,LL,IP,I_SLOT,ICAP,LINE
+INTEGER :: ISTART,IEND,ISTEP,JSTART,JEND,JSTEP,KSTART,KEND,KSTEP,N_BATCH,N_THR,TID,N_WALL_TOT
+INTEGER :: ICF_LB,ICF_UB,SIZE_SLOT
+LOGICAL :: HAS_GHOST_BC,USE_THR_UIID,IS_PARTICLE_ORIENTATION_RAMP
+TYPE(RAD_MESH_WORK_TYPE), POINTER :: RW
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(CFACE_TYPE), POINTER :: CFA
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
+TYPE(BOUNDARY_RADIA_TYPE), POINTER :: BR
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(VENTS_TYPE), POINTER :: VT
+TYPE(OMESH_TYPE), POINTER :: M2
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
+TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
+TYPE(INITIALIZATION_TYPE), POINTER :: IN
+TYPE(RAD_FILE_TYPE), POINTER :: RF
+
+RW => RAD_MESH_WORK(NM)
+IL_AMBIENT = BBFA*RPI_SIGMA*TMPA4
+N_WALL_TOT = N_EXTERNAL_WALL_CELLS + N_INTERNAL_WALL_CELLS
+ICF_LB     = INTERNAL_CFACE_CELLS_LB + 1
+ICF_UB     = INTERNAL_CFACE_CELLS_LB + N_INTERNAL_CFACE_CELLS
+SIZE_SLOT  = MAX(1,SIZE(RW%IL_SLOT,2))
+
+N_THR = 1
+!$ N_THR = MAX(1,OMP_GET_MAX_THREADS())
+IF (N_TASK<=1) N_THR = 1
+
+! Snapshot INRAD_W and INRAD_F so all angle batches read consistent incoming reflection fluxes
+
+IF (N_WALL_TOT>0) THEN
+   ALLOCATE(INRAD_W_BASE(N_WALL_TOT))
+   INRAD_W_BASE(1:N_WALL_TOT) = INRAD_W(1:N_WALL_TOT)
+ENDIF
+IF (CC_IBM .AND. N_INTERNAL_CFACE_CELLS>0) THEN
+   ALLOCATE(INRAD_F_BASE(ICF_LB:ICF_UB))
+   INRAD_F_BASE(ICF_LB:ICF_UB) = FACE_WORK2(ICF_LB:ICF_UB)
+ENDIF
+
+! Ghost cells depend only on fixed/pre-exchanged external boundary values, so handle them deterministically
+
+HAS_GHOST_BC = .FALSE.
+DO IW=1,N_EXTERNAL_WALL_CELLS
+   WC => WALL(IW)
+   IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
+      HAS_GHOST_BC = .TRUE.
+      EXIT
+   ENDIF
+ENDDO
+
+IF (.NOT.HAS_GHOST_BC) THEN
+   W_TOTAL = SUM(WEIGH_CYL*RSA(ANGLE_ORDER(1:NA)))
+   !$OMP PARALLEL DO SCHEDULE(STATIC)
+   DO K=0,KBP1
+      DO J=0,JBP1
+         IF (J==0 .OR. J==JBP1 .OR. K==0 .OR. K==KBP1) THEN
+            UIID_M(:,J,K) = UIID_M(:,J,K) + W_TOTAL*IL_AMBIENT
+         ELSE
+            UIID_M(0,J,K)    = UIID_M(0,J,K)    + W_TOTAL*IL_AMBIENT
+            UIID_M(IBP1,J,K) = UIID_M(IBP1,J,K) + W_TOTAL*IL_AMBIENT
+         ENDIF
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+ELSE
+   DO IT=1,N_TASK
+      N_BATCH = TASK_SIZE(IT)
+      DO L=1,N_LANE
+         NLIST(L)  = ANGLE_ORDER(TASK_HEAD(IT)+MIN(L,N_BATCH)-1)
+         W_LANE(L) = WEIGH_CYL*RSA(NLIST(L))
+         IF (L>N_BATCH) W_LANE(L) = 0._EB
+      ENDDO
+      N = NLIST(1)
+      DO IW=1,N_EXTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE/=OPEN_BOUNDARY .AND. WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) CYCLE
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         IOR = BC%IOR
+         IF (DLN(IOR,N)<0._EB) CYCLE
+         IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
+            VT => VENTS(WC%VENT_INDEX)
+            IF (VT%TMP_EXTERIOR>0._EB) THEN
+               TSI = T - T_BEGIN
+               TMP_EXTERIOR = TMP_0(BC%KK) + EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(BC%KK))
+               BVAL = BBFA*RPI_SIGMA*TMP_EXTERIOR**4
+            ELSE
+               BVAL = IL_AMBIENT
+            ENDIF
+         ELSE
+            NOM = EXTERNAL_WALL(IW)%NOM
+            DO L=1,N_BATCH
+               BVAL(L) = 0._EB
+               DO LL=EXTERNAL_WALL(IW)%NIC_MIN,EXTERNAL_WALL(IW)%NIC_MAX
+                  BVAL(L) = BVAL(L) + OMESH(NOM)%IL_R(LL,NLIST(L),IBND)
+               ENDDO
+               BVAL(L) = BVAL(L)/REAL(EXTERNAL_WALL(IW)%NIC_MAX-EXTERNAL_WALL(IW)%NIC_MIN+1,EB)
+            ENDDO
+            DO L=N_BATCH+1,N_LANE
+               BVAL(L) = BVAL(N_BATCH)
+            ENDDO
+         ENDIF
+         II = BC%II; JJ = BC%JJ; KK = BC%KK
+         UIID_M(II,JJ,KK) = UIID_M(II,JJ,KK) + SUM(W_LANE*(BVAL-BVAL(N_LANE)))
+         IL(II,JJ,KK) = BVAL(N_LANE)
+      ENDDO
+      W_SUM = SUM(W_LANE)
+      !$OMP PARALLEL DO SCHEDULE(STATIC)
+      DO K=0,KBP1
+         DO J=0,JBP1
+            IF (J==0 .OR. J==JBP1 .OR. K==0 .OR. K==KBP1) THEN
+               UIID_M(:,J,K) = UIID_M(:,J,K) + W_SUM*IL(:,J,K)
+            ELSE
+               UIID_M(0,J,K)    = UIID_M(0,J,K)    + W_SUM*IL(0,J,K)
+               UIID_M(IBP1,J,K) = UIID_M(IBP1,J,K) + W_SUM*IL(IBP1,J,K)
+            ENDIF
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+   ENDDO
+ENDIF
+
+IF (GPU_ACCEL_FVDOM_SHOULD_RUN(IBAR,JBAR,KBAR,NA,CC_IBM,SOLID_PARTICLES .OR. ORIENTED_PARTICLES)) THEN
+   IF (FVDOM_GPU_DISPATCH()) THEN
+      IF (ALLOCATED(INRAD_W_BASE)) DEALLOCATE(INRAD_W_BASE)
+      IF (ALLOCATED(INRAD_F_BASE)) DEALLOCATE(INRAD_F_BASE)
+      RETURN
+   ENDIF
+ENDIF
+
+SERIAL_OR_PARALLEL: IF (N_THR==1) THEN
+
+   DO IT=1,N_TASK
+      N_BATCH = TASK_SIZE(IT)
+      DO L=1,N_LANE
+         NLIST(L)  = ANGLE_ORDER(TASK_HEAD(IT)+MIN(L,N_BATCH)-1)
+         W_LANE(L) = WEIGH_CYL*RSA(NLIST(L))
+         IF (L>N_BATCH) W_LANE(L) = 0._EB
+      ENDDO
+      N = NLIST(1)
+      ISTART = MERGE(1,IBAR,DLX(N)>=0._EB); IEND = MERGE(IBAR,1,DLX(N)>=0._EB); ISTEP = MERGE(1,-1,DLX(N)>=0._EB)
+      JSTART = MERGE(1,JBAR,DLY(N)>=0._EB); JEND = MERGE(JBAR,1,DLY(N)>=0._EB); JSTEP = MERGE(1,-1,DLY(N)>=0._EB)
+      KSTART = MERGE(1,KBAR,DLZ(N)>=0._EB); KEND = MERGE(KBAR,1,DLZ(N)>=0._EB); KSTEP = MERGE(1,-1,DLZ(N)>=0._EB)
+      IOR_UP = (/ISTEP,2*JSTEP,3*KSTEP/)
+
+      RW%IL_XF = IL_AMBIENT
+      RW%IL_YF = IL_AMBIENT
+      RW%IL_ZF = IL_AMBIENT
+
+      DO IW=1,N_WALL_TOT
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         IOR = BC%IOR
+         IF (DLN(IOR,N)<0._EB) CYCLE
+         BR => BOUNDARY_RADIA(WC%BR_INDEX)
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         SELECT CASE (WC%BOUNDARY_TYPE)
+            CASE (OPEN_BOUNDARY)
+               VT => VENTS(WC%VENT_INDEX)
+               IF (VT%TMP_EXTERIOR>0._EB) THEN
+                  TSI = T - T_BEGIN
+                  TMP_EXTERIOR = TMP_0(BC%KK) + EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(BC%KK))
+                  BVAL = BBFA*RPI_SIGMA*TMP_EXTERIOR**4
+               ELSE
+                  BVAL = IL_AMBIENT
+               ENDIF
+            CASE (INTERPOLATED_BOUNDARY)
+               NOM = EXTERNAL_WALL(IW)%NOM
+               DO L=1,N_BATCH
+                  BVAL(L) = 0._EB
+                  DO LL=EXTERNAL_WALL(IW)%NIC_MIN,EXTERNAL_WALL(IW)%NIC_MAX
+                     BVAL(L) = BVAL(L) + OMESH(NOM)%IL_R(LL,NLIST(L),IBND)
+                  ENDDO
+                  BVAL(L) = BVAL(L)/REAL(EXTERNAL_WALL(IW)%NIC_MAX-EXTERNAL_WALL(IW)%NIC_MIN+1,EB)
+               ENDDO
+               DO L=N_BATCH+1,N_LANE
+                  BVAL(L) = BVAL(N_BATCH)
+               ENDDO
+            CASE DEFAULT
+               BVAL = OUTRAD_W(IW) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_W_BASE(IW)
+               DO L=1,N_BATCH
+                  BR%BAND(IBND)%ILW(NLIST(L)) = BVAL(L)
+               ENDDO
+         END SELECT
+         IF (IW>N_EXTERNAL_WALL_CELLS) THEN
+            RW%IL_SLOT(:,IW) = BVAL
+         ELSEIF (IOR==IOR_UP(ABS(IOR))) THEN
+            SELECT CASE (ABS(IOR))
+               CASE (1) ; RW%IL_XF(:,BC%JJ,BC%KK) = BVAL
+               CASE (2) ; RW%IL_YF(:,BC%II,BC%KK) = BVAL
+               CASE (3) ; RW%IL_ZF(:,BC%II,BC%JJ) = BVAL
+            END SELECT
+         ENDIF
+      ENDDO
+
+      IF (CC_IBM) THEN
+         DO ICF=ICF_LB,ICF_UB
+            CFA => CFACE(ICF)
+            IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+            BR => BOUNDARY_RADIA(CFA%BR_INDEX)
+            B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+            NVECL_LABEL: BLOCK
+               REAL(EB) :: NVECL(3)
+               NVECL = GET_CFACE_RAD_NVEC(CFA)
+               DO L=1,N_BATCH
+                  NN = NLIST(L)
+                  DLA = (/DLX(NN),DLY(NN),DLZ(NN)/)
+                  DLF = DOT_PRODUCT(NVECL,DLA)
+                  IF (DLF>=0._EB) BR%BAND(IBND)%ILW(NN) = FACE_WORK1(ICF) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_F_BASE(ICF)
+               ENDDO
+            END BLOCK NVECL_LABEL
+         ENDDO
+      ENDIF
+
+      CALL SETUP_BATCH_CONSTANTS(NLIST,W_LANE,LC,AC,CSXMAX,ADLX,ADLY,ADLZ,RDLX,RDLY,RDLZ)
+
+      DO K=KSTART,KEND,KSTEP
+         DO J=JSTART,JEND,JSTEP
+            DO L=1,N_LANE
+               LC(L,LC_AY) = ADLY(L)*RDY(J)
+               LC(L,LC_AZ) = ADLZ(L)*RDZ(K)
+               LC(L,LC_CY) = DY(J)*RDLY(L)
+               LC(L,LC_CZ) = DZ(K)*RDLZ(L)
+            ENDDO
+            CALL RTE_SWEEP_LINE(IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,EXTCOE(1:IBAR,J,K),RTE_SOURCE(1:IBAR,J,K), &
+                                UIID_M(1:IBAR,J,K),RW%SPECIAL(1:IBAR,J,K),RW%IL_XF(:,J,K),RW%IL_YF(:,:,K),RW%IL_ZF(:,:,J), &
+                                LC,AC,CSXMAX,IL,RW%IL_SLOT,IL_AMBIENT,.FALSE.,.FALSE.,ILINE,XLINE,ILUP)
+            LINE = J + (K-1)*JBAR
+            DO ICAP=RW%CAP_PTR(LINE),RW%CAP_PTR(LINE+1)-1
+               I = RW%CAP_I(ICAP)
+               SELECT CASE (RW%CAP_KIND(ICAP))
+                  CASE (CELL_INTENSITY)   ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = ILINE(:,I)
+                  CASE (IAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = XLINE(:,I)
+                  CASE (JAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = RW%IL_YF(:,I,K)
+                  CASE (KAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = RW%IL_ZF(:,I,J)
+                  CASE (UPWIND_INTENSITY) ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = ILUP(:,I)
+               END SELECT
+            ENDDO
+         ENDDO
+      ENDDO
+
+      DO IW=1,N_WALL_TOT
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         IOR = BC%IOR
+         IF (DLN(IOR,N)>=0._EB) CYCLE
+         BR => BOUNDARY_RADIA(WC%BR_INDEX)
+         IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
+            DO L=1,N_BATCH
+               BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) = BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) - DLN(IOR,NLIST(L))*RW%IL_SLOT(L,IW)
+            ENDDO
+         ELSE
+            DO L=1,N_BATCH
+               NN = NLIST(L)
+               INRAD_OLD = BR%BAND(IBND)%ILW(NN)
+               INRAD_NEW = RW%IL_SLOT(L,IW)
+               BR%BAND(IBND)%ILW(NN) = INRAD_NEW
+               INRAD_W(IW) = INRAD_W(IW) + DLN(IOR,NN)*(INRAD_OLD - INRAD_NEW)
+            ENDDO
+         ENDIF
+      ENDDO
+
+      IF (CC_IBM) THEN
+         DO ICF=ICF_LB,ICF_UB
+            CFA => CFACE(ICF)
+            IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+            BR => BOUNDARY_RADIA(CFA%BR_INDEX)
+            CF_LOOP_SER: BLOCK
+               REAL(EB) :: NVECL(3)
+               NVECL = GET_CFACE_RAD_NVEC(CFA)
+               DO L=1,N_BATCH
+                  NN = NLIST(L)
+                  DLA = (/DLX(NN),DLY(NN),DLZ(NN)/)
+                  DLF = DOT_PRODUCT(NVECL,DLA)
+                  IF (DLF>=0._EB) CYCLE
+                  INRAD_OLD = BR%BAND(IBND)%ILW(NN)
+                  INRAD_NEW = RW%IL_SLOT(L,RW%SLOT_CFACE+ICF)
+                  BR%BAND(IBND)%ILW(NN) = INRAD_NEW
+                  FACE_WORK2(ICF) = FACE_WORK2(ICF) + DLF*(INRAD_OLD - INRAD_NEW)
+               ENDDO
+            END BLOCK CF_LOOP_SER
+         ENDDO
+      ENDIF
+
+      I_SLOT = RW%SLOT_OMESH
+      DO NOM=1,NMESHES
+         IF (NM==NOM) CYCLE
+         M2 => OMESH(NOM)
+         DO LL=1,M2%NIC_S
+            I_SLOT = I_SLOT + 1
+            DO L=1,N_BATCH
+               M2%IL_S(LL,NLIST(L),IBND) = RW%IL_SLOT(L,I_SLOT)
+            ENDDO
+         ENDDO
+      ENDDO
+
+      IF (ORIENTED_PARTICLES) THEN
+         I_SLOT = RW%SLOT_PART
+         DO IP=1,NLP
+            LP => LAGRANGIAN_PARTICLE(IP)
+            LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+            IF (LPC%N_ORIENTATION==0) CYCLE
+            I_SLOT = I_SLOT + 1
+            TEMP_ORIENTATION(1:3) = ORIENTATION_VECTOR(1:3,LP%ORIENTATION_INDEX)
+            IS_PARTICLE_ORIENTATION_RAMP = .FALSE.
+            IF (LP%INIT_INDEX>0) THEN
+               IN => INITIALIZATION(LP%INIT_INDEX)
+               IF (ANY(IN%ORIENTATION_RAMP_INDEX>0)) THEN
+                  CALL CALC_PARTICLE_TEMP_ORIENTATION(T,IN%ORIENTATION_RAMP_INDEX(1:3),TEMP_ORIENTATION)
+                  IS_PARTICLE_ORIENTATION_RAMP = .TRUE.
+               ENDIF
+            ENDIF
+            BR => BOUNDARY_RADIA(LP%BR_INDEX)
+            DO L=1,N_BATCH
+               NN = NLIST(L)
+               IF (IS_PARTICLE_ORIENTATION_RAMP) THEN
+                  COS_DLO = -DOT_PRODUCT(TEMP_ORIENTATION(1:3),DLANG(1:3,NN))
+               ELSE
+                  COS_DLO = -DLO_ORIENTATION(LP%ORIENTATION_INDEX,NN)
+               ENDIF
+               IF (COS_DLO>COS_HALF_VIEW_ANGLE(LP%ORIENTATION_INDEX)) THEN
+                  DLO = -(TEMP_ORIENTATION(1)*DLX(NN) + TEMP_ORIENTATION(2)*DLY(NN) + TEMP_ORIENTATION(3)*DLZ(NN))
+                  BR%BAND(IBND)%ILW(NN) = DLO*RW%IL_SLOT(L,I_SLOT)*VIEW_ANGLE_FACTOR(LP%ORIENTATION_INDEX)
+                  IF (LPC%MASSLESS_TARGET .AND. NN==NEAREST_RADIATION_ANGLE(LP%ORIENTATION_INDEX)) &
+                     BR%IL(IBND) = RW%IL_SLOT(L,I_SLOT)
+               ENDIF
+            ENDDO
+         ENDDO
+      ENDIF
+
+      I_SLOT = RW%SLOT_RADF
+      DO NN=1,N_RADF
+         RF => RAD_FILE(NN)
+         DO K=RF%K1,RF%K2,RF%K_STEP
+            DO J=RF%J1,RF%J2,RF%J_STEP
+               DO I=RF%I1,RF%I2,RF%I_STEP
+                  I_SLOT = I_SLOT + 1
+                  DO L=1,N_BATCH
+                     RF%IL_SAVE(I,J,K,NLIST(L)) = RW%IL_SLOT(L,I_SLOT)
+                  ENDDO
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDDO
+
+ELSE SERIAL_OR_PARALLEL
+
+   USE_THR_UIID = (REAL(IBAR,EB)*REAL(JBAR,EB)*REAL(KBAR,EB)*REAL(N_THR,EB) <= MAX_UIID_THR_ELEMS)
+   IF (USE_THR_UIID) ALLOCATE(UIID_THR(IBAR,JBAR,KBAR,N_THR))
+   IF (N_WALL_TOT>0) THEN
+      ALLOCATE(DINRAD_W_THR(N_WALL_TOT,N_THR))
+   ELSE
+      ALLOCATE(DINRAD_W_THR(1,1))
+   ENDIF
+   IF (N_EXTERNAL_WALL_CELLS>0) THEN
+      ALLOCATE(OPEN_ILW_THR(N_EXTERNAL_WALL_CELLS,N_THR))
+   ELSE
+      ALLOCATE(OPEN_ILW_THR(1,1))
+   ENDIF
+   IF (CC_IBM .AND. N_INTERNAL_CFACE_CELLS>0) THEN
+      ALLOCATE(DINRAD_F_THR(ICF_LB:ICF_UB,N_THR))
+   ELSE
+      ALLOCATE(DINRAD_F_THR(1,1))
+   ENDIF
+
+   !$OMP PARALLEL PRIVATE(TID,IT,N_BATCH,NLIST,W_LANE,N,ISTART,IEND,ISTEP,JSTART,JEND,JSTEP,KSTART,KEND,KSTEP, &
+   !$OMP& IOR_UP,IW,WC,BC,IOR,BR,B1,VT,TSI,TMP_EXTERIOR,BVAL,NOM,L,LL,ICF,CFA,DLF,DLA,LC,AC,CSXMAX, &
+   !$OMP& ADLX,ADLY,ADLZ,RDLX,RDLY,RDLZ,I,J,K,LINE,ICAP,NN,INRAD_OLD,INRAD_NEW,I_SLOT,M2,IP,LP,LPC, &
+   !$OMP& TEMP_ORIENTATION,IS_PARTICLE_ORIENTATION_RAMP,IN,COS_DLO,DLO,RF,ILINE,XLINE,ILUP, &
+   !$OMP& IL_XF_LOC,IL_YF_LOC,IL_ZF_LOC,IL_SLOT_LOC)
+
+   TID = 1
+   !$ TID = OMP_GET_THREAD_NUM() + 1
+
+   IF (USE_THR_UIID) UIID_THR(:,:,:,TID) = 0._EB
+   IF (N_WALL_TOT>0) DINRAD_W_THR(:,TID) = 0._EB
+   IF (N_EXTERNAL_WALL_CELLS>0) OPEN_ILW_THR(:,TID) = 0._EB
+   IF (CC_IBM .AND. N_INTERNAL_CFACE_CELLS>0) DINRAD_F_THR(:,TID) = 0._EB
+
+   ALLOCATE(IL_XF_LOC(N_LANE,JBAR,KBAR),IL_YF_LOC(N_LANE,IBAR,KBAR),IL_ZF_LOC(N_LANE,IBAR,JBAR),IL_SLOT_LOC(N_LANE,SIZE_SLOT))
+
+   !$OMP DO SCHEDULE(DYNAMIC,1)
+   BATCH_LOOP: DO IT=1,N_TASK
+
+      N_BATCH = TASK_SIZE(IT)
+      DO L=1,N_LANE
+         NLIST(L)  = ANGLE_ORDER(TASK_HEAD(IT)+MIN(L,N_BATCH)-1)
+         W_LANE(L) = WEIGH_CYL*RSA(NLIST(L))
+         IF (L>N_BATCH) W_LANE(L) = 0._EB
+      ENDDO
+      N = NLIST(1)
+      ISTART = MERGE(1,IBAR,DLX(N)>=0._EB); IEND = MERGE(IBAR,1,DLX(N)>=0._EB); ISTEP = MERGE(1,-1,DLX(N)>=0._EB)
+      JSTART = MERGE(1,JBAR,DLY(N)>=0._EB); JEND = MERGE(JBAR,1,DLY(N)>=0._EB); JSTEP = MERGE(1,-1,DLY(N)>=0._EB)
+      KSTART = MERGE(1,KBAR,DLZ(N)>=0._EB); KEND = MERGE(KBAR,1,DLZ(N)>=0._EB); KSTEP = MERGE(1,-1,DLZ(N)>=0._EB)
+      IOR_UP = (/ISTEP,2*JSTEP,3*KSTEP/)
+
+      IL_XF_LOC = IL_AMBIENT
+      IL_YF_LOC = IL_AMBIENT
+      IL_ZF_LOC = IL_AMBIENT
+
+      DO IW=1,N_WALL_TOT
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         IOR = BC%IOR
+         IF (DLN(IOR,N)<0._EB) CYCLE
+         BR => BOUNDARY_RADIA(WC%BR_INDEX)
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         SELECT CASE (WC%BOUNDARY_TYPE)
+            CASE (OPEN_BOUNDARY)
+               VT => VENTS(WC%VENT_INDEX)
+               IF (VT%TMP_EXTERIOR>0._EB) THEN
+                  TSI = T - T_BEGIN
+                  TMP_EXTERIOR = TMP_0(BC%KK) + EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(BC%KK))
+                  BVAL = BBFA*RPI_SIGMA*TMP_EXTERIOR**4
+               ELSE
+                  BVAL = IL_AMBIENT
+               ENDIF
+            CASE (INTERPOLATED_BOUNDARY)
+               NOM = EXTERNAL_WALL(IW)%NOM
+               DO L=1,N_BATCH
+                  BVAL(L) = 0._EB
+                  DO LL=EXTERNAL_WALL(IW)%NIC_MIN,EXTERNAL_WALL(IW)%NIC_MAX
+                     BVAL(L) = BVAL(L) + OMESH(NOM)%IL_R(LL,NLIST(L),IBND)
+                  ENDDO
+                  BVAL(L) = BVAL(L)/REAL(EXTERNAL_WALL(IW)%NIC_MAX-EXTERNAL_WALL(IW)%NIC_MIN+1,EB)
+               ENDDO
+               DO L=N_BATCH+1,N_LANE
+                  BVAL(L) = BVAL(N_BATCH)
+               ENDDO
+            CASE DEFAULT
+               BVAL = OUTRAD_W(IW) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_W_BASE(IW)
+               DO L=1,N_BATCH
+                  BR%BAND(IBND)%ILW(NLIST(L)) = BVAL(L)
+               ENDDO
+         END SELECT
+         IF (IW>N_EXTERNAL_WALL_CELLS) THEN
+            IL_SLOT_LOC(:,IW) = BVAL
+         ELSEIF (IOR==IOR_UP(ABS(IOR))) THEN
+            SELECT CASE (ABS(IOR))
+               CASE (1) ; IL_XF_LOC(:,BC%JJ,BC%KK) = BVAL
+               CASE (2) ; IL_YF_LOC(:,BC%II,BC%KK) = BVAL
+               CASE (3) ; IL_ZF_LOC(:,BC%II,BC%JJ) = BVAL
+            END SELECT
+         ENDIF
+      ENDDO
+
+      IF (CC_IBM) THEN
+         DO ICF=ICF_LB,ICF_UB
+            CFA => CFACE(ICF)
+            IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+            BR => BOUNDARY_RADIA(CFA%BR_INDEX)
+            B1 => BOUNDARY_PROP1(CFA%B1_INDEX)
+            CF_LOOP_PAR1: BLOCK
+               REAL(EB) :: NVECL(3)
+               NVECL = GET_CFACE_RAD_NVEC(CFA)
+               DO L=1,N_BATCH
+                  NN = NLIST(L)
+                  DLA = (/DLX(NN),DLY(NN),DLZ(NN)/)
+                  DLF = DOT_PRODUCT(NVECL,DLA)
+                  IF (DLF>=0._EB) BR%BAND(IBND)%ILW(NN) = FACE_WORK1(ICF) + RPI*(1._EB-B1%EMISSIVITY)*INRAD_F_BASE(ICF)
+               ENDDO
+            END BLOCK CF_LOOP_PAR1
+         ENDDO
+      ENDIF
+
+      CALL SETUP_BATCH_CONSTANTS(NLIST,W_LANE,LC,AC,CSXMAX,ADLX,ADLY,ADLZ,RDLX,RDLY,RDLZ)
+
+      DO K=KSTART,KEND,KSTEP
+         DO J=JSTART,JEND,JSTEP
+            DO L=1,N_LANE
+               LC(L,LC_AY) = ADLY(L)*RDY(J)
+               LC(L,LC_AZ) = ADLZ(L)*RDZ(K)
+               LC(L,LC_CY) = DY(J)*RDLY(L)
+               LC(L,LC_CZ) = DZ(K)*RDLZ(L)
+            ENDDO
+            IF (USE_THR_UIID) THEN
+               CALL RTE_SWEEP_LINE(IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,EXTCOE(1:IBAR,J,K),RTE_SOURCE(1:IBAR,J,K), &
+                                   UIID_THR(1:IBAR,J,K,TID),RW%SPECIAL(1:IBAR,J,K),IL_XF_LOC(:,J,K),IL_YF_LOC(:,:,K), &
+                                   IL_ZF_LOC(:,:,J),LC,AC,CSXMAX,IL,IL_SLOT_LOC,IL_AMBIENT,.FALSE.,.FALSE.,ILINE,XLINE,ILUP)
+            ELSE
+               CALL RTE_SWEEP_LINE(IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,EXTCOE(1:IBAR,J,K),RTE_SOURCE(1:IBAR,J,K), &
+                                   UIID_M(1:IBAR,J,K),RW%SPECIAL(1:IBAR,J,K),IL_XF_LOC(:,J,K),IL_YF_LOC(:,:,K), &
+                                   IL_ZF_LOC(:,:,J),LC,AC,CSXMAX,IL,IL_SLOT_LOC,IL_AMBIENT,.FALSE.,.TRUE.,ILINE,XLINE,ILUP)
+            ENDIF
+            LINE = J + (K-1)*JBAR
+            DO ICAP=RW%CAP_PTR(LINE),RW%CAP_PTR(LINE+1)-1
+               I = RW%CAP_I(ICAP)
+               SELECT CASE (RW%CAP_KIND(ICAP))
+                  CASE (CELL_INTENSITY)   ; IL_SLOT_LOC(:,RW%CAP_SLOT(ICAP)) = ILINE(:,I)
+                  CASE (IAXIS)            ; IL_SLOT_LOC(:,RW%CAP_SLOT(ICAP)) = XLINE(:,I)
+                  CASE (JAXIS)            ; IL_SLOT_LOC(:,RW%CAP_SLOT(ICAP)) = IL_YF_LOC(:,I,K)
+                  CASE (KAXIS)            ; IL_SLOT_LOC(:,RW%CAP_SLOT(ICAP)) = IL_ZF_LOC(:,I,J)
+                  CASE (UPWIND_INTENSITY) ; IL_SLOT_LOC(:,RW%CAP_SLOT(ICAP)) = ILUP(:,I)
+               END SELECT
+            ENDDO
+         ENDDO
+      ENDDO
+
+      DO IW=1,N_WALL_TOT
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         IOR = BC%IOR
+         IF (DLN(IOR,N)>=0._EB) CYCLE
+         BR => BOUNDARY_RADIA(WC%BR_INDEX)
+         IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
+            DO L=1,N_BATCH
+               OPEN_ILW_THR(IW,TID) = OPEN_ILW_THR(IW,TID) - DLN(IOR,NLIST(L))*IL_SLOT_LOC(L,IW)
+            ENDDO
+         ELSE
+            DO L=1,N_BATCH
+               NN = NLIST(L)
+               INRAD_OLD = BR%BAND(IBND)%ILW(NN)
+               INRAD_NEW = IL_SLOT_LOC(L,IW)
+               BR%BAND(IBND)%ILW(NN) = INRAD_NEW
+               DINRAD_W_THR(IW,TID) = DINRAD_W_THR(IW,TID) + DLN(IOR,NN)*(INRAD_OLD - INRAD_NEW)
+            ENDDO
+         ENDIF
+      ENDDO
+
+      IF (CC_IBM) THEN
+         DO ICF=ICF_LB,ICF_UB
+            CFA => CFACE(ICF)
+            IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+            BR => BOUNDARY_RADIA(CFA%BR_INDEX)
+            CF_LOOP_PAR2: BLOCK
+               REAL(EB) :: NVECL(3)
+               NVECL = GET_CFACE_RAD_NVEC(CFA)
+               DO L=1,N_BATCH
+                  NN = NLIST(L)
+                  DLA = (/DLX(NN),DLY(NN),DLZ(NN)/)
+                  DLF = DOT_PRODUCT(NVECL,DLA)
+                  IF (DLF>=0._EB) CYCLE
+                  INRAD_OLD = BR%BAND(IBND)%ILW(NN)
+                  INRAD_NEW = IL_SLOT_LOC(L,RW%SLOT_CFACE+ICF)
+                  BR%BAND(IBND)%ILW(NN) = INRAD_NEW
+                  DINRAD_F_THR(ICF,TID) = DINRAD_F_THR(ICF,TID) + DLF*(INRAD_OLD - INRAD_NEW)
+               ENDDO
+            END BLOCK CF_LOOP_PAR2
+         ENDDO
+      ENDIF
+
+      I_SLOT = RW%SLOT_OMESH
+      DO NOM=1,NMESHES
+         IF (NM==NOM) CYCLE
+         M2 => OMESH(NOM)
+         DO LL=1,M2%NIC_S
+            I_SLOT = I_SLOT + 1
+            DO L=1,N_BATCH
+               M2%IL_S(LL,NLIST(L),IBND) = IL_SLOT_LOC(L,I_SLOT)
+            ENDDO
+         ENDDO
+      ENDDO
+
+      IF (ORIENTED_PARTICLES) THEN
+         I_SLOT = RW%SLOT_PART
+         DO IP=1,NLP
+            LP => LAGRANGIAN_PARTICLE(IP)
+            LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+            IF (LPC%N_ORIENTATION==0) CYCLE
+            I_SLOT = I_SLOT + 1
+            TEMP_ORIENTATION(1:3) = ORIENTATION_VECTOR(1:3,LP%ORIENTATION_INDEX)
+            IS_PARTICLE_ORIENTATION_RAMP = .FALSE.
+            IF (LP%INIT_INDEX>0) THEN
+               IN => INITIALIZATION(LP%INIT_INDEX)
+               IF (ANY(IN%ORIENTATION_RAMP_INDEX>0)) THEN
+                  CALL CALC_PARTICLE_TEMP_ORIENTATION(T,IN%ORIENTATION_RAMP_INDEX(1:3),TEMP_ORIENTATION)
+                  IS_PARTICLE_ORIENTATION_RAMP = .TRUE.
+               ENDIF
+            ENDIF
+            BR => BOUNDARY_RADIA(LP%BR_INDEX)
+            DO L=1,N_BATCH
+               NN = NLIST(L)
+               IF (IS_PARTICLE_ORIENTATION_RAMP) THEN
+                  COS_DLO = -DOT_PRODUCT(TEMP_ORIENTATION(1:3),DLANG(1:3,NN))
+               ELSE
+                  COS_DLO = -DLO_ORIENTATION(LP%ORIENTATION_INDEX,NN)
+               ENDIF
+               IF (COS_DLO>COS_HALF_VIEW_ANGLE(LP%ORIENTATION_INDEX)) THEN
+                  DLO = -(TEMP_ORIENTATION(1)*DLX(NN) + TEMP_ORIENTATION(2)*DLY(NN) + TEMP_ORIENTATION(3)*DLZ(NN))
+                  BR%BAND(IBND)%ILW(NN) = DLO*IL_SLOT_LOC(L,I_SLOT)*VIEW_ANGLE_FACTOR(LP%ORIENTATION_INDEX)
+                  IF (LPC%MASSLESS_TARGET .AND. NN==NEAREST_RADIATION_ANGLE(LP%ORIENTATION_INDEX)) &
+                     BR%IL(IBND) = IL_SLOT_LOC(L,I_SLOT)
+               ENDIF
+            ENDDO
+         ENDDO
+      ENDIF
+
+      I_SLOT = RW%SLOT_RADF
+      DO NN=1,N_RADF
+         RF => RAD_FILE(NN)
+         DO K=RF%K1,RF%K2,RF%K_STEP
+            DO J=RF%J1,RF%J2,RF%J_STEP
+               DO I=RF%I1,RF%I2,RF%I_STEP
+                  I_SLOT = I_SLOT + 1
+                  DO L=1,N_BATCH
+                     RF%IL_SAVE(I,J,K,NLIST(L)) = IL_SLOT_LOC(L,I_SLOT)
+                  ENDDO
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+
+   ENDDO BATCH_LOOP
+   !$OMP END DO NOWAIT
+
+   DEALLOCATE(IL_XF_LOC,IL_YF_LOC,IL_ZF_LOC,IL_SLOT_LOC)
+   !$OMP END PARALLEL
+
+   IF (USE_THR_UIID) THEN
+      !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,TID) SCHEDULE(STATIC)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO TID=1,N_THR
+               DO I=1,IBAR
+                  UIID_M(I,J,K) = UIID_M(I,J,K) + UIID_THR(I,J,K,TID)
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+      DEALLOCATE(UIID_THR)
+   ENDIF
+
+   IF (N_WALL_TOT>0) THEN
+      !$OMP PARALLEL DO PRIVATE(IW,TID) SCHEDULE(STATIC)
+      DO IW=1,N_WALL_TOT
+         DO TID=1,N_THR
+            INRAD_W(IW) = INRAD_W(IW) + DINRAD_W_THR(IW,TID)
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+   ENDIF
+
+   IF (N_EXTERNAL_WALL_CELLS>0) THEN
+      DO IW=1,N_EXTERNAL_WALL_CELLS
+         WC => WALL(IW)
+         IF (WC%BOUNDARY_TYPE/=OPEN_BOUNDARY) CYCLE
+         BR => BOUNDARY_RADIA(WC%BR_INDEX)
+         DO TID=1,N_THR
+            BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) = BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) + OPEN_ILW_THR(IW,TID)
+         ENDDO
+      ENDDO
+   ENDIF
+
+   IF (CC_IBM .AND. N_INTERNAL_CFACE_CELLS>0) THEN
+      DO ICF=ICF_LB,ICF_UB
+         DO TID=1,N_THR
+            FACE_WORK2(ICF) = FACE_WORK2(ICF) + DINRAD_F_THR(ICF,TID)
+         ENDDO
+      ENDDO
+   ENDIF
+
+   DEALLOCATE(DINRAD_W_THR,OPEN_ILW_THR,DINRAD_F_THR)
+
+ENDIF SERIAL_OR_PARALLEL
+
+IF (ALLOCATED(INRAD_W_BASE)) DEALLOCATE(INRAD_W_BASE)
+IF (ALLOCATED(INRAD_F_BASE)) DEALLOCATE(INRAD_F_BASE)
+
+CONTAINS
+
+SUBROUTINE SETUP_BATCH_CONSTANTS(NL,WL,LC_OUT,AC_OUT,CXMAX_OUT,AXL,AYL,AZL,RX,RY,RZ)
+INTEGER, INTENT(IN) :: NL(N_LANE)
+REAL(EB), INTENT(IN) :: WL(N_LANE)
+REAL(EB), INTENT(OUT) :: LC_OUT(N_LANE,N_LC),AC_OUT(N_LANE,2,IBAR),CXMAX_OUT(IBAR)
+REAL(EB), INTENT(OUT), DIMENSION(N_LANE) :: AXL,AYL,AZL,RX,RY,RZ
+INTEGER :: II_L,LL_L,NN_L
+
+LC_OUT = 0._EB
+AC_OUT = 0._EB
+RX = 0._EB
+RY = 0._EB
+RZ = 0._EB
+DO LL_L=1,N_LANE
+   NN_L = NL(LL_L)
+   AXL(LL_L) = ABS(DLX(NN_L))
+   AYL(LL_L) = ABS(DLY(NN_L))
+   AZL(LL_L) = ABS(DLZ(NN_L))
+   IF (RAD_DIFF_SCHEME==3) THEN
+      RX(LL_L) = RDLANG_MAX*RDTAU_EXP_WEIGHT
+      RY(LL_L) = RDLANG_MAX*RDTAU_EXP_WEIGHT
+      RZ(LL_L) = RDLANG_MAX*RDTAU_EXP_WEIGHT
+      IF (ABS(DLANG(1,NN_L))>TWO_EPSILON_EB) RX(LL_L) = RDTAU_EXP_WEIGHT/ABS(DLANG(1,NN_L))
+      IF (ABS(DLANG(2,NN_L))>TWO_EPSILON_EB) RY(LL_L) = RDTAU_EXP_WEIGHT/ABS(DLANG(2,NN_L))
+      IF (ABS(DLANG(3,NN_L))>TWO_EPSILON_EB) RZ(LL_L) = RDTAU_EXP_WEIGHT/ABS(DLANG(3,NN_L))
+   ENDIF
+   LC_OUT(LL_L,LC_RSA) = RSA(NN_L)
+   LC_OUT(LL_L,LC_SRC) = RSA(NN_L)*RFPI
+   LC_OUT(LL_L,LC_W)   = WL(LL_L)
+ENDDO
+LC_OUT(:,LC_FX:LC_FZ) = 2._EB
+IF (RAD_DIFF_SCHEME==1) LC_OUT(:,LC_FX:LC_FZ) = 1._EB
+DO II_L=1,IBAR
+   AC_OUT(:,1,II_L) = AXL*RDX(II_L)
+   AC_OUT(:,2,II_L) = DX(II_L)*RX
+   CXMAX_OUT(II_L)  = MAXVAL(AC_OUT(:,2,II_L))
+ENDDO
+END SUBROUTINE SETUP_BATCH_CONSTANTS
+
+LOGICAL FUNCTION FVDOM_GPU_DISPATCH()
+INTEGER :: I_G,J_G,K_G,IDX_G,IC_G,N_CELLS_G,N_SPEC_G,ISPEC_G,IOR_G,IW_G,LINE_G,ICAP_G,POS_G
+INTEGER :: N_INTERP_G,ISLOT_G,NOM_G,LL_G,IA_G,NN_G,I_SLOT_G,N_CAP_G,F_IDX
+INTEGER, ALLOCATABLE :: CAP_CNT_G(:),CAP_OFF_G(:),SPEC_TMP_G(:,:),INTERP_WALL_G(:)
+REAL(EB), ALLOCATABLE :: WALL_BVAL_G(:),XF_BV_G(:,:),YF_BV_G(:,:),ZF_BV_G(:,:),INTERP_BV_G(:,:)
+INTEGER(C_INT), ALLOCATABLE :: XF_INT_G(:,:),YF_INT_G(:,:),ZF_INT_G(:,:)
+TYPE(C_PTR) :: CAP_PTR_G
+INTEGER(C_INT) :: CAP_DF64_G
+REAL(C_FLOAT), POINTER :: CAP_F32_G(:,:),CAP_DF64_P(:,:,:)
+REAL(EB), POINTER :: CAP_F64_G(:,:)
+REAL(EB) :: INRAD_OLD_G,INRAD_NEW_G,DINR_G,OPEN_ACC_G,TSI_G,TMP_EXT_G,CVAL_G
+
+FVDOM_GPU_DISPATCH = .FALSE.
+N_CELLS_G = IBAR * JBAR * KBAR
+N_CAP_G = RW%N_CAP - (RW%CAP_PTR(1) - 1)
+
+IF (RW%GPU_BUILT_STAMP /= RW%GPU_TOPO_STAMP) THEN
+   IF (ALLOCATED(RW%GPU_CELL_SPEC)) DEALLOCATE(RW%GPU_CELL_SPEC)
+   IF (ALLOCATED(RW%GPU_SPEC_WALLS)) DEALLOCATE(RW%GPU_SPEC_WALLS)
+   IF (ALLOCATED(RW%GPU_CELL_CAP)) DEALLOCATE(RW%GPU_CELL_CAP)
+   IF (ALLOCATED(RW%GPU_CAP_SLOT)) DEALLOCATE(RW%GPU_CAP_SLOT)
+   IF (ALLOCATED(RW%GPU_CAP_KIND)) DEALLOCATE(RW%GPU_CAP_KIND)
+   ALLOCATE(RW%GPU_CELL_SPEC(N_CELLS_G),RW%GPU_CELL_CAP(N_CELLS_G))
+   ALLOCATE(CAP_CNT_G(N_CELLS_G),CAP_OFF_G(N_CELLS_G))
+   RW%GPU_CELL_SPEC = 0_C_INT
+   RW%GPU_CELL_CAP  = 0_C_INT32_T
+   CAP_CNT_G = 0
+   N_SPEC_G  = 0
+
+   DO K_G=1,KBAR
+      DO J_G=1,JBAR
+         DO I_G=1,IBAR
+            IF (RW%SPECIAL(I_G,J_G,K_G)) THEN
+               IDX_G = I_G + IBAR * ((J_G - 1) + JBAR * (K_G - 1))
+               IC_G = CELL_INDEX(I_G,J_G,K_G)
+               IF (IC_G > 0) THEN
+                  IF (CELL(IC_G)%SOLID) THEN
+                     RW%GPU_CELL_SPEC(IDX_G) = -1_C_INT
+                  ELSE
+                     N_SPEC_G = N_SPEC_G + 1
+                     RW%GPU_CELL_SPEC(IDX_G) = INT(N_SPEC_G,C_INT)
+                  ENDIF
+               ENDIF
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+
+   RW%GPU_N_SPECIAL = N_SPEC_G
+   ALLOCATE(RW%GPU_SPEC_WALLS(6,MAX(1,N_SPEC_G)))
+   RW%GPU_SPEC_WALLS = 0_C_INT
+   IF (N_SPEC_G > 0) THEN
+      ALLOCATE(SPEC_TMP_G(6,N_SPEC_G))
+      SPEC_TMP_G = 0
+      DO K_G=1,KBAR
+         DO J_G=1,JBAR
+            DO I_G=1,IBAR
+               IDX_G = I_G + IBAR * ((J_G - 1) + JBAR * (K_G - 1))
+               ISPEC_G = INT(RW%GPU_CELL_SPEC(IDX_G))
+               IF (ISPEC_G > 0) THEN
+                  IC_G = CELL_INDEX(I_G,J_G,K_G)
+                  DO IOR_G=-3,3
+                     IF (IOR_G == 0) CYCLE
+                     IW_G = CELL(IC_G)%WALL_INDEX(IOR_G)
+                     IF (IW_G > N_EXTERNAL_WALL_CELLS) THEN
+                        IF (WALL(IW_G)%BOUNDARY_TYPE /= NULL_BOUNDARY) THEN
+                           SELECT CASE (IOR_G)
+                              CASE (-1) ; F_IDX = 1
+                              CASE ( 1) ; F_IDX = 2
+                              CASE (-2) ; F_IDX = 3
+                              CASE ( 2) ; F_IDX = 4
+                              CASE (-3) ; F_IDX = 5
+                              CASE ( 3) ; F_IDX = 6
+                           END SELECT
+                           SPEC_TMP_G(F_IDX,ISPEC_G) = IW_G
+                        ENDIF
+                     ENDIF
+                  ENDDO
+               ENDIF
+            ENDDO
+         ENDDO
+      ENDDO
+      RW%GPU_SPEC_WALLS = INT(SPEC_TMP_G,C_INT)
+      DEALLOCATE(SPEC_TMP_G)
+   ENDIF
+
+   RW%GPU_N_CAP = N_CAP_G
+   ALLOCATE(RW%GPU_CAP_SLOT(MAX(1,N_CAP_G)),RW%GPU_CAP_KIND(MAX(1,N_CAP_G)))
+   RW%GPU_CAP_SLOT = 0_C_INT32_T
+   RW%GPU_CAP_KIND = 0_C_INT8_T
+   IF (N_CAP_G > 0) THEN
+      DO LINE_G=1,JBAR*KBAR
+         DO ICAP_G=RW%CAP_PTR(LINE_G),RW%CAP_PTR(LINE_G+1)-1
+            I_G = RW%CAP_I(ICAP_G) ; J_G = RW%CAP_J(ICAP_G) ; K_G = RW%CAP_K(ICAP_G)
+            IDX_G = I_G + IBAR * ((J_G - 1) + JBAR * (K_G - 1))
+            CAP_CNT_G(IDX_G) = CAP_CNT_G(IDX_G) + 1
+         ENDDO
+      ENDDO
+      POS_G = 0
+      DO IDX_G=1,N_CELLS_G
+         CAP_OFF_G(IDX_G) = POS_G
+         POS_G = POS_G + CAP_CNT_G(IDX_G)
+         CAP_CNT_G(IDX_G) = 0
+      ENDDO
+      DO LINE_G=1,JBAR*KBAR
+         DO ICAP_G=RW%CAP_PTR(LINE_G),RW%CAP_PTR(LINE_G+1)-1
+            I_G = RW%CAP_I(ICAP_G) ; J_G = RW%CAP_J(ICAP_G) ; K_G = RW%CAP_K(ICAP_G)
+            IDX_G = I_G + IBAR * ((J_G - 1) + JBAR * (K_G - 1))
+            POS_G = CAP_OFF_G(IDX_G) + CAP_CNT_G(IDX_G) + 1
+            CAP_CNT_G(IDX_G) = CAP_CNT_G(IDX_G) + 1
+            RW%GPU_CAP_SLOT(POS_G) = INT(RW%CAP_SLOT(ICAP_G) - 1,C_INT32_T)
+            RW%GPU_CAP_KIND(POS_G) = INT(RW%CAP_KIND(ICAP_G),C_INT8_T)
+         ENDDO
+      ENDDO
+      DO IDX_G=1,N_CELLS_G
+         IF (CAP_CNT_G(IDX_G) > 0) THEN
+            RW%GPU_CELL_CAP(IDX_G) = ISHFT(INT(CAP_CNT_G(IDX_G),C_INT32_T),24) + INT(CAP_OFF_G(IDX_G),C_INT32_T)
+         ENDIF
+      ENDDO
+   ENDIF
+   DEALLOCATE(CAP_CNT_G,CAP_OFF_G)
+   RW%GPU_BUILT_STAMP = RW%GPU_TOPO_STAMP
+ENDIF
+
+ALLOCATE(WALL_BVAL_G(MAX(1,N_WALL_TOT)))
+WALL_BVAL_G = IL_AMBIENT
+ALLOCATE(XF_BV_G(JBAR*KBAR,2),YF_BV_G(IBAR*KBAR,2),ZF_BV_G(IBAR*JBAR,2))
+ALLOCATE(XF_INT_G(JBAR*KBAR,2),YF_INT_G(IBAR*KBAR,2),ZF_INT_G(IBAR*JBAR,2))
+XF_BV_G = IL_AMBIENT ; YF_BV_G = IL_AMBIENT ; ZF_BV_G = IL_AMBIENT
+XF_INT_G = -1_C_INT ; YF_INT_G = -1_C_INT ; ZF_INT_G = -1_C_INT
+
+N_INTERP_G = 0
+ALLOCATE(INTERP_WALL_G(MAX(1,N_EXTERNAL_WALL_CELLS)))
+
+DO IW_G=1,N_WALL_TOT
+   WC => WALL(IW_G)
+   IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) CYCLE
+   BC => BOUNDARY_COORD(WC%BC_INDEX)
+   B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+   SELECT CASE (WC%BOUNDARY_TYPE)
+      CASE (OPEN_BOUNDARY)
+         VT => VENTS(WC%VENT_INDEX)
+         IF (VT%TMP_EXTERIOR > 0._EB) THEN
+            TSI_G = T - T_BEGIN
+            TMP_EXT_G = TMP_0(BC%KK) + EVALUATE_RAMP(TSI_G,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(BC%KK))
+            WALL_BVAL_G(IW_G) = BBFA*RPI_SIGMA*TMP_EXT_G**4
+         ELSE
+            WALL_BVAL_G(IW_G) = IL_AMBIENT
+         ENDIF
+      CASE (INTERPOLATED_BOUNDARY)
+         IF (IW_G <= N_EXTERNAL_WALL_CELLS) THEN
+            N_INTERP_G = N_INTERP_G + 1
+            INTERP_WALL_G(N_INTERP_G) = IW_G
+            ISLOT_G = N_INTERP_G - 1
+            SELECT CASE (BC%IOR)
+               CASE ( 1) ; XF_INT_G(BC%JJ + JBAR*(BC%KK-1),1) = INT(ISLOT_G,C_INT)
+               CASE (-1) ; XF_INT_G(BC%JJ + JBAR*(BC%KK-1),2) = INT(ISLOT_G,C_INT)
+               CASE ( 2) ; YF_INT_G(BC%II + IBAR*(BC%KK-1),1) = INT(ISLOT_G,C_INT)
+               CASE (-2) ; YF_INT_G(BC%II + IBAR*(BC%KK-1),2) = INT(ISLOT_G,C_INT)
+               CASE ( 3) ; ZF_INT_G(BC%II + IBAR*(BC%JJ-1),1) = INT(ISLOT_G,C_INT)
+               CASE (-3) ; ZF_INT_G(BC%II + IBAR*(BC%JJ-1),2) = INT(ISLOT_G,C_INT)
+            END SELECT
+         ENDIF
+      CASE DEFAULT
+         WALL_BVAL_G(IW_G) = OUTRAD_W(IW_G) + RPI*(1._EB - B1%EMISSIVITY)*INRAD_W_BASE(IW_G)
+   END SELECT
+   IF (IW_G <= N_EXTERNAL_WALL_CELLS .AND. WC%BOUNDARY_TYPE /= INTERPOLATED_BOUNDARY) THEN
+      SELECT CASE (BC%IOR)
+         CASE ( 1) ; XF_BV_G(BC%JJ + JBAR*(BC%KK-1),1) = WALL_BVAL_G(IW_G)
+         CASE (-1) ; XF_BV_G(BC%JJ + JBAR*(BC%KK-1),2) = WALL_BVAL_G(IW_G)
+         CASE ( 2) ; YF_BV_G(BC%II + IBAR*(BC%KK-1),1) = WALL_BVAL_G(IW_G)
+         CASE (-2) ; YF_BV_G(BC%II + IBAR*(BC%KK-1),2) = WALL_BVAL_G(IW_G)
+         CASE ( 3) ; ZF_BV_G(BC%II + IBAR*(BC%JJ-1),1) = WALL_BVAL_G(IW_G)
+         CASE (-3) ; ZF_BV_G(BC%II + IBAR*(BC%JJ-1),2) = WALL_BVAL_G(IW_G)
+      END SELECT
+   ENDIF
+ENDDO
+
+ALLOCATE(INTERP_BV_G(NA,MAX(1,N_INTERP_G)))
+INTERP_BV_G = IL_AMBIENT
+DO ISLOT_G=1,N_INTERP_G
+   IW_G = INTERP_WALL_G(ISLOT_G)
+   NOM_G = EXTERNAL_WALL(IW_G)%NOM
+   DO IA_G=1,NA
+      NN_G = ANGLE_ORDER(IA_G)
+      INTERP_BV_G(IA_G,ISLOT_G) = SUM(OMESH(NOM_G)%IL_R(EXTERNAL_WALL(IW_G)%NIC_MIN:EXTERNAL_WALL(IW_G)%NIC_MAX,NN_G,IBND)) / &
+                                  REAL(EXTERNAL_WALL(IW_G)%NIC_MAX - EXTERNAL_WALL(IW_G)%NIC_MIN + 1,EB)
+   ENDDO
+ENDDO
+
+FVDOM_GPU_DISPATCH = GPU_ACCEL_FVDOM_SWEEP( &
+   NM,IBAR,JBAR,KBAR,NA,N_WALL_TOT,RAD_DIFF_SCHEME,N_EXP_WEIGHT, &
+   RDTAU_EXP_WEIGHT,F_EXP_WEIGHT_MAX,IL_AMBIENT,RDLANG_MAX,RFPI,WEIGH_CYL, &
+   RW%GPU_TOPO_STAMP,DX(1:IBAR),DY(1:JBAR),DZ(1:KBAR),RDX(1:IBAR),RDY(1:JBAR),RDZ(1:KBAR), &
+   EXP_WEIGHT_A,EXP_WEIGHT_B,DLX,DLY,DLZ,DLANG,RSA,ANGLE_ORDER(1:NA),EXTCOE,RTE_SOURCE, &
+   RW%GPU_CELL_SPEC,RW%GPU_SPEC_WALLS,RW%GPU_N_SPECIAL, &
+   RW%GPU_CELL_CAP,RW%GPU_CAP_SLOT,RW%GPU_CAP_KIND,RW%GPU_N_CAP,SIZE_SLOT, &
+   WALL_BVAL_G,XF_BV_G,YF_BV_G,ZF_BV_G,XF_INT_G,YF_INT_G,ZF_INT_G, &
+   INTERP_BV_G,N_INTERP_G,UIID_M,CAP_PTR_G,CAP_DF64_G)
+
+IF (FVDOM_GPU_DISPATCH) THEN
+   IF (CAP_DF64_G == 1_C_INT) THEN
+      CALL C_F_POINTER(CAP_PTR_G,CAP_DF64_P,[2,NA,SIZE_SLOT])
+   ELSEIF (CAP_DF64_G == 0_C_INT) THEN
+      CALL C_F_POINTER(CAP_PTR_G,CAP_F32_G,[NA,SIZE_SLOT])
+   ELSE
+      CALL C_F_POINTER(CAP_PTR_G,CAP_F64_G,[NA,SIZE_SLOT])
+   ENDIF
+
+   !$OMP PARALLEL DO PRIVATE(IW_G,WC,BC,IOR_G,BR,IA_G,NN_G,INRAD_OLD_G,INRAD_NEW_G,DINR_G,OPEN_ACC_G,CVAL_G) &
+   !$OMP& SCHEDULE(STATIC)
+   DO IW_G=1,N_WALL_TOT
+      WC => WALL(IW_G)
+      IF (WC%BOUNDARY_TYPE == NULL_BOUNDARY) CYCLE
+      BC => BOUNDARY_COORD(WC%BC_INDEX)
+      IOR_G = BC%IOR
+      BR => BOUNDARY_RADIA(WC%BR_INDEX)
+      IF (WC%BOUNDARY_TYPE == OPEN_BOUNDARY) THEN
+         OPEN_ACC_G = 0._EB
+         DO IA_G=1,NA
+            NN_G = ANGLE_ORDER(IA_G)
+            IF (DLN(IOR_G,NN_G) < 0._EB) THEN
+               IF (CAP_DF64_G == 1_C_INT) THEN
+                  CVAL_G = REAL(CAP_DF64_P(1,IA_G,IW_G),EB) + REAL(CAP_DF64_P(2,IA_G,IW_G),EB)
+               ELSEIF (CAP_DF64_G == 0_C_INT) THEN
+                  CVAL_G = REAL(CAP_F32_G(IA_G,IW_G),EB)
+               ELSE
+                  CVAL_G = CAP_F64_G(IA_G,IW_G)
+               ENDIF
+               OPEN_ACC_G = OPEN_ACC_G - DLN(IOR_G,NN_G)*CVAL_G
+            ENDIF
+         ENDDO
+         BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) = BR%BAND(IBND)%ILW(ANGLE_INC_COUNTER) + OPEN_ACC_G
+      ELSE
+         DINR_G = 0._EB
+         DO IA_G=1,NA
+            NN_G = ANGLE_ORDER(IA_G)
+            IF (DLN(IOR_G,NN_G) >= 0._EB) THEN
+               IF (WC%BOUNDARY_TYPE /= INTERPOLATED_BOUNDARY) BR%BAND(IBND)%ILW(NN_G) = WALL_BVAL_G(IW_G)
+            ELSE
+               INRAD_OLD_G = BR%BAND(IBND)%ILW(NN_G)
+               IF (CAP_DF64_G == 1_C_INT) THEN
+                  INRAD_NEW_G = REAL(CAP_DF64_P(1,IA_G,IW_G),EB) + REAL(CAP_DF64_P(2,IA_G,IW_G),EB)
+               ELSEIF (CAP_DF64_G == 0_C_INT) THEN
+                  INRAD_NEW_G = REAL(CAP_F32_G(IA_G,IW_G),EB)
+               ELSE
+                  INRAD_NEW_G = CAP_F64_G(IA_G,IW_G)
+               ENDIF
+               BR%BAND(IBND)%ILW(NN_G) = INRAD_NEW_G
+               DINR_G = DINR_G + DLN(IOR_G,NN_G)*(INRAD_OLD_G - INRAD_NEW_G)
+            ENDIF
+         ENDDO
+         INRAD_W(IW_G) = INRAD_W(IW_G) + DINR_G
+      ENDIF
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   I_SLOT_G = RW%SLOT_OMESH
+   DO NOM_G=1,NMESHES
+      IF (NM == NOM_G) CYCLE
+      M2 => OMESH(NOM_G)
+      DO LL_G=1,M2%NIC_S
+         I_SLOT_G = I_SLOT_G + 1
+         DO IA_G=1,NA
+            IF (CAP_DF64_G == 1_C_INT) THEN
+               CVAL_G = REAL(CAP_DF64_P(1,IA_G,I_SLOT_G),EB) + REAL(CAP_DF64_P(2,IA_G,I_SLOT_G),EB)
+            ELSEIF (CAP_DF64_G == 0_C_INT) THEN
+               CVAL_G = REAL(CAP_F32_G(IA_G,I_SLOT_G),EB)
+            ELSE
+               CVAL_G = CAP_F64_G(IA_G,I_SLOT_G)
+            ENDIF
+            M2%IL_S(LL_G,ANGLE_ORDER(IA_G),IBND) = CVAL_G
+         ENDDO
+      ENDDO
+   ENDDO
+
+   I_SLOT_G = RW%SLOT_RADF
+   DO NN_G=1,N_RADF
+      RF => RAD_FILE(NN_G)
+      DO K_G=RF%K1,RF%K2,RF%K_STEP
+         DO J_G=RF%J1,RF%J2,RF%J_STEP
+            DO I_G=RF%I1,RF%I2,RF%I_STEP
+               I_SLOT_G = I_SLOT_G + 1
+               DO IA_G=1,NA
+                  IF (CAP_DF64_G == 1_C_INT) THEN
+                     CVAL_G = REAL(CAP_DF64_P(1,IA_G,I_SLOT_G),EB) + REAL(CAP_DF64_P(2,IA_G,I_SLOT_G),EB)
+                  ELSEIF (CAP_DF64_G == 0_C_INT) THEN
+                     CVAL_G = REAL(CAP_F32_G(IA_G,I_SLOT_G),EB)
+                  ELSE
+                     CVAL_G = CAP_F64_G(IA_G,I_SLOT_G)
+                  ENDIF
+                  RF%IL_SAVE(I_G,J_G,K_G,ANGLE_ORDER(IA_G)) = CVAL_G
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDDO
+ENDIF
+
+DEALLOCATE(WALL_BVAL_G,XF_BV_G,YF_BV_G,ZF_BV_G,XF_INT_G,YF_INT_G,ZF_INT_G,INTERP_WALL_G,INTERP_BV_G)
+
+END FUNCTION FVDOM_GPU_DISPATCH
+
+END SUBROUTINE FVDOM_SWEEP_MESH_BATCH
+
+
 !> \brief Sweep the cells of mesh NM for N_LANE angles that share the sweep direction (3D cartesian geometry)
 !> \param NM Mesh number; the mesh pointers must point to it
 !> \param IBND Radiation band
@@ -6161,11 +7258,13 @@ REAL(EB), INTENT(IN), DIMENSION(0:IBP1,0:JBP1,0:KBP1) :: EXTCOE,RTE_SOURCE
 REAL(EB), INTENT(INOUT), DIMENSION(0:IBP1,0:JBP1,0:KBP1) :: IL,UIID_M
 REAL(EB) :: LC(N_LANE,N_LC),AC(N_LANE,2,IBAR),CSXMAX(IBAR),ILINE(N_LANE,IBAR),XLINE(N_LANE,IBAR),ILUP(N_LANE,IBAR)
 REAL(EB), DIMENSION(N_LANE) :: ADLX,ADLY,ADLZ,RDLX,RDLY,RDLZ
-REAL(EB) :: W_SUM
-INTEGER :: I,J,K,L,N,ISTART,IEND,J_BASE,K_BASE,N_SLICE,KF_S,ICAP,LINE
+REAL(EB) :: W_SUM,IL_SOLID
+INTEGER :: I,J,K,L,N,ISTART,IEND,J_BASE,K_BASE,N_SLICE,KF_S,JF_S,ICAP,LINE
+INTEGER :: TB,NJB,NKB,BLK_SLICE,KB_S,JB_S,KF_START,KF_END,JF_START,JF_END
 TYPE(RAD_MESH_WORK_TYPE), POINTER :: RW
 
 RW => RAD_MESH_WORK(NM)
+IL_SOLID = IL(0,0,0)
 ISTART = MERGE(1,IBAR,ISTEP==1)
 IEND   = MERGE(IBAR,1,ISTEP==1)
 J_BASE = MERGE(0,JBP1,JSTEP==1)
@@ -6204,40 +7303,55 @@ DO I=1,IBAR
    CSXMAX(I) = MAXVAL(AC(:,2,I))
 ENDDO
 
-! Sweep full lines of cells in I. Lines with the same J+K, counted from the upwind corner, are independent.
+! Sweep full lines of cells in I using TB x TB wavefront blocks to reduce OpenMP barriers.
 
-!$OMP PARALLEL PRIVATE(N_SLICE,KF_S,I,J,K,L,ICAP,LINE,ILINE,XLINE,ILUP) FIRSTPRIVATE(LC)
-SLICE_LOOP: DO N_SLICE = 2, JBAR+KBAR
+TB = 1
+IF (JBAR>=8 .AND. KBAR>=8) TB = 4
+NJB = (JBAR + TB - 1)/TB
+NKB = (KBAR + TB - 1)/TB
+
+!$OMP PARALLEL PRIVATE(BLK_SLICE,N_SLICE,KB_S,JB_S,KF_START,KF_END,JF_START,JF_END,KF_S,JF_S,I,J,K,L,ICAP,LINE,ILINE,XLINE,ILUP) &
+!$OMP& FIRSTPRIVATE(LC)
+BLK_LOOP: DO BLK_SLICE = 2, NJB+NKB
    !$OMP DO SCHEDULE(STATIC)
-   LINE_LOOP: DO KF_S = MAX(1,N_SLICE-JBAR), MIN(KBAR,N_SLICE-1)
-      K = K_BASE + KSTEP*KF_S
-      J = J_BASE + JSTEP*(N_SLICE-KF_S)
-      DO L=1,N_LANE
-         LC(L,LC_AY) = ADLY(L)*RDY(J)
-         LC(L,LC_AZ) = ADLZ(L)*RDZ(K)
-         LC(L,LC_CY) = DY(J)*RDLY(L)
-         LC(L,LC_CZ) = DZ(K)*RDLZ(L)
-      ENDDO
-      CALL RTE_SWEEP_LINE(NM,IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,EXTCOE(1:IBAR,J,K),RTE_SOURCE(1:IBAR,J,K), &
-                          UIID_M(1:IBAR,J,K),RW%SPECIAL(1:IBAR,J,K),RW%IL_XF(:,J,K),RW%IL_YF(:,:,K),RW%IL_ZF(:,:,J), &
-                          LC,AC,CSXMAX,IL,ILINE,XLINE,ILUP)
+   TILE_LOOP: DO KB_S = MAX(1,BLK_SLICE-NJB), MIN(NKB,BLK_SLICE-1)
+      JB_S = BLK_SLICE - KB_S
+      KF_START = (KB_S-1)*TB + 1
+      KF_END   = MIN(KBAR,KB_S*TB)
+      JF_START = (JB_S-1)*TB + 1
+      JF_END   = MIN(JBAR,JB_S*TB)
+      DO KF_S = KF_START, KF_END
+         K = K_BASE + KSTEP*KF_S
+         DO JF_S = JF_START, JF_END
+            J = J_BASE + JSTEP*JF_S
+            DO L=1,N_LANE
+               LC(L,LC_AY) = ADLY(L)*RDY(J)
+               LC(L,LC_AZ) = ADLZ(L)*RDZ(K)
+               LC(L,LC_CY) = DY(J)*RDLY(L)
+               LC(L,LC_CZ) = DZ(K)*RDLZ(L)
+            ENDDO
+            CALL RTE_SWEEP_LINE(IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,EXTCOE(1:IBAR,J,K),RTE_SOURCE(1:IBAR,J,K), &
+                                UIID_M(1:IBAR,J,K),RW%SPECIAL(1:IBAR,J,K),RW%IL_XF(:,J,K),RW%IL_YF(:,:,K),RW%IL_ZF(:,:,J), &
+                                LC,AC,CSXMAX,IL,RW%IL_SLOT,IL_SOLID,.TRUE.,.FALSE.,ILINE,XLINE,ILUP)
 
-      ! Store the intensities of the listed cells of the line
+            ! Store the intensities of the listed cells of the line
 
-      LINE = J + (K-1)*JBAR
-      DO ICAP=RW%CAP_PTR(LINE),RW%CAP_PTR(LINE+1)-1
-         I = RW%CAP_I(ICAP)
-         SELECT CASE(RW%CAP_KIND(ICAP))
-            CASE(CELL_INTENSITY)   ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = ILINE(:,I)
-            CASE(IAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = XLINE(:,I)
-            CASE(JAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = RW%IL_YF(:,I,K)
-            CASE(KAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = RW%IL_ZF(:,I,J)
-            CASE(UPWIND_INTENSITY) ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = ILUP(:,I)
-         END SELECT
+            LINE = J + (K-1)*JBAR
+            DO ICAP=RW%CAP_PTR(LINE),RW%CAP_PTR(LINE+1)-1
+               I = RW%CAP_I(ICAP)
+               SELECT CASE(RW%CAP_KIND(ICAP))
+                  CASE(CELL_INTENSITY)   ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = ILINE(:,I)
+                  CASE(IAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = XLINE(:,I)
+                  CASE(JAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = RW%IL_YF(:,I,K)
+                  CASE(KAXIS)            ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = RW%IL_ZF(:,I,J)
+                  CASE(UPWIND_INTENSITY) ; RW%IL_SLOT(:,RW%CAP_SLOT(ICAP)) = ILUP(:,I)
+               END SELECT
+            ENDDO
+         ENDDO
       ENDDO
-   ENDDO LINE_LOOP
+   ENDDO TILE_LOOP
    !$OMP END DO
-ENDDO SLICE_LOOP
+ENDDO BLK_LOOP
 !$OMP END PARALLEL
 
 ! Ghost cells: their intensity is that of the last angle that entered the mesh through them
@@ -6281,18 +7395,19 @@ END SUBROUTINE RTE_SWEEP_BATCH
 !> \param XLINE Intensities on the downwind x faces of the cells
 !> \param ILUP Mean intensity of the upwind faces of the cells with SPECIAL set
 
-SUBROUTINE RTE_SWEEP_LINE(NM,IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,KAPPA,SOURCE,UIID_L,SPECIAL,XU,YF,ZF,LC,AC, &
-                          CSXMAX,IL,ILINE,XLINE,ILUP)
+SUBROUTINE RTE_SWEEP_LINE(IBND,NLIST,ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K,KAPPA,SOURCE,UIID_L,SPECIAL,XU,YF,ZF,LC,AC, &
+                          CSXMAX,IL,IL_SLOT_LOC,IL_SOLID,WRITE_IL,ATOMIC_UIID,ILINE,XLINE,ILUP)
 
-INTEGER, INTENT(IN) :: NM,IBND,NLIST(N_LANE),ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K
-REAL(EB), INTENT(IN) :: KAPPA(IBAR),SOURCE(IBAR),AC(N_LANE,2,IBAR),CSXMAX(IBAR)
-LOGICAL, INTENT(IN) :: SPECIAL(IBAR)
-REAL(EB), INTENT(INOUT) :: UIID_L(IBAR),XU(N_LANE),YF(N_LANE,IBAR),ZF(N_LANE,IBAR),LC(N_LANE,N_LC)
+INTEGER, INTENT(IN) :: IBND,NLIST(N_LANE),ISTART,IEND,ISTEP,JSTEP,KSTEP,J,K
+REAL(EB), INTENT(IN) :: KAPPA(IBAR),SOURCE(IBAR),AC(N_LANE,2,IBAR),CSXMAX(IBAR),IL_SOLID
+LOGICAL, INTENT(IN) :: SPECIAL(IBAR),WRITE_IL,ATOMIC_UIID
+REAL(EB), INTENT(INOUT) :: UIID_L(IBAR),XU(N_LANE),YF(N_LANE,IBAR),ZF(N_LANE,IBAR),LC(N_LANE,N_LC),IL_SLOT_LOC(:,:)
 REAL(EB), INTENT(INOUT) :: IL(0:IBP1,0:JBP1,0:KBP1),ILINE(N_LANE,IBAR),XLINE(N_LANE,IBAR),ILUP(N_LANE,IBAR)
-REAL(EB), DIMENSION(N_LANE) :: ILC,XD,YD,ZD,DNEG
+REAL(EB), DIMENSION(N_LANE) :: ILC,XD,YD,ZD,DNEG,XU_LOC
 REAL(EB) :: KAP,KAP_OLD,SRC,GSUM,BX,BY,BZ,RAP,XUL,YUL,ZUL,F,CYZMAX
 INTEGER :: I,L,IT
 
+XU_LOC  = XU
 KAP_OLD = -1._EB
 CYZMAX  = MAX(MAXVAL(LC(:,LC_CY)),MAXVAL(LC(:,LC_CZ)))
 
@@ -6331,7 +7446,7 @@ I_LOOP: DO I = ISTART, IEND, ISTEP
    ! Cell intensity and downwind face intensities of all angles
 
    DO L=1,N_LANE
-      XUL     = XU(L)
+      XUL     = XU_LOC(L)
       YUL     = YF(L,I)
       ZUL     = ZF(L,I)
       BX      = AC(L,1,I)*LC(L,LC_FX)
@@ -6348,25 +7463,32 @@ I_LOOP: DO I = ISTART, IEND, ISTEP
    ! Redo the cell angle by angle if it needs the general formulas or if an intensity is negative
 
    IF (SPECIAL(I)) THEN
-      CALL RTE_GENERAL_CELL(.TRUE.,NM,IBND,NLIST,I,J,K,ISTEP,JSTEP,KSTEP,KAP,SRC,LC(:,LC_FX),LC(:,LC_FY),LC(:,LC_FZ), &
-                            XU,YF(:,I),ZF(:,I),DNEG,IL,ILC,XD,YD,ZD,ILUP(:,I))
+      CALL RTE_GENERAL_CELL(.TRUE.,IBND,NLIST,I,J,K,ISTEP,JSTEP,KSTEP,KAP,SRC,LC(:,LC_FX),LC(:,LC_FY),LC(:,LC_FZ), &
+                            XU_LOC,YF(:,I),ZF(:,I),DNEG,IL,IL_SLOT_LOC,IL_SOLID,WRITE_IL,ILC,XD,YD,ZD,ILUP(:,I))
    ELSEIF (MINVAL(DNEG)<0._EB) THEN
-      CALL RTE_GENERAL_CELL(.FALSE.,NM,IBND,NLIST,I,J,K,ISTEP,JSTEP,KSTEP,KAP,SRC,LC(:,LC_FX),LC(:,LC_FY),LC(:,LC_FZ), &
-                            XU,YF(:,I),ZF(:,I),DNEG,IL,ILC,XD,YD,ZD,ILUP(:,I))
+      CALL RTE_GENERAL_CELL(.FALSE.,IBND,NLIST,I,J,K,ISTEP,JSTEP,KSTEP,KAP,SRC,LC(:,LC_FX),LC(:,LC_FY),LC(:,LC_FZ), &
+                            XU_LOC,YF(:,I),ZF(:,I),DNEG,IL,IL_SLOT_LOC,IL_SOLID,WRITE_IL,ILC,XD,YD,ZD,ILUP(:,I))
    ENDIF
 
    GSUM = 0._EB
    DO L=1,N_LANE
       GSUM       = GSUM + LC(L,LC_W)*ILC(L)
-      XU(L)      = XD(L)
+      XU_LOC(L)  = XD(L)
       YF(L,I)    = YD(L)
       ZF(L,I)    = ZD(L)
       ILINE(L,I) = ILC(L)
       XLINE(L,I) = XD(L)
    ENDDO
-   UIID_L(I) = UIID_L(I) + GSUM
+   IF (ATOMIC_UIID) THEN
+      !$OMP ATOMIC UPDATE
+      UIID_L(I) = UIID_L(I) + GSUM
+   ELSE
+      UIID_L(I) = UIID_L(I) + GSUM
+   ENDIF
 
 ENDDO I_LOOP
+
+XU = XU_LOC
 
 END SUBROUTINE RTE_SWEEP_LINE
 
@@ -6419,27 +7541,30 @@ END SUBROUTINE RTE_THICK_WEIGHTS
 !> \param XD,YD,ZD Downwind face intensities
 !> \param ILUP Mean intensity of the upwind faces
 
-SUBROUTINE RTE_GENERAL_CELL(SPECIAL,NM,IBND,NLIST,I,J,K,ISTEP,JSTEP,KSTEP,KAP,SRC,FX,FY,FZ,XU,YU,ZU,DNEG,IL,ILC,XD,YD,ZD,ILUP)
+SUBROUTINE RTE_GENERAL_CELL(SPECIAL,IBND,NLIST,I,J,K,ISTEP,JSTEP,KSTEP,KAP,SRC,FX,FY,FZ,XU,YU,ZU,DNEG, &
+                            IL,IL_SLOT_LOC,IL_SOLID,WRITE_IL,ILC,XD,YD,ZD,ILUP)
 
 USE COMPLEX_GEOMETRY, ONLY : CC_CGSC,CC_SOLID,CC_IDCC,CC_IDCF
-LOGICAL, INTENT(IN) :: SPECIAL
-INTEGER, INTENT(IN) :: NM,IBND,NLIST(N_LANE),I,J,K,ISTEP,JSTEP,KSTEP
-REAL(EB), INTENT(IN) :: KAP,SRC
+LOGICAL, INTENT(IN) :: SPECIAL,WRITE_IL
+INTEGER, INTENT(IN) :: IBND,NLIST(N_LANE),I,J,K,ISTEP,JSTEP,KSTEP
+REAL(EB), INTENT(IN) :: KAP,SRC,IL_SOLID
 REAL(EB), INTENT(IN), DIMENSION(N_LANE) :: FX,FY,FZ,XU,YU,ZU,DNEG
-REAL(EB), INTENT(INOUT) :: IL(0:IBP1,0:JBP1,0:KBP1)
+REAL(EB), INTENT(INOUT) :: IL(0:IBP1,0:JBP1,0:KBP1),IL_SLOT_LOC(:,:)
 REAL(EB), INTENT(INOUT), DIMENSION(N_LANE) :: ILC,XD,YD,ZD,ILUP
 REAL(EB) :: ILV,ILXU,ILYU,ILZU,ILXD,ILYD,ILZD,AX,AY,AZ,VC,FWX,FWY,FWZ,FWXD,FWYD,FWZD,A_SUM,AIU_SUM,RAP,DLA(3)
 INTEGER :: L,N,IC,IWX,IWY,IWZ,NEG_ITER
 LOGICAL :: NEGATIVE_MASK(3),NEW_NEGATIVE,STEP_WEIGHTS,CUT_FACES,SOLID_CELL
-TYPE(RAD_MESH_WORK_TYPE), POINTER :: RW
 
-RW => RAD_MESH_WORK(NM)
 IWX = 0
 IWY = 0
 IWZ = 0
 STEP_WEIGHTS = RAD_DIFF_SCHEME==1
 CUT_FACES = .FALSE.
-ILV = IL(I,J,K)
+IF (WRITE_IL) THEN
+   ILV = IL(I,J,K)
+ELSE
+   ILV = IL_SOLID
+ENDIF
 
 ! Upwind obstruction faces of the cell. Solid cells keep their intensity. Cut cells take STEP weights.
 
@@ -6484,9 +7609,9 @@ LANE_LOOP: DO L=1,N_LANE
    FWZ  = FZ(L)
 
    IF (SPECIAL) THEN
-      IF (IWX>0) ILXU = RW%IL_SLOT(L,IWX)
-      IF (IWY>0) ILYU = RW%IL_SLOT(L,IWY)
-      IF (IWZ>0) ILZU = RW%IL_SLOT(L,IWZ)
+      IF (IWX>0) ILXU = IL_SLOT_LOC(L,IWX)
+      IF (IWY>0) ILYU = IL_SLOT_LOC(L,IWY)
+      IF (IWZ>0) ILZU = IL_SLOT_LOC(L,IWZ)
       IF (STEP_WEIGHTS) THEN
          FWX = 1._EB
          FWY = 1._EB
@@ -6573,7 +7698,7 @@ LANE_LOOP: DO L=1,N_LANE
 
 ENDDO LANE_LOOP
 
-IF (SPECIAL) IL(I,J,K) = ILV
+IF (SPECIAL .AND. WRITE_IL) IL(I,J,K) = ILV
 
 CONTAINS
 
@@ -6701,9 +7826,9 @@ ELSE                                          !CO2-H2O mixture
       SUM_KAPPA = 0._EB
    !Pressure-based absorption coefficient of the gray gases
    ELSE
-      SUM_KAPPA = 0._EB
-      DO NN = 0,4
-         SUM_KAPPA = SUM_KAPPA + WSGG_D_ARRAY(JWSGG,NN)*(MOL_RATIO**REAL(NN,EB))
+      SUM_KAPPA = WSGG_D_ARRAY(JWSGG,4)
+      DO NN = 3,0,-1
+         SUM_KAPPA = SUM_KAPPA*MOL_RATIO + WSGG_D_ARRAY(JWSGG,NN)
       ENDDO
    ENDIF
 ENDIF
@@ -6715,55 +7840,72 @@ END FUNCTION KAPPA_WSGG
 
 !> \brief Function to compute the temperature coefficient according to Bordbar et al. (2014)
 
-REAL(EB) RECURSIVE FUNCTION A_WSGG(TTMP,MOL_RATIO,JWSGG) RESULT(A_FUNC_RES)
+REAL(EB) FUNCTION A_WSGG(TTMP,MOL_RATIO,JWSGG)
 
 USE WSGG_ARRAYS
 INTEGER,INTENT(IN) :: JWSGG
-INTEGER :: MM,NN
+INTEGER :: JJ,MM,NN
 REAL(EB),INTENT(IN) :: MOL_RATIO,TTMP
-REAL(EB) :: TREF,SUM_A,SUM_B,SUM_C
+REAL(EB) :: TRAT,SUM_A,SUM_B,SUM_C
 
-TREF = 1200._EB ! Reference temperature
+TRAT = TTMP/1200._EB
 
-! Computing the temperature coefficient for the transparent windows
+! Computing the temperature coefficient for the transparent windows or gray gases
 
 IF (JWSGG==5) THEN
    SUM_A = 0._EB
-   DO MM=1,4
-      SUM_A = SUM_A + A_WSGG(TTMP,MOL_RATIO,MM)
-   ENDDO
-   A_FUNC_RES = 1._EB - SUM_A
-
-ELSE
-   ! Computing the temperature coefficient for the gray gases (within three intervals of molar ratio)
-
-   IF (MOL_RATIO < 0.01_EB) THEN               !Only CO2
-      ! Computing the polynomial
-      SUM_B = 0._EB
-      DO MM=0,4
-         SUM_B = SUM_B + WSGG_B1_ARRAY(JWSGG,MM)*(TTMP/TREF)**(REAL(MM,EB))
-      ENDDO
-
-   ELSEIF (MOL_RATIO > 4._EB) THEN               !Only H2O
-      ! Computing the polynomial
-      SUM_B = 0._EB
-      DO MM=0,4
-         SUM_B = SUM_B + WSGG_B2_ARRAY(JWSGG,MM)*(TTMP/TREF)**(REAL(MM,EB))
-      ENDDO
-
-   ELSE
-      !Computing the polynomials
-      SUM_B = 0._EB
-      DO MM=0,4
-         SUM_C = 0._EB
-         DO NN=0,4
-            SUM_C = SUM_C + WSGG_C_ARRAY(JWSGG,MM,NN)*MOL_RATIO**(REAL(NN,EB))
+   IF (MOL_RATIO < 0.01_EB) THEN
+      DO JJ=1,4
+         SUM_B = WSGG_B1_ARRAY(JJ,4)
+         DO MM=3,0,-1
+            SUM_B = SUM_B*TRAT + WSGG_B1_ARRAY(JJ,MM)
          ENDDO
-         SUM_B = SUM_B + SUM_C*(TTMP/TREF)**(REAL(MM,EB))
+         SUM_A = SUM_A + SUM_B
+      ENDDO
+   ELSEIF (MOL_RATIO > 4._EB) THEN
+      DO JJ=1,4
+         SUM_B = WSGG_B2_ARRAY(JJ,4)
+         DO MM=3,0,-1
+            SUM_B = SUM_B*TRAT + WSGG_B2_ARRAY(JJ,MM)
+         ENDDO
+         SUM_A = SUM_A + SUM_B
+      ENDDO
+   ELSE
+      DO JJ=1,4
+         SUM_B = 0._EB
+         DO MM=4,0,-1
+            SUM_C = WSGG_C_ARRAY(JJ,MM,4)
+            DO NN=3,0,-1
+               SUM_C = SUM_C*MOL_RATIO + WSGG_C_ARRAY(JJ,MM,NN)
+            ENDDO
+            SUM_B = SUM_B*TRAT + SUM_C
+         ENDDO
+         SUM_A = SUM_A + SUM_B
       ENDDO
    ENDIF
-   A_FUNC_RES = SUM_B
-
+   A_WSGG = 1._EB - SUM_A
+ELSE
+   IF (MOL_RATIO < 0.01_EB) THEN               !Only CO2
+      SUM_B = WSGG_B1_ARRAY(JWSGG,4)
+      DO MM=3,0,-1
+         SUM_B = SUM_B*TRAT + WSGG_B1_ARRAY(JWSGG,MM)
+      ENDDO
+   ELSEIF (MOL_RATIO > 4._EB) THEN               !Only H2O
+      SUM_B = WSGG_B2_ARRAY(JWSGG,4)
+      DO MM=3,0,-1
+         SUM_B = SUM_B*TRAT + WSGG_B2_ARRAY(JWSGG,MM)
+      ENDDO
+   ELSE
+      SUM_B = 0._EB
+      DO MM=4,0,-1
+         SUM_C = WSGG_C_ARRAY(JWSGG,MM,4)
+         DO NN=3,0,-1
+            SUM_C = SUM_C*MOL_RATIO + WSGG_C_ARRAY(JWSGG,MM,NN)
+         ENDDO
+         SUM_B = SUM_B*TRAT + SUM_C
+      ENDDO
+   ENDIF
+   A_WSGG = SUM_B
 ENDIF
 
 END FUNCTION A_WSGG

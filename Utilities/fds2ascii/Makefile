@@ -12,6 +12,12 @@ ifeq ($(shell echo "check_quotes"),"check_quotes")
   GIT_DATE := $(shell ..\..\Scripts\gitlog)
 else
 # linux/osx
+  UNAME_M := $(shell uname -m)
+  ifeq ($(UNAME_M),x86_64)
+    GNU_ARCH = -m64
+  else
+    GNU_ARCH =
+  endif
   GIT_HASH := $(shell git describe --long --dirty)
   GIT_DATE := $(shell git log -1 --format=%cd)
   BUILD_DATE := $(shell date "+%b %d, %Y  %T")
@@ -54,13 +60,13 @@ intel_win : exe       = fds2ascii_intel_win.exe
 intel_win : $(objwin)
 	$(FC) -o $(bin)/$(exe) $(objwin)
 
-gnu_linux : FFLAGS    = -O0 -m64 -ffree-form -frecord-marker=4  $(GITINFOGNU)
+gnu_linux : FFLAGS    = -O2 $(GNU_ARCH) -std=f2018 -ffree-form -frecord-marker=4 $(GITINFOGNU)
 gnu_linux : FC        = gfortran
 gnu_linux : exe       = fds2ascii_gnu_linux
 gnu_linux : $(obj)
 	$(FC) -o $(bin)/$(exe) $(obj)
 
-gnu_osx : FFLAGS    = -O0 -m64 -ffree-form -frecord-marker=4  $(GITINFOGNU)
+gnu_osx : FFLAGS    = -O2 $(GNU_ARCH) -std=f2018 -ffree-form -frecord-marker=4 $(GITINFOGNU)
 gnu_osx : FC        = gfortran
 gnu_osx : exe       = fds2ascii_gnu_osx
 gnu_osx : $(obj)

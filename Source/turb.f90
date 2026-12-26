@@ -498,6 +498,8 @@ S13 => WORK5
 S23 => WORK6
 SS  => WORK7
 
+!$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+!$OMP& PRIVATE(I,J,K,ONTHDIV,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -532,6 +534,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! second-order extrapolation to ghost cells
 
@@ -567,6 +570,7 @@ CALL TEST_FILTER(SHAT23,S23)
 
 ! calculate magnitude of test filtered strain rate
 
+!$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -579,6 +583,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! calculate the grid filtered stress tensor, beta
 
@@ -630,6 +635,7 @@ M12 => WORK4
 M13 => WORK5
 M23 => WORK6
 
+!$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K,TEMP_TERM)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -643,6 +649,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! calculate the Leonard term, Lij
 
@@ -663,6 +670,7 @@ MMHAT => TURB_WORK1
 ML    => TURB_WORK2
 MLHAT => TURB_WORK2
 
+!$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -676,6 +684,7 @@ DO K = 1,KBAR
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 ! extrapolate to ghost
 
@@ -687,6 +696,7 @@ CALL EX2G3D(MM,0._EB,1.E10_EB)
 WORK9=ML; CALL TEST_FILTER(MLHAT,WORK9)
 WORK9=MM; CALL TEST_FILTER(MMHAT,WORK9)
 
+!$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
@@ -708,6 +718,7 @@ DO K = 1,KBAR
       END DO
    END DO
 END DO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE VARDEN_DYNSMAG
 
@@ -816,19 +827,30 @@ L12 => TURB_WORK7
 L13 => TURB_WORK8
 L23 => TURB_WORK9
 
+!$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K,INV_RHOPHAT)
 DO K = 1,KBAR
    DO J = 1,JBAR
       DO I = 1,IBAR
-         INV_RHOPHAT = 1._EB/RHOPHAT(I,J,K)
-         L11(I,J,K) = RUU_HAT(I,J,K) - RU_HAT(I,J,K)*RU_HAT(I,J,K)*INV_RHOPHAT
-         L22(I,J,K) = RVV_HAT(I,J,K) - RV_HAT(I,J,K)*RV_HAT(I,J,K)*INV_RHOPHAT
-         L33(I,J,K) = RWW_HAT(I,J,K) - RW_HAT(I,J,K)*RW_HAT(I,J,K)*INV_RHOPHAT
-         L12(I,J,K) = RUV_HAT(I,J,K) - RU_HAT(I,J,K)*RV_HAT(I,J,K)*INV_RHOPHAT
-         L13(I,J,K) = RUW_HAT(I,J,K) - RU_HAT(I,J,K)*RW_HAT(I,J,K)*INV_RHOPHAT
-         L23(I,J,K) = RVW_HAT(I,J,K) - RV_HAT(I,J,K)*RW_HAT(I,J,K)*INV_RHOPHAT
+         IF (RHOPHAT(I,J,K)>TWENTY_EPSILON_EB) THEN
+            INV_RHOPHAT = 1._EB/RHOPHAT(I,J,K)
+            L11(I,J,K) = RUU_HAT(I,J,K) - RU_HAT(I,J,K)*RU_HAT(I,J,K)*INV_RHOPHAT
+            L22(I,J,K) = RVV_HAT(I,J,K) - RV_HAT(I,J,K)*RV_HAT(I,J,K)*INV_RHOPHAT
+            L33(I,J,K) = RWW_HAT(I,J,K) - RW_HAT(I,J,K)*RW_HAT(I,J,K)*INV_RHOPHAT
+            L12(I,J,K) = RUV_HAT(I,J,K) - RU_HAT(I,J,K)*RV_HAT(I,J,K)*INV_RHOPHAT
+            L13(I,J,K) = RUW_HAT(I,J,K) - RU_HAT(I,J,K)*RW_HAT(I,J,K)*INV_RHOPHAT
+            L23(I,J,K) = RVW_HAT(I,J,K) - RV_HAT(I,J,K)*RW_HAT(I,J,K)*INV_RHOPHAT
+         ELSE
+            L11(I,J,K) = 0._EB
+            L22(I,J,K) = 0._EB
+            L33(I,J,K) = 0._EB
+            L12(I,J,K) = 0._EB
+            L13(I,J,K) = 0._EB
+            L23(I,J,K) = 0._EB
+         ENDIF
       ENDDO
    ENDDO
 ENDDO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE CALC_VARDEN_LEONARD_TERM
 
@@ -960,119 +982,85 @@ SUBROUTINE TEST_FILTER(HAT,ORIG)
 
 REAL(EB), INTENT(IN) :: ORIG(0:IBP1,0:JBP1,0:KBP1)
 REAL(EB), INTENT(OUT) :: HAT(0:IBP1,0:JBP1,0:KBP1)
-INTEGER :: I, J, K, L, M, N
-REAL(EB), PARAMETER :: K1DM(3)=(/1.0_EB,1.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DM(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DM(I)*K1DM(J)*K1DM(K)/27._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DT(3)=(/1.0_EB,2.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DT(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DT(I)*K1DT(J)*K1DT(K)/64._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
-REAL(EB), PARAMETER :: K1DS(3)=(/1.0_EB,4.0_EB,1.0_EB/)
-REAL(EB), PARAMETER :: K3DS(-1:1,-1:1,-1:1)=RESHAPE((/(((K1DS(I)*K1DS(J)*K1DS(K)/216._EB,I=1,3),J=1,3),K=1,3)/),(/3,3,3/))
+INTEGER :: I, J, K
+REAL(EB) :: C0, SCALE, S_KM, S_K0, S_KP
 
-! Traverse bulk of mesh
-
-QUADRATURE_SELECT: SELECT CASE(TEST_FILTER_QUADRATURE)
-
-   CASE(TRAPEZOID_QUADRATURE) ! default
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DT(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
+SELECT CASE(TEST_FILTER_QUADRATURE)
    CASE(SIMPSON_QUADRATURE)
-
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DS(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
+      C0 = 4._EB
+      SCALE = 1._EB/216._EB
    CASE(MIDPOINT_QUADRATURE)
+      C0 = 1._EB
+      SCALE = 1._EB/27._EB
+   CASE DEFAULT
+      C0 = 2._EB
+      SCALE = 1._EB/64._EB
+END SELECT
 
-      !$OMP PARALLEL
-      !$OMP DO SCHEDULE(static)
-      DO K = 1,KBP1-1
-         DO J = 1,JBP1-1
-            DO I = 1,IBP1-1
-
-               ! Apply 3x3x3 Kernel; this is faster than elementwise array multiplication.
-               HAT(I,J,K) = 0._EB
-               DO N = -1,1
-                  DO M = -1,1
-                     DO L = -1,1
-                        HAT(I,J,K) = HAT(I,J,K) + ORIG(I+L,J+M,K+N) * K3DM(L,M,N)
-                     ENDDO
-                  ENDDO
-               ENDDO
-
-            ENDDO
-         ENDDO
-      ENDDO
-      !$OMP END DO
-      !$OMP END PARALLEL
-
-END SELECT QUADRATURE_SELECT
-
-! Traverse shell of mesh rather crudely.
-! Edges and corners are calculated several times.
+! Traverse bulk of mesh using factored 3x3x3 stencil and SIMD along I
 
 !$OMP PARALLEL
-!$OMP DO SCHEDULE(static)
-DO K = 0,KBP1
-   DO J = 0,JBP1
-      HAT(0,J,K) = 2._EB * HAT(0+1,J,K) - HAT(0+2,J,K)
-      HAT(IBP1,J,K) = 2._EB * HAT(IBP1-1,J,K) - HAT(IBP1-2,J,K)
+
+!$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J,K,S_KM,S_K0,S_KP)
+DO K = 1,KBP1-1
+   DO J = 1,JBP1-1
+      !$OMP SIMD PRIVATE(S_KM,S_K0,S_KP)
+      DO I = 1,IBP1-1
+         S_KM = (ORIG(I-1,J-1,K-1) + C0*ORIG(I,J-1,K-1) + ORIG(I+1,J-1,K-1)) &
+              + C0*(ORIG(I-1,J  ,K-1) + C0*ORIG(I,J  ,K-1) + ORIG(I+1,J  ,K-1)) &
+              +    (ORIG(I-1,J+1,K-1) + C0*ORIG(I,J+1,K-1) + ORIG(I+1,J+1,K-1))
+         S_K0 = (ORIG(I-1,J-1,K  ) + C0*ORIG(I,J-1,K  ) + ORIG(I+1,J-1,K  )) &
+              + C0*(ORIG(I-1,J  ,K  ) + C0*ORIG(I,J  ,K  ) + ORIG(I+1,J  ,K  )) &
+              +    (ORIG(I-1,J+1,K  ) + C0*ORIG(I,J+1,K  ) + ORIG(I+1,J+1,K  ))
+         S_KP = (ORIG(I-1,J-1,K+1) + C0*ORIG(I,J-1,K+1) + ORIG(I+1,J-1,K+1)) &
+              + C0*(ORIG(I-1,J  ,K+1) + C0*ORIG(I,J  ,K+1) + ORIG(I+1,J  ,K+1)) &
+              +    (ORIG(I-1,J+1,K+1) + C0*ORIG(I,J+1,K+1) + ORIG(I+1,J+1,K+1))
+         HAT(I,J,K) = (S_KM + C0*S_K0 + S_KP) * SCALE
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END DO
+
+! Traverse shell of mesh sequentially along each boundary axis (guard 2D/1-cell directions).
+
+!$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(J,K)
+DO K = 1,KBP1-1
+   DO J = 1,JBP1-1
+      IF (IBP1==2) THEN
+         HAT(0,J,K) = HAT(1,J,K)
+         HAT(IBP1,J,K) = HAT(1,J,K)
+      ELSE
+         HAT(0,J,K) = 2._EB * HAT(1,J,K) - HAT(2,J,K)
+         HAT(IBP1,J,K) = 2._EB * HAT(IBP1-1,J,K) - HAT(IBP1-2,J,K)
+      ENDIF
    END DO
 END DO
 !$OMP END DO
 
-!$OMP DO SCHEDULE(static)
-DO K = 0,KBP1
+!$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,K)
+DO K = 1,KBP1-1
    DO I = 0,IBP1
-      HAT(I,0,K) = 2._EB * HAT(I,0+1,K) - HAT(I,0+2,K)
-      HAT(I,JBP1,K) = 2._EB * HAT(I,JBP1-1,K) - HAT(I,JBP1-2,K)
+      IF (JBP1==2) THEN
+         HAT(I,0,K) = HAT(I,1,K)
+         HAT(I,JBP1,K) = HAT(I,1,K)
+      ELSE
+         HAT(I,0,K) = 2._EB * HAT(I,1,K) - HAT(I,2,K)
+         HAT(I,JBP1,K) = 2._EB * HAT(I,JBP1-1,K) - HAT(I,JBP1-2,K)
+      ENDIF
    END DO
 END DO
 !$OMP END DO
 
-!$OMP DO SCHEDULE(static)
+!$OMP DO COLLAPSE(2) SCHEDULE(STATIC) PRIVATE(I,J)
 DO J = 0,JBP1
    DO I = 0,IBP1
-      HAT(I,J,0) = 2._EB * HAT(I,J,0+1) - HAT(I,J,0+2)
-      HAT(I,J,KBP1) = 2._EB * HAT(I,J,KBP1-1) - HAT(I,J,KBP1-2)
+      IF (KBP1==2) THEN
+         HAT(I,J,0) = HAT(I,J,1)
+         HAT(I,J,KBP1) = HAT(I,J,1)
+      ELSE
+         HAT(I,J,0) = 2._EB * HAT(I,J,1) - HAT(I,J,2)
+         HAT(I,J,KBP1) = 2._EB * HAT(I,J,KBP1-1) - HAT(I,J,KBP1-2)
+      ENDIF
    END DO
 END DO
 !$OMP END DO
@@ -1113,7 +1101,7 @@ SUBROUTINE WALE_VISCOSITY(NU_T,G_IJ,DELTA)
 
 REAL(EB), INTENT(OUT) :: NU_T
 REAL(EB), INTENT(IN) :: G_IJ(3,3),DELTA
-REAL(EB) :: S_IJ(3,3),G2_IJ(3,3),SD_IJ(3,3),S2,SD2,TRACE_G2,DENOM
+REAL(EB) :: S_IJ(3,3),G2_IJ(3,3),SD_IJ(3,3),S2,SD2,TRACE_G2,DENOM,RT_S2,RT_SD2
 INTEGER :: I,J,K
 
 ! Compute strain and the square of the velocity gradient tensor.
@@ -1142,9 +1130,13 @@ DO J=1,3
    ENDDO
 ENDDO
 
-DENOM = S2**2.5_EB + SD2**1.25_EB
+S2 = MAX(0._EB,S2)
+SD2 = MAX(0._EB,SD2)
+RT_S2 = SQRT(S2)
+RT_SD2 = SQRT(SD2)
+DENOM = S2*S2*RT_S2 + SD2*SQRT(RT_SD2)
 IF (DENOM>TWENTY_EPSILON_EB) THEN
-   NU_T = (C_WALE*DELTA)**2 * SD2**1.5_EB / DENOM
+   NU_T = (C_WALE*DELTA)**2 * (SD2*RT_SD2) / DENOM
 ELSE
    NU_T = 0._EB
 ENDIF
@@ -1329,6 +1321,8 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
       ZZP=>ZZ
    ENDIF
 
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+   !$OMP& PRIVATE(I,J,K,RHOBAR,DUDX,DUDY,DUDZ,DZDX,DZDY,DZDZ,DX2,DY2,DZ2,KX)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=0,IBAR
@@ -1352,7 +1346,10 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+   !$OMP& PRIVATE(I,J,K,RHOBAR,DVDX,DVDY,DVDZ,DZDX,DZDY,DZDZ,DX2,DY2,DZ2,KY)
    DO K=1,KBAR
       DO J=0,JBAR
          DO I=1,IBAR
@@ -1376,7 +1373,10 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+   !$OMP& PRIVATE(I,J,K,RHOBAR,DWDX,DWDY,DWDZ,DZDX,DZDY,DZDZ,DX2,DY2,DZ2,KZ)
    DO K=0,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -1400,6 +1400,7 @@ SCALAR_FLUX_IF: IF (PRESENT(OPT_N)) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
 ELSE SCALAR_FLUX_IF
 
@@ -1423,6 +1424,8 @@ ELSE SCALAR_FLUX_IF
       RHOP=>RHO
    ENDIF
 
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+   !$OMP& PRIVATE(I,J,K,RHOBAR,CPBAR,DUDX,DUDY,DUDZ,DTDX,DTDY,DTDZ,DX2,DY2,DZ2,KX)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=0,IBAR
@@ -1451,7 +1454,10 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+   !$OMP& PRIVATE(I,J,K,RHOBAR,CPBAR,DVDX,DVDY,DVDZ,DTDX,DTDY,DTDZ,DX2,DY2,DZ2,KY)
    DO K=1,KBAR
       DO J=0,JBAR
          DO I=1,IBAR
@@ -1480,7 +1486,10 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
+   !$OMP PARALLEL DO COLLAPSE(2) SCHEDULE(STATIC) &
+   !$OMP& PRIVATE(I,J,K,RHOBAR,CPBAR,DWDX,DWDY,DWDZ,DTDX,DTDY,DTDZ,DX2,DY2,DZ2,KZ)
    DO K=0,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -1509,6 +1518,7 @@ ELSE SCALAR_FLUX_IF
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END PARALLEL DO
 
 ENDIF SCALAR_FLUX_IF
 
@@ -1585,7 +1595,11 @@ IF (ABS(NORM2(TT))<=TWENTY_EPSILON_EB) THEN
    IF (ABS(NN(1))>=TWENTY_EPSILON_EB .OR.  ABS(NN(2))>=TWENTY_EPSILON_EB) TT = (/NN(2),-NN(1),0._EB/)
    IF (ABS(NN(1))<=TWENTY_EPSILON_EB .AND. ABS(NN(2))<=TWENTY_EPSILON_EB) TT = (/NN(3),0._EB,-NN(1)/)
 ENDIF
-TT = TT/NORM2(TT) ! normalize to unit vector
+IF (NORM2(TT)>TWENTY_EPSILON_EB) THEN
+   TT = TT/NORM2(TT) ! normalize to unit vector
+ELSE
+   TT = E1
+ENDIF
 CALL CROSS_PRODUCT(SS,TT,NN) ! define the streamwise unit vector SS
 
 !! check unit normal vectors
@@ -2294,6 +2308,7 @@ DO KK=1,NX
       ENDDO
    ENDDO
 ENDDO
+CLOSE(FILE_NUM)
 
 ! subtract mean
 
@@ -2819,7 +2834,7 @@ INTEGER :: ifact(32),ntot,idim,np1,n,np2,m,ntwo,iif,idiv,iquot,irem,inon2,     &
     icase,ifmin,i1rng,i,j,k,np2hf,i2,i1max,i1,i3,j3,nwork,ifp2,ifp1,    &
     i2max,np1tw,ipar,k1,k2,mmax,lmax,l,kmin,kdif,kstep,k3,k4,np1hf,     &
     j1min,j1,j2min,j2max,j2,j2rng,j1max,j3max,jmin,jmax,iconj,nhalf,    &
-    imin,imax,nprev=0,np0=0
+    imin,imax,nprev,np0
 
 REAL(EB) :: data(2*nn(1)*nn(2)*nn(3)),tempr,tempi,u1r,u1i,u2r,u2i,u3r,         &
     u3i,u4r,u4i,t2r,t2i,t3r,t3i,t4r,t4i,sumr,sumi,oldsr,oldsi,         &
@@ -2828,6 +2843,8 @@ REAL(EB) :: data(2*nn(1)*nn(2)*nn(3)),tempr,tempi,u1r,u1i,u2r,u2i,u3r,         &
 REAL(EB), PARAMETER :: twopi=6.2831853071796, rthlf=0.70710678118655
 
 ! reshape data3 to 1D array
+nprev=0
+np0=0
 data=0._EB
 n=1
 do k=1,nn(3)

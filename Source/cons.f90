@@ -587,7 +587,7 @@ LOGICAL  :: UPDATE_DEVICES_AGAIN=.FALSE.
 
 REAL(EB) :: CHARACTERISTIC_CELL_SIZE=1.E6_EB  !< \f$ \min \left( \delta \xi \, \delta \eta \, \delta \zeta \right)^{1/3} \f$
 REAL(EB) :: MESH_SEPARATION_DISTANCE          !< Meshes separated if gap greater than min(0.001,0.05*CHARACTERISTIC_CELL_SIZE) (m)
-REAL(EB) :: NEIGHBOR_SEPARATION_DISTANCE=-1.  !< No message passing beyond 5*CHARACTERISTIC_CELL_SIZE (m)
+REAL(EB) :: NEIGHBOR_SEPARATION_DISTANCE=-1._EB !< No message passing beyond 5*CHARACTERISTIC_CELL_SIZE (m)
 REAL(EB) :: ALIGNMENT_TOLERANCE=0.001_EB      !< Maximum ratio of sizes of abutting grid cells
 
 ! Logical units and output file names
@@ -707,6 +707,17 @@ REAL(EB) :: CPU_TIME_START                          !< CPU_TIME when FDS starts
 
 INTEGER :: OPENMP_AVAILABLE_THREADS = 1         !< OpenMP parameter
 LOGICAL :: USE_OPENMP               = .FALSE.   !< OpenMP parameter
+
+! GPU / accelerator execution controls (Wave 2/3 backend hooks)
+
+LOGICAL :: USE_GPU                  = .TRUE.    !< Enable GPU acceleration when compiled backend is available
+INTEGER :: GPU_MIN_CELLS            = 4096      !< Minimum mesh cell count before dispatching work to GPU
+LOGICAL :: GPU_RADI_FP32            = .FALSE.   !< Allow single-precision FP32 FVM radiation sweep on GPU (opt-in)
+#ifdef WITH_OMP_TARGET
+LOGICAL :: OMP_TARGET_OFFLOAD       = .TRUE.    !< Enable OpenMP target offload when built with WITH_OMP_TARGET
+#else
+LOGICAL :: OMP_TARGET_OFFLOAD       = .FALSE.   !< Enable OpenMP target offload when built with WITH_OMP_TARGET
+#endif
 
 INTEGER :: N_FACE=0,N_GEOM=0
 

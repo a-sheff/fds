@@ -1,17 +1,17 @@
 #!/bin/bash
 
-# Decide compilers
-source ../Scripts/set_compilers.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-
-# PARSE OPTIONS FOR CLEAN LIBRARY BUILDS ####################################
-
-# Set FIREMODELS environment variable if it is not already exists.
+# Set FIREMODELS environment variable if it does not already exist.
 if [ -z "${FIREMODELS}" ]; then
-    export FIREMODELS="$(readlink -f "$(pwd)/../../../")"
-fi 
+    export FIREMODELS="$(cd "$REPO_ROOT/.." && pwd)"
+fi
 
 echo "FIREMODELS=$FIREMODELS"
+
+# Decide compilers (must run after or with FDS_BUILD_TARGET set)
+source "$SCRIPT_DIR/set_compilers.sh"
 
 clean_fds=false
 clean_hypre=false
@@ -63,7 +63,7 @@ ARG="${ARG#"${ARG%%[![:space:]]*}"}"
 
 if [ "$clean_fds" = true ]; then
     echo "Option --clean-fds is set."
-    rm *.o *.mod >& /dev/null
+    rm -f *.o *.mod *.obj *.air *.metallib 2>/dev/null
 fi
 
 if [ "$clean_hypre" = true ]; then
@@ -77,12 +77,12 @@ fi
 # FINISHED WITH CLEANING OPTIONS ###########################################
 
 
-if [ "$no_libs" == false ]; then
+if [ "$no_libs" = false ]; then
    # build hypre
-   source ../Scripts/HYPRE/build_hypre.sh confmake.sh $clean_hypre
+   source "$SCRIPT_DIR/HYPRE/build_hypre.sh" confmake.sh $clean_hypre
 
    # build sundials
-   source ../Scripts/SUNDIALS/build_sundials.sh confmake.sh $clean_sundials
+   source "$SCRIPT_DIR/SUNDIALS/build_sundials.sh" confmake.sh $clean_sundials
 else
    unset SUNDIALS_HOME
    unset HYPRE_HOME

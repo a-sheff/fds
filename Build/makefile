@@ -28,6 +28,7 @@ else
 # linux/osx
   IS_WINDOWS ?= 0
   SHELL:=/bin/bash
+  UNAME_S := $(shell uname -s 2>/dev/null)
   ifndef HOST_ARCH
     HOST_ARCH := $(shell uname -m)
   endif
@@ -87,7 +88,101 @@ GITINFOGNU=-cpp $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE_SAFE)\""
 GITINFOXLF=-qsuffix=cpp=f90 '-WF,-DGITHASH_PP=\"$(GIT_HASH)\",-DGITDATE_PP=\"$(GIT_DATE)\",-DBUILDDATE_PP=\"$(BUILD_DATE_XLF)\"'
 GITINFOPGI=-Mpreprocess $(GITINFO_BASE) -DBUILDDATE_PP=\""$(BUILD_DATE_SAFE)\""
 GFORTRAN_OPTIONS=
-LTO_FLAGS ?= -flto=auto
+USE_LTO ?= ON
+FDS_LTO ?= $(USE_LTO)
+ifeq ($(FDS_LTO),ON)
+  LTO_FLAGS ?= -flto=auto
+else
+  LTO_FLAGS ?=
+endif
+
+# Portable architecture flags
+ifneq ($(filter x86_64 amd64 AMD64,$(HOST_ARCH)),)
+  GNU_LINUX_ARCH ?= -march=x86-64-v3
+else
+  GNU_LINUX_ARCH ?=
+endif
+ifeq ($(UNAME_S),Darwin)
+  ifeq ($(HOST_ARCH),arm64)
+    OSX_ARM64_ARCH ?= -mcpu=apple-m1
+  else
+    OSX_ARM64_ARCH ?=
+  endif
+else
+  OSX_ARM64_ARCH ?=
+endif
+
+# Optional Apple Accelerate, Apple Metal GPU, and OpenMP Target offload hooks
+ifeq ($(UNAME_S),Darwin)
+  ifeq ($(HOST_ARCH),arm64)
+    WITH_METAL_GPU ?= $(or $(USE_METAL_GPU),ON)
+  else
+    WITH_METAL_GPU ?= $(or $(USE_METAL_GPU),OFF)
+  endif
+  WITH_ACCELERATE ?= $(or $(USE_ACCELERATE),ON)
+else
+  WITH_METAL_GPU ?= $(or $(USE_METAL_GPU),OFF)
+  WITH_ACCELERATE ?= $(or $(USE_ACCELERATE),OFF)
+endif
+WITH_OMP_TARGET ?= $(or $(USE_OMP_TARGET),OFF)
+OMP_TARGET_OFFLOAD_FLAGS ?=
+
+HAS_GPU_ACCEL_F90 := $(wildcard $(VPATH)/gpu_accel.f90)
+HAS_GPU_METAL_M := $(wildcard $(VPATH)/gpu_metal.m)
+HAS_GPU_METAL_K := $(wildcard $(VPATH)/gpu_metal_kernels.metal)
+ifeq ($(UNAME_S),Darwin)
+  HAS_XCRUN_METAL := $(shell xcrun --find metal 2>/dev/null)
+else
+  HAS_XCRUN_METAL :=
+endif
+
+METAL_ACTIVE := 0
+ifeq ($(WITH_METAL_GPU),ON)
+  ifeq ($(UNAME_S),Darwin)
+    ifeq ($(HOST_ARCH),arm64)
+      ifneq ($(and $(HAS_GPU_ACCEL_F90),$(HAS_GPU_METAL_M),$(HAS_XCRUN_METAL)),)
+        METAL_ACTIVE := 1
+        WITH_ACCELERATE := ON
+      endif
+    endif
+  endif
+endif
+
+FFLAGS_ACCEL =
+LFLAGS_ACCEL =
+ifeq ($(UNAME_S),Darwin)
+  ifeq ($(WITH_ACCELERATE),ON)
+    FFLAGS_ACCEL = -DWITH_ACCELERATE
+    LFLAGS_ACCEL = -framework Accelerate
+  endif
+endif
+
+FFLAGS_METAL =
+LFLAGS_METAL =
+OBJC_COMPL ?= clang
+OBJCFLAGS_REL ?= -O3 -fobjc-arc -mmacosx-version-min=13.0
+OBJCFLAGS_DB ?= -O0 -g -fobjc-arc -mmacosx-version-min=13.0
+OBJCFLAGS ?= $(OBJCFLAGS_REL)
+METAL_LIB_TARGET =
+METAL_OBJ =
+ifeq ($(METAL_ACTIVE),1)
+  FFLAGS_METAL = -DWITH_METAL_GPU
+  LFLAGS_METAL = -framework Metal -framework Foundation -lobjc
+  METAL_OBJ = gpu_metal.o
+  ifneq ($(HAS_GPU_METAL_K),)
+    METAL_LIB_TARGET = fds_metal_kernels.metallib
+  endif
+endif
+
+FFLAGS_OMP_TARGET =
+LFLAGS_OMP_TARGET =
+ifeq ($(WITH_OMP_TARGET),ON)
+  FFLAGS_OMP_TARGET = -DWITH_OMP_TARGET $(OMP_TARGET_OFFLOAD_FLAGS)
+  LFLAGS_OMP_TARGET = $(OMP_TARGET_OFFLOAD_FLAGS)
+endif
+
+GPU_ACCEL_OBJ = $(if $(HAS_GPU_ACCEL_F90),gpu_accel.o,)
+GPU_ACCEL_OBJ_WIN = $(if $(HAS_GPU_ACCEL_F90),gpu_accel.obj,)
 
 FFLAGSMKL =
 LFLAGSMKL_INTEL =
@@ -125,25 +220,25 @@ ifeq ($(shell echo "check_quotes"),"check_quotes")
   LFLAGSMKL_INTEL_OPENMP = $(COMMON_MKL_LIBS) "$(MKLLIBDIR)\mkl_intel_thread.lib"
 else
 # linux
-  FFLAGSMKL = -DWITH_MKL -I$(MKLROOT)/include
-  COMMON_MKL_LIBS = ${MKLLIBDIR}/libmkl_intel_lp64.a ${MKLLIBDIR}/libmkl_core.a -lpthread -lm -ldl
+  FFLAGSMKL = -DWITH_MKL -I"$(MKLROOT)/include"
+  COMMON_MKL_LIBS = "${MKLLIBDIR}/libmkl_intel_lp64.a" "${MKLLIBDIR}/libmkl_core.a" -lpthread -lm -ldl
 
   # impi_intel_linux targets
-  COMMON_MKL_INTEL_LIBS = ${COMMON_MKL_LIBS} ${MKLLIBDIR}/libmkl_blacs_intelmpi_lp64.a
-  LFLAGSMKL_INTEL = -Wl,--start-group ${COMMON_MKL_INTEL_LIBS} ${MKLLIBDIR}/libmkl_sequential.a -Wl,--end-group
-  LFLAGSMKL_INTEL_OPENMP = -Wl,--start-group ${COMMON_MKL_INTEL_LIBS} ${MKLLIBDIR}/libmkl_intel_thread.a -liomp5 -Wl,--end-group
+  COMMON_MKL_INTEL_LIBS = ${COMMON_MKL_LIBS} "${MKLLIBDIR}/libmkl_blacs_intelmpi_lp64.a"
+  LFLAGSMKL_INTEL = -Wl,--start-group ${COMMON_MKL_INTEL_LIBS} "${MKLLIBDIR}/libmkl_sequential.a" -Wl,--end-group
+  LFLAGSMKL_INTEL_OPENMP = -Wl,--start-group ${COMMON_MKL_INTEL_LIBS} "${MKLLIBDIR}/libmkl_intel_thread.a" -liomp5 -Wl,--end-group
 
   # ompi_gnu_linux targets
-  COMMON_MKL_GNU_LIBS = ${MKLLIBDIR}/libmkl_gf_lp64.a ${MKLLIBDIR}/libmkl_core.a ${MKLLIBDIR}/libmkl_blacs_openmpi_lp64.a -lpthread -lm -ldl
-  LFLAGSMKL_GNU_OPENMP = -Wl,--start-group ${COMMON_MKL_GNU_LIBS} ${MKLLIBDIR}/libmkl_gnu_thread.a -lgomp -Wl,--end-group
+  COMMON_MKL_GNU_LIBS = "${MKLLIBDIR}/libmkl_gf_lp64.a" "${MKLLIBDIR}/libmkl_core.a" "${MKLLIBDIR}/libmkl_blacs_openmpi_lp64.a" -lpthread -lm -ldl
+  LFLAGSMKL_GNU_OPENMP = -Wl,--start-group ${COMMON_MKL_GNU_LIBS} "${MKLLIBDIR}/libmkl_gnu_thread.a" -lgomp -Wl,--end-group
 
   # ompi_intel_linux target
-  LFLAGSMKL_OMPI_INTEL_LINUX = -Wl,--start-group ${COMMON_MKL_LIBS} ${MKLLIBDIR}/libmkl_sequential.a ${MKLLIBDIR}/libmkl_blacs_openmpi_lp64.a  -Wl,--end-group
+  LFLAGSMKL_OMPI_INTEL_LINUX = -Wl,--start-group ${COMMON_MKL_LIBS} "${MKLLIBDIR}/libmkl_sequential.a" "${MKLLIBDIR}/libmkl_blacs_openmpi_lp64.a"  -Wl,--end-group
 
   # ompi_gnu_osx and ompi_intel_osx targets
-  COMMON_MKL_CUSTOM_LIBS = ${COMMON_MKL_LIBS} ${MKLLIBDIR}/libmkl_blacs_custom_lp64.a
-  LFLAGSMKL_CUSTOM = ${COMMON_MKL_CUSTOM_LIBS} ${MKLLIBDIR}/libmkl_sequential.a
-  LFLAGSMKL_CUSTOM_OPENMP = ${COMMON_MKL_CUSTOM_LIBS} ${MKLLIBDIR}/libmkl_intel_thread.a
+  COMMON_MKL_CUSTOM_LIBS = ${COMMON_MKL_LIBS} "${MKLLIBDIR}/libmkl_blacs_custom_lp64.a"
+  LFLAGSMKL_CUSTOM = ${COMMON_MKL_CUSTOM_LIBS} "${MKLLIBDIR}/libmkl_sequential.a"
+  LFLAGSMKL_CUSTOM_OPENMP = ${COMMON_MKL_CUSTOM_LIBS} "${MKLLIBDIR}/libmkl_intel_thread.a"
  endif # OS test
 endif # MKLROOT test
 
@@ -151,8 +246,8 @@ endif # MKLROOT test
 ifdef SUNDIALS_HOME # This assumes the SUNDIALS library is available.
    FFLAGS_SUNDIALS = -DWITH_SUNDIALS ${SUNDIALS_INFO} -I"${SUNDIALS_HOME}/fortran"
    FFLAGS_SUNDIALS_WIN = -DWITH_SUNDIALS ${SUNDIALS_INFO} /I"${SUNDIALS_HOME}\fortran"
-   LFLAGS_SUNDIALS = ${SUNDIALS_HOME}/lib/libsundials_fcvode_mod.a ${SUNDIALS_HOME}/lib/libsundials_fnvecserial_mod.a ${SUNDIALS_HOME}/lib/libsundials_cvode.a ${SUNDIALS_HOME}/lib/libsundials_fcore_mod.a ${SUNDIALS_HOME}/lib/libsundials_core.a
-   LFLAGS_SUNDIALS_WIN = ${SUNDIALS_HOME}\lib\sundials_fcvode_mod_static.lib ${SUNDIALS_HOME}\lib\sundials_fnvecserial_mod_static.lib ${SUNDIALS_HOME}\lib\sundials_cvode_static.lib ${SUNDIALS_HOME}\lib\sundials_fcore_mod.lib ${SUNDIALS_HOME}\lib\sundials_core_static.lib /link  /NODEFAULTLIB:MSVCRTD /NODEFAULTLIB:libcmtd.lib
+   LFLAGS_SUNDIALS = "${SUNDIALS_HOME}/lib/libsundials_fcvode_mod.a" "${SUNDIALS_HOME}/lib/libsundials_fnvecserial_mod.a" "${SUNDIALS_HOME}/lib/libsundials_cvode.a" "${SUNDIALS_HOME}/lib/libsundials_fcore_mod.a" "${SUNDIALS_HOME}/lib/libsundials_core.a"
+   LFLAGS_SUNDIALS_WIN = "${SUNDIALS_HOME}\lib\sundials_fcvode_mod_static.lib" "${SUNDIALS_HOME}\lib\sundials_fnvecserial_mod_static.lib" "${SUNDIALS_HOME}\lib\sundials_cvode_static.lib" "${SUNDIALS_HOME}\lib\sundials_fcore_mod.lib" "${SUNDIALS_HOME}\lib\sundials_core_static.lib" /link  /NODEFAULTLIB:MSVCRTD /NODEFAULTLIB:libcmtd.lib
 endif
 
 ifdef HYPRE_HOME # This assumes the HYPRE library is available.
@@ -162,11 +257,13 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
    LFLAGS_HYPRE_WIN = "$(HYPRE_HOME)\lib\HYPRE.lib"
 endif
 
-obj_mpi = vers.o prec.o cons.o chem.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o smvv.o rcal.o turb.o soot.o \
+obj_mpi = vers.o prec.o cons.o $(GPU_ACCEL_OBJ) $(METAL_OBJ) chem.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o smvv.o rcal.o turb.o soot.o \
           pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
           wall.o fire.o velo.o pres.o init.o dump.o read.o divg.o main.o
 
-objwin_mpi = $(obj_mpi:.o=.obj)
+objwin_mpi = vers.obj prec.obj cons.obj $(GPU_ACCEL_OBJ_WIN) chem.obj prop.obj devc.obj type.obj data.obj mesh.obj func.obj gsmv.obj smvv.obj rcal.obj turb.obj soot.obj \
+             pois.obj geom.obj ccib.obj radi.obj part.obj vege.obj ctrl.obj hvac.obj mass.obj imkl.obj \
+             wall.obj fire.obj velo.obj pres.obj init.obj dump.obj read.obj divg.obj main.obj
 
 # General Purpose Rules
 
@@ -180,12 +277,18 @@ setup:
 setup_win:
 %.obj : %.mod
 
-.SUFFIXES: .f90 .o .obj
+.SUFFIXES: .f90 .m .o .obj
 
 .f90.o:
 	$(FCOMPL) -c $(FFLAGS) $<
 .f90.obj:
 	$(FCOMPL) -c $(FFLAGS) $<
+.m.o:
+	$(OBJC_COMPL) -c $(OBJCFLAGS) $< -o $@
+
+fds_metal_kernels.metallib: $(VPATH)/gpu_metal_kernels.metal
+	xcrun metal -fno-fast-math -c $< -o gpu_metal_kernels.air
+	xcrun metallib gpu_metal_kernels.air -o $@
 
 # Files which have OpenMP compiler directives are compiled using the FOPENMPFLAG and can be enabled/disabled on a per-file basis.
 
@@ -193,29 +296,45 @@ ccib.o: FFLAGS += $(FOPENMPFLAGS)
 divg.o: FFLAGS += $(FOPENMPFLAGS)
 fire.o: FFLAGS += $(FOPENMPFLAGS)
 func.o: FFLAGS += $(FOPENMPFLAGS)
+geom.o: FFLAGS += $(FOPENMPFLAGS)
+gsmv.o: FFLAGS += $(FOPENMPFLAGS)
+hvac.o: FFLAGS += $(FOPENMPFLAGS)
 mass.o: FFLAGS += $(FOPENMPFLAGS)
+part.o: FFLAGS += $(FOPENMPFLAGS)
 pois.o: FFLAGS += $(FOPENMPFLAGS)
 pres.o: FFLAGS += $(FOPENMPFLAGS)
+smvv.o: FFLAGS += $(FOPENMPFLAGS)
+soot.o: FFLAGS += $(FOPENMPFLAGS)
 turb.o: FFLAGS += $(FOPENMPFLAGS)
+vege.o: FFLAGS += $(FOPENMPFLAGS)
 velo.o: FFLAGS += $(FOPENMPFLAGS)
 rcal.o: FFLAGS += $(FOPENMPFLAGS)
 radi.o: FFLAGS += $(FOPENMPFLAGS)
 wall.o: FFLAGS += $(FOPENMPFLAGS)
 main.o: FFLAGS += $(FOPENMPFLAGS)
+gpu_accel.o: FFLAGS += $(FOPENMPFLAGS)
 
 ccib.obj: FFLAGS += $(FOPENMPFLAGS)
 divg.obj: FFLAGS += $(FOPENMPFLAGS)
 fire.obj: FFLAGS += $(FOPENMPFLAGS)
 func.obj: FFLAGS += $(FOPENMPFLAGS)
+geom.obj: FFLAGS += $(FOPENMPFLAGS)
+gsmv.obj: FFLAGS += $(FOPENMPFLAGS)
+hvac.obj: FFLAGS += $(FOPENMPFLAGS)
 mass.obj: FFLAGS += $(FOPENMPFLAGS)
+part.obj: FFLAGS += $(FOPENMPFLAGS)
 pois.obj: FFLAGS += $(FOPENMPFLAGS)
 pres.obj: FFLAGS += $(FOPENMPFLAGS)
+smvv.obj: FFLAGS += $(FOPENMPFLAGS)
+soot.obj: FFLAGS += $(FOPENMPFLAGS)
 turb.obj: FFLAGS += $(FOPENMPFLAGS)
+vege.obj: FFLAGS += $(FOPENMPFLAGS)
 velo.obj: FFLAGS += $(FOPENMPFLAGS)
 rcal.obj: FFLAGS += $(FOPENMPFLAGS)
 radi.obj: FFLAGS += $(FOPENMPFLAGS)
 wall.obj: FFLAGS += $(FOPENMPFLAGS)
 main.obj: FFLAGS += $(FOPENMPFLAGS)
+gpu_accel.obj: FFLAGS += $(FOPENMPFLAGS)
 
 # Windows Intel Fortran Compiler and Intel MPI
 #*** Note: the script, Build\Scripts\setup_intel_compilers.bat, must be run before running make with this target
@@ -393,62 +512,58 @@ ompi_intel_linux : setup $(obj_mpi)
 
 #*** GNU Compilers ***
 
-# Portable AVX2+FMA+BMI2 baseline for x86_64 Linux GNU Release builds
-ifneq ($(filter x86_64 amd64 AMD64,$(HOST_ARCH)),)
-  GNU_LINUX_ARCH ?= -march=x86-64-v3
-else
-  GNU_LINUX_ARCH ?=
-endif
-
-ompi_gnu_linux : FFLAGS = $(strip -O3 $(GNU_LINUX_ARCH) $(LTO_FLAGS) -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_linux : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_linux : FFLAGS = $(strip -O3 $(GNU_LINUX_ARCH) $(LTO_FLAGS) -fno-unsafe-math-optimizations -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(FFLAGS_OMP_TARGET)) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_gnu_linux : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_OMP_TARGET)
 ompi_gnu_linux : FCOMPL = $(COMP_FC)
 ompi_gnu_linux : FOPENMPFLAGS = -fopenmp
 ompi_gnu_linux : obj = fds_ompi_gnu_linux
 ompi_gnu_linux : setup $(obj_mpi)
 	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
 
-ompi_gnu_linux_db : FFLAGS = -O0 -std=f2018 -ggdb -finit-real=snan -finit-integer=-999999 -Wall -Werror -Wunused-parameter -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics -fbounds-check $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_linux_db : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_linux_db : FFLAGS = -O0 -std=f2018 -ggdb -finit-real=snan -finit-integer=-999999 -Wall -Werror -Wunused-parameter -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics -fbounds-check $(FFLAGS_OMP_TARGET) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_gnu_linux_db : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_OMP_TARGET)
 ompi_gnu_linux_db : FCOMPL = $(COMP_FC)
 ompi_gnu_linux_db : FOPENMPFLAGS = -fopenmp
 ompi_gnu_linux_db : obj = fds_ompi_gnu_linux_db
 ompi_gnu_linux_db : setup $(obj_mpi)
 	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
 
-ompi_gnu_linux_dv : FFLAGS = -O1 -fbacktrace -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_linux_dv : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_linux_dv : FFLAGS = -O1 -fbacktrace -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(FFLAGS_OMP_TARGET) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_gnu_linux_dv : LFLAGSMKL = $(LFLAGSMKL_GNU_OPENMP) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_OMP_TARGET)
 ompi_gnu_linux_dv : FCOMPL = $(COMP_FC)
 ompi_gnu_linux_dv : FOPENMPFLAGS = -fopenmp
 ompi_gnu_linux_dv : obj = fds_ompi_gnu_linux_dv
 ompi_gnu_linux_dv : setup $(obj_mpi)
 	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL)
 
-ompi_gnu_osx : FFLAGS = -O3 -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_osx : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_osx : FFLAGS = $(strip -O3 $(OSX_ARM64_ARCH) $(LTO_FLAGS) -fno-unsafe-math-optimizations -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(FFLAGS_ACCEL) $(FFLAGS_METAL) $(FFLAGS_OMP_TARGET)) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_gnu_osx : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_ACCEL) $(LFLAGS_METAL) $(LFLAGS_OMP_TARGET)
 ompi_gnu_osx : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
 ompi_gnu_osx : FCOMPL = $(COMP_FC)
 ompi_gnu_osx : FOPENMPFLAGS = -fopenmp
+ompi_gnu_osx : OBJCFLAGS = $(OBJCFLAGS_REL)
 ompi_gnu_osx : obj = fds_ompi_gnu_osx
-ompi_gnu_osx : setup $(obj_mpi)
+ompi_gnu_osx : setup $(obj_mpi) $(METAL_LIB_TARGET)
 	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL) $(LFLAGS)
 
-ompi_gnu_osx_db : FFLAGS = -O0 -std=f2018 -ggdb -Wall -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_osx_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_osx_db : FFLAGS = $(strip -O0 -std=f2018 -ggdb -Wall -Wcharacter-truncation -Wno-target-lifetime -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow -frecursive -ffpe-summary=none -fall-intrinsics $(FFLAGS_ACCEL) $(FFLAGS_METAL) $(FFLAGS_OMP_TARGET)) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_gnu_osx_db : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_ACCEL) $(LFLAGS_METAL) $(LFLAGS_OMP_TARGET)
 ompi_gnu_osx_db : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
 ompi_gnu_osx_db : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_db : FOPENMPFLAGS = -fopenmp
+ompi_gnu_osx_db : OBJCFLAGS = $(OBJCFLAGS_DB)
 ompi_gnu_osx_db : obj = fds_ompi_gnu_osx_db
-ompi_gnu_osx_db : setup $(obj_mpi)
+ompi_gnu_osx_db : setup $(obj_mpi) $(METAL_LIB_TARGET)
 	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL) $(LFLAGS)
 
-ompi_gnu_osx_dv : FFLAGS = -O1 -fbacktrace -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
-ompi_gnu_osx_dv : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS)
+ompi_gnu_osx_dv : FFLAGS = $(strip -O1 -fbacktrace -std=f2018 -frecursive -ffpe-summary=none -fall-intrinsics $(FFLAGS_ACCEL) $(FFLAGS_METAL) $(FFLAGS_OMP_TARGET)) $(GITINFOGNU) $(FFLAGSMKL) $(GFORTRAN_OPTIONS) $(FFLAGS_HYPRE) $(FFLAGS_SUNDIALS)
+ompi_gnu_osx_dv : LFLAGSMKL = $(LFLAGSMKL_CUSTOM) $(CLT_VERSION) $(LFLAGS_HYPRE) $(LFLAGS_SUNDIALS) $(LFLAGS_ACCEL) $(LFLAGS_METAL) $(LFLAGS_OMP_TARGET)
 ompi_gnu_osx_dv : LFLAGS = -static-libgfortran $(QUADMATH_OSX)
 ompi_gnu_osx_dv : FCOMPL = $(COMP_FC)
 ompi_gnu_osx_dv : FOPENMPFLAGS = -fopenmp
+ompi_gnu_osx_dv : OBJCFLAGS = $(OBJCFLAGS_REL)
 ompi_gnu_osx_dv : obj = fds_ompi_gnu_osx_dv
-ompi_gnu_osx_dv : setup $(obj_mpi)
+ompi_gnu_osx_dv : setup $(obj_mpi) $(METAL_LIB_TARGET)
 	$(FCOMPL) $(FFLAGS) $(FOPENMPFLAGS) -o $(obj) $(obj_mpi) $(LFLAGSMKL) $(LFLAGS)
 
 
@@ -459,6 +574,8 @@ vers.o : .git_hash_stamp
 prec.o :
 imkl.o :
 cons.o : prec.o
+gpu_accel.o : prec.o cons.o $(METAL_OBJ)
+gpu_metal.o : $(VPATH)/gpu_metal.m
 chem.o : cons.o func.o
 prop.o : prec.o
 devc.o : prec.o
@@ -471,10 +588,10 @@ gsmv.o : prec.o func.o cons.o mesh.o
 smvv.o : geom.o prec.o func.o cons.o data.o
 turb.o : prec.o func.o cons.o mesh.o
 soot.o : prec.o mesh.o cons.o func.o turb.o
-pois.o : prec.o cons.o
+pois.o : prec.o cons.o $(GPU_ACCEL_OBJ)
 geom.o : gsmv.o func.o prec.o cons.o type.o mesh.o turb.o imkl.o data.o
 ccib.o : gsmv.o func.o prec.o cons.o type.o mesh.o turb.o geom.o
-radi.o : func.o prec.o cons.o type.o mesh.o rcal.o geom.o ccib.o
+radi.o : func.o prec.o cons.o $(GPU_ACCEL_OBJ) type.o mesh.o rcal.o geom.o ccib.o
 part.o : func.o prec.o cons.o type.o mesh.o devc.o data.o geom.o soot.o ccib.o
 vege.o : func.o prec.o cons.o type.o mesh.o geom.o
 ctrl.o : prec.o cons.o type.o mesh.o func.o
@@ -483,17 +600,18 @@ mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o
 wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o
 fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o
 velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o
-pres.o : func.o prec.o cons.o type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o
+pres.o : func.o prec.o cons.o $(GPU_ACCEL_OBJ) type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o
 init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o
 dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o
 read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o turb.o
 divg.o : func.o prec.o cons.o type.o mesh.o mass.o ccib.o
-main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o
+main.o : vers.o func.o prec.o cons.o $(GPU_ACCEL_OBJ) type.o mesh.o devc.o smvv.o mass.o divg.o velo.o wall.o fire.o radi.o part.o vege.o dump.o read.o init.o pres.o pois.o ctrl.o turb.o hvac.o data.o geom.o ccib.o soot.o prop.o chem.o
 
 vers.obj : .git_hash_stamp
 prec.obj :
 imkl.obj :
 cons.obj : prec.obj
+gpu_accel.obj : prec.obj cons.obj
 chem.obj : cons.obj func.obj
 prop.obj : prec.obj
 devc.obj : prec.obj
@@ -506,10 +624,10 @@ gsmv.obj : prec.obj func.obj cons.obj mesh.obj
 smvv.obj : geom.obj prec.obj func.obj cons.obj data.obj
 turb.obj : prec.obj func.obj cons.obj mesh.obj
 soot.obj : prec.obj mesh.obj cons.obj func.obj turb.obj
-pois.obj : prec.obj cons.obj
+pois.obj : prec.obj cons.obj $(GPU_ACCEL_OBJ_WIN)
 geom.obj : gsmv.obj func.obj prec.obj cons.obj type.obj mesh.obj turb.obj imkl.obj data.obj
 ccib.obj : gsmv.obj func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj
-radi.obj : func.obj prec.obj cons.obj type.obj mesh.obj rcal.obj geom.obj ccib.obj
+radi.obj : func.obj prec.obj cons.obj $(GPU_ACCEL_OBJ_WIN) type.obj mesh.obj rcal.obj geom.obj ccib.obj
 part.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj data.obj geom.obj soot.obj ccib.obj
 vege.obj : func.obj prec.obj cons.obj type.obj mesh.obj geom.obj
 ctrl.obj : prec.obj cons.obj type.obj mesh.obj func.obj
@@ -518,18 +636,18 @@ mass.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj soot.obj geom.o
 wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj
 fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj
 velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj
-pres.obj : func.obj prec.obj cons.obj type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj
+pres.obj : func.obj prec.obj cons.obj $(GPU_ACCEL_OBJ_WIN) type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj
 init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj
 dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj
 read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj turb.obj
 divg.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj ccib.obj
-main.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj
+main.obj : vers.obj func.obj prec.obj cons.obj $(GPU_ACCEL_OBJ_WIN) type.obj mesh.obj devc.obj smvv.obj mass.obj divg.obj velo.obj wall.obj fire.obj radi.obj part.obj vege.obj dump.obj read.obj init.obj pres.obj pois.obj ctrl.obj turb.obj hvac.obj data.obj geom.obj ccib.obj soot.obj prop.obj chem.obj
 
 #*** Clean Target to remove Object and Module files ***
 
 .PHONY : clean
 clean:
-	-rm -f *.o *.mod *.obj
+	-rm -f *.o *.mod *.obj *.air *.metallib
 
 .PHONY : winclean
 winclean:

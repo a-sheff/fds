@@ -72,7 +72,7 @@ ompi_intel_osx: obj = test_mpi
 ompi_intel_osx: $(obj_mpi)
 	$(FCOMPL) -o $(obj) $(FFLAGS) $(LFLAGS) $(obj_mpi)
 
-ompi_gnu_osx: FFLAGS = -m64 -O2
+ompi_gnu_osx: FFLAGS = -O2
 ompi_gnu_osx: LFLAGS =
 ompi_gnu_osx: FCOMPL = mpifort
 ompi_gnu_osx: obj = test_mpi
