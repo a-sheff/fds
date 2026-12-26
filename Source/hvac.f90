@@ -41,6 +41,7 @@ INTEGER :: ITER_MAX=10  !< Maximum allowed solver iterations
 INTEGER :: ITER_MAX_QFAN=30 !< Maximum allowed solver iterations for QFAN
 LOGICAL :: DUCT_NODE_INIT  !< Flag indicating duct nodes have been initialized
 LOGICAL :: INITIALIZED_HVAC_MASS_TRANSPORT=.FALSE. !< Flag indicating DUCTs with N_CELLS>0 have been initialized
+LOGICAL :: RESTART_PSUM_INITIALIZED=.FALSE. !< Flag indicating restart PSUM has been reconstructed across all ranks
 LOGICAL :: TRANSPORT_PARTICLES !< Flag indicating particles should be transferred across a localized leak path
 
 PUBLIC HVAC_CALC,READ_HVAC,PROC_HVAC,HVAC_BC_IN,COLLAPSE_HVAC_BC,SET_INIT_HVAC,INIT_DUCT_NODE,LEAKAGE_HVAC
@@ -2358,12 +2359,14 @@ DO IPZ = 1,N_ZONE
    ROOT = FIND_CONNECTED_ZONE_ROOT(IPZ)
    DPSTAR(IPZ)   = P_ZONE(IPZ)%DPSTAR * DT_HV
    PSUM_TOT(IPZ) = COMP_PSUM(ROOT)
-   DO NN = 1,PZ%N_DUCTNODES
-      DN=>DUCTNODE(PZ%NODE_INDEX(NN))
-      DU=>DUCT(DN%DUCT_INDEX(1))
-      COMP_DPSTAR(ROOT) = COMP_DPSTAR(ROOT) - DN%DIR(1) * DU%AREA * DU%VEL(OLD) * DT_HV/PSUM_TOT(IPZ)
-      IF (DU%FIXED) COMP_DPSTAR(ROOT) = COMP_DPSTAR(ROOT) + DN%DIR(1) * DU%AREA * DU%VEL(NEW) * DT_HV/PSUM_TOT(IPZ)
-   ENDDO
+   IF (PSUM_TOT(IPZ) > TWENTY_EPSILON_EB) THEN
+      DO NN = 1,PZ%N_DUCTNODES
+         DN=>DUCTNODE(PZ%NODE_INDEX(NN))
+         DU=>DUCT(DN%DUCT_INDEX(1))
+         COMP_DPSTAR(ROOT) = COMP_DPSTAR(ROOT) - DN%DIR(1) * DU%AREA * DU%VEL(OLD) * DT_HV/PSUM_TOT(IPZ)
+         IF (DU%FIXED) COMP_DPSTAR(ROOT) = COMP_DPSTAR(ROOT) + DN%DIR(1) * DU%AREA * DU%VEL(NEW) * DT_HV/PSUM_TOT(IPZ)
+      ENDDO
+   ENDIF
 ENDDO
 
 DO IPZ = 1,N_ZONE
@@ -2476,31 +2479,35 @@ DUCT_LOOP: DO ND = 1, NE%N_DUCTS
       IF (DN%LEAKAGE .AND. .NOT. DN%AMBIENT) THEN
          !IF (HVAC_LOCAL_PRESSURE) &
          !   LHS(ARRAYLOC1,ARRAYLOC1) = LHS(ARRAYLOC1,ARRAYLOC1)-DN%DIR(1)*DU%AREA/(DU%LENGTH*GAMMA*NODE_AREA_EX(DU%NODE_INDEX(1)))
-         PZ => P_ZONE(DN%ZONE_INDEX)
-         DO NN=1,PZ%N_DUCTNODES
-            DN2=>DUCTNODE(PZ%NODE_INDEX(NN))
-            DU2=>DUCT(DN2%DUCT_INDEX(1))
-            IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
-            ARRAYLOC2 = NE%MATRIX_INDEX(DN2%DUCT_INDEX(1))
-            IF (ARRAYLOC2 /= ARRAYLOC1) HVAC_DUCT_BLOCK_DIAG = .FALSE.
-            LHS(ARRAYLOC1,ARRAYLOC2) = LHS(ARRAYLOC1,ARRAYLOC2) - DN2%DIR(1)*DU2%AREA*DT_HV**2 / &
-                                       (PSUM_TOT(DN%ZONE_INDEX)*DU%RHO_D*DU%LENGTH)
-         ENDDO
+         IF (PSUM_TOT(DN%ZONE_INDEX) > TWENTY_EPSILON_EB) THEN
+            PZ => P_ZONE(DN%ZONE_INDEX)
+            DO NN=1,PZ%N_DUCTNODES
+               DN2=>DUCTNODE(PZ%NODE_INDEX(NN))
+               DU2=>DUCT(DN2%DUCT_INDEX(1))
+               IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
+               ARRAYLOC2 = NE%MATRIX_INDEX(DN2%DUCT_INDEX(1))
+               IF (ARRAYLOC2 /= ARRAYLOC1) HVAC_DUCT_BLOCK_DIAG = .FALSE.
+               LHS(ARRAYLOC1,ARRAYLOC2) = LHS(ARRAYLOC1,ARRAYLOC2) - DN2%DIR(1)*DU2%AREA*DT_HV**2 / &
+                                          (PSUM_TOT(DN%ZONE_INDEX)*DU%RHO_D*DU%LENGTH)
+            ENDDO
+         ENDIF
       ENDIF
    ELSE
       IF (HVAC_LOCAL_PRESSURE) &
          LHS(ARRAYLOC1,ARRAYLOC1) = LHS(ARRAYLOC1,ARRAYLOC1) - DN%DIR(1)*DU%AREA/(DU%LENGTH*GAMMA*NODE_AREA_EX(DU%NODE_INDEX(1)))
       IF (DN%ZONE_INDEX >0) THEN
-         PZ => P_ZONE(DN%ZONE_INDEX)
-         DO NN=1,PZ%N_DUCTNODES
-            DN2=>DUCTNODE(PZ%NODE_INDEX(NN))
-            DU2=>DUCT(DN2%DUCT_INDEX(1))
-            IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
-            ARRAYLOC2 = NE%MATRIX_INDEX(DN2%DUCT_INDEX(1))
-            IF (ARRAYLOC2 /= ARRAYLOC1) HVAC_DUCT_BLOCK_DIAG = .FALSE.
-            LHS(ARRAYLOC1,ARRAYLOC2) = LHS(ARRAYLOC1,ARRAYLOC2) - DN2%DIR(1)*DU2%AREA*DT_HV**2 / &
-                                       (PSUM_TOT(DN%ZONE_INDEX)*DU%RHO_D*DU%LENGTH)
-         ENDDO
+         IF (PSUM_TOT(DN%ZONE_INDEX) > TWENTY_EPSILON_EB) THEN
+            PZ => P_ZONE(DN%ZONE_INDEX)
+            DO NN=1,PZ%N_DUCTNODES
+               DN2=>DUCTNODE(PZ%NODE_INDEX(NN))
+               DU2=>DUCT(DN2%DUCT_INDEX(1))
+               IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
+               ARRAYLOC2 = NE%MATRIX_INDEX(DN2%DUCT_INDEX(1))
+               IF (ARRAYLOC2 /= ARRAYLOC1) HVAC_DUCT_BLOCK_DIAG = .FALSE.
+               LHS(ARRAYLOC1,ARRAYLOC2) = LHS(ARRAYLOC1,ARRAYLOC2) - DN2%DIR(1)*DU2%AREA*DT_HV**2 / &
+                                          (PSUM_TOT(DN%ZONE_INDEX)*DU%RHO_D*DU%LENGTH)
+            ENDDO
+         ENDIF
       ENDIF
    ENDIF
    DN=>DUCTNODE(DU%NODE_INDEX(2))
@@ -2512,31 +2519,35 @@ DUCT_LOOP: DO ND = 1, NE%N_DUCTS
       IF (DN%LEAKAGE .AND. .NOT. DN%AMBIENT) THEN
          !IF (HVAC_LOCAL_PRESSURE) &
          !   LHS(ARRAYLOC1,ARRAYLOC1) = LHS(ARRAYLOC1,ARRAYLOC1)+DN%DIR(1)*DU%AREA/(DU%LENGTH*GAMMA*NODE_AREA_EX(DU%NODE_INDEX(2)))
-         PZ => P_ZONE(DN%ZONE_INDEX)
-         DO NN=1,PZ%N_DUCTNODES
-            DN2=>DUCTNODE(PZ%NODE_INDEX(NN))
-            DU2=>DUCT(DN2%DUCT_INDEX(1))
-            IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
-            ARRAYLOC2 = NE%MATRIX_INDEX(DN2%DUCT_INDEX(1))
-            IF (ARRAYLOC2 /= ARRAYLOC1) HVAC_DUCT_BLOCK_DIAG = .FALSE.
-            LHS(ARRAYLOC1,ARRAYLOC2) = LHS(ARRAYLOC1,ARRAYLOC2) + DN2%DIR(1)*DU2%AREA*DT_HV**2 / &
-                                       (PSUM_TOT(DN%ZONE_INDEX)*DU%RHO_D*DU%LENGTH)
-         ENDDO
+         IF (PSUM_TOT(DN%ZONE_INDEX) > TWENTY_EPSILON_EB) THEN
+            PZ => P_ZONE(DN%ZONE_INDEX)
+            DO NN=1,PZ%N_DUCTNODES
+               DN2=>DUCTNODE(PZ%NODE_INDEX(NN))
+               DU2=>DUCT(DN2%DUCT_INDEX(1))
+               IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
+               ARRAYLOC2 = NE%MATRIX_INDEX(DN2%DUCT_INDEX(1))
+               IF (ARRAYLOC2 /= ARRAYLOC1) HVAC_DUCT_BLOCK_DIAG = .FALSE.
+               LHS(ARRAYLOC1,ARRAYLOC2) = LHS(ARRAYLOC1,ARRAYLOC2) + DN2%DIR(1)*DU2%AREA*DT_HV**2 / &
+                                          (PSUM_TOT(DN%ZONE_INDEX)*DU%RHO_D*DU%LENGTH)
+            ENDDO
+         ENDIF
       ENDIF
    ELSE
       IF (HVAC_LOCAL_PRESSURE) &
          LHS(ARRAYLOC1,ARRAYLOC1) = LHS(ARRAYLOC1,ARRAYLOC1) + DN%DIR(1)*DU%AREA/(DU%LENGTH*GAMMA*NODE_AREA_EX(DU%NODE_INDEX(2)))
       IF (DN%ZONE_INDEX >0) THEN
-         PZ => P_ZONE(DN%ZONE_INDEX)
-         DO NN=1,PZ%N_DUCTNODES
-            DN2=>DUCTNODE(PZ%NODE_INDEX(NN))
-            DU2=>DUCT(DN2%DUCT_INDEX(1))
-            IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
-            ARRAYLOC2 = NE%MATRIX_INDEX(DN2%DUCT_INDEX(1))
-            IF (ARRAYLOC2 /= ARRAYLOC1) HVAC_DUCT_BLOCK_DIAG = .FALSE.
-            LHS(ARRAYLOC1,ARRAYLOC2) = LHS(ARRAYLOC1,ARRAYLOC2) + DN2%DIR(1)*DU2%AREA*DT_HV**2 / &
-                                       (PSUM_TOT(DN%ZONE_INDEX)*DU%RHO_D*DU%LENGTH)
-         ENDDO
+         IF (PSUM_TOT(DN%ZONE_INDEX) > TWENTY_EPSILON_EB) THEN
+            PZ => P_ZONE(DN%ZONE_INDEX)
+            DO NN=1,PZ%N_DUCTNODES
+               DN2=>DUCTNODE(PZ%NODE_INDEX(NN))
+               DU2=>DUCT(DN2%DUCT_INDEX(1))
+               IF (DU2%AREA < TWENTY_EPSILON_EB .OR. DU2%FIXED) CYCLE
+               ARRAYLOC2 = NE%MATRIX_INDEX(DN2%DUCT_INDEX(1))
+               IF (ARRAYLOC2 /= ARRAYLOC1) HVAC_DUCT_BLOCK_DIAG = .FALSE.
+               LHS(ARRAYLOC1,ARRAYLOC2) = LHS(ARRAYLOC1,ARRAYLOC2) + DN2%DIR(1)*DU2%AREA*DT_HV**2 / &
+                                          (PSUM_TOT(DN%ZONE_INDEX)*DU%RHO_D*DU%LENGTH)
+            ENDDO
+         ENDIF
       ENDIF
    ENDIF
 ENDDO DUCT_LOOP
@@ -2674,7 +2685,7 @@ SUBROUTINE HVAC_BC_IN(NM)
 
 USE PHYSICAL_FUNCTIONS, ONLY: GET_ENTHALPY
 USE COMPLEX_GEOMETRY, ONLY: CC_FGSC, CC_SOLID
-USE GLOBAL_CONSTANTS, ONLY: N_TRACKED_SPECIES,PREDICTOR,NULL_BOUNDARY,T_USED
+USE GLOBAL_CONSTANTS, ONLY: N_TRACKED_SPECIES,PREDICTOR,NULL_BOUNDARY,T_USED,RESTART,N_ZONE
 INTEGER, INTENT(IN) :: NM
 INTEGER :: II,JJ,KK,IW,IOR,IZ1,IZ2,ICF
 INTEGER, POINTER :: NODE_INDEX,VENT_INDEX
@@ -2690,6 +2701,11 @@ TYPE (BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE (BOUNDARY_COORD_TYPE), POINTER :: BC
 
 TNOW=CURRENT_TIME()
+
+IF (RESTART .AND. N_ZONE > 0 .AND. .NOT.RESTART_PSUM_INITIALIZED) THEN
+   RESTART_PSUM_INITIALIZED = .TRUE.
+   CALL INIT_RESTART_PSUM
+ENDIF
 
 CALL POINT_TO_MESH(NM)
 ERROR_FLAG = .FALSE.
@@ -3731,7 +3747,7 @@ USE GLOBAL_CONSTANTS, ONLY: N_DUCTNODES,N_DUCTS,HVAC_MASS_TRANSPORT_CELL_L,N_TRA
                             RESTART,NEW
 REAL(EB) :: TNOW !< Current CPU time (s) used in computing length of time spent in HVAC routines.
 REAL(EB) :: XYZ1(3), XYZ2(3)
-INTEGER:: ND,NN,NW,NC
+INTEGER :: ND,NN,NW,NC,IPZ
 TYPE(DUCTNODE_TYPE), POINTER :: DN,DN2
 TYPE(DUCT_TYPE), POINTER :: DU
 
@@ -3815,9 +3831,126 @@ ENDDO
 IF (RESTART) INITIALIZED_HVAC_MASS_TRANSPORT = .TRUE.
 IF (N_ZONE>0 .AND. .NOT. ALLOCATED(PSUM_TOT)) ALLOCATE(PSUM_TOT(N_ZONE))
 
+! On RESTART, HVAC_CALC executes on the first predictor step before DIVERGENCE_PART_1 updates P_ZONE%DPSTAR.
+IF (RESTART .AND. N_ZONE > 0) THEN
+   DO IPZ = 1, N_ZONE
+      P_ZONE(IPZ)%DPSTAR = MESHES(1)%D_PBAR_DT(IPZ)
+   ENDDO
+ENDIF
+
 T_USED(13)=T_USED(13)+CURRENT_TIME()-TNOW
 
 END SUBROUTINE SET_INIT_HVAC
+
+
+!> \brief Reconstructs pressure-zone compressibility integrals PSUM across all MPI ranks after RESTART.
+!> \details On RESTART, HVAC_CALC runs on the first predictor step before DIVERGENCE_PART_1 recomputes PSUM.
+
+SUBROUTINE INIT_RESTART_PSUM
+
+USE MPI_F08
+USE GLOBAL_CONSTANTS, ONLY: N_TRACKED_SPECIES,N_ZONE,PSUM,GM1OG,CONSTANT_SPECIFIC_HEAT_RATIO,N_MPI_PROCESSES,&
+                            LOWER_MESH_INDEX,UPPER_MESH_INDEX,CC_IBM,SOLID_PHASE_ONLY,STRATIFICATION,P_INF,&
+                            I_RAMP_P0_Z,KAXIS
+USE PHYSICAL_FUNCTIONS, ONLY: GET_SPECIFIC_HEAT
+USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
+USE COMPLEX_GEOMETRY, ONLY: CC_CGSC,CC_SOLID,CC_CUTCFE,CC_IDCC
+INTEGER :: NM_Z,I_Z,J_Z,K_Z,IPZ,IC_Z,JCC,IG_Z,ICV_Z,IERR
+LOGICAL :: USE_CC_MESH,USE_CV_STATE
+REAL(EB) :: VC,R_PBAR_LOC,RTRM_LOC,CP_LOC,P0_CC,P_BAR_CV,Z_CV,RHO_CC,TMP_CC,ZZ_GET(1:N_TRACKED_SPECIES)
+TYPE(MESH_TYPE), POINTER :: M_Z
+TYPE(CC_CUTCELL_TYPE), POINTER :: CC_Z
+
+IF (SOLID_PHASE_ONLY .OR. N_ZONE < 1) RETURN
+IF (.NOT.ALLOCATED(PSUM)) RETURN
+
+PSUM(1:N_ZONE) = 0._EB
+
+MESH_LOOP: DO NM_Z = LOWER_MESH_INDEX, UPPER_MESH_INDEX
+   M_Z => MESHES(NM_Z)
+   USE_CC_MESH = .FALSE.
+   IF (CC_IBM) THEN
+      IF (ALLOCATED(M_Z%CCVAR) .AND. ALLOCATED(M_Z%CUT_CELL)) USE_CC_MESH = .TRUE.
+   ENDIF
+   DO K_Z = 1, M_Z%KBAR
+      DO J_Z = 1, M_Z%JBAR
+         DO I_Z = 1, M_Z%IBAR
+            IF (M_Z%INTERPOLATED_MESH(I_Z,J_Z,K_Z) > 0) CYCLE
+            IPZ = M_Z%PRESSURE_ZONE(I_Z,J_Z,K_Z)
+            IF (IPZ < 1 .OR. IPZ > N_ZONE) CYCLE
+            IF (M_Z%CELL(M_Z%CELL_INDEX(I_Z,J_Z,K_Z))%SOLID) CYCLE
+            VC = M_Z%DX(I_Z)*M_Z%RC(I_Z)*M_Z%DY(J_Z)*M_Z%DZ(K_Z)
+            IF (USE_CC_MESH) THEN
+               IF (M_Z%CCVAR(I_Z,J_Z,K_Z,CC_CGSC) == CC_SOLID) THEN
+                  CYCLE
+               ELSEIF (M_Z%CCVAR(I_Z,J_Z,K_Z,CC_CGSC) == CC_CUTCFE) THEN
+                  IC_Z = M_Z%CCVAR(I_Z,J_Z,K_Z,CC_IDCC)
+                  IF (IC_Z >= 1 .AND. IC_Z <= SIZE(M_Z%CUT_CELL)) THEN
+                     CC_Z => M_Z%CUT_CELL(IC_Z)
+                     IF (ALLOCATED(CC_Z%IG) .AND. ALLOCATED(CC_Z%UNKZ)) THEN
+                        DO JCC = 1, CC_Z%NCELL
+                           IG_Z = CC_Z%IG(JCC)
+                           IF (IG_Z < 1 .OR. CC_Z%UNKZ(JCC) < 1) CYCLE
+                           P0_CC = P_INF
+                           IF (STRATIFICATION) THEN
+                              Z_CV = CC_Z%XYZCEN(KAXIS,JCC)
+                              IF (ALLOCATED(CC_Z%ICV)) THEN
+                                 ICV_Z = CC_Z%ICV(JCC)
+                                 IF (ICV_Z >= 1) THEN
+                                    IF (ALLOCATED(M_Z%FV%CV%XBAR_CV)) THEN
+                                       IF (ICV_Z <= SIZE(M_Z%FV%CV%XBAR_CV,2)) Z_CV = M_Z%FV%CV%XBAR_CV(KAXIS,ICV_Z)
+                                    ENDIF
+                                 ENDIF
+                              ENDIF
+                              P0_CC = EVALUATE_RAMP(Z_CV,I_RAMP_P0_Z)
+                           ENDIF
+                           P_BAR_CV = MAX(TWENTY_EPSILON_EB, M_Z%PBAR(K_Z,IPZ) - M_Z%P_0(K_Z) + P0_CC)
+                           IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+                              RTRM_LOC = GM1OG / P_BAR_CV
+                           ELSE
+                              USE_CV_STATE = .FALSE.
+                              IF (ALLOCATED(M_Z%FV%CV%RHO) .AND. ALLOCATED(M_Z%FV%CV%TMP) .AND. ALLOCATED(M_Z%FV%CV%ZZ)) THEN
+                                 IF (IG_Z <= SIZE(M_Z%FV%CV%RHO) .AND. IG_Z <= SIZE(M_Z%FV%CV%TMP) .AND. &
+                                     IG_Z <= SIZE(M_Z%FV%CV%ZZ,2)) USE_CV_STATE = .TRUE.
+                              ENDIF
+                              IF (USE_CV_STATE) THEN
+                                 RHO_CC = M_Z%FV%CV%RHO(IG_Z)
+                                 TMP_CC = M_Z%FV%CV%TMP(IG_Z)
+                                 ZZ_GET(1:N_TRACKED_SPECIES) = M_Z%FV%CV%ZZ(1:N_TRACKED_SPECIES,IG_Z)
+                              ELSE
+                                 RHO_CC = M_Z%RHO(I_Z,J_Z,K_Z)
+                                 TMP_CC = M_Z%TMP(I_Z,J_Z,K_Z)
+                                 ZZ_GET(1:N_TRACKED_SPECIES) = M_Z%ZZ(I_Z,J_Z,K_Z,1:N_TRACKED_SPECIES)
+                              ENDIF
+                              CALL GET_SPECIFIC_HEAT(ZZ_GET,CP_LOC,TMP_CC)
+                              RTRM_LOC = 1._EB / MAX(TWENTY_EPSILON_EB, RHO_CC*CP_LOC*TMP_CC)
+                           ENDIF
+                           PSUM(IPZ) = PSUM(IPZ) + CC_Z%VOLUME(JCC)*(1._EB/P_BAR_CV - RTRM_LOC)
+                        ENDDO
+                     ENDIF
+                  ENDIF
+                  CYCLE
+               ENDIF
+            ENDIF
+            R_PBAR_LOC = 1._EB / MAX(TWENTY_EPSILON_EB, M_Z%PBAR(K_Z,IPZ))
+            IF (CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+               RTRM_LOC = GM1OG*R_PBAR_LOC
+            ELSE
+               ZZ_GET(1:N_TRACKED_SPECIES) = M_Z%ZZ(I_Z,J_Z,K_Z,1:N_TRACKED_SPECIES)
+               CALL GET_SPECIFIC_HEAT(ZZ_GET,CP_LOC,M_Z%TMP(I_Z,J_Z,K_Z))
+               RTRM_LOC = 1._EB / MAX(TWENTY_EPSILON_EB, M_Z%RHO(I_Z,J_Z,K_Z)*CP_LOC*M_Z%TMP(I_Z,J_Z,K_Z))
+            ENDIF
+            PSUM(IPZ) = PSUM(IPZ) + VC*(R_PBAR_LOC - RTRM_LOC)
+         ENDDO
+      ENDDO
+   ENDDO
+ENDDO MESH_LOOP
+
+IF (N_MPI_PROCESSES > 1) THEN
+   CALL MPI_ALLREDUCE(MPI_IN_PLACE,PSUM(1:N_ZONE),N_ZONE,MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,IERR)
+ENDIF
+
+END SUBROUTINE INIT_RESTART_PSUM
 
 
 !> \brief Initializes cell densities, temperatures, specific heats and species for discretized ducts
