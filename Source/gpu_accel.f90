@@ -4,13 +4,14 @@ MODULE GPU_ACCEL
 
 USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS
-USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_INT,C_INT8_T,C_INT32_T,C_INT64_T,C_DOUBLE,C_FLOAT, &
-                                        C_PTR,C_NULL_PTR,C_F_POINTER,C_LOC
-#ifdef WITHOUT_MPIF08
-USE MPI
-#else
-USE MPI_F08
+USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_INT,C_INT8_T,C_INT32_T,C_INT64_T,C_DOUBLE,C_PTR,C_NULL_PTR
+#ifdef WITH_METAL_GPU
+USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_FLOAT,C_ASSOCIATED,C_F_POINTER
 #endif
+#ifdef WITH_OMP_TARGET
+USE, INTRINSIC :: ISO_C_BINDING, ONLY: C_LOC
+#endif
+USE MPI_F08
 !$ USE OMP_LIB
 
 IMPLICIT NONE (TYPE,EXTERNAL)
@@ -19,6 +20,32 @@ PRIVATE
 
 PUBLIC :: GPU_ACCEL_INIT,GPU_ACCEL_FINALIZE,GPU_ACCEL_IS_AVAILABLE,GPU_ACCEL_BUMP_TOPO, &
           GPU_ACCEL_FVDOM_SHOULD_RUN,GPU_ACCEL_FVDOM_SWEEP,OMP_TARGET_FVDOM_WAVEFRONT
+
+#ifdef WITH_METAL_GPU
+INTEGER(C_INT), PARAMETER :: FDS_DYN_ANGLES      = 0_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_EXTCOE      = 1_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_SRC         = 2_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_WALL_BVAL   = 3_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_XF_BVAL     = 4_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_YF_BVAL     = 5_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_ZF_BVAL     = 6_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_XF_INTERP   = 7_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_YF_INTERP   = 8_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_ZF_INTERP   = 9_C_INT
+INTEGER(C_INT), PARAMETER :: FDS_DYN_INTERP_BVAL = 10_C_INT
+
+TYPE, BIND(C) :: ANGLE_DATA_FP32_T
+   REAL(C_FLOAT)  :: AXL,AYL,AZL,RX,RY,RZ,RSA,SRC_FAC,W
+   INTEGER(C_INT) :: ORIG_IA,PAD0,PAD1
+END TYPE ANGLE_DATA_FP32_T
+
+TYPE, BIND(C) :: ANGLE_DATA_DF64_T
+   REAL(C_FLOAT)  :: AXL_H,AXL_L,AYL_H,AYL_L,AZL_H,AZL_L
+   REAL(C_FLOAT)  :: RX_H,RX_L,RY_H,RY_L,RZ_H,RZ_L
+   REAL(C_FLOAT)  :: RSA_H,RSA_L,SRC_H,SRC_L,W_H,W_L
+   INTEGER(C_INT) :: ORIG_IA,PAD0
+END TYPE ANGLE_DATA_DF64_T
+#endif
 
 LOGICAL :: GPU_INITIALIZED = .FALSE.
 LOGICAL :: GPU_AVAILABLE   = .FALSE.
@@ -30,7 +57,7 @@ INTEGER(C_INT64_T) :: GPU_MEM_BUDGET = 0_C_INT64_T
 ! Per-mesh topology epoch stamps (bumped in RTE_SWEEP_SETUP when geometry/walls change)
 INTEGER(C_INT64_T), ALLOCATABLE :: MESH_TOPO_STAMP(:)
 
-! Persistent host-side scratch buffers for marshaling without per-step heap churn
+! Persistent host-side scratch buffers for angle octant grouping (and OMP_TARGET fallback)
 REAL(C_DOUBLE), ALLOCATABLE :: EXT_PACK(:),SRC_PACK(:)
 REAL(C_DOUBLE), ALLOCATABLE :: AX_A(:),AY_A(:),AZ_A(:),RX_A(:),RY_A(:),RZ_A(:),RSA_A(:),SFAC_A(:),W_A(:)
 INTEGER(C_INT), ALLOCATABLE :: ORIG_IA(:)
@@ -47,37 +74,29 @@ INTERFACE
    SUBROUTINE FDS_METAL_FINALIZE() BIND(C,NAME='fds_metal_finalize')
    END SUBROUTINE FDS_METAL_FINALIZE
 
+   FUNCTION FDS_METAL_GET_DYN_BUFFER(SLOT,NBYTES) BIND(C,NAME='fds_metal_get_dyn_buffer')
+      IMPORT :: C_INT,C_INT64_T,C_PTR
+      INTEGER(C_INT), VALUE :: SLOT
+      INTEGER(C_INT64_T), VALUE :: NBYTES
+      TYPE(C_PTR) :: FDS_METAL_GET_DYN_BUFFER
+   END FUNCTION FDS_METAL_GET_DYN_BUFFER
+
    FUNCTION FDS_METAL_FVDOM_SWEEP(MESH_ID,IBAR,JBAR,KBAR,NA_TOTAL,RAD_DIFF_SCHEME,N_EXP_WEIGHT, &
-                                  USE_FP32,TOPO_STAMP,RDTAU_EXP_WEIGHT,F_EXP_WEIGHT_MAX,IL_AMBIENT,TWO_EPS, &
-                                  DX,DY,DZ,RDX,RDY,RDZ,EXP_A,EXP_B,EXTCOE_IN,RTE_SRC_IN, &
-                                  CELL_SPEC,SPEC_WALLS,N_SPECIAL,CELL_CAP,CAP_SLOT,CAP_KIND,N_CAP,N_SLOT, &
-                                  WALL_BVAL,N_WALL_TOT,OCT_COUNTS,OCT_STEPS, &
-                                  ANG_AXL,ANG_AYL,ANG_AZL,ANG_RX,ANG_RY,ANG_RZ,ANG_RSA,ANG_SRC_FAC,ANG_WEIGHT, &
-                                  ANG_ORIG_IA,XF_BVAL_FACES,YF_BVAL_FACES,ZF_BVAL_FACES, &
-                                  XF_INTERP_FACES,YF_INTERP_FACES,ZF_INTERP_FACES, &
-                                  INTERP_BVAL,N_INTERP_SLOTS,UIID_INOUT,CAP_OUT_HOST) &
-            BIND(C,NAME='fds_metal_fvdom_sweep')
-      IMPORT :: C_INT,C_INT8_T,C_INT32_T,C_INT64_T,C_DOUBLE,C_PTR
+                                  USE_FP32,TOPO_STAMP,HAS_SPECIAL,HAS_INTERP,N_SPECIAL,N_CAP,N_SLOT, &
+                                  RDTAU_EXP_WEIGHT,F_EXP_WEIGHT_MAX,IL_AMBIENT,TWO_EPS, &
+                                  DX,DY,DZ,RDX,RDY,RDZ,EXP_A,EXP_B, &
+                                  CELL_SPEC,SPEC_WALLS,CELL_CAP,CAP_SLOT,CAP_KIND, &
+                                  OCT_OFF,OCT_CNT) BIND(C,NAME='fds_metal_fvdom_sweep')
+      IMPORT :: C_INT,C_INT8_T,C_INT32_T,C_INT64_T,C_DOUBLE
       INTEGER(C_INT), VALUE :: MESH_ID,IBAR,JBAR,KBAR,NA_TOTAL,RAD_DIFF_SCHEME,N_EXP_WEIGHT,USE_FP32
       INTEGER(C_INT64_T), VALUE :: TOPO_STAMP
+      INTEGER(C_INT), VALUE :: HAS_SPECIAL,HAS_INTERP,N_SPECIAL,N_CAP,N_SLOT
       REAL(C_DOUBLE), VALUE :: RDTAU_EXP_WEIGHT,F_EXP_WEIGHT_MAX,IL_AMBIENT,TWO_EPS
       REAL(C_DOUBLE), INTENT(IN) :: DX(*),DY(*),DZ(*),RDX(*),RDY(*),RDZ(*),EXP_A(*),EXP_B(*)
-      REAL(C_DOUBLE), INTENT(IN) :: EXTCOE_IN(*),RTE_SRC_IN(*)
       INTEGER(C_INT), INTENT(IN) :: CELL_SPEC(*),SPEC_WALLS(*)
-      INTEGER(C_INT), VALUE :: N_SPECIAL
       INTEGER(C_INT32_T), INTENT(IN) :: CELL_CAP(*),CAP_SLOT(*)
       INTEGER(C_INT8_T), INTENT(IN) :: CAP_KIND(*)
-      INTEGER(C_INT), VALUE :: N_CAP,N_SLOT
-      REAL(C_DOUBLE), INTENT(IN) :: WALL_BVAL(*)
-      INTEGER(C_INT), VALUE :: N_WALL_TOT
-      INTEGER(C_INT), INTENT(IN) :: OCT_COUNTS(*),OCT_STEPS(*),ANG_ORIG_IA(*)
-      REAL(C_DOUBLE), INTENT(IN) :: ANG_AXL(*),ANG_AYL(*),ANG_AZL(*),ANG_RX(*),ANG_RY(*),ANG_RZ(*)
-      REAL(C_DOUBLE), INTENT(IN) :: ANG_RSA(*),ANG_SRC_FAC(*),ANG_WEIGHT(*)
-      REAL(C_DOUBLE), INTENT(IN) :: XF_BVAL_FACES(*),YF_BVAL_FACES(*),ZF_BVAL_FACES(*)
-      INTEGER(C_INT), INTENT(IN) :: XF_INTERP_FACES(*),YF_INTERP_FACES(*),ZF_INTERP_FACES(*)
-      REAL(C_DOUBLE), INTENT(IN) :: INTERP_BVAL(*)
-      INTEGER(C_INT), VALUE :: N_INTERP_SLOTS
-      TYPE(C_PTR), VALUE :: UIID_INOUT,CAP_OUT_HOST
+      INTEGER(C_INT), INTENT(IN) :: OCT_OFF(*),OCT_CNT(*)
       INTEGER(C_INT) :: FDS_METAL_FVDOM_SWEEP
    END FUNCTION FDS_METAL_FVDOM_SWEEP
 
@@ -98,16 +117,27 @@ END INTERFACE
 CONTAINS
 
 
+#ifdef WITH_METAL_GPU
+!> \brief Split a 64-bit IEEE double into a (hi, lo) double-float pair (~48-bit mantissa precision).
+
+PURE SUBROUTINE SPLIT_DF64(VAL,HI,LO)
+
+REAL(EB), INTENT(IN) :: VAL
+REAL(C_FLOAT), INTENT(OUT) :: HI,LO
+
+HI = REAL(VAL,C_FLOAT)
+LO = REAL(VAL - REAL(HI,EB),C_FLOAT)
+
+END SUBROUTINE SPLIT_DF64
+#endif
+
+
 !> \brief Initialize GPU accelerator runtime after MPI initialization and input parsing.
 
 SUBROUTINE GPU_ACCEL_INIT(MY_RANK_IN,N_MPI_IN)
 
 INTEGER, INTENT(IN) :: MY_RANK_IN,N_MPI_IN
-#ifdef WITHOUT_MPIF08
-INTEGER :: LOCAL_COMM
-#else
 TYPE(MPI_COMM) :: LOCAL_COMM
-#endif
 INTEGER :: LOCAL_SIZE,IERR
 #ifdef WITH_METAL_GPU
 INTEGER(C_INT) :: RC
@@ -237,14 +267,17 @@ IF (IBAR <= 0 .OR. JBAR <= 0 .OR. KBAR <= 0 .OR. NA <= 0) RETURN
 N_CELLS_R = REAL(IBAR,EB) * REAL(JBAR,EB) * REAL(KBAR,EB)
 IF (N_CELLS_R < REAL(GPU_MIN_CELLS,EB)) RETURN
 
-! Calibrated dispatch gate against tuned M5a CPU+OpenMP (4T/8T) across FP32 and df64 modes
+! Calibrated dispatch gate for 4x4x4 register-resident Metal kernels vs tuned CPU+OpenMP.
+! Lowering GPU_MIN_CELLS below default (4096) explicitly forces GPU dispatch for small meshes/tests.
 WORK_R = N_CELLS_R * REAL(NA,EB)
 N_OMP = 1
 !$ N_OMP = MAX(1,OMP_GET_MAX_THREADS())
-IF (GPU_RADI_FP32) THEN
-   MIN_WORK = MERGE(2.5E8_EB,1.2E8_EB,N_OMP >= 6) * REAL(MAX(1,GPU_N_LOCAL_RANKS),EB)
+IF (GPU_MIN_CELLS < 4096) THEN
+   MIN_WORK = 0._EB
+ELSEIF (GPU_RADI_FP32) THEN
+   MIN_WORK = 4.0E7_EB * REAL(MAX(1,GPU_N_LOCAL_RANKS),EB)
 ELSE
-   MIN_WORK = MERGE(1.2E9_EB,4.5E8_EB,N_OMP >= 6) * REAL(MAX(1,GPU_N_LOCAL_RANKS),EB)
+   MIN_WORK = MERGE(1.2E8_EB,5.0E7_EB,N_OMP >= 8) * REAL(MAX(1,GPU_N_LOCAL_RANKS),EB)
 ENDIF
 
 ! Allow explicit verification/benchmark override via FDS_GPU_FORCE=1
@@ -303,15 +336,25 @@ REAL(EB), INTENT(INOUT) :: UIID_M(0:IBAR+1,0:JBAR+1,0:KBAR+1)
 TYPE(C_PTR), INTENT(OUT) :: CAP_PTR
 INTEGER(C_INT), INTENT(OUT) :: CAP_IS_DF64
 
-INTEGER :: N_CELLS,IA,NN,OCT,OX,OY,OZ,POS,I,J,K,IDX
-INTEGER(C_INT) :: OCT_COUNTS(8),OCT_OFF(8),OCT_STEPS(3,8)
+INTEGER :: N_CELLS,IA,NN,OCT,OX,OY,OZ,POS
+INTEGER(C_INT) :: OCT_COUNTS(8),OCT_OFF(8)
 REAL(EB) :: RX_VAL,RY_VAL,RZ_VAL
+#if defined(WITH_METAL_GPU) || defined(WITH_OMP_TARGET)
+INTEGER :: I,J,K,IDX
+#endif
 #ifdef WITH_METAL_GPU
-INTEGER(C_INT) :: USE_FP32,RC,UIID_IS_DF64
-TYPE(C_PTR) :: UIID_PTR
-REAL(C_FLOAT), POINTER :: UIID_F32(:),UIID_DF64(:,:)
+INTEGER(C_INT) :: USE_FP32,RC,UIID_IS_DF64,HAS_SPEC_I,HAS_INT_I
+INTEGER(C_INT64_T) :: ELEM_SZ,JK2,IK2,IJ2,NW_C,NINT_C,NCELLS_64
+TYPE(C_PTR) :: P_ANG,P_EXT,P_SRC,P_WB,P_XFB,P_YFB,P_ZFB,P_XFI,P_YFI,P_ZFI,P_IBV,UIID_PTR
+TYPE(ANGLE_DATA_FP32_T), POINTER :: ANG_F32(:)
+TYPE(ANGLE_DATA_DF64_T), POINTER :: ANG_DF64(:)
+REAL(C_FLOAT), POINTER :: EXT_F(:),SRC_F(:),WB_F(:),XFB_F(:),YFB_F(:),ZFB_F(:),IBV_F(:),UIID_F32(:)
+REAL(C_FLOAT), POINTER :: EXT_D(:,:),SRC_D(:,:),WB_D(:,:),XFB_D(:,:),YFB_D(:,:),ZFB_D(:,:),IBV_D(:,:),UIID_DF64(:,:)
+INTEGER(C_INT), POINTER :: XFI_P(:),YFI_P(:),ZFI_P(:)
+INTEGER(C_INT64_T) :: II64
 #endif
 #ifdef WITH_OMP_TARGET
+INTEGER(C_INT) :: OCT_STEPS(3,8)
 REAL(EB), ALLOCATABLE, TARGET, SAVE :: CAP_FALLBACK(:,:)
 LOGICAL :: ALLOW_OMP_TARGET
 CHARACTER(32) :: ENV_VAL
@@ -326,13 +369,6 @@ IF (.NOT. USE_GPU) RETURN
 N_CELLS = IBAR * JBAR * KBAR
 IF (N_CELLS <= 0 .OR. NA <= 0) RETURN
 
-IF (.NOT. ALLOCATED(EXT_PACK)) THEN
-   ALLOCATE(EXT_PACK(N_CELLS),SRC_PACK(N_CELLS))
-ELSEIF (SIZE(EXT_PACK) < N_CELLS) THEN
-   DEALLOCATE(EXT_PACK,SRC_PACK)
-   ALLOCATE(EXT_PACK(N_CELLS),SRC_PACK(N_CELLS))
-ENDIF
-
 IF (.NOT. ALLOCATED(AX_A)) THEN
    ALLOCATE(AX_A(NA),AY_A(NA),AZ_A(NA),RX_A(NA),RY_A(NA),RZ_A(NA),RSA_A(NA),SFAC_A(NA),W_A(NA),ORIG_IA(NA))
 ELSEIF (SIZE(AX_A) < NA) THEN
@@ -340,19 +376,8 @@ ELSEIF (SIZE(AX_A) < NA) THEN
    ALLOCATE(AX_A(NA),AY_A(NA),AZ_A(NA),RX_A(NA),RY_A(NA),RZ_A(NA),RSA_A(NA),SFAC_A(NA),W_A(NA),ORIG_IA(NA))
 ENDIF
 
-!$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC)
-DO K=1,KBAR
-   DO J=1,JBAR
-      DO I=1,IBAR
-         IDX = I + IBAR * ((J - 1) + JBAR * (K - 1))
-         EXT_PACK(IDX) = REAL(EXTCOE(I,J,K),C_DOUBLE)
-         SRC_PACK(IDX) = REAL(RTE_SOURCE(I,J,K),C_DOUBLE)
-      ENDDO
-   ENDDO
-ENDDO
-!$OMP END PARALLEL DO
-
 OCT_COUNTS = 0_C_INT
+#ifdef WITH_OMP_TARGET
 DO OZ=0,1
    DO OY=0,1
       DO OX=0,1
@@ -363,6 +388,7 @@ DO OZ=0,1
       ENDDO
    ENDDO
 ENDDO
+#endif
 
 DO IA=1,NA
    NN = ANGLE_ORDER(IA)
@@ -403,73 +429,218 @@ DO IA=1,NA
       RY_VAL = 0._EB
       RZ_VAL = 0._EB
    ENDIF
-   RX_A(POS)      = RX_VAL
-   RY_A(POS)      = RY_VAL
-   RZ_A(POS)      = RZ_VAL
-   RSA_A(POS)     = RSA(NN)
-   SFAC_A(POS)    = RSA(NN) * RFPI
-   W_A(POS)       = WEIGH_CYL * RSA(NN)
-   ORIG_IA(POS)   = INT(IA - 1,C_INT)
+   RX_A(POS)    = RX_VAL
+   RY_A(POS)    = RY_VAL
+   RZ_A(POS)    = RZ_VAL
+   RSA_A(POS)   = RSA(NN)
+   SFAC_A(POS)  = RSA(NN) * RFPI
+   W_A(POS)     = WEIGH_CYL * RSA(NN)
+   ORIG_IA(POS) = INT(IA - 1,C_INT)
 ENDDO
 
 #ifdef WITH_METAL_GPU
 IF (GPU_AVAILABLE) THEN
-   USE_FP32 = MERGE(1_C_INT,0_C_INT,GPU_RADI_FP32)
-   RC = FDS_METAL_FVDOM_SWEEP( &
-      INT(NM,C_INT),INT(IBAR,C_INT),INT(JBAR,C_INT),INT(KBAR,C_INT), &
-      INT(NA,C_INT),INT(RAD_DIFF_SCHEME,C_INT),INT(N_EXP_WEIGHT,C_INT), &
-      USE_FP32,TOPO_STAMP, &
-      REAL(RDTAU_EXP_WEIGHT,C_DOUBLE),REAL(F_EXP_WEIGHT_MAX,C_DOUBLE), &
-      REAL(IL_AMBIENT,C_DOUBLE),REAL(TWO_EPSILON_EB,C_DOUBLE), &
-      DX,DY,DZ,RDX,RDY,RDZ,EXP_A,EXP_B,EXT_PACK,SRC_PACK, &
-      CELL_SPEC,SPEC_WALLS,INT(N_SPECIAL,C_INT), &
-      CELL_CAP,CAP_SLOT,CAP_KIND,INT(N_CAP,C_INT),INT(N_SLOT,C_INT), &
-      WALL_BVAL,INT(N_WALL_TOT,C_INT),OCT_COUNTS,OCT_STEPS, &
-      AX_A,AY_A,AZ_A,RX_A,RY_A,RZ_A,RSA_A,SFAC_A,W_A,ORIG_IA, &
-      XF_BVAL_FACES,YF_BVAL_FACES,ZF_BVAL_FACES, &
-      XF_INTERP_FACES,YF_INTERP_FACES,ZF_INTERP_FACES, &
-      INTERP_BVAL,INT(N_INTERP_SLOTS,C_INT),C_NULL_PTR,C_NULL_PTR)
-   IF (RC /= 0_C_INT) THEN
-      UIID_PTR = FDS_METAL_GET_UIID_PTR(UIID_IS_DF64)
-      CAP_PTR  = FDS_METAL_GET_CAP_PTR(CAP_IS_DF64)
-      IF (UIID_IS_DF64 /= 0_C_INT) THEN
-         CALL C_F_POINTER(UIID_PTR,UIID_DF64,[2,N_CELLS])
-         !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC)
+   USE_FP32   = MERGE(1_C_INT,0_C_INT,GPU_RADI_FP32)
+   ELEM_SZ    = MERGE(4_C_INT64_T,8_C_INT64_T,GPU_RADI_FP32)
+   NCELLS_64  = INT(IBAR,C_INT64_T) * INT(JBAR,C_INT64_T) * INT(KBAR,C_INT64_T)
+   JK2        = 2_C_INT64_T * INT(JBAR,C_INT64_T) * INT(KBAR,C_INT64_T)
+   IK2        = 2_C_INT64_T * INT(IBAR,C_INT64_T) * INT(KBAR,C_INT64_T)
+   IJ2        = 2_C_INT64_T * INT(IBAR,C_INT64_T) * INT(JBAR,C_INT64_T)
+   NW_C       = INT(MAX(1,N_WALL_TOT),C_INT64_T)
+   NINT_C     = INT(MAX(1,N_INTERP_SLOTS),C_INT64_T) * INT(NA,C_INT64_T)
+
+   P_ANG = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_ANGLES,INT(NA,C_INT64_T)*MERGE(48_C_INT64_T,80_C_INT64_T,GPU_RADI_FP32))
+   P_EXT = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_EXTCOE,NCELLS_64*ELEM_SZ)
+   P_SRC = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_SRC,NCELLS_64*ELEM_SZ)
+   P_WB  = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_WALL_BVAL,NW_C*ELEM_SZ)
+   P_XFB = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_XF_BVAL,JK2*ELEM_SZ)
+   P_YFB = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_YF_BVAL,IK2*ELEM_SZ)
+   P_ZFB = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_ZF_BVAL,IJ2*ELEM_SZ)
+   P_XFI = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_XF_INTERP,JK2*4_C_INT64_T)
+   P_YFI = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_YF_INTERP,IK2*4_C_INT64_T)
+   P_ZFI = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_ZF_INTERP,IJ2*4_C_INT64_T)
+   P_IBV = FDS_METAL_GET_DYN_BUFFER(FDS_DYN_INTERP_BVAL,NINT_C*ELEM_SZ)
+
+   IF (C_ASSOCIATED(P_ANG) .AND. C_ASSOCIATED(P_EXT) .AND. C_ASSOCIATED(P_SRC) .AND. &
+       C_ASSOCIATED(P_WB)  .AND. C_ASSOCIATED(P_XFB) .AND. C_ASSOCIATED(P_YFB) .AND. &
+       C_ASSOCIATED(P_ZFB) .AND. C_ASSOCIATED(P_XFI) .AND. C_ASSOCIATED(P_YFI) .AND. &
+       C_ASSOCIATED(P_ZFI) .AND. C_ASSOCIATED(P_IBV)) THEN
+
+      IF (GPU_RADI_FP32) THEN
+         CALL C_F_POINTER(P_ANG,ANG_F32,[NA])
+         DO IA=1,NA
+            ANG_F32(IA)%AXL     = REAL(AX_A(IA),C_FLOAT)
+            ANG_F32(IA)%AYL     = REAL(AY_A(IA),C_FLOAT)
+            ANG_F32(IA)%AZL     = REAL(AZ_A(IA),C_FLOAT)
+            ANG_F32(IA)%RX      = REAL(RX_A(IA),C_FLOAT)
+            ANG_F32(IA)%RY      = REAL(RY_A(IA),C_FLOAT)
+            ANG_F32(IA)%RZ      = REAL(RZ_A(IA),C_FLOAT)
+            ANG_F32(IA)%RSA     = REAL(RSA_A(IA),C_FLOAT)
+            ANG_F32(IA)%SRC_FAC = REAL(SFAC_A(IA),C_FLOAT)
+            ANG_F32(IA)%W       = REAL(W_A(IA),C_FLOAT)
+            ANG_F32(IA)%ORIG_IA = ORIG_IA(IA)
+            ANG_F32(IA)%PAD0    = 0_C_INT
+            ANG_F32(IA)%PAD1    = 0_C_INT
+         ENDDO
+
+         CALL C_F_POINTER(P_EXT,EXT_F,[NCELLS_64])
+         CALL C_F_POINTER(P_SRC,SRC_F,[NCELLS_64])
+         !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC) IF(N_CELLS >= 4096)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
                   IDX = I + IBAR * ((J - 1) + JBAR * (K - 1))
-                  UIID_M(I,J,K) = UIID_M(I,J,K) + REAL(UIID_DF64(1,IDX),EB) + REAL(UIID_DF64(2,IDX),EB)
+                  EXT_F(IDX) = REAL(EXTCOE(I,J,K),C_FLOAT)
+                  SRC_F(IDX) = REAL(RTE_SOURCE(I,J,K),C_FLOAT)
                ENDDO
             ENDDO
          ENDDO
          !$OMP END PARALLEL DO
+
+         CALL C_F_POINTER(P_WB,WB_F,[NW_C])
+         DO II64=1_C_INT64_T,INT(N_WALL_TOT,C_INT64_T)
+            WB_F(II64) = REAL(WALL_BVAL(II64),C_FLOAT)
+         ENDDO
+         CALL C_F_POINTER(P_XFB,XFB_F,[JK2])
+         DO II64=1_C_INT64_T,JK2
+            XFB_F(II64) = REAL(XF_BVAL_FACES(II64),C_FLOAT)
+         ENDDO
+         CALL C_F_POINTER(P_YFB,YFB_F,[IK2])
+         DO II64=1_C_INT64_T,IK2
+            YFB_F(II64) = REAL(YF_BVAL_FACES(II64),C_FLOAT)
+         ENDDO
+         CALL C_F_POINTER(P_ZFB,ZFB_F,[IJ2])
+         DO II64=1_C_INT64_T,IJ2
+            ZFB_F(II64) = REAL(ZF_BVAL_FACES(II64),C_FLOAT)
+         ENDDO
+         IF (N_INTERP_SLOTS > 0) THEN
+            CALL C_F_POINTER(P_IBV,IBV_F,[NINT_C])
+            !$OMP PARALLEL DO PRIVATE(II64) SCHEDULE(STATIC) IF(NINT_C >= 4096_C_INT64_T)
+            DO II64=1_C_INT64_T,NINT_C
+               IBV_F(II64) = REAL(INTERP_BVAL(II64),C_FLOAT)
+            ENDDO
+            !$OMP END PARALLEL DO
+         ENDIF
       ELSE
-         CALL C_F_POINTER(UIID_PTR,UIID_F32,[N_CELLS])
-         !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC)
+         CALL C_F_POINTER(P_ANG,ANG_DF64,[NA])
+         DO IA=1,NA
+            CALL SPLIT_DF64(AX_A(IA),ANG_DF64(IA)%AXL_H,ANG_DF64(IA)%AXL_L)
+            CALL SPLIT_DF64(AY_A(IA),ANG_DF64(IA)%AYL_H,ANG_DF64(IA)%AYL_L)
+            CALL SPLIT_DF64(AZ_A(IA),ANG_DF64(IA)%AZL_H,ANG_DF64(IA)%AZL_L)
+            CALL SPLIT_DF64(RX_A(IA),ANG_DF64(IA)%RX_H,ANG_DF64(IA)%RX_L)
+            CALL SPLIT_DF64(RY_A(IA),ANG_DF64(IA)%RY_H,ANG_DF64(IA)%RY_L)
+            CALL SPLIT_DF64(RZ_A(IA),ANG_DF64(IA)%RZ_H,ANG_DF64(IA)%RZ_L)
+            CALL SPLIT_DF64(RSA_A(IA),ANG_DF64(IA)%RSA_H,ANG_DF64(IA)%RSA_L)
+            CALL SPLIT_DF64(SFAC_A(IA),ANG_DF64(IA)%SRC_H,ANG_DF64(IA)%SRC_L)
+            CALL SPLIT_DF64(W_A(IA),ANG_DF64(IA)%W_H,ANG_DF64(IA)%W_L)
+            ANG_DF64(IA)%ORIG_IA = ORIG_IA(IA)
+            ANG_DF64(IA)%PAD0    = 0_C_INT
+         ENDDO
+
+         CALL C_F_POINTER(P_EXT,EXT_D,[2_C_INT64_T,NCELLS_64])
+         CALL C_F_POINTER(P_SRC,SRC_D,[2_C_INT64_T,NCELLS_64])
+         !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC) IF(N_CELLS >= 4096)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
                   IDX = I + IBAR * ((J - 1) + JBAR * (K - 1))
-                  UIID_M(I,J,K) = UIID_M(I,J,K) + REAL(UIID_F32(IDX),EB)
+                  CALL SPLIT_DF64(EXTCOE(I,J,K),EXT_D(1,IDX),EXT_D(2,IDX))
+                  CALL SPLIT_DF64(RTE_SOURCE(I,J,K),SRC_D(1,IDX),SRC_D(2,IDX))
                ENDDO
             ENDDO
          ENDDO
          !$OMP END PARALLEL DO
+
+         CALL C_F_POINTER(P_WB,WB_D,[2_C_INT64_T,NW_C])
+         DO II64=1_C_INT64_T,INT(N_WALL_TOT,C_INT64_T)
+            CALL SPLIT_DF64(WALL_BVAL(II64),WB_D(1,II64),WB_D(2,II64))
+         ENDDO
+         CALL C_F_POINTER(P_XFB,XFB_D,[2_C_INT64_T,JK2])
+         DO II64=1_C_INT64_T,JK2
+            CALL SPLIT_DF64(XF_BVAL_FACES(II64),XFB_D(1,II64),XFB_D(2,II64))
+         ENDDO
+         CALL C_F_POINTER(P_YFB,YFB_D,[2_C_INT64_T,IK2])
+         DO II64=1_C_INT64_T,IK2
+            CALL SPLIT_DF64(YF_BVAL_FACES(II64),YFB_D(1,II64),YFB_D(2,II64))
+         ENDDO
+         CALL C_F_POINTER(P_ZFB,ZFB_D,[2_C_INT64_T,IJ2])
+         DO II64=1_C_INT64_T,IJ2
+            CALL SPLIT_DF64(ZF_BVAL_FACES(II64),ZFB_D(1,II64),ZFB_D(2,II64))
+         ENDDO
+         IF (N_INTERP_SLOTS > 0) THEN
+            CALL C_F_POINTER(P_IBV,IBV_D,[2_C_INT64_T,NINT_C])
+            !$OMP PARALLEL DO PRIVATE(II64) SCHEDULE(STATIC) IF(NINT_C >= 4096_C_INT64_T)
+            DO II64=1_C_INT64_T,NINT_C
+               CALL SPLIT_DF64(INTERP_BVAL(II64),IBV_D(1,II64),IBV_D(2,II64))
+            ENDDO
+            !$OMP END PARALLEL DO
+         ENDIF
       ENDIF
-      GPU_ACCEL_FVDOM_SWEEP = .TRUE.
-      RETURN
+
+      HAS_SPEC_I = MERGE(1_C_INT,0_C_INT,N_SPECIAL > 0)
+      HAS_INT_I  = MERGE(1_C_INT,0_C_INT,N_INTERP_SLOTS > 0)
+      IF (N_INTERP_SLOTS > 0) THEN
+         CALL C_F_POINTER(P_XFI,XFI_P,[JK2])
+         XFI_P(1:JK2) = XF_INTERP_FACES(1:JK2)
+         CALL C_F_POINTER(P_YFI,YFI_P,[IK2])
+         YFI_P(1:IK2) = YF_INTERP_FACES(1:IK2)
+         CALL C_F_POINTER(P_ZFI,ZFI_P,[IJ2])
+         ZFI_P(1:IJ2) = ZF_INTERP_FACES(1:IJ2)
+      ENDIF
+
+      RC = FDS_METAL_FVDOM_SWEEP( &
+         INT(NM,C_INT),INT(IBAR,C_INT),INT(JBAR,C_INT),INT(KBAR,C_INT), &
+         INT(NA,C_INT),INT(RAD_DIFF_SCHEME,C_INT),INT(N_EXP_WEIGHT,C_INT), &
+         USE_FP32,TOPO_STAMP,HAS_SPEC_I,HAS_INT_I,INT(N_SPECIAL,C_INT),INT(N_CAP,C_INT),INT(N_SLOT,C_INT), &
+         REAL(RDTAU_EXP_WEIGHT,C_DOUBLE),REAL(F_EXP_WEIGHT_MAX,C_DOUBLE), &
+         REAL(IL_AMBIENT,C_DOUBLE),REAL(TWO_EPSILON_EB,C_DOUBLE), &
+         DX,DY,DZ,RDX,RDY,RDZ,EXP_A,EXP_B, &
+         CELL_SPEC,SPEC_WALLS,CELL_CAP,CAP_SLOT,CAP_KIND, &
+         OCT_OFF,OCT_COUNTS)
+
+      IF (RC /= 0_C_INT) THEN
+         UIID_PTR = FDS_METAL_GET_UIID_PTR(UIID_IS_DF64)
+         CAP_PTR  = FDS_METAL_GET_CAP_PTR(CAP_IS_DF64)
+         IF (UIID_IS_DF64 /= 0_C_INT) THEN
+            CALL C_F_POINTER(UIID_PTR,UIID_DF64,[2_C_INT64_T,NCELLS_64])
+            !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC) IF(N_CELLS >= 4096)
+            DO K=1,KBAR
+               DO J=1,JBAR
+                  DO I=1,IBAR
+                     IDX = I + IBAR * ((J - 1) + JBAR * (K - 1))
+                     UIID_M(I,J,K) = UIID_M(I,J,K) + REAL(UIID_DF64(1,IDX),EB) + REAL(UIID_DF64(2,IDX),EB)
+                  ENDDO
+               ENDDO
+            ENDDO
+            !$OMP END PARALLEL DO
+         ELSE
+            CALL C_F_POINTER(UIID_PTR,UIID_F32,[NCELLS_64])
+            !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC) IF(N_CELLS >= 4096)
+            DO K=1,KBAR
+               DO J=1,JBAR
+                  DO I=1,IBAR
+                     IDX = I + IBAR * ((J - 1) + JBAR * (K - 1))
+                     UIID_M(I,J,K) = UIID_M(I,J,K) + REAL(UIID_F32(IDX),EB)
+                  ENDDO
+               ENDDO
+            ENDDO
+            !$OMP END PARALLEL DO
+         ENDIF
+         GPU_ACCEL_FVDOM_SWEEP = .TRUE.
+         RETURN
+      ENDIF
    ENDIF
 ENDIF
 #else
 IF (.FALSE.) THEN
    CAP_IS_DF64 = INT(NM + N_WALL_TOT + N_SPECIAL + N_CAP + N_SLOT + N_INTERP_SLOTS + INT(TOPO_STAMP) + &
                      INT(IL_AMBIENT + RDTAU_EXP_WEIGHT + F_EXP_WEIGHT_MAX + DX(1) + DY(1) + DZ(1) + &
-                         RDX(1) + RDY(1) + RDZ(1) + EXP_A(0) + EXP_B(0) + REAL(CELL_SPEC(1),EB) + &
-                         REAL(SPEC_WALLS(1),EB) + REAL(CELL_CAP(1),EB) + REAL(CAP_SLOT(1),EB) + &
-                         REAL(CAP_KIND(1),EB) + WALL_BVAL(1) + XF_BVAL_FACES(1) + YF_BVAL_FACES(1) + &
-                         ZF_BVAL_FACES(1) + REAL(XF_INTERP_FACES(1),EB) + REAL(YF_INTERP_FACES(1),EB) + &
-                         REAL(ZF_INTERP_FACES(1),EB) + INTERP_BVAL(1) + UIID_M(1,1,1)),C_INT)
+                         RDX(1) + RDY(1) + RDZ(1) + EXP_A(0) + EXP_B(0) + EXTCOE(1,1,1) + RTE_SOURCE(1,1,1) + &
+                         REAL(CELL_SPEC(1),EB) + REAL(SPEC_WALLS(1),EB) + REAL(CELL_CAP(1),EB) + &
+                         REAL(CAP_SLOT(1),EB) + REAL(CAP_KIND(1),EB) + WALL_BVAL(1) + XF_BVAL_FACES(1) + &
+                         YF_BVAL_FACES(1) + ZF_BVAL_FACES(1) + REAL(XF_INTERP_FACES(1),EB) + &
+                         REAL(YF_INTERP_FACES(1),EB) + REAL(ZF_INTERP_FACES(1),EB) + INTERP_BVAL(1) + &
+                         UIID_M(1,1,1)),C_INT)
    CAP_PTR = C_NULL_PTR
 ENDIF
 #endif
@@ -485,6 +656,24 @@ IF (OMP_TARGET_OFFLOAD .AND. TOPO_STAMP >= 0_C_INT64_T) THEN
       ENDIF
    ENDIF
    IF (ALLOW_OMP_TARGET) THEN
+      IF (.NOT. ALLOCATED(EXT_PACK)) THEN
+         ALLOCATE(EXT_PACK(N_CELLS),SRC_PACK(N_CELLS))
+      ELSEIF (SIZE(EXT_PACK) < N_CELLS) THEN
+         DEALLOCATE(EXT_PACK,SRC_PACK)
+         ALLOCATE(EXT_PACK(N_CELLS),SRC_PACK(N_CELLS))
+      ENDIF
+      !$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC) IF(N_CELLS >= 4096)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IDX = I + IBAR * ((J - 1) + JBAR * (K - 1))
+               EXT_PACK(IDX) = REAL(EXTCOE(I,J,K),C_DOUBLE)
+               SRC_PACK(IDX) = REAL(RTE_SOURCE(I,J,K),C_DOUBLE)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+
       IF (.NOT. ALLOCATED(CAP_FALLBACK)) THEN
          ALLOCATE(CAP_FALLBACK(NA,MAX(1,N_SLOT)))
       ELSEIF (SIZE(CAP_FALLBACK,1) < NA .OR. SIZE(CAP_FALLBACK,2) < MAX(1,N_SLOT)) THEN
@@ -555,7 +744,7 @@ INTEGER :: SP,IWX,IWY,IWZ,ISLOT,ORIG,NIT,C,CAP_CNT,CAP_START,SL,KD
 INTEGER(C_INT32_T) :: CAP_META
 LOGICAL :: M0,M1,M2,ADDED
 REAL(EB) :: KAP,SRC,FX,FY,FZ,FRAW,TAU,AX,AY,AZ,BX,BY,BZ,XUL,YUL,ZUL,ILC,XD,YD,ZD,GSUM,CVAL
-REAL(EB) :: FWX,FWY,FWZ,FWXD,FWYD,FWZD,ASUM,AIUSUM
+REAL(EB) :: FWX,FWY,FWZ,FWXD,FWYD,FWZD,ASUM,AIUSUM,DENOM_N
 #endif
 
 IF (NM <= 0 .OR. IBAR <= 0 .OR. JBAR <= 0 .OR. KBAR <= 0 .OR. NA <= 0) RETURN
@@ -633,7 +822,7 @@ IF (OMP_TARGET_OFFLOAD) THEN
          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
          !$OMP& PRIVATE(ISW,I,J,K,IDX,KAP,SRC,SP,CAP_META,GSUM,ALOC,IA,ORIG, &
          !$OMP& AX,AY,AZ,FX,FY,FZ,FRAW,TAU,IT,XUL,YUL,ZUL,IWX,IWY,IWZ,BX,BY,BZ, &
-         !$OMP& ILC,XD,YD,ZD,M0,M1,M2,ADDED,NIT,FWX,FWY,FWZ,FWXD,FWYD,FWZD,ASUM,AIUSUM, &
+         !$OMP& ILC,XD,YD,ZD,M0,M1,M2,ADDED,NIT,FWX,FWY,FWZ,FWXD,FWYD,FWZD,ASUM,AIUSUM,DENOM_N, &
          !$OMP& CAP_CNT,CAP_START,C,SL,KD,CVAL)
          DO KSW=1,KBAR
             DO JSW=1,JBAR
@@ -660,32 +849,6 @@ IF (OMP_TARGET_OFFLOAD) THEN
                         AX = AX_IN(IA)*RDX(I)
                         AY = AY_IN(IA)*RDY(J)
                         AZ = AZ_IN(IA)*RDZ(K)
-                        FX = 2._EB; FY = 2._EB; FZ = 2._EB
-                        IF (RAD_DIFF_SCHEME == 1) THEN
-                           FX = 1._EB; FY = 1._EB; FZ = 1._EB
-                        ELSEIF (KAP > TWENTY_EPSILON_EB) THEN
-                           FRAW = KAP*DX(I)*RX_IN(IA)
-                           IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
-                              TAU = FRAW/RDTAU_EXP_WEIGHT; FX = TAU/(TAU - 1._EB)
-                           ELSE
-                              IT = MIN(N_EXP_WEIGHT-1,MAX(0,INT(FRAW)))
-                              FX = EXP_A(IT) + FRAW*EXP_B(IT)
-                           ENDIF
-                           FRAW = KAP*DY(J)*RY_IN(IA)
-                           IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
-                              TAU = FRAW/RDTAU_EXP_WEIGHT; FY = TAU/(TAU - 1._EB)
-                           ELSE
-                              IT = MIN(N_EXP_WEIGHT-1,MAX(0,INT(FRAW)))
-                              FY = EXP_A(IT) + FRAW*EXP_B(IT)
-                           ENDIF
-                           FRAW = KAP*DZ(K)*RZ_IN(IA)
-                           IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
-                              TAU = FRAW/RDTAU_EXP_WEIGHT; FZ = TAU/(TAU - 1._EB)
-                           ELSE
-                              IT = MIN(N_EXP_WEIGHT-1,MAX(0,INT(FRAW)))
-                              FZ = EXP_A(IT) + FRAW*EXP_B(IT)
-                           ENDIF
-                        ENDIF
                         XUL = IL_XF(J + JBAR*(K-1),ALOC)
                         YUL = IL_YF(I + IBAR*(K-1),ALOC)
                         ZUL = IL_ZF(I + IBAR*(J-1),ALOC)
@@ -697,15 +860,47 @@ IF (OMP_TARGET_OFFLOAD) THEN
                            IF (IWY > 0) YUL = WALL_BVAL(IWY)
                            IF (IWZ > 0) ZUL = WALL_BVAL(IWZ)
                         ENDIF
-                        BX = AX*FX; BY = AY*FY; BZ = AZ*FZ
-                        ILC = (BX*XUL + BY*YUL + BZ*ZUL + SFAC_IN(IA)*SRC)/(BX + BY + BZ + KAP*RSA_IN(IA))
-                        IF (SP > 0) ILC = MAX(0._EB,ILC)
-                        XD = FX*ILC - (FX - 1._EB)*XUL
-                        YD = FY*ILC - (FY - 1._EB)*YUL
-                        ZD = FZ*ILC - (FZ - 1._EB)*ZUL
-                        IF (MIN(ILC,XD,YD,ZD) < 0._EB) THEN
-                           ILC = MAX(0._EB,ILC)
-                           IF (RAD_DIFF_SCHEME /= 1) THEN
+                        IF (RAD_DIFF_SCHEME == 1) THEN
+                           ILC = MAX(0._EB,(AX*XUL + AY*YUL + AZ*ZUL + SFAC_IN(IA)*SRC)/(AX + AY + AZ + KAP*RSA_IN(IA)))
+                           XD = ILC
+                           YD = ILC
+                           ZD = ILC
+                        ELSE
+                           FX = 2._EB; FY = 2._EB; FZ = 2._EB
+                           IF (RAD_DIFF_SCHEME == 3 .AND. KAP > TWENTY_EPSILON_EB) THEN
+                              FRAW = KAP*DX(I)*RX_IN(IA)
+                              IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
+                                 TAU = FRAW/RDTAU_EXP_WEIGHT; FX = TAU/(TAU - 1._EB)
+                              ELSE
+                                 IT = MIN(N_EXP_WEIGHT,MAX(0,INT(FRAW)))
+                                 FX = EXP_A(IT) + FRAW*EXP_B(IT)
+                              ENDIF
+                              FRAW = KAP*DY(J)*RY_IN(IA)
+                              IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
+                                 TAU = FRAW/RDTAU_EXP_WEIGHT; FY = TAU/(TAU - 1._EB)
+                              ELSE
+                                 IT = MIN(N_EXP_WEIGHT,MAX(0,INT(FRAW)))
+                                 FY = EXP_A(IT) + FRAW*EXP_B(IT)
+                              ENDIF
+                              FRAW = KAP*DZ(K)*RZ_IN(IA)
+                              IF (FRAW >= F_EXP_WEIGHT_MAX) THEN
+                                 TAU = FRAW/RDTAU_EXP_WEIGHT; FZ = TAU/(TAU - 1._EB)
+                              ELSE
+                                 IT = MIN(N_EXP_WEIGHT,MAX(0,INT(FRAW)))
+                                 FZ = EXP_A(IT) + FRAW*EXP_B(IT)
+                              ENDIF
+                           ENDIF
+                           BX = AX*FX; BY = AY*FY; BZ = AZ*FZ
+                           ILC = (BX*XUL + BY*YUL + BZ*ZUL + SFAC_IN(IA)*SRC)/(BX + BY + BZ + KAP*RSA_IN(IA))
+                           IF (SP > 0) ILC = MAX(0._EB,ILC)
+                           XD = FX*ILC - (FX - 1._EB)*XUL
+                           YD = FY*ILC - (FY - 1._EB)*YUL
+                           ZD = FZ*ILC - (FZ - 1._EB)*ZUL
+                           IF (MIN(ILC,XD,YD,ZD) < 0._EB) THEN
+                              ILC = MAX(0._EB,ILC)
+                              XD = FX*ILC - (FX - 1._EB)*XUL
+                              YD = FY*ILC - (FY - 1._EB)*YUL
+                              ZD = FZ*ILC - (FZ - 1._EB)*ZUL
                               M0 = .FALSE.; M1 = .FALSE.; M2 = .FALSE.
                               FWX = FX; FWY = FY; FWZ = FZ
                               FWXD = FX; FWYD = FY; FWZD = FZ
@@ -720,15 +915,16 @@ IF (OMP_TARGET_OFFLOAD) THEN
                                  IF (M2) THEN; ZD = 0._EB; FWZ = 1._EB; FWZD = 0._EB; ENDIF
                                  ASUM = AX*FWXD + AY*FWYD + AZ*FWZD
                                  AIUSUM = AX*FWX*XUL + AY*FWY*YUL + AZ*FWZ*ZUL
-                                 ILC = MAX(0._EB,(AIUSUM + SFAC_IN(IA)*SRC)/(ASUM + KAP*RSA_IN(IA)))
+                                 DENOM_N = ASUM + KAP*RSA_IN(IA)
+                                 IF (DENOM_N > TWENTY_EPSILON_EB) THEN
+                                    ILC = MAX(0._EB,(AIUSUM + SFAC_IN(IA)*SRC)/DENOM_N)
+                                 ELSE
+                                    ILC = 0._EB
+                                 ENDIF
                                  IF (.NOT. M0) XD = FWX*ILC - (FWX - 1._EB)*XUL
                                  IF (.NOT. M1) YD = FWY*ILC - (FWY - 1._EB)*YUL
                                  IF (.NOT. M2) ZD = FWZ*ILC - (FWZ - 1._EB)*ZUL
                               ENDDO
-                           ELSE
-                              XD = MAX(0._EB,ILC)
-                              YD = XD
-                              ZD = XD
                            ENDIF
                         ENDIF
                      ENDIF
@@ -778,7 +974,7 @@ ELSE
 ENDIF
 #endif
 
-!$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC)
+!$OMP PARALLEL DO COLLAPSE(2) PRIVATE(I,J,K,IDX) SCHEDULE(STATIC) IF(N_CELLS >= 4096)
 DO K=1,KBAR
    DO J=1,JBAR
       DO I=1,IBAR

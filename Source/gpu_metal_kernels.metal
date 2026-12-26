@@ -1,145 +1,156 @@
 // Apple Metal 3+ Compute Kernels for FDS FVDOM Radiation Transport
+// High-occupancy 4x4x4 register-resident 8-octant concurrent 2D-front wavefront kernels.
 // Supports both exact-grade double-float (df64 = float2 hi+lo) and native FP32 modes.
-
-#include <metal_stdlib>
-using namespace metal;
 
 #pragma clang fp reassociate(off)
 #pragma clang fp contract(off)
 
-// Double-float (df64) arithmetic: x = hi, y = lo (~48-bit mantissa precision)
-inline float2 df_from_f(float a) {
-    return float2(a, 0.0f);
+#include <metal_stdlib>
+using namespace metal;
+
+typedef float2 df64;
+
+inline df64 df_from_f(float a)
+{
+    return df64(a, 0.0f);
 }
 
-inline float2 df_two_sum(float a, float b) {
+inline df64 df_two_sum(float a, float b)
+{
     float s = a + b;
     float v = s - a;
     float e = (a - (s - v)) + (b - v);
-    return float2(s, e);
+    return df64(s, e);
 }
 
-inline float2 df_quick_two_sum(float a, float b) {
+inline df64 df_quick_two_sum(float a, float b)
+{
     float s = a + b;
     float e = b - (s - a);
-    return float2(s, e);
+    return df64(s, e);
 }
 
-inline float2 df_two_prod(float a, float b) {
+inline df64 df_two_prod(float a, float b)
+{
     float p = a * b;
     float e = fma(a, b, -p);
-    return float2(p, e);
+    return df64(p, e);
 }
 
-inline float2 df_add(float2 a, float2 b) {
-    float2 s = df_two_sum(a.x, b.x);
-    float2 t = df_two_sum(a.y, b.y);
+inline df64 df_add(df64 a, df64 b)
+{
+    df64 s = df_two_sum(a.x, b.x);
+    df64 t = df_two_sum(a.y, b.y);
     s.y += t.x;
     s = df_quick_two_sum(s.x, s.y);
     s.y += t.y;
     return df_quick_two_sum(s.x, s.y);
 }
 
-inline float2 df_sub(float2 a, float2 b) {
-    return df_add(a, float2(-b.x, -b.y));
+inline df64 df_sub(df64 a, df64 b)
+{
+    return df_add(a, df64(-b.x, -b.y));
 }
 
-inline float2 df_mul(float2 a, float2 b) {
-    float2 p = df_two_prod(a.x, b.x);
-    p.y += a.x * b.y + a.y * b.x;
+inline df64 df_mul(df64 a, df64 b)
+{
+    df64 p = df_two_prod(a.x, b.x);
+    p.y += fma(a.x, b.y, a.y * b.x);
     return df_quick_two_sum(p.x, p.y);
 }
 
-inline float2 df_mul_f(float2 a, float b) {
-    float2 p = df_two_prod(a.x, b);
+inline df64 df_mul_f(df64 a, float b)
+{
+    df64 p = df_two_prod(a.x, b);
     p.y += a.y * b;
     return df_quick_two_sum(p.x, p.y);
 }
 
-inline float2 df_div(float2 a, float2 b) {
+inline df64 df_div(df64 a, df64 b)
+{
     float q1 = a.x / b.x;
-    float2 r = df_sub(a, df_mul_f(b, q1));
+    df64 r = df_sub(a, df_mul_f(b, q1));
     float q2 = r.x / b.x;
     r = df_sub(r, df_mul_f(b, q2));
     float q3 = r.x / b.x;
-    float2 out = df_two_sum(q1, q2);
+    df64 out = df_two_sum(q1, q2);
     return df_add(out, df_from_f(q3));
 }
 
-inline float2 df_max0(float2 a) {
-    return (a.x > 0.0f || (a.x == 0.0f && a.y > 0.0f)) ? a : float2(0.0f, 0.0f);
+inline df64 df_max0(df64 a)
+{
+    return (a.x > 0.0f || (a.x == 0.0f && a.y > 0.0f)) ? a : df64(0.0f, 0.0f);
 }
 
-inline bool df_is_neg(float2 a) {
+inline bool df_is_neg(df64 a)
+{
     return (a.x < 0.0f) || (a.x == 0.0f && a.y < 0.0f);
 }
 
-inline float2 df_simd_sum(float2 v) {
-    for (ushort mask = 16; mask > 0; mask >>= 1) {
-        float2 other = simd_shuffle_xor(v, mask);
-        v = df_add(v, other);
-    }
-    return v;
-}
-
-struct FVDOMSweepParams {
+struct FvdomParams
+{
     uint ibar;
     uint jbar;
     uint kbar;
-    uint nti;
-    uint ntj;
-    uint ntk;
     uint na_total;
-    uint na_oct;
-    uint n_chunks;
-    uint a_stride;
-    int istep;
-    int jstep;
-    int kstep;
     uint rad_diff_scheme;
-    uint n_exp_weight;
-    uint diag_offset;
-    uint ang_base;
+    uint n_ew;
+    uint n_simd_max;
     uint n_cells;
-    float f_exp_weight_max;
-    float rdtau_exp_weight;
+    uint has_special;
+    uint has_interp;
     float il_ambient_f;
+    float f_exp_weight_max_f;
+    float rdtau_exp_weight_f;
     float two_eps_f;
-    float2 f_exp_weight_max_df;
-    float2 rdtau_exp_weight_df;
-    float2 il_ambient_df;
-    float2 two_eps_df;
-    uint uiid_base_chunk;
     uint pad0;
+    uint pad1;
+    df64 il_ambient_df;
+    df64 f_exp_weight_max_df;
+    df64 rdtau_exp_weight_df;
+    df64 two_eps_df;
+    uint oct_off[8];
+    uint oct_cnt[8];
+    ulong xf_off[8];
+    ulong yf_off[8];
+    ulong zf_off[8];
 };
 
-struct AngleData {
-    float2 axl_df;
-    float2 ayl_df;
-    float2 azl_df;
-    float2 rx_df;
-    float2 ry_df;
-    float2 rz_df;
-    float2 rsa_df;
-    float2 src_fac_df;
-    float2 weight_df;
-    float axl_f;
-    float ayl_f;
-    float azl_f;
-    float rx_f;
-    float ry_f;
-    float rz_f;
-    float rsa_f;
-    float src_fac_f;
-    float weight_f;
+struct AngleDataFP32
+{
+    float axl;
+    float ayl;
+    float azl;
+    float rx;
+    float ry;
+    float rz;
+    float rsa;
+    float src_fac;
+    float w;
+    uint orig_ia;
+    uint pad0;
+    uint pad1;
+};
+
+struct AngleDataDF64
+{
+    df64 axl;
+    df64 ayl;
+    df64 azl;
+    df64 rx;
+    df64 ry;
+    df64 rz;
+    df64 rsa;
+    df64 src_fac;
+    df64 w;
     uint orig_ia;
     uint pad0;
 };
 
-// Fill upwind entry planes (plane 0) for the current octant
-kernel void fvdom_fill_entry_planes_fp32(
-    constant FVDOMSweepParams& P [[buffer(0)]],
-    device const AngleData* angles [[buffer(1)]],
+// Initialize 2D upwind exterior boundary fronts for all 8 octants (FP32)
+kernel void fvdom_init_faces_fp32(
+    constant FvdomParams& p [[buffer(0)]],
+    device const AngleDataFP32* angles [[buffer(1)]],
     device const float* xf_bval [[buffer(2)]],
     device const float* yf_bval [[buffer(3)]],
     device const float* zf_bval [[buffer(4)]],
@@ -147,313 +158,350 @@ kernel void fvdom_fill_entry_planes_fp32(
     device const int* yf_interp_slot [[buffer(6)]],
     device const int* zf_interp_slot [[buffer(7)]],
     device const float* interp_bval [[buffer(8)]],
-    device float* xf_planes [[buffer(9)]],
-    device float* yf_planes [[buffer(10)]],
-    device float* zf_planes [[buffer(11)]],
-    uint2 gid [[thread_position_in_grid]])
+    device float* il_xf [[buffer(9)]],
+    device float* il_yf [[buffer(10)]],
+    device float* il_zf [[buffer(11)]],
+    uint3 gid [[thread_position_in_grid]])
 {
-    uint idx2 = gid.x;
-    uint a_loc = gid.y;
-    if (a_loc >= P.a_stride) return;
-    uint orig_ia = (a_loc < P.na_oct) ? angles[P.ang_base + a_loc].orig_ia : 0u;
+    const uint a_loc = gid.x;
+    const uint idx = gid.y;
+    const uint oct = gid.z;
+    if (oct >= 8u) return;
+    const uint m_oct = p.oct_cnt[oct];
+    if (a_loc >= m_oct) return;
 
-    uint jk_max = P.jbar * P.kbar;
-    if (idx2 < jk_max) {
-        float val = P.il_ambient_f;
-        if (a_loc < P.na_oct) {
-            int islot = xf_interp_slot[idx2];
-            val = (islot >= 0) ? interp_bval[(uint)islot * P.na_total + orig_ia] : xf_bval[idx2];
+    const uint orig_ia = angles[p.oct_off[oct] + a_loc].orig_ia;
+    const int sx = (oct & 1u) ? -1 : 1;
+    const int sy = (oct & 2u) ? -1 : 1;
+    const int sz = (oct & 4u) ? -1 : 1;
+    const uint xf_side = (sx > 0) ? 0u : 1u;
+    const uint yf_side = (sy > 0) ? 0u : 1u;
+    const uint zf_side = (sz > 0) ? 0u : 1u;
+
+    const uint jk = p.jbar * p.kbar;
+    const uint ik = p.ibar * p.kbar;
+    const uint ij = p.ibar * p.jbar;
+
+    if (idx < jk) {
+        const uint uy = idx % p.jbar;
+        const uint uz = idx / p.jbar;
+        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
+        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
+        const uint fidx = xf_side * jk + (iy + p.jbar * iz);
+        float val = xf_bval[fidx];
+        if (p.has_interp != 0u) {
+            const int islot = xf_interp_slot[fidx];
+            if (islot >= 0) val = interp_bval[(ulong)(uint)islot * (ulong)p.na_total + (ulong)orig_ia];
         }
-        xf_planes[idx2 * P.a_stride + a_loc] = val;
+        il_xf[p.xf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)] = val;
     }
 
-    uint ik_max = P.ibar * P.kbar;
-    if (idx2 < ik_max) {
-        float val = P.il_ambient_f;
-        if (a_loc < P.na_oct) {
-            int islot = yf_interp_slot[idx2];
-            val = (islot >= 0) ? interp_bval[(uint)islot * P.na_total + orig_ia] : yf_bval[idx2];
+    if (idx < ik) {
+        const uint ux = idx % p.ibar;
+        const uint uz = idx / p.ibar;
+        const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
+        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
+        const uint fidx = yf_side * ik + (ix + p.ibar * iz);
+        float val = yf_bval[fidx];
+        if (p.has_interp != 0u) {
+            const int islot = yf_interp_slot[fidx];
+            if (islot >= 0) val = interp_bval[(ulong)(uint)islot * (ulong)p.na_total + (ulong)orig_ia];
         }
-        yf_planes[idx2 * P.a_stride + a_loc] = val;
+        il_yf[p.yf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)] = val;
     }
 
-    uint ij_max = P.ibar * P.jbar;
-    if (idx2 < ij_max) {
-        float val = P.il_ambient_f;
-        if (a_loc < P.na_oct) {
-            int islot = zf_interp_slot[idx2];
-            val = (islot >= 0) ? interp_bval[(uint)islot * P.na_total + orig_ia] : zf_bval[idx2];
+    if (idx < ij) {
+        const uint ux = idx % p.ibar;
+        const uint uy = idx / p.ibar;
+        const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
+        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
+        const uint fidx = zf_side * ij + (ix + p.ibar * iy);
+        float val = zf_bval[fidx];
+        if (p.has_interp != 0u) {
+            const int islot = zf_interp_slot[fidx];
+            if (islot >= 0) val = interp_bval[(ulong)(uint)islot * (ulong)p.na_total + (ulong)orig_ia];
         }
-        zf_planes[idx2 * P.a_stride + a_loc] = val;
+        il_zf[p.zf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)] = val;
     }
 }
 
-kernel void fvdom_fill_entry_planes_df64(
-    constant FVDOMSweepParams& P [[buffer(0)]],
-    device const AngleData* angles [[buffer(1)]],
-    device const float2* xf_bval [[buffer(2)]],
-    device const float2* yf_bval [[buffer(3)]],
-    device const float2* zf_bval [[buffer(4)]],
+// Initialize 2D upwind exterior boundary fronts for all 8 octants (DF64)
+kernel void fvdom_init_faces_df64(
+    constant FvdomParams& p [[buffer(0)]],
+    device const AngleDataDF64* angles [[buffer(1)]],
+    device const df64* xf_bval [[buffer(2)]],
+    device const df64* yf_bval [[buffer(3)]],
+    device const df64* zf_bval [[buffer(4)]],
     device const int* xf_interp_slot [[buffer(5)]],
     device const int* yf_interp_slot [[buffer(6)]],
     device const int* zf_interp_slot [[buffer(7)]],
-    device const float2* interp_bval [[buffer(8)]],
-    device float2* xf_planes [[buffer(9)]],
-    device float2* yf_planes [[buffer(10)]],
-    device float2* zf_planes [[buffer(11)]],
-    uint2 gid [[thread_position_in_grid]])
+    device const df64* interp_bval [[buffer(8)]],
+    device df64* il_xf [[buffer(9)]],
+    device df64* il_yf [[buffer(10)]],
+    device df64* il_zf [[buffer(11)]],
+    uint3 gid [[thread_position_in_grid]])
 {
-    uint idx2 = gid.x;
-    uint a_loc = gid.y;
-    if (a_loc >= P.a_stride) return;
-    uint orig_ia = (a_loc < P.na_oct) ? angles[P.ang_base + a_loc].orig_ia : 0u;
+    const uint a_loc = gid.x;
+    const uint idx = gid.y;
+    const uint oct = gid.z;
+    if (oct >= 8u) return;
+    const uint m_oct = p.oct_cnt[oct];
+    if (a_loc >= m_oct) return;
 
-    uint jk_max = P.jbar * P.kbar;
-    if (idx2 < jk_max) {
-        float2 val = P.il_ambient_df;
-        if (a_loc < P.na_oct) {
-            int islot = xf_interp_slot[idx2];
-            val = (islot >= 0) ? interp_bval[(uint)islot * P.na_total + orig_ia] : xf_bval[idx2];
+    const uint orig_ia = angles[p.oct_off[oct] + a_loc].orig_ia;
+    const int sx = (oct & 1u) ? -1 : 1;
+    const int sy = (oct & 2u) ? -1 : 1;
+    const int sz = (oct & 4u) ? -1 : 1;
+    const uint xf_side = (sx > 0) ? 0u : 1u;
+    const uint yf_side = (sy > 0) ? 0u : 1u;
+    const uint zf_side = (sz > 0) ? 0u : 1u;
+
+    const uint jk = p.jbar * p.kbar;
+    const uint ik = p.ibar * p.kbar;
+    const uint ij = p.ibar * p.jbar;
+
+    if (idx < jk) {
+        const uint uy = idx % p.jbar;
+        const uint uz = idx / p.jbar;
+        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
+        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
+        const uint fidx = xf_side * jk + (iy + p.jbar * iz);
+        df64 val = xf_bval[fidx];
+        if (p.has_interp != 0u) {
+            const int islot = xf_interp_slot[fidx];
+            if (islot >= 0) val = interp_bval[(ulong)(uint)islot * (ulong)p.na_total + (ulong)orig_ia];
         }
-        xf_planes[idx2 * P.a_stride + a_loc] = val;
+        il_xf[p.xf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)] = val;
     }
 
-    uint ik_max = P.ibar * P.kbar;
-    if (idx2 < ik_max) {
-        float2 val = P.il_ambient_df;
-        if (a_loc < P.na_oct) {
-            int islot = yf_interp_slot[idx2];
-            val = (islot >= 0) ? interp_bval[(uint)islot * P.na_total + orig_ia] : yf_bval[idx2];
+    if (idx < ik) {
+        const uint ux = idx % p.ibar;
+        const uint uz = idx / p.ibar;
+        const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
+        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
+        const uint fidx = yf_side * ik + (ix + p.ibar * iz);
+        df64 val = yf_bval[fidx];
+        if (p.has_interp != 0u) {
+            const int islot = yf_interp_slot[fidx];
+            if (islot >= 0) val = interp_bval[(ulong)(uint)islot * (ulong)p.na_total + (ulong)orig_ia];
         }
-        yf_planes[idx2 * P.a_stride + a_loc] = val;
+        il_yf[p.yf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)] = val;
     }
 
-    uint ij_max = P.ibar * P.jbar;
-    if (idx2 < ij_max) {
-        float2 val = P.il_ambient_df;
-        if (a_loc < P.na_oct) {
-            int islot = zf_interp_slot[idx2];
-            val = (islot >= 0) ? interp_bval[(uint)islot * P.na_total + orig_ia] : zf_bval[idx2];
+    if (idx < ij) {
+        const uint ux = idx % p.ibar;
+        const uint uy = idx / p.ibar;
+        const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
+        const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
+        const uint fidx = zf_side * ij + (ix + p.ibar * iy);
+        df64 val = zf_bval[fidx];
+        if (p.has_interp != 0u) {
+            const int islot = zf_interp_slot[fidx];
+            if (islot >= 0) val = interp_bval[(ulong)(uint)islot * (ulong)p.na_total + (ulong)orig_ia];
         }
-        zf_planes[idx2 * P.a_stride + a_loc] = val;
+        il_zf[p.zf_off[oct] + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)] = val;
     }
 }
 
-// Blocked 8x8x8 wavefront tile sweep (FP32)
-// Threadgroup = 32 threads (1 SIMD-group), lane l handles 1 angle in chunk.
-kernel void fvdom_sweep_tile_fp32(
-    constant FVDOMSweepParams& P [[buffer(0)]],
-    device const uint* tile_coords [[buffer(1)]],
-    device const AngleData* angles [[buffer(2)]],
-    device const float* dx [[buffer(3)]],
-    device const float* dy [[buffer(4)]],
-    device const float* dz [[buffer(5)]],
-    device const float* rdx [[buffer(6)]],
-    device const float* rdy [[buffer(7)]],
-    device const float* rdz [[buffer(8)]],
-    device const float* exp_a [[buffer(9)]],
-    device const float* exp_b [[buffer(10)]],
-    device const float* extcoe [[buffer(11)]],
-    device const float* rte_src [[buffer(12)]],
-    device const int* cell_spec [[buffer(13)]],
-    device const int* spec_walls [[buffer(14)]],
-    device const float* wall_bval [[buffer(15)]],
-    device const uint* cell_cap [[buffer(16)]],
-    device const uint* cap_slot [[buffer(17)]],
-    device const uchar* cap_kind [[buffer(18)]],
-    device float* xf_planes [[buffer(19)]],
-    device float* yf_planes [[buffer(20)]],
-    device float* zf_planes [[buffer(21)]],
-    device float* uiid_chunks [[buffer(22)]],
-    device float* cap_out [[buffer(23)]],
-    uint2 tgid [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]])
+// Blocked 4x4x4 register-resident wavefront FVDOM sweep kernel (FP32)
+// Grid: (n_tiles_diag, n_simd_max, 8), Threadgroup: (32, 1, 1), Zero threadgroup memory.
+kernel void fvdom_sweep_fp32(
+    constant FvdomParams& p [[buffer(0)]],
+    device const uint4* all_tiles [[buffer(1)]],
+    device const AngleDataFP32* angles [[buffer(2)]],
+    device const float* grid_m [[buffer(3)]],
+    device const float* ew_ab [[buffer(4)]],
+    device const float* extcoe [[buffer(5)]],
+    device const float* rte_src [[buffer(6)]],
+    device const int* cell_spec [[buffer(7)]],
+    device const int* spec_walls [[buffer(8)]],
+    device const float* wall_bval [[buffer(9)]],
+    device const uint* cell_cap [[buffer(10)]],
+    device const uint* cap_slot [[buffer(11)]],
+    device const uchar* cap_kind [[buffer(12)]],
+    device float* il_xf [[buffer(13)]],
+    device float* il_yf [[buffer(14)]],
+    device float* il_zf [[buffer(15)]],
+    device float* uiid_sg [[buffer(16)]],
+    device float* cap_out [[buffer(17)]],
+    constant uint2& diag_info [[buffer(18)]],
+    uint3 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]])
 {
-    threadgroup float tg_zf[64][32];
-    threadgroup float tg_ext[512];
-    threadgroup float tg_src[512];
-    threadgroup int   tg_spec[512];
+    const uint tile_idx = tgid.x;
+    const uint sg_idx = tgid.y;
+    const uint oct = tgid.z;
+    if (tile_idx >= diag_info.y || oct >= 8u) return;
 
-    uint packed = tile_coords[P.diag_offset + tgid.x];
-    uint ti_s = packed & 0x3FFu;
-    uint tj_s = (packed >> 10) & 0x3FFu;
-    uint tk_s = (packed >> 20) & 0x3FFu;
+    const uint m_oct = p.oct_cnt[oct];
+    const uint a_loc = sg_idx * 32u + tid;
+    if (sg_idx * 32u >= m_oct) return;
 
-    uint chunk = tgid.y;
-    uint a_loc = chunk * 32u + tid;
-    bool active = (a_loc < P.na_oct);
+    const uint4 tile = all_tiles[diag_info.x + tile_idx];
+    const uint ux0 = tile.x * 4u;
+    const uint uy0 = tile.y * 4u;
+    const uint uz0 = tile.z * 4u;
+    const uint lx_end = min(4u, p.ibar - ux0);
+    const uint ly_end = min(4u, p.jbar - uy0);
+    const uint lz_end = min(4u, p.kbar - uz0);
 
-    uint ibar = P.ibar;
-    uint jbar = P.jbar;
-    uint kbar = P.kbar;
-
-    // Cooperatively load tile-local EXTCOE, RTE_SOURCE, CELL_SPEC
-    for (uint m = tid; m < 512u; m += 32u) {
-        uint il = m & 7u;
-        uint jl = (m >> 3) & 7u;
-        uint kl = (m >> 6) & 7u;
-        uint isw = ti_s * 8u + il;
-        uint jsw = tj_s * 8u + jl;
-        uint ksw = tk_s * 8u + kl;
-        if (isw < ibar && jsw < jbar && ksw < kbar) {
-            uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-            uint jg = (P.jstep > 0) ? jsw : (jbar - 1u - jsw);
-            uint kg = (P.kstep > 0) ? ksw : (kbar - 1u - ksw);
-            uint gidx = ig + ibar * (jg + jbar * kg);
-            tg_ext[m] = extcoe[gidx];
-            tg_src[m] = rte_src[gidx];
-            tg_spec[m] = cell_spec[gidx];
-        } else {
-            tg_ext[m] = 0.0f;
-            tg_src[m] = 0.0f;
-            tg_spec[m] = -1;
-        }
+    const bool active = (a_loc < m_oct);
+    AngleDataFP32 ang;
+    if (active) {
+        ang = angles[p.oct_off[oct] + a_loc];
+    } else {
+        ang.axl = 0.0f; ang.ayl = 0.0f; ang.azl = 0.0f;
+        ang.rx = 0.0f; ang.ry = 0.0f; ang.rz = 0.0f;
+        ang.rsa = 1.0f; ang.src_fac = 0.0f; ang.w = 0.0f; ang.orig_ia = 0u;
     }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
 
-    AngleData ang = angles[P.ang_base + (active ? a_loc : 0u)];
-    float axl = ang.axl_f;
-    float ayl = ang.ayl_f;
-    float azl = ang.azl_f;
-    float rx = ang.rx_f;
-    float ry = ang.ry_f;
-    float rz = ang.rz_f;
-    float rsa = ang.rsa_f;
-    float src_fac = ang.src_fac_f;
-    float weight = active ? ang.weight_f : 0.0f;
-    uint orig_ia = ang.orig_ia;
+    const int sx = (oct & 1u) ? -1 : 1;
+    const int sy = (oct & 2u) ? -1 : 1;
+    const int sz = (oct & 4u) ? -1 : 1;
+    const uint f_x_up = (sx > 0) ? 0u : 1u;
+    const uint f_y_up = (sy > 0) ? 2u : 3u;
+    const uint f_z_up = (sz > 0) ? 4u : 5u;
 
-    uint face_x_idx = (P.istep > 0) ? 0u : 1u;
-    uint face_y_idx = (P.jstep > 0) ? 2u : 3u;
-    uint face_z_idx = (P.kstep > 0) ? 4u : 5u;
+    const uint rdx_off = p.ibar;
+    const uint dy_off  = 2u * p.ibar;
+    const uint rdy_off = dy_off + p.jbar;
+    const uint dz_off  = rdy_off + p.jbar;
+    const uint rdz_off = dz_off + p.kbar;
 
-    uint ni_lim = min(8u, ibar - ti_s * 8u);
-    uint nj_lim = min(8u, jbar - tj_s * 8u);
-    uint nk_lim = min(8u, kbar - tk_s * 8u);
+    const uint ew_b_off = p.n_ew + 1u;
+    const ulong uiid_base = (ulong)(oct * p.n_simd_max + sg_idx) * (ulong)p.n_cells;
+    const ulong xf_base = p.xf_off[oct];
+    const ulong yf_base = p.yf_off[oct];
+    const ulong zf_base = p.zf_off[oct];
 
-    // Load Z-upwind plane for this tile
-    for (uint jl = 0; jl < nj_lim; ++jl) {
-        uint jsw = tj_s * 8u + jl;
-        uint jg = (P.jstep > 0) ? jsw : (jbar - 1u - jsw);
-        for (uint il = 0; il < ni_lim; ++il) {
-            uint isw = ti_s * 8u + il;
-            uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-            uint z_off = ((tk_s * jbar + jg) * ibar + ig) * P.a_stride + a_loc;
-            tg_zf[(jl << 3) | il][tid] = active ? zf_planes[z_off] : 0.0f;
+    float xu_reg[4][4];
+    float yf_reg[4][4];
+    float zf_reg[4][4];
+
+    if (active) {
+        for (uint lz = 0u; lz < lz_end; ++lz) {
+            const uint uz = uz0 + lz;
+            for (uint ly = 0u; ly < ly_end; ++ly) {
+                const uint uy = uy0 + ly;
+                xu_reg[lz][ly] = il_xf[xf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)];
+            }
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                yf_reg[lz][lx] = il_yf[yf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)];
+            }
+        }
+        for (uint ly = 0u; ly < ly_end; ++ly) {
+            const uint uy = uy0 + ly;
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                zf_reg[ly][lx] = il_zf[zf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)];
+            }
         }
     }
 
-    for (uint kl = 0; kl < nk_lim; ++kl) {
-        uint ksw = tk_s * 8u + kl;
-        uint kg = (P.kstep > 0) ? ksw : (kbar - 1u - ksw);
-        float dzk = dz[kg];
-        float rdzk = rdz[kg];
-        float az = azl * rdzk;
-        float cz = dzk * rz;
+    for (uint lz = 0u; lz < lz_end; ++lz) {
+        const uint uz = uz0 + lz;
+        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
+        const float dz_k  = grid_m[dz_off + iz];
+        const float rdz_k = grid_m[rdz_off + iz];
+        const float az = ang.azl * rdz_k;
+        const float cz = dz_k * ang.rz;
 
-        // Load Y-upwind line for this k_loc
-        float yf_k[8];
-        for (uint il = 0; il < ni_lim; ++il) {
-            uint isw = ti_s * 8u + il;
-            uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-            uint y_off = ((tj_s * kbar + kg) * ibar + ig) * P.a_stride + a_loc;
-            yf_k[il] = active ? yf_planes[y_off] : 0.0f;
-        }
+        for (uint ly = 0u; ly < ly_end; ++ly) {
+            const uint uy = uy0 + ly;
+            const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
+            const float dy_j  = grid_m[dy_off + iy];
+            const float rdy_j = grid_m[rdy_off + iy];
+            const float ay = ang.ayl * rdy_j;
+            const float cy = dy_j * ang.ry;
+            float xu = active ? xu_reg[lz][ly] : 0.0f;
 
-        for (uint jl = 0; jl < nj_lim; ++jl) {
-            uint jsw = tj_s * 8u + jl;
-            uint jg = (P.jstep > 0) ? jsw : (jbar - 1u - jsw);
-            float dyj = dy[jg];
-            float rdyj = rdy[jg];
-            float ay = ayl * rdyj;
-            float cy = dyj * ry;
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
+                const uint c = ix + p.ibar * (iy + p.jbar * iz);
 
-            uint x_off = ((ti_s * kbar + kg) * jbar + jg) * P.a_stride + a_loc;
-            float xu = active ? xf_planes[x_off] : 0.0f;
+                const int sp = (p.has_special != 0u) ? cell_spec[c] : 0;
+                float ilc = p.il_ambient_f;
+                float xd = ilc;
+                float yd = ilc;
+                float zd = ilc;
 
-            for (uint il = 0; il < ni_lim; ++il) {
-                uint isw = ti_s * 8u + il;
-                uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-                uint m = (kl << 6) | (jl << 3) | il;
-                uint gidx = ig + ibar * (jg + jbar * kg);
-
-                float kap = tg_ext[m];
-                float src = tg_src[m];
-                int sp = tg_spec[m];
-
-                float ilc = 0.0f;
-                float xd = 0.0f;
-                float yd = 0.0f;
-                float zd = 0.0f;
-
-                if (sp < 0) {
-                    ilc = P.il_ambient_f;
-                    xd = ilc;
-                    yd = ilc;
-                    zd = ilc;
-                } else {
-                    float dxi = dx[ig];
-                    float rdxi = rdx[ig];
-                    float ax = axl * rdxi;
-                    float cx = dxi * rx;
-
-                    float fx = 2.0f, fy = 2.0f, fz = 2.0f;
-                    if (P.rad_diff_scheme == 1u) {
-                        fx = 1.0f; fy = 1.0f; fz = 1.0f;
-                    } else if (kap > P.two_eps_f) {
-                        float fx_raw = kap * cx;
-                        if (fx_raw >= P.f_exp_weight_max) {
-                            float tau = fx_raw / P.rdtau_exp_weight;
-                            fx = tau / (tau - 1.0f);
-                        } else {
-                            int it = clamp((int)fx_raw, 0, (int)P.n_exp_weight - 1);
-                            fx = exp_a[it] + fx_raw * exp_b[it];
-                        }
-                        float fy_raw = kap * cy;
-                        if (fy_raw >= P.f_exp_weight_max) {
-                            float tau = fy_raw / P.rdtau_exp_weight;
-                            fy = tau / (tau - 1.0f);
-                        } else {
-                            int it = clamp((int)fy_raw, 0, (int)P.n_exp_weight - 1);
-                            fy = exp_a[it] + fy_raw * exp_b[it];
-                        }
-                        float fz_raw = kap * cz;
-                        if (fz_raw >= P.f_exp_weight_max) {
-                            float tau = fz_raw / P.rdtau_exp_weight;
-                            fz = tau / (tau - 1.0f);
-                        } else {
-                            int it = clamp((int)fz_raw, 0, (int)P.n_exp_weight - 1);
-                            fz = exp_a[it] + fz_raw * exp_b[it];
-                        }
-                    }
-
+                if (sp >= 0 && active) {
+                    const float dx_i  = grid_m[ix];
+                    const float rdx_i = grid_m[rdx_off + ix];
+                    const float kap = extcoe[c];
+                    const float src = rte_src[c];
                     float xul = xu;
-                    float yul = yf_k[il];
-                    float zul = tg_zf[(jl << 3) | il][tid];
+                    float yul = yf_reg[lz][lx];
+                    float zul = zf_reg[ly][lx];
+
                     if (sp > 0) {
-                        uint base_w = (uint)(sp - 1) * 6u;
-                        int iwx = spec_walls[base_w + face_x_idx];
-                        int iwy = spec_walls[base_w + face_y_idx];
-                        int iwz = spec_walls[base_w + face_z_idx];
+                        const uint bw = (uint)(sp - 1) * 6u;
+                        const int iwx = spec_walls[bw + f_x_up];
+                        const int iwy = spec_walls[bw + f_y_up];
+                        const int iwz = spec_walls[bw + f_z_up];
                         if (iwx > 0) xul = wall_bval[iwx - 1];
                         if (iwy > 0) yul = wall_bval[iwy - 1];
                         if (iwz > 0) zul = wall_bval[iwz - 1];
                     }
 
-                    float bx = ax * fx;
-                    float by = ay * fy;
-                    float bz = az * fz;
-                    float rap = 1.0f / (bx + by + bz + kap * rsa);
-                    ilc = rap * (bx * xul + by * yul + bz * zul + src_fac * src);
-                    if (sp > 0) ilc = max(0.0f, ilc);
-                    xd = fx * ilc - (fx - 1.0f) * xul;
-                    yd = fy * ilc - (fy - 1.0f) * yul;
-                    zd = fz * ilc - (fz - 1.0f) * zul;
+                    const float ax = ang.axl * rdx_i;
+                    if (p.rad_diff_scheme == 1u) {
+                        const float rap = 1.0f / (ax + ay + az + kap * ang.rsa);
+                        ilc = max(0.0f, rap * (ax * xul + ay * yul + az * zul + ang.src_fac * src));
+                        xd = ilc;
+                        yd = ilc;
+                        zd = ilc;
+                    } else {
+                        float fx = 2.0f;
+                        float fy = 2.0f;
+                        float fz = 2.0f;
+                        if (p.rad_diff_scheme == 3u && kap > p.two_eps_f) {
+                            const float kx = kap * (dx_i * ang.rx);
+                            if (kx >= p.f_exp_weight_max_f) {
+                                const float tau = kx / p.rdtau_exp_weight_f;
+                                fx = tau / (tau - 1.0f);
+                            } else {
+                                const uint itx = min(uint(kx), p.n_ew);
+                                fx = ew_ab[itx] + kx * ew_ab[ew_b_off + itx];
+                            }
 
-                    float dneg = min(min(ilc, xd), min(yd, zd));
-                    if (dneg < 0.0f) {
-                        ilc = max(0.0f, ilc);
-                        if (P.rad_diff_scheme != 1u) {
+                            const float ky = kap * cy;
+                            if (ky >= p.f_exp_weight_max_f) {
+                                const float tau = ky / p.rdtau_exp_weight_f;
+                                fy = tau / (tau - 1.0f);
+                            } else {
+                                const uint ity = min(uint(ky), p.n_ew);
+                                fy = ew_ab[ity] + ky * ew_ab[ew_b_off + ity];
+                            }
+
+                            const float kz = kap * cz;
+                            if (kz >= p.f_exp_weight_max_f) {
+                                const float tau = kz / p.rdtau_exp_weight_f;
+                                fz = tau / (tau - 1.0f);
+                            } else {
+                                const uint itz = min(uint(kz), p.n_ew);
+                                fz = ew_ab[itz] + kz * ew_ab[ew_b_off + itz];
+                            }
+                        }
+
+                        const float bx = ax * fx;
+                        const float by = ay * fy;
+                        const float bz = az * fz;
+                        const float rap = 1.0f / (bx + by + bz + kap * ang.rsa);
+                        ilc = rap * (bx * xul + by * yul + bz * zul + ang.src_fac * src);
+                        if (sp > 0) ilc = max(0.0f, ilc);
+                        xd = fx * ilc - (fx - 1.0f) * xul;
+                        yd = fy * ilc - (fy - 1.0f) * yul;
+                        zd = fz * ilc - (fz - 1.0f) * zul;
+
+                        if (min(min(ilc, xd), min(yd, zd)) < 0.0f) {
+                            float ilv = max(0.0f, ilc);
+                            xd = fx * ilv - (fx - 1.0f) * xul;
+                            yd = fy * ilv - (fy - 1.0f) * yul;
+                            zd = fz * ilv - (fz - 1.0f) * zul;
                             bool m0 = false, m1 = false, m2 = false;
                             float fwx = fx, fwy = fy, fwz = fz;
                             float fwxd = fx, fwyd = fy, fwzd = fz;
@@ -466,393 +514,401 @@ kernel void fvdom_sweep_tile_fp32(
                                 if (m0) { xd = 0.0f; fwx = 1.0f; fwxd = 0.0f; }
                                 if (m1) { yd = 0.0f; fwy = 1.0f; fwyd = 0.0f; }
                                 if (m2) { zd = 0.0f; fwz = 1.0f; fwzd = 0.0f; }
-                                float asum = ax * fwxd + ay * fwyd + az * fwzd;
-                                float aiusum = ax * fwx * xul + ay * fwy * yul + az * fwz * zul;
-                                ilc = max(0.0f, (aiusum + src_fac * src) / (asum + kap * rsa));
-                                if (!m0) xd = fwx * ilc - (fwx - 1.0f) * xul;
-                                if (!m1) yd = fwy * ilc - (fwy - 1.0f) * yul;
-                                if (!m2) zd = fwz * ilc - (fwz - 1.0f) * zul;
+                                const float asum = ax * fwxd + ay * fwyd + az * fwzd;
+                                const float aiusum = ax * fwx * xul + ay * fwy * yul + az * fwz * zul;
+                                const float denom_n = asum + kap * ang.rsa;
+                                ilv = (denom_n > p.two_eps_f)
+                                    ? max(0.0f, (aiusum + ang.src_fac * src) / denom_n)
+                                    : 0.0f;
+                                if (!m0) xd = fwx * ilv - (fwx - 1.0f) * xul;
+                                if (!m1) yd = fwy * ilv - (fwy - 1.0f) * yul;
+                                if (!m2) zd = fwz * ilv - (fwz - 1.0f) * zul;
                             }
+                            ilc = ilv;
                         }
                     }
                 }
 
-                xu = xd;
-                yf_k[il] = yd;
-                tg_zf[(jl << 3) | il][tid] = zd;
-
-                uint cap_meta = cell_cap[gidx];
+                const uint cap_meta = cell_cap[c];
                 if (cap_meta != 0u && active) {
-                    uint cnt = cap_meta >> 24;
-                    uint start = cap_meta & 0xFFFFFFu;
-                    for (uint c = 0u; c < cnt; ++c) {
-                        uint sl = cap_slot[start + c];
-                        uchar kd = cap_kind[start + c];
+                    const uint cnt = cap_meta >> 24;
+                    const uint start = cap_meta & 0xFFFFFFu;
+                    for (uint k = 0u; k < cnt; ++k) {
+                        const uint sl = cap_slot[start + k];
+                        const uchar kd = cap_kind[start + k];
                         float cval = ilc;
                         if (kd == 1u) cval = xd;
                         else if (kd == 2u) cval = yd;
                         else if (kd == 3u) cval = zd;
-                        cap_out[sl * P.na_total + orig_ia] = cval;
+                        cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;
                     }
                 }
 
-                float gsum = simd_sum(weight * ilc);
-                if (tid == 0u) {
-                    uiid_chunks[(P.uiid_base_chunk + chunk) * P.n_cells + gidx] += gsum;
+                const float g_simd = simd_sum(active ? (ang.w * ilc) : 0.0f);
+                if (lane == 0u) {
+                    uiid_sg[uiid_base + (ulong)c] = g_simd;
+                }
+
+                if (active) {
+                    xu = xd;
+                    yf_reg[lz][lx] = yd;
+                    zf_reg[ly][lx] = zd;
                 }
             }
-
-            if (ti_s + 1u < P.nti && active) {
-                uint x_out = (((ti_s + 1u) * kbar + kg) * jbar + jg) * P.a_stride + a_loc;
-                xf_planes[x_out] = xu;
-            }
-        }
-
-        if (tj_s + 1u < P.ntj && active) {
-            for (uint il = 0; il < ni_lim; ++il) {
-                uint isw = ti_s * 8u + il;
-                uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-                uint y_out = (((tj_s + 1u) * kbar + kg) * ibar + ig) * P.a_stride + a_loc;
-                yf_planes[y_out] = yf_k[il];
+            if (active) {
+                xu_reg[lz][ly] = xu;
             }
         }
     }
 
-    if (tk_s + 1u < P.ntk && active) {
-        for (uint jl = 0; jl < nj_lim; ++jl) {
-            uint jsw = tj_s * 8u + jl;
-            uint jg = (P.jstep > 0) ? jsw : (jbar - 1u - jsw);
-            for (uint il = 0; il < ni_lim; ++il) {
-                uint isw = ti_s * 8u + il;
-                uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-                uint z_out = (((tk_s + 1u) * jbar + jg) * ibar + ig) * P.a_stride + a_loc;
-                zf_planes[z_out] = tg_zf[(jl << 3) | il][tid];
+    if (active) {
+        for (uint lz = 0u; lz < lz_end; ++lz) {
+            const uint uz = uz0 + lz;
+            for (uint ly = 0u; ly < ly_end; ++ly) {
+                const uint uy = uy0 + ly;
+                il_xf[xf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)] = xu_reg[lz][ly];
+            }
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                il_yf[yf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)] = yf_reg[lz][lx];
+            }
+        }
+        for (uint ly = 0u; ly < ly_end; ++ly) {
+            const uint uy = uy0 + ly;
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                il_zf[zf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)] = zf_reg[ly][lx];
             }
         }
     }
 }
 
-// Blocked 8x8x8 wavefront tile sweep (df64 = float2 hi+lo, ~48-bit precision)
-kernel void fvdom_sweep_tile_df64(
-    constant FVDOMSweepParams& P [[buffer(0)]],
-    device const uint* tile_coords [[buffer(1)]],
-    device const AngleData* angles [[buffer(2)]],
-    device const float2* dx [[buffer(3)]],
-    device const float2* dy [[buffer(4)]],
-    device const float2* dz [[buffer(5)]],
-    device const float2* rdx [[buffer(6)]],
-    device const float2* rdy [[buffer(7)]],
-    device const float2* rdz [[buffer(8)]],
-    device const float2* exp_a [[buffer(9)]],
-    device const float2* exp_b [[buffer(10)]],
-    device const float2* extcoe [[buffer(11)]],
-    device const float2* rte_src [[buffer(12)]],
-    device const int* cell_spec [[buffer(13)]],
-    device const int* spec_walls [[buffer(14)]],
-    device const float2* wall_bval [[buffer(15)]],
-    device const uint* cell_cap [[buffer(16)]],
-    device const uint* cap_slot [[buffer(17)]],
-    device const uchar* cap_kind [[buffer(18)]],
-    device float2* xf_planes [[buffer(19)]],
-    device float2* yf_planes [[buffer(20)]],
-    device float2* zf_planes [[buffer(21)]],
-    device float2* uiid_chunks [[buffer(22)]],
-    device float2* cap_out [[buffer(23)]],
-    uint2 tgid [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]])
+// Blocked 4x4x4 register-resident wavefront FVDOM sweep kernel (DF64 double-float)
+kernel void fvdom_sweep_df64(
+    constant FvdomParams& p [[buffer(0)]],
+    device const uint4* all_tiles [[buffer(1)]],
+    device const AngleDataDF64* angles [[buffer(2)]],
+    device const df64* grid_m [[buffer(3)]],
+    device const df64* ew_ab [[buffer(4)]],
+    device const df64* extcoe [[buffer(5)]],
+    device const df64* rte_src [[buffer(6)]],
+    device const int* cell_spec [[buffer(7)]],
+    device const int* spec_walls [[buffer(8)]],
+    device const df64* wall_bval [[buffer(9)]],
+    device const uint* cell_cap [[buffer(10)]],
+    device const uint* cap_slot [[buffer(11)]],
+    device const uchar* cap_kind [[buffer(12)]],
+    device df64* il_xf [[buffer(13)]],
+    device df64* il_yf [[buffer(14)]],
+    device df64* il_zf [[buffer(15)]],
+    device df64* uiid_sg [[buffer(16)]],
+    device df64* cap_out [[buffer(17)]],
+    constant uint2& diag_info [[buffer(18)]],
+    uint3 tgid [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]])
 {
-    threadgroup float2 tg_zf[64][32];
-    threadgroup float2 tg_ext[512];
-    threadgroup float2 tg_src[512];
-    threadgroup int    tg_spec[512];
+    const uint tile_idx = tgid.x;
+    const uint sg_idx = tgid.y;
+    const uint oct = tgid.z;
+    if (tile_idx >= diag_info.y || oct >= 8u) return;
 
-    uint packed = tile_coords[P.diag_offset + tgid.x];
-    uint ti_s = packed & 0x3FFu;
-    uint tj_s = (packed >> 10) & 0x3FFu;
-    uint tk_s = (packed >> 20) & 0x3FFu;
+    const uint m_oct = p.oct_cnt[oct];
+    const uint a_loc = sg_idx * 32u + tid;
+    if (sg_idx * 32u >= m_oct) return;
 
-    uint chunk = tgid.y;
-    uint a_loc = chunk * 32u + tid;
-    bool active = (a_loc < P.na_oct);
+    const uint4 tile = all_tiles[diag_info.x + tile_idx];
+    const uint ux0 = tile.x * 4u;
+    const uint uy0 = tile.y * 4u;
+    const uint uz0 = tile.z * 4u;
+    const uint lx_end = min(4u, p.ibar - ux0);
+    const uint ly_end = min(4u, p.jbar - uy0);
+    const uint lz_end = min(4u, p.kbar - uz0);
 
-    uint ibar = P.ibar;
-    uint jbar = P.jbar;
-    uint kbar = P.kbar;
-
-    for (uint m = tid; m < 512u; m += 32u) {
-        uint il = m & 7u;
-        uint jl = (m >> 3) & 7u;
-        uint kl = (m >> 6) & 7u;
-        uint isw = ti_s * 8u + il;
-        uint jsw = tj_s * 8u + jl;
-        uint ksw = tk_s * 8u + kl;
-        if (isw < ibar && jsw < jbar && ksw < kbar) {
-            uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-            uint jg = (P.jstep > 0) ? jsw : (jbar - 1u - jsw);
-            uint kg = (P.kstep > 0) ? ksw : (kbar - 1u - ksw);
-            uint gidx = ig + ibar * (jg + jbar * kg);
-            tg_ext[m] = extcoe[gidx];
-            tg_src[m] = rte_src[gidx];
-            tg_spec[m] = cell_spec[gidx];
-        } else {
-            tg_ext[m] = float2(0.0f);
-            tg_src[m] = float2(0.0f);
-            tg_spec[m] = -1;
-        }
-    }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-
-    AngleData ang = angles[P.ang_base + (active ? a_loc : 0u)];
-    float2 axl = ang.axl_df;
-    float2 ayl = ang.ayl_df;
-    float2 azl = ang.azl_df;
-    float2 rx = ang.rx_df;
-    float2 ry = ang.ry_df;
-    float2 rz = ang.rz_df;
-    float2 rsa = ang.rsa_df;
-    float2 src_fac = ang.src_fac_df;
-    float2 weight = active ? ang.weight_df : float2(0.0f);
-    uint orig_ia = ang.orig_ia;
-
-    uint face_x_idx = (P.istep > 0) ? 0u : 1u;
-    uint face_y_idx = (P.jstep > 0) ? 2u : 3u;
-    uint face_z_idx = (P.kstep > 0) ? 4u : 5u;
-
-    uint ni_lim = min(8u, ibar - ti_s * 8u);
-    uint nj_lim = min(8u, jbar - tj_s * 8u);
-    uint nk_lim = min(8u, kbar - tk_s * 8u);
-
-    for (uint jl = 0; jl < nj_lim; ++jl) {
-        uint jsw = tj_s * 8u + jl;
-        uint jg = (P.jstep > 0) ? jsw : (jbar - 1u - jsw);
-        for (uint il = 0; il < ni_lim; ++il) {
-            uint isw = ti_s * 8u + il;
-            uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-            uint z_off = ((tk_s * jbar + jg) * ibar + ig) * P.a_stride + a_loc;
-            tg_zf[(jl << 3) | il][tid] = active ? zf_planes[z_off] : float2(0.0f);
-        }
+    const bool active = (a_loc < m_oct);
+    AngleDataDF64 ang;
+    if (active) {
+        ang = angles[p.oct_off[oct] + a_loc];
+    } else {
+        const df64 z = df64(0.0f, 0.0f);
+        ang.axl = z; ang.ayl = z; ang.azl = z;
+        ang.rx = z; ang.ry = z; ang.rz = z;
+        ang.rsa = df64(1.0f, 0.0f); ang.src_fac = z; ang.w = z; ang.orig_ia = 0u;
     }
 
-    float2 one_df = float2(1.0f, 0.0f);
-    float2 two_df = float2(2.0f, 0.0f);
+    const int sx = (oct & 1u) ? -1 : 1;
+    const int sy = (oct & 2u) ? -1 : 1;
+    const int sz = (oct & 4u) ? -1 : 1;
+    const uint f_x_up = (sx > 0) ? 0u : 1u;
+    const uint f_y_up = (sy > 0) ? 2u : 3u;
+    const uint f_z_up = (sz > 0) ? 4u : 5u;
 
-    for (uint kl = 0; kl < nk_lim; ++kl) {
-        uint ksw = tk_s * 8u + kl;
-        uint kg = (P.kstep > 0) ? ksw : (kbar - 1u - ksw);
-        float2 dzk = dz[kg];
-        float2 rdzk = rdz[kg];
-        float2 az = df_mul(azl, rdzk);
-        float2 cz = df_mul(dzk, rz);
+    const uint rdx_off = p.ibar;
+    const uint dy_off  = 2u * p.ibar;
+    const uint rdy_off = dy_off + p.jbar;
+    const uint dz_off  = rdy_off + p.jbar;
+    const uint rdz_off = dz_off + p.kbar;
 
-        float2 yf_k[8];
-        for (uint il = 0; il < ni_lim; ++il) {
-            uint isw = ti_s * 8u + il;
-            uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-            uint y_off = ((tj_s * kbar + kg) * ibar + ig) * P.a_stride + a_loc;
-            yf_k[il] = active ? yf_planes[y_off] : float2(0.0f);
+    const uint ew_b_off = p.n_ew + 1u;
+    const ulong uiid_base = (ulong)(oct * p.n_simd_max + sg_idx) * (ulong)p.n_cells;
+    const ulong xf_base = p.xf_off[oct];
+    const ulong yf_base = p.yf_off[oct];
+    const ulong zf_base = p.zf_off[oct];
+    const df64 one_df = df64(1.0f, 0.0f);
+    const df64 two_df = df64(2.0f, 0.0f);
+
+    df64 xu_reg[4][4];
+    df64 yf_reg[4][4];
+    df64 zf_reg[4][4];
+
+    if (active) {
+        for (uint lz = 0u; lz < lz_end; ++lz) {
+            const uint uz = uz0 + lz;
+            for (uint ly = 0u; ly < ly_end; ++ly) {
+                const uint uy = uy0 + ly;
+                xu_reg[lz][ly] = il_xf[xf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)];
+            }
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                yf_reg[lz][lx] = il_yf[yf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)];
+            }
         }
+        for (uint ly = 0u; ly < ly_end; ++ly) {
+            const uint uy = uy0 + ly;
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                zf_reg[ly][lx] = il_zf[zf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)];
+            }
+        }
+    }
 
-        for (uint jl = 0; jl < nj_lim; ++jl) {
-            uint jsw = tj_s * 8u + jl;
-            uint jg = (P.jstep > 0) ? jsw : (jbar - 1u - jsw);
-            float2 dyj = dy[jg];
-            float2 rdyj = rdy[jg];
-            float2 ay = df_mul(ayl, rdyj);
-            float2 cy = df_mul(dyj, ry);
+    for (uint lz = 0u; lz < lz_end; ++lz) {
+        const uint uz = uz0 + lz;
+        const uint iz = (sz > 0) ? uz : (p.kbar - 1u - uz);
+        const df64 dz_k  = grid_m[dz_off + iz];
+        const df64 rdz_k = grid_m[rdz_off + iz];
+        const df64 az = df_mul(ang.azl, rdz_k);
+        const df64 cz = df_mul(dz_k, ang.rz);
 
-            uint x_off = ((ti_s * kbar + kg) * jbar + jg) * P.a_stride + a_loc;
-            float2 xu = active ? xf_planes[x_off] : float2(0.0f);
+        for (uint ly = 0u; ly < ly_end; ++ly) {
+            const uint uy = uy0 + ly;
+            const uint iy = (sy > 0) ? uy : (p.jbar - 1u - uy);
+            const df64 dy_j  = grid_m[dy_off + iy];
+            const df64 rdy_j = grid_m[rdy_off + iy];
+            const df64 ay = df_mul(ang.ayl, rdy_j);
+            const df64 cy = df_mul(dy_j, ang.ry);
+            df64 xu = active ? xu_reg[lz][ly] : df64(0.0f, 0.0f);
 
-            for (uint il = 0; il < ni_lim; ++il) {
-                uint isw = ti_s * 8u + il;
-                uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-                uint m = (kl << 6) | (jl << 3) | il;
-                uint gidx = ig + ibar * (jg + jbar * kg);
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                const uint ix = (sx > 0) ? ux : (p.ibar - 1u - ux);
+                const uint c = ix + p.ibar * (iy + p.jbar * iz);
 
-                float2 kap = tg_ext[m];
-                float2 src = tg_src[m];
-                int sp = tg_spec[m];
+                const int sp = (p.has_special != 0u) ? cell_spec[c] : 0;
+                df64 ilc = p.il_ambient_df;
+                df64 xd = ilc;
+                df64 yd = ilc;
+                df64 zd = ilc;
 
-                float2 ilc = float2(0.0f);
-                float2 xd = float2(0.0f);
-                float2 yd = float2(0.0f);
-                float2 zd = float2(0.0f);
+                if (sp >= 0 && active) {
+                    const df64 dx_i  = grid_m[ix];
+                    const df64 rdx_i = grid_m[rdx_off + ix];
+                    const df64 kap = extcoe[c];
+                    const df64 src = rte_src[c];
+                    df64 xul = xu;
+                    df64 yul = yf_reg[lz][lx];
+                    df64 zul = zf_reg[ly][lx];
 
-                if (sp < 0) {
-                    ilc = P.il_ambient_df;
-                    xd = ilc;
-                    yd = ilc;
-                    zd = ilc;
-                } else {
-                    float2 dxi = dx[ig];
-                    float2 rdxi = rdx[ig];
-                    float2 ax = df_mul(axl, rdxi);
-                    float2 cx = df_mul(dxi, rx);
-
-                    float2 fx = two_df, fy = two_df, fz = two_df;
-                    if (P.rad_diff_scheme == 1u) {
-                        fx = one_df; fy = one_df; fz = one_df;
-                    } else if (df_is_neg(df_sub(P.two_eps_df, kap))) {
-                        float2 fx_raw = df_mul(kap, cx);
-                        if (!df_is_neg(df_sub(fx_raw, P.f_exp_weight_max_df))) {
-                            float2 tau = df_div(fx_raw, P.rdtau_exp_weight_df);
-                            fx = df_div(tau, df_sub(tau, one_df));
-                        } else {
-                            int it = clamp((int)fx_raw.x, 0, (int)P.n_exp_weight - 1);
-                            fx = df_add(exp_a[it], df_mul(fx_raw, exp_b[it]));
-                        }
-                        float2 fy_raw = df_mul(kap, cy);
-                        if (!df_is_neg(df_sub(fy_raw, P.f_exp_weight_max_df))) {
-                            float2 tau = df_div(fy_raw, P.rdtau_exp_weight_df);
-                            fy = df_div(tau, df_sub(tau, one_df));
-                        } else {
-                            int it = clamp((int)fy_raw.x, 0, (int)P.n_exp_weight - 1);
-                            fy = df_add(exp_a[it], df_mul(fy_raw, exp_b[it]));
-                        }
-                        float2 fz_raw = df_mul(kap, cz);
-                        if (!df_is_neg(df_sub(fz_raw, P.f_exp_weight_max_df))) {
-                            float2 tau = df_div(fz_raw, P.rdtau_exp_weight_df);
-                            fz = df_div(tau, df_sub(tau, one_df));
-                        } else {
-                            int it = clamp((int)fz_raw.x, 0, (int)P.n_exp_weight - 1);
-                            fz = df_add(exp_a[it], df_mul(fz_raw, exp_b[it]));
-                        }
-                    }
-
-                    float2 xul = xu;
-                    float2 yul = yf_k[il];
-                    float2 zul = tg_zf[(jl << 3) | il][tid];
                     if (sp > 0) {
-                        uint base_w = (uint)(sp - 1) * 6u;
-                        int iwx = spec_walls[base_w + face_x_idx];
-                        int iwy = spec_walls[base_w + face_y_idx];
-                        int iwz = spec_walls[base_w + face_z_idx];
+                        const uint bw = (uint)(sp - 1) * 6u;
+                        const int iwx = spec_walls[bw + f_x_up];
+                        const int iwy = spec_walls[bw + f_y_up];
+                        const int iwz = spec_walls[bw + f_z_up];
                         if (iwx > 0) xul = wall_bval[iwx - 1];
                         if (iwy > 0) yul = wall_bval[iwy - 1];
                         if (iwz > 0) zul = wall_bval[iwz - 1];
                     }
 
-                    float2 bx = df_mul(ax, fx);
-                    float2 by = df_mul(ay, fy);
-                    float2 bz = df_mul(az, fz);
-                    float2 denom = df_add(df_add(bx, by), df_add(bz, df_mul(kap, rsa)));
-                    float2 numer = df_add(df_add(df_mul(bx, xul), df_mul(by, yul)),
-                                          df_add(df_mul(bz, zul), df_mul(src_fac, src)));
-                    ilc = df_div(numer, denom);
-                    if (sp > 0) ilc = df_max0(ilc);
-                    xd = df_sub(df_mul(fx, ilc), df_mul(df_sub(fx, one_df), xul));
-                    yd = df_sub(df_mul(fy, ilc), df_mul(df_sub(fy, one_df), yul));
-                    zd = df_sub(df_mul(fz, ilc), df_mul(df_sub(fz, one_df), zul));
+                    const df64 ax = df_mul(ang.axl, rdx_i);
+                    if (p.rad_diff_scheme == 1u) {
+                        const df64 denom = df_add(df_add(ax, ay), df_add(az, df_mul(kap, ang.rsa)));
+                        const df64 numer = df_add(df_add(df_mul(ax, xul), df_mul(ay, yul)),
+                                                  df_add(df_mul(az, zul), df_mul(ang.src_fac, src)));
+                        ilc = df_max0(df_div(numer, denom));
+                        xd = ilc;
+                        yd = ilc;
+                        zd = ilc;
+                    } else {
+                        df64 fx = two_df;
+                        df64 fy = two_df;
+                        df64 fz = two_df;
+                        if (p.rad_diff_scheme == 3u && df_is_neg(df_sub(p.two_eps_df, kap))) {
+                            const df64 kx = df_mul(kap, df_mul(dx_i, ang.rx));
+                            if (!df_is_neg(df_sub(kx, p.f_exp_weight_max_df))) {
+                                const df64 tau = df_div(kx, p.rdtau_exp_weight_df);
+                                fx = df_div(tau, df_sub(tau, one_df));
+                            } else {
+                                const uint itx = min(uint(kx.x), p.n_ew);
+                                fx = df_add(ew_ab[itx], df_mul(kx, ew_ab[ew_b_off + itx]));
+                            }
 
-                    if (df_is_neg(ilc) || df_is_neg(xd) || df_is_neg(yd) || df_is_neg(zd)) {
-                        ilc = df_max0(ilc);
-                        if (P.rad_diff_scheme != 1u) {
+                            const df64 ky = df_mul(kap, cy);
+                            if (!df_is_neg(df_sub(ky, p.f_exp_weight_max_df))) {
+                                const df64 tau = df_div(ky, p.rdtau_exp_weight_df);
+                                fy = df_div(tau, df_sub(tau, one_df));
+                            } else {
+                                const uint ity = min(uint(ky.x), p.n_ew);
+                                fy = df_add(ew_ab[ity], df_mul(ky, ew_ab[ew_b_off + ity]));
+                            }
+
+                            const df64 kz = df_mul(kap, cz);
+                            if (!df_is_neg(df_sub(kz, p.f_exp_weight_max_df))) {
+                                const df64 tau = df_div(kz, p.rdtau_exp_weight_df);
+                                fz = df_div(tau, df_sub(tau, one_df));
+                            } else {
+                                const uint itz = min(uint(kz.x), p.n_ew);
+                                fz = df_add(ew_ab[itz], df_mul(kz, ew_ab[ew_b_off + itz]));
+                            }
+                        }
+
+                        const df64 bx = df_mul(ax, fx);
+                        const df64 by = df_mul(ay, fy);
+                        const df64 bz = df_mul(az, fz);
+                        const df64 denom = df_add(df_add(bx, by), df_add(bz, df_mul(kap, ang.rsa)));
+                        const df64 numer = df_add(df_add(df_mul(bx, xul), df_mul(by, yul)),
+                                                  df_add(df_mul(bz, zul), df_mul(ang.src_fac, src)));
+                        ilc = df_div(numer, denom);
+                        if (sp > 0) ilc = df_max0(ilc);
+                        xd = df_sub(df_mul(fx, ilc), df_mul(df_sub(fx, one_df), xul));
+                        yd = df_sub(df_mul(fy, ilc), df_mul(df_sub(fy, one_df), yul));
+                        zd = df_sub(df_mul(fz, ilc), df_mul(df_sub(fz, one_df), zul));
+
+                        if (df_is_neg(ilc) || df_is_neg(xd) || df_is_neg(yd) || df_is_neg(zd)) {
+                            df64 ilv = df_max0(ilc);
+                            xd = df_sub(df_mul(fx, ilv), df_mul(df_sub(fx, one_df), xul));
+                            yd = df_sub(df_mul(fy, ilv), df_mul(df_sub(fy, one_df), yul));
+                            zd = df_sub(df_mul(fz, ilv), df_mul(df_sub(fz, one_df), zul));
                             bool m0 = false, m1 = false, m2 = false;
-                            float2 fwx = fx, fwy = fy, fwz = fz;
-                            float2 fwxd = fx, fwyd = fy, fwzd = fz;
+                            df64 fwx = fx, fwy = fy, fwz = fz;
+                            df64 fwxd = fx, fwyd = fy, fwzd = fz;
                             for (int nit = 0; nit < 3; ++nit) {
                                 bool added = false;
                                 if (!m0 && df_is_neg(xd)) { m0 = true; added = true; }
                                 if (!m1 && df_is_neg(yd)) { m1 = true; added = true; }
                                 if (!m2 && df_is_neg(zd)) { m2 = true; added = true; }
                                 if (!added) break;
-                                if (m0) { xd = float2(0.0f); fwx = one_df; fwxd = float2(0.0f); }
-                                if (m1) { yd = float2(0.0f); fwy = one_df; fwyd = float2(0.0f); }
-                                if (m2) { zd = float2(0.0f); fwz = one_df; fwzd = float2(0.0f); }
-                                float2 asum = df_add(df_mul(ax, fwxd), df_add(df_mul(ay, fwyd), df_mul(az, fwzd)));
-                                float2 aiusum = df_add(df_mul(df_mul(ax, fwx), xul),
-                                                       df_add(df_mul(df_mul(ay, fwy), yul), df_mul(df_mul(az, fwz), zul)));
-                                ilc = df_max0(df_div(df_add(aiusum, df_mul(src_fac, src)),
-                                                     df_add(asum, df_mul(kap, rsa))));
-                                if (!m0) xd = df_sub(df_mul(fwx, ilc), df_mul(df_sub(fwx, one_df), xul));
-                                if (!m1) yd = df_sub(df_mul(fwy, ilc), df_mul(df_sub(fwy, one_df), yul));
-                                if (!m2) zd = df_sub(df_mul(fwz, ilc), df_mul(df_sub(fwz, one_df), zul));
+                                if (m0) { xd = df64(0.0f, 0.0f); fwx = one_df; fwxd = df64(0.0f, 0.0f); }
+                                if (m1) { yd = df64(0.0f, 0.0f); fwy = one_df; fwyd = df64(0.0f, 0.0f); }
+                                if (m2) { zd = df64(0.0f, 0.0f); fwz = one_df; fwzd = df64(0.0f, 0.0f); }
+                                const df64 asum = df_add(df_mul(ax, fwxd), df_add(df_mul(ay, fwyd), df_mul(az, fwzd)));
+                                const df64 aiusum = df_add(df_mul(df_mul(ax, fwx), xul),
+                                                           df_add(df_mul(df_mul(ay, fwy), yul), df_mul(df_mul(az, fwz), zul)));
+                                const df64 denom_n = df_add(asum, df_mul(kap, ang.rsa));
+                                ilv = df_is_neg(df_sub(p.two_eps_df, denom_n))
+                                    ? df_max0(df_div(df_add(aiusum, df_mul(ang.src_fac, src)), denom_n))
+                                    : df64(0.0f, 0.0f);
+                                if (!m0) xd = df_sub(df_mul(fwx, ilv), df_mul(df_sub(fwx, one_df), xul));
+                                if (!m1) yd = df_sub(df_mul(fwy, ilv), df_mul(df_sub(fwy, one_df), yul));
+                                if (!m2) zd = df_sub(df_mul(fwz, ilv), df_mul(df_sub(fwz, one_df), zul));
                             }
+                            ilc = ilv;
                         }
                     }
                 }
 
-                xu = xd;
-                yf_k[il] = yd;
-                tg_zf[(jl << 3) | il][tid] = zd;
-
-                uint cap_meta = cell_cap[gidx];
+                const uint cap_meta = cell_cap[c];
                 if (cap_meta != 0u && active) {
-                    uint cnt = cap_meta >> 24;
-                    uint start = cap_meta & 0xFFFFFFu;
-                    for (uint c = 0u; c < cnt; ++c) {
-                        uint sl = cap_slot[start + c];
-                        uchar kd = cap_kind[start + c];
-                        float2 cval = ilc;
+                    const uint cnt = cap_meta >> 24;
+                    const uint start = cap_meta & 0xFFFFFFu;
+                    for (uint k = 0u; k < cnt; ++k) {
+                        const uint sl = cap_slot[start + k];
+                        const uchar kd = cap_kind[start + k];
+                        df64 cval = ilc;
                         if (kd == 1u) cval = xd;
                         else if (kd == 2u) cval = yd;
                         else if (kd == 3u) cval = zd;
-                        cap_out[sl * P.na_total + orig_ia] = cval;
+                        cap_out[(ulong)sl * (ulong)p.na_total + (ulong)ang.orig_ia] = cval;
                     }
                 }
 
-                float2 gsum = df_simd_sum(df_mul(weight, ilc));
-                if (tid == 0u) {
-                    uint u_idx = (P.uiid_base_chunk + chunk) * P.n_cells + gidx;
-                    uiid_chunks[u_idx] = df_add(uiid_chunks[u_idx], gsum);
+                df64 acc = active ? df_mul(ang.w, ilc) : df64(0.0f, 0.0f);
+                for (ushort offset = 16u; offset > 0u; offset >>= 1u) {
+                    const float ox = simd_shuffle_down(acc.x, offset);
+                    const float oy = simd_shuffle_down(acc.y, offset);
+                    acc = df_add(acc, df64(ox, oy));
+                }
+                if (lane == 0u) {
+                    uiid_sg[uiid_base + (ulong)c] = acc;
+                }
+
+                if (active) {
+                    xu = xd;
+                    yf_reg[lz][lx] = yd;
+                    zf_reg[ly][lx] = zd;
                 }
             }
-
-            if (ti_s + 1u < P.nti && active) {
-                uint x_out = (((ti_s + 1u) * kbar + kg) * jbar + jg) * P.a_stride + a_loc;
-                xf_planes[x_out] = xu;
-            }
-        }
-
-        if (tj_s + 1u < P.ntj && active) {
-            for (uint il = 0; il < ni_lim; ++il) {
-                uint isw = ti_s * 8u + il;
-                uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-                uint y_out = (((tj_s + 1u) * kbar + kg) * ibar + ig) * P.a_stride + a_loc;
-                yf_planes[y_out] = yf_k[il];
+            if (active) {
+                xu_reg[lz][ly] = xu;
             }
         }
     }
 
-    if (tk_s + 1u < P.ntk && active) {
-        for (uint jl = 0; jl < nj_lim; ++jl) {
-            uint jsw = tj_s * 8u + jl;
-            uint jg = (P.jstep > 0) ? jsw : (jbar - 1u - jsw);
-            for (uint il = 0; il < ni_lim; ++il) {
-                uint isw = ti_s * 8u + il;
-                uint ig = (P.istep > 0) ? isw : (ibar - 1u - isw);
-                uint z_out = (((tk_s + 1u) * jbar + jg) * ibar + ig) * P.a_stride + a_loc;
-                zf_planes[z_out] = tg_zf[(jl << 3) | il][tid];
+    if (active) {
+        for (uint lz = 0u; lz < lz_end; ++lz) {
+            const uint uz = uz0 + lz;
+            for (uint ly = 0u; ly < ly_end; ++ly) {
+                const uint uy = uy0 + ly;
+                il_xf[xf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(uy + p.jbar * uz)] = xu_reg[lz][ly];
+            }
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                il_yf[yf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uz)] = yf_reg[lz][lx];
+            }
+        }
+        for (uint ly = 0u; ly < ly_end; ++ly) {
+            const uint uy = uy0 + ly;
+            for (uint lx = 0u; lx < lx_end; ++lx) {
+                const uint ux = ux0 + lx;
+                il_zf[zf_base + (ulong)a_loc + (ulong)m_oct * (ulong)(ux + p.ibar * uy)] = zf_reg[ly][lx];
             }
         }
     }
 }
 
-// Final chunk reduction kernels (sum chunk 0..n_chunks-1 into chunk 0)
+// Reduce uiid_sg slices across all active octants and SIMD groups into uiid_out (FP32)
 kernel void fvdom_reduce_uiid_fp32(
-    constant uint& n_cells [[buffer(0)]],
-    constant uint& n_chunks [[buffer(1)]],
-    device float* uiid_chunks [[buffer(2)]],
-    uint id [[thread_position_in_grid]])
+    constant FvdomParams& p [[buffer(0)]],
+    device const float* uiid_sg [[buffer(1)]],
+    device float* uiid_out [[buffer(2)]],
+    uint c [[thread_position_in_grid]])
 {
-    if (id >= n_cells) return;
-    float s = uiid_chunks[id];
-    for (uint c = 1u; c < n_chunks; ++c) {
-        s += uiid_chunks[c * n_cells + id];
+    if (c >= p.n_cells) return;
+    float s = 0.0f;
+    for (uint oct = 0u; oct < 8u; ++oct) {
+        const uint n_sg = (p.oct_cnt[oct] + 31u) / 32u;
+        const uint ob = oct * p.n_simd_max;
+        for (uint sg = 0u; sg < n_sg; ++sg) {
+            s += uiid_sg[(ulong)(ob + sg) * (ulong)p.n_cells + (ulong)c];
+        }
     }
-    uiid_chunks[id] = s;
+    uiid_out[c] = s;
 }
 
+// Reduce uiid_sg slices across all active octants and SIMD groups into uiid_out (DF64)
 kernel void fvdom_reduce_uiid_df64(
-    constant uint& n_cells [[buffer(0)]],
-    constant uint& n_chunks [[buffer(1)]],
-    device float2* uiid_chunks [[buffer(2)]],
-    uint id [[thread_position_in_grid]])
+    constant FvdomParams& p [[buffer(0)]],
+    device const df64* uiid_sg [[buffer(1)]],
+    device df64* uiid_out [[buffer(2)]],
+    uint c [[thread_position_in_grid]])
 {
-    if (id >= n_cells) return;
-    float2 s = uiid_chunks[id];
-    for (uint c = 1u; c < n_chunks; ++c) {
-        s = df_add(s, uiid_chunks[c * n_cells + id]);
+    if (c >= p.n_cells) return;
+    df64 s = df64(0.0f, 0.0f);
+    for (uint oct = 0u; oct < 8u; ++oct) {
+        const uint n_sg = (p.oct_cnt[oct] + 31u) / 32u;
+        const uint ob = oct * p.n_simd_max;
+        for (uint sg = 0u; sg < n_sg; ++sg) {
+            s = df_add(s, uiid_sg[(ulong)(ob + sg) * (ulong)p.n_cells + (ulong)c]);
+        }
     }
-    uiid_chunks[id] = s;
+    uiid_out[c] = s;
 }
