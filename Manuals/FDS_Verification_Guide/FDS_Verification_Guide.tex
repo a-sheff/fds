@@ -3888,6 +3888,50 @@ Figure~\ref{net_rad_1000_cface} shows the model performance with the cut-cell ge
 \label{net_rad_1000_cface}
 \end{figure}
 
+\section{Non-Gray Spectral Closures and Automatic Radiation Sweep}
+\label{rad_enclosure_optthin_autosweep}
+\label{rad_beer_lambert_autosweep}
+\label{rad_nongray_enclosure}
+
+Four verification benchmarks evaluate the non-gray spectral closures (5-band Step-Wise Gray \ct{SWG_MODEL}, 8-point Full-Spectrum Correlated-$k$ \ct{FSK_MODEL}, \ct{AUTO_PATH_LENGTH}, and \ct{WSGG_MODEL}) together with \ct{RADIATION_ACCURACY='AUTO'} and \ct{AUTO_RADIATION_SWEEP}. In \ct{Radiation/rad_enclosure_optthin_autosweep.fds}, a two-mesh transparent enclosure bounded by \SI{600}{\degreeCelsius} blackbody walls executes the one-time frozen-snapshot Pareto calibration sweep and reproduces the exact Stefan--Boltzmann incident flux $q_{\mathrm{inc}} = \sigma T_w^4 = \SI{32.958}{kW/m^2}$ and integrated intensity $U = 4\sigma T_w^4 = \SI{131.834}{kW/m^2}$. In \ct{Radiation/rad_beer_lambert_autosweep.fds}, a \SI{1}{m} participating slab ($\kappa = \SI{0.5}{m^{-1}}$) between \SI{800}{\degreeCelsius} and \SI{20}{\degreeCelsius} blackbody walls with mirror side boundaries is compared against the exact exponential-integral solution $q_{\mathrm{inc}}(L) = \sigma T_h^4\,2E_3(\tau) + \sigma T_g^4\,[1 - 2E_3(\tau)] = \SI{33.565}{kW/m^2}$ (Fig.~\ref{fig:rad_autosweep_benchmarks}).
+
+In \ct{Radiation/rad_nongray_enclosure_swg.fds}, \ct{rad_nongray_enclosure_fsk.fds}, \ct{rad_nongray_enclosure_autopath.fds}, and \ct{rad_nongray_enclosure_wsgg.fds}, an isothermal \SI{1}{m} participating enclosure at \SI{800}{\degreeCelsius} containing \SI{10}{\percent} CO$_2$ and \SI{20}{\percent} H$_2$O by volume verifies exact Kirchhoff equilibrium ($q_{\mathrm{inc}} = \SI{75.206}{kW/m^2}$) and radiative budget conservation across all four spectral closures (Fig.~\ref{fig:rad_nongray_enclosure}).
+
+\begin{figure}[ht]
+\noindent
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/rad_enclosure_optthin_autosweep} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/rad_beer_lambert_autosweep}
+\end{tabular*}
+\caption[Optically thin and Beer--Lambert automatic radiation sweep verification]{Comparison of \ct{AUTO_RADIATION_SWEEP} predictions against exact analytical solutions for an optically thin two-mesh enclosure (\ct{rad_enclosure_optthin_autosweep}, left) and a participating Beer--Lambert slab (\ct{rad_beer_lambert_autosweep}, right).}
+\label{fig:rad_autosweep_benchmarks}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rad_nongray_enclosure}
+\caption[Non-gray participating enclosure equilibrium (\ct{rad_nongray_enclosure})]{Comparison of 5-band SWG, 8-quadrature FSCK, \ct{AUTO_PATH_LENGTH}, and WSGG incident heat flux with exact radiative equilibrium in an isothermal \SI{800}{\degreeCelsius} H$_2$O/CO$_2$ enclosure.}
+\label{fig:rad_nongray_enclosure}
+\end{figure}
+
+\section{QMC Rotation MPI Invariance, Restart Parity, and Cut-Cell Radiation}
+\label{rad_qmc_rot_mpi_restart}
+\label{rad_ccibm_nongray_sphere}
+
+The suite \ct{Radiation/rad_qmc_rot_1mesh.fds}, \ct{rad_qmc_rot_mpi_a.fds}, and \ct{rad_qmc_rot_mpi_b.fds} verifies single-mesh versus two-rank MPI invariance and mid-run \ct{RESTART} parity under quasi-Monte Carlo quadrature rotation (\ct{QUASI_RANDOM_ROTATION=.TRUE.}) with a \SI{15}{\degree} narrow-FOV radiometer (\ct{VIEW_ANGLE=15.0}) viewing an \SI{800}{\degreeCelsius} wall patch. Replaying the checkpointed rotation index without mutating user view-angle cosines yields exact agreement between the continuous single-mesh run and both two-mesh MPI restart legs (Fig.~\ref{fig:rad_qmc_ccibm}, left).
+
+The case \ct{Radiation/rad_ccibm_nongray_sphere.fds} verifies immersed-boundary cut-cell (\ct{GEOM}) radiation on a \SI{0.25}{m} radius sphere inside a \SI{600}{\degreeCelsius} blackbody enclosure using 5-band SWG spectral bands, QMC rotation, and \ct{RADIATION_ACCURACY='AUTO'}, matching the analytical incident flux $\sigma T_w^4 = \SI{32.958}{kW/m^2}$ (Fig.~\ref{fig:rad_qmc_ccibm}, right).
+
+\begin{figure}[ht]
+\noindent
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/rad_qmc_rot_mpi_restart} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/rad_ccibm_nongray_sphere}
+\end{tabular*}
+\caption[QMC rotation MPI/restart parity and cut-cell sphere radiation]{Narrow-FOV radiometer and wall flux parity across 1-mesh continuous and 2-mesh MPI restart legs (\ct{rad_qmc_rot_mpi_restart}, left) and cut-cell sphere incident heat flux under SWG and QMC rotation (\ct{rad_ccibm_nongray_sphere}, right).}
+\label{fig:rad_qmc_ccibm}
+\end{figure}
+
 
 \chapter{Species and Combustion}
 
@@ -4943,6 +4987,21 @@ The case \ct{Species/fed_iso13571_thermal.fds} verifies \ct{FED THERMAL CONVECTI
 \end{tabular*}
 \caption[ISO 13571 thermal FED and SFPE tenability verification (\ct{fed_iso13571_thermal})]{Comparison of FDS ISO~13571 thermal FED components (left) and default/custom \ct{SFPE TENABILITY INDEX} values (right) with exact analytical solutions for \ct{fed_iso13571_thermal}.}
 \label{fig:fed_iso13571_thermal}
+\end{figure}
+
+\subsection{ISO 13571 Multi-Mesh MPI and Restart Verification}
+\label{fed_iso13571_mpi_restart}
+
+The paired cases \ct{Species/fed_iso13571_mpi_restart_a.fds} and \ct{fed_iso13571_mpi_restart_b.fds} verify two-rank MPI reduction, \ct{SLCF} rate output (\ct{FED RATE ASPHYXIANT}, \ct{FED RATE THERMAL}, and \ct{SFPE TENABILITY INDEX}), cross-mesh \ct{SPATIAL_STATISTIC='MAX'}, and mid-run \ct{RESTART} continuity at \SI{5}{s} over a \SI{10}{s} exposure. Mesh~1 is initialized with \SI{1000}{ppm} CO, \SI{50}{ppm} HCN, \SI{3}{\percent} CO$_2$, and \SI{15}{\percent} O$_2$ while Mesh~2 holds \SI{500}{ppm} CO, \SI{20}{ppm} HCN, \SI{2}{\percent} CO$_2$, and \SI{18}{\percent} O$_2$ at \SI{90}{\degreeCelsius} inside \SI{350}{\degreeCelsius} blackbody walls. Both legs match the exact ISO~13571:2012 analytical curves continuously across restart in Fig.~\ref{fig:fed_iso13571_mpi_restart}.
+
+\begin{figure}[ht]
+\noindent
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/fed_iso13571_mpi_restart_asph} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/fed_iso13571_mpi_restart_therm}
+\end{tabular*}
+\caption[Multi-mesh MPI and restart verification of ISO 13571 FED (\ct{fed_iso13571_mpi_restart})]{Comparison of two-rank MPI restart legs A and B against exact ISO~13571:2012 analytical solutions for asphyxiant FED (left) and thermal FED / SFPE tenability index (right).}
+\label{fig:fed_iso13571_mpi_restart}
 \end{figure}
 
 \section{Smoke Detector Model}
@@ -7866,6 +7925,21 @@ The case \ct{HVAC/hvac_relief_damper.fds} verifies the smooth $C^1$ cubic-Hermit
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/hvac_relief_damper}
 \caption[Barometric pressure-relief damper equilibrium (\ct{hvac_relief_damper})]{Zone pressure transient compared with the exact analytical equilibrium $\Delta p^* = \SI{48.607}{Pa}$ for \ct{hvac_relief_damper}.}
 \label{fig:hvac_relief_damper}
+\end{figure}
+
+\subsection{Transient Fire Overpressure with Fan Stall Damping and Relief Damper Restart}
+\label{hvac_relief_damper_stall}
+
+The cases \ct{HVAC/hvac_relief_damper_stall.fds}, \ct{hvac_relief_damper_stall_a.fds}, and \ct{hvac_relief_damper_stall_b.fds} test transient fire overpressure in a sealed \SI{8}{m^3} pressure zone coupled to a quadratic supply fan with \ct{STALL_DAMPING=.TRUE.} ($\dot{V}_{\max} = \SI{0.5}{m^3/s}$, $\Delta p_{\max} = \SI{40}{Pa}$) and a barometric relief damper ($\Delta p_{\min} = \SI{45}{Pa}$, $\Delta p_{\max} = \SI{75}{Pa}$, $K_{\mathrm{closed}} = 10^5$). As the propane burner ramps to \SI{300}{kW}, zone overpressure exceeds both $\Delta p_{\max}$ and $\Delta p_{\min}$, smoothly driving reverse flow through the stall-damped fan while opening the relief damper. Mid-run \ct{RESTART} at \SI{6}{s} reproduces the continuous pressure and duct flow trajectories in Fig.~\ref{fig:hvac_relief_damper_stall}.
+
+\begin{figure}[ht]
+\noindent
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/hvac_relief_damper_stall_p} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/hvac_relief_damper_stall_vf}
+\end{tabular*}
+\caption[Transient fire overpressure fan stall and relief damper restart (\ct{hvac_relief_damper_stall})]{Zone pressure (left) and supply fan / barometric relief damper volume flows (right) comparing continuous and restarted runs for \ct{hvac_relief_damper_stall}.}
+\label{fig:hvac_relief_damper_stall}
 \end{figure}
 
 
