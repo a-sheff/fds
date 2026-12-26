@@ -3537,6 +3537,20 @@ The results with a fixed set of angles (left column of Fig.~\ref{fig_incident_he
 
 The results with random rotation (right column of Fig.~\ref{fig_incident_heat_flux}) use the default settings: the angle set is rotated at every radiation update, the incident heat flux is averaged over the 20 time steps, and the spatial differencing is \ct{EXPONENTIAL}, which reduces to \ct{DIAMOND} in this non-absorbing medium. The second-order differencing removes most of the spatial error found with the \ct{STEP} scheme, and the rotation removes the ray effect, which is stronger with the less diffusive differencing. As a result, the root-mean-square error is less than 1$\%$ at both resolutions with 1000 or more angles, approximately 1$\%$ with 300 angles, and up to 8$\%$ with 50 angles. By increasing the number of timesteps used for averaging, the errors for both the 300 and 50 angles can be reduced to below 1\%.
 
+\section{Cell-Local Subgrid Radiative Emission Closure}
+\label{local_rte_source_correction}
+
+This two-mesh MPI verification case exercises the realizable cell-local subgrid radiative emission closure (\ct{LOCAL_RTE_SOURCE_CORRECTION=T}) on a coarse propane burner straddling the inter-mesh boundary at $x=1$~m.
+In quiescent, non-reacting cells outside the flame ($\dot{q}''' = 0$), the closure must identically return unity ($C = 1$), while in coarse flaming cells it remains strictly bounded within $1 \le C \le (T_{\rm ad}/T)^4$.
+Figure~\ref{fig:local_rte_source_correction} compares the predicted emission correction factor at the ambient corner cell against the exact zero-heat-release identity $C = 1$.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/local_rte_source_correction}
+\caption[Emission correction factor for \ct{local_rte_source_correction}]{Predicted cell-local radiative emission multiplier in a non-reacting cell (\ct{C_amb}) compared with the exact identity $C=1$, alongside the flaming-zone multiplier (\ct{C_flame}).}
+\label{fig:local_rte_source_correction}
+\end{figure}
+
 \section{Radiation from a Polygonal Plate}
 \label{radiating_polygon}
 

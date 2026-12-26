@@ -345,6 +345,21 @@ The radiative fraction, $\chi_{\rm r}$, is a useful quantity in fire science. It
 
 To account for the possibility that different fuels may have different values of radiative fraction, $\chi_{\rm r}$ is defined on a per-reaction basis, similar to the approach discussed by Gupta et al.~\cite{Gupta:2015}. If multiple $\chi_{\rm r}$ values are given, FDS will generate a local $\chi_{\rm r}$ by weighting the reaction specific $\chi_{\rm r}$ values by the local reaction rates.
 
+As an alternative to the global radiative-fraction rescaling in Eq.~(\ref{corrected_emission_source_term}), FDS provides an opt-in, cell-local realizable subgrid radiative emission closure (\ct{LOCAL_RTE_SOURCE_CORRECTION=T} on the \ct{RADI} line) that requires no global MPI reductions.
+For each gas cell with positive local volumetric heat release rate $\dot{q}'''$, cell width $\Delta x$, density $\rho$, bulk temperature $T$, ambient temperature $T_\infty$, absorption coefficient $\kappa$, and stoichiometric adiabatic flame temperature ceiling $T_{\rm ad}$, define the dimensionless groups
+\be
+\Pi_1 = \frac{\dot{q}'''\,\Delta x}{\rho\,c_{p,\mathrm{sgs}}\,T\,\sqrt{g\,\Delta x}}, \qquad
+\Pi_2 = \max\!\left(0,\;\frac{T_{\rm ad} - T}{T}\right), \qquad
+\Pi_3 = \kappa\,\Delta x, \qquad
+R_0 = \min\!\left(1,\;\max\!\left(0.1,\;\frac{T_\infty}{T}\right)\right).
+\ee
+The cell-local emission multiplier is bounded strictly within the realizable range $1 \le C \le (T_{\rm ad}/T)^4$:
+\be
+C = \min\!\left[(1+\Pi_2)^4,\;\max\!\left(1,\;1 + \left((1+\Pi_2)^4 - 1\right)\frac{\Pi_1^2 \Pi_2}{\Pi_1^2 \Pi_2 + c_1}\,\frac{1}{c_2 + c_3 \Pi_3 / R_0}\right)\right],
+\ee
+with constants $c_1 = 0.7741$, $c_2 = 1.408$, $c_3 = 0.1914$, $c_{p,\mathrm{sgs}} = 1100$~J/(kg$\cdot$K), and $g = 9.80665$~m/s$^2$.
+This closure satisfies the zero-heat-release limit ($C=1$ when $\dot{q}'''=0$), the resolved-flame limit ($C=1$ when $T \ge T_{\rm ad}$), and $O(\Delta x)$ convergence toward unity under grid refinement.
+
 
 \section{Numerical Method}
 \label{radnumericalmethodsection}

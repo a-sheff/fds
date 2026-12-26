@@ -2764,7 +2764,8 @@ IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
 
 PUBLIC INIT_RADIATION,COMPUTE_RADIATION,BLACKBODY_FRACTION,CALCULATE_DIRECTION_COEFFICIENTS,INTERPOLATE_IL,&
-       CHECK_FOR_MIRROR_BOUNDARY,KBA_SETUP,KBA_COMPLETE_SENDS,SET_DYNAMIC_RADIATION_WEIGHT
+       CHECK_FOR_MIRROR_BOUNDARY,KBA_SETUP,KBA_COMPLETE_SENDS,SET_DYNAMIC_RADIATION_WEIGHT,&
+       SGS_EMISSION_FACTOR,GET_CELL_T_AD,GET_CELL_SGS_FACTOR
 
 ! KBA (Koch-Baker-Alcouffe) sweep: each angle is swept across the meshes in upwind order within one solve.
 ! A mesh sweeps an angle once its upwind neighbours have sent their outgoing face intensities for that angle.
@@ -2809,7 +2810,9 @@ INTEGER, PARAMETER :: LC_W=10                 !< Line constants: weight in the i
 REAL(EB), PARAMETER :: RDLANG_MAX=1.E100_EB   !< Stands for 1/|direction cosine| of a direction normal to the axis
 
 TYPE RAD_MESH_WORK_TYPE
-   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE   !< Angle-independent RTE source term of the current band
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: RTE_SOURCE       !< Angle-independent RTE source term of the current band
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: SGS_C_FACTOR     !< Effective cell-local subgrid emission multiplier
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: KFST4_UNCORR_SUM !< Band-summed uncorrected gas emission (W/m3)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: IL_XF        !< (lane,J,K) Intensities on faces normal to x
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: IL_YF        !< (lane,I,K) Intensities on faces normal to y
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: IL_ZF        !< (lane,I,J) Intensities on faces normal to z
@@ -4334,6 +4337,14 @@ IF (.NOT.ALLOCATED(RW%RTE_SOURCE)) THEN
    ALLOCATE(RW%IL_XF(N_LANE,JBAR,KBAR),RW%IL_YF(N_LANE,IBAR,KBAR),RW%IL_ZF(N_LANE,IBAR,JBAR))
    ALLOCATE(RW%SPECIAL(0:IBP1,0:JBP1,0:KBP1))
 ENDIF
+IF (LOCAL_RTE_SOURCE_CORRECTION .AND. .NOT.ALLOCATED(RW%SGS_C_FACTOR)) THEN
+   ALLOCATE(RW%SGS_C_FACTOR(0:IBP1,0:JBP1,0:KBP1))
+   RW%SGS_C_FACTOR = 1._EB
+   IF (NUMBER_SPECTRAL_BANDS>1) THEN
+      ALLOCATE(RW%KFST4_UNCORR_SUM(0:IBP1,0:JBP1,0:KBP1))
+      RW%KFST4_UNCORR_SUM = 0._EB
+   ENDIF
+ENDIF
 RTE_SOURCE => RW%RTE_SOURCE
 G_ABS => UII
 IF (USE_G_MEAN) G_ABS => MESHES(NM)%UII_MEAN
@@ -4352,7 +4363,7 @@ USE PHYSICAL_FUNCTIONS, ONLY : GET_VOLUME_FRACTION, GET_MASS_FRACTION
 REAL(EB) :: RAP, AX, AXU, AXD, AYU, AYD, AZ, VC, RU, RD, RP, &
             ILXU, ILYU, ILZU, QVAL, BBF, BBFA, NCSDROP, RSA_RAT,EFLUX,SOOT_MASS_FRACTION, &
             AIU_SUM,A_SUM,VOL,DLO,COS_DLO, &
-            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3)
+            RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,SUMILW,NVECL(3),Q_GAS_LOC,C_SGS_LOC,KFST4_RAW_LOC
 
 INTEGER  :: N,NN,I,J,K,IW,ICF,II,JJ,KK,IOR,IC,IWUP,IWDOWN, &
             ISTART, IEND, ISTEP, JSTART, JEND, JSTEP, &
@@ -4603,10 +4614,12 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   ENDIF
                   BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TMP(I,J,K))
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
-                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
-                     VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                     RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                     KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                  IF (.NOT.LOCAL_RTE_SOURCE_CORRECTION) THEN
+                     IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
+                        VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                        RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                        KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     ENDIF
                   ENDIF
                ENDDO
             ENDDO
@@ -4640,10 +4653,12 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                                      KAPPA_SOOT(RHO(I,J,K)*SOOT_MASS_FRACTION,TMP(I,J,K))       ! Absorp coeff for the jth gas
 
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
-                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
-                     VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                     RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                     KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                  IF (.NOT.LOCAL_RTE_SOURCE_CORRECTION) THEN
+                     IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
+                        VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                        RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                        KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     ENDIF
                   ENDIF
                ENDDO
             ENDDO
@@ -4657,40 +4672,56 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             ! Only apply the correction to KFST4_GAS for gray gas model
 
-            !$OMP PARALLEL PRIVATE(RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC) SHARED(RAD_Q_SUM,KFST4_SUM)
-
-            RAD_Q_SUM_PARTIAL = 0._EB
-            KFST4_SUM_PARTIAL = 0._EB
-            ALPHA_CC = 1._EB
-
-            !$OMP DO PRIVATE(VOL,IC)
-            DO K=1,KBAR
-               DO J=1,JBAR
-                  DO I=1,IBAR
-                     IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-                     IF (CC_IBM) THEN
-                        ALPHA_CC = 1._EB
-                        IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
-                        IC = CCVAR(I,J,K,CC_IDCC)
-                        IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
-                     ENDIF
-                     KFST4_GAS(I,J,K) = KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
-                     IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                        VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                        RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + (CHI_R(I,J,K)*Q(I,J,K)+KAPPA_GAS(I,J,K)*G_ABS(I,J,K))*VOL
-                        KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_GAS(I,J,K)*VOL
-                     ENDIF
+            IF (LOCAL_RTE_SOURCE_CORRECTION) THEN
+               !$OMP PARALLEL DO COLLAPSE(3)
+               DO K=1,KBAR
+                  DO J=1,JBAR
+                     DO I=1,IBAR
+                        IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                        IF (CC_IBM) THEN
+                           IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                        ENDIF
+                        KFST4_GAS(I,J,K) = KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                     ENDDO
                   ENDDO
                ENDDO
-            ENDDO
-            !$OMP END DO
+               !$OMP END PARALLEL DO
+            ELSE
+               !$OMP PARALLEL PRIVATE(RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC) SHARED(RAD_Q_SUM,KFST4_SUM)
 
-            !$OMP CRITICAL
-            RAD_Q_SUM = RAD_Q_SUM + RAD_Q_SUM_PARTIAL
-            KFST4_SUM = KFST4_SUM + KFST4_SUM_PARTIAL
-            !$OMP END CRITICAL
+               RAD_Q_SUM_PARTIAL = 0._EB
+               KFST4_SUM_PARTIAL = 0._EB
+               ALPHA_CC = 1._EB
 
-            !$OMP END PARALLEL
+               !$OMP DO PRIVATE(VOL,IC)
+               DO K=1,KBAR
+                  DO J=1,JBAR
+                     DO I=1,IBAR
+                        IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                        IF (CC_IBM) THEN
+                           ALPHA_CC = 1._EB
+                           IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                           IC = CCVAR(I,J,K,CC_IDCC)
+                           IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
+                        ENDIF
+                        KFST4_GAS(I,J,K) = KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                        IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
+                           VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                           RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + (CHI_R(I,J,K)*Q(I,J,K)+KAPPA_GAS(I,J,K)*G_ABS(I,J,K))*VOL
+                           KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_GAS(I,J,K)*VOL
+                        ENDIF
+                     ENDDO
+                  ENDDO
+               ENDDO
+               !$OMP END DO
+
+               !$OMP CRITICAL
+               RAD_Q_SUM = RAD_Q_SUM + RAD_Q_SUM_PARTIAL
+               KFST4_SUM = KFST4_SUM + KFST4_SUM_PARTIAL
+               !$OMP END CRITICAL
+
+               !$OMP END PARALLEL
+            ENDIF
 
          ELSE RTE_SOURCE_CORRECTION_IF  ! OPTICALLY_THIN
 
@@ -4715,19 +4746,91 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       ! Correct the source term in the RTE based on user-specified RADIATIVE_FRACTION on REAC
 
       IF (RTE_SOURCE_CORRECTION) THEN
-         !$OMP PARALLEL DO COLLAPSE(3)
-         DO K=1,KBAR
-            DO J=1,JBAR
-               DO I=1,IBAR
-                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
-                  IF (CC_IBM) THEN
-                     IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
-                  ENDIF
-                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) KFST4_GAS(I,J,K) = KFST4_GAS(I,J,K)*RTE_SOURCE_CORRECTION_FACTOR
+         IF (LOCAL_RTE_SOURCE_CORRECTION) THEN
+            IF (NUMBER_SPECTRAL_BANDS==1) THEN
+               RW%SGS_C_FACTOR = 1._EB
+               !$OMP PARALLEL DO COLLAPSE(3) PRIVATE(IC,ALPHA_CC,Q_GAS_LOC,C_SGS_LOC)
+               DO K=1,KBAR
+                  DO J=1,JBAR
+                     DO I=1,IBAR
+                        IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                        ALPHA_CC = 1._EB
+                        IF (CC_IBM) THEN
+                           IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                           IC = CCVAR(I,J,K,CC_IDCC)
+                           IF (IC>0) ALPHA_CC = MAX(TWO_EPSILON_EB,CUT_CELL(IC)%ALPHA_CC)
+                        ENDIF
+                        Q_GAS_LOC = Q(I,J,K)/ALPHA_CC
+                        IF (Q_GAS_LOC>TWO_EPSILON_EB) THEN
+                           C_SGS_LOC = SGS_EMISSION_FACTOR(Q_GAS_LOC,RHO(I,J,K),TMP(I,J,K), &
+                              KAPPA_GAS(I,J,K),LES_FILTER_WIDTH(I,J,K),GET_CELL_T_AD(NM,I,J,K),TMPA)
+                           KFST4_GAS(I,J,K)       = KFST4_GAS(I,J,K)*C_SGS_LOC
+                           RW%SGS_C_FACTOR(I,J,K) = C_SGS_LOC
+                        ENDIF
+                     ENDDO
+                  ENDDO
+               ENDDO
+               !$OMP END PARALLEL DO
+            ELSE
+               IF (IBND==1) THEN
+                  RW%SGS_C_FACTOR     = 0._EB
+                  RW%KFST4_UNCORR_SUM = 0._EB
+               ENDIF
+               !$OMP PARALLEL DO COLLAPSE(3) PRIVATE(IC,ALPHA_CC,Q_GAS_LOC,C_SGS_LOC,KFST4_RAW_LOC)
+               DO K=1,KBAR
+                  DO J=1,JBAR
+                     DO I=1,IBAR
+                        IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                        ALPHA_CC = 1._EB
+                        IF (CC_IBM) THEN
+                           IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                           IC = CCVAR(I,J,K,CC_IDCC)
+                           IF (IC>0) ALPHA_CC = MAX(TWO_EPSILON_EB,CUT_CELL(IC)%ALPHA_CC)
+                        ENDIF
+                        KFST4_RAW_LOC = KFST4_GAS(I,J,K)
+                        Q_GAS_LOC     = Q(I,J,K)/ALPHA_CC
+                        IF (Q_GAS_LOC>TWO_EPSILON_EB) THEN
+                           C_SGS_LOC = SGS_EMISSION_FACTOR(Q_GAS_LOC,RHO(I,J,K),TMP(I,J,K), &
+                              KAPPA_GAS(I,J,K),LES_FILTER_WIDTH(I,J,K),GET_CELL_T_AD(NM,I,J,K),TMPA)
+                           KFST4_GAS(I,J,K) = KFST4_RAW_LOC*C_SGS_LOC
+                        ENDIF
+                        RW%KFST4_UNCORR_SUM(I,J,K) = RW%KFST4_UNCORR_SUM(I,J,K) + KFST4_RAW_LOC
+                        RW%SGS_C_FACTOR(I,J,K)     = RW%SGS_C_FACTOR(I,J,K) + KFST4_GAS(I,J,K)
+                     ENDDO
+                  ENDDO
+               ENDDO
+               !$OMP END PARALLEL DO
+               IF (IBND==NUMBER_SPECTRAL_BANDS) THEN
+                  !$OMP PARALLEL DO COLLAPSE(3)
+                  DO K=0,KBP1
+                     DO J=0,JBP1
+                        DO I=0,IBP1
+                           IF (RW%KFST4_UNCORR_SUM(I,J,K)>TWO_EPSILON_EB) THEN
+                              RW%SGS_C_FACTOR(I,J,K) = MAX(1._EB,RW%SGS_C_FACTOR(I,J,K)/RW%KFST4_UNCORR_SUM(I,J,K))
+                           ELSE
+                              RW%SGS_C_FACTOR(I,J,K) = 1._EB
+                           ENDIF
+                        ENDDO
+                     ENDDO
+                  ENDDO
+                  !$OMP END PARALLEL DO
+               ENDIF
+            ENDIF
+         ELSE
+            !$OMP PARALLEL DO COLLAPSE(3)
+            DO K=1,KBAR
+               DO J=1,JBAR
+                  DO I=1,IBAR
+                     IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                     IF (CC_IBM) THEN
+                        IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                     ENDIF
+                     IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) KFST4_GAS(I,J,K) = KFST4_GAS(I,J,K)*RTE_SOURCE_CORRECTION_FACTOR
+                  ENDDO
                ENDDO
             ENDDO
-         ENDDO
-         !$OMP END PARALLEL DO
+            !$OMP END PARALLEL DO
+         ENDIF
       ENDIF
 
       ! Add the radiative emission of a user-specified volumetric heat release rate to the source term
@@ -6778,6 +6881,99 @@ REAL(EB),INTENT(IN) :: SOOT_MASS_CONCENTRATION,TTMP
 KAPPA_SOOT = SOOT_MASS_CONCENTRATION*(1232.4_EB+0.591552_EB*(TTMP-2000._EB))
 
 END FUNCTION KAPPA_SOOT
+
+
+!> \brief Compute realizable cell-local subgrid radiative emission multiplier C = tilde(kappa*T^4) / (kappa_bar*T_bar^4)
+!> \details Pure/elemental cell-local closure satisfying 1 <= C <= (T_ad/T_bar)^4, zero-HRR identity (C=1 at Q_VOL=0),
+!> adiabatic ceiling identity (C=1 at TMP_C >= T_AD_C), and O(DX_C) DNS convergence without MPI reductions.
+
+ELEMENTAL REAL(EB) FUNCTION SGS_EMISSION_FACTOR(Q_VOL,RHO_C,TMP_C,KAPPA_C,DX_C,T_AD_C,T_AMB_C)
+
+REAL(EB), INTENT(IN) :: Q_VOL,RHO_C,TMP_C,KAPPA_C,DX_C,T_AD_C,T_AMB_C
+REAL(EB), PARAMETER :: CP_SGS=1100._EB,GRAV_SGS=9.80665_EB,R0_MIN=0.1_EB,R0_MAX=1._EB
+REAL(EB), PARAMETER :: C_SGS_PI1=0.7741_EB    !< Damkohler/buoyancy saturation scale in subgrid emission closure
+REAL(EB), PARAMETER :: C_SGS_BASE=1.408_EB    !< Optically thin base attenuation factor
+REAL(EB), PARAMETER :: C_SGS_TAU=0.1914_EB    !< Self-absorption optical-depth damping coefficient
+REAL(EB), PARAMETER :: PI1_SQ_PI2_MAX=1.E30_EB !< Overflow guard for buoyant heat-release ratio product
+REAL(EB) :: PI1,PI2,PI3,R0,PI1_SQ_PI2,C_RAW,C_UPPER
+
+SGS_EMISSION_FACTOR = 1._EB
+IF (Q_VOL<=TWO_EPSILON_EB .OR. T_AD_C<=TMP_C+TWO_EPSILON_EB) RETURN
+IF (DX_C<=TWO_EPSILON_EB .OR. RHO_C<=TWO_EPSILON_EB .OR. TMP_C<=TWO_EPSILON_EB) RETURN
+
+PI1 = (Q_VOL*DX_C)/(RHO_C*CP_SGS*TMP_C*SQRT(GRAV_SGS*DX_C))
+PI2 = MAX(0._EB,(T_AD_C - TMP_C)/TMP_C)
+PI3 = MAX(0._EB,KAPPA_C)*DX_C
+R0  = MIN(R0_MAX,MAX(R0_MIN,T_AMB_C/TMP_C))
+
+C_UPPER = (1._EB + PI2)**4
+PI1_SQ_PI2 = MIN(PI1_SQ_PI2_MAX,PI1*PI1*PI2)
+C_RAW = 1._EB + (C_UPPER - 1._EB)*(PI1_SQ_PI2/(PI1_SQ_PI2 + C_SGS_PI1))/(C_SGS_BASE + C_SGS_TAU*PI3/R0)
+SGS_EMISSION_FACTOR = MIN(C_UPPER,MAX(1._EB,C_RAW))
+
+END FUNCTION SGS_EMISSION_FACTOR
+
+
+!> \brief Return local adiabatic flame ceiling T_ad (K) in cell (I,J,K) of mesh NM_IN.
+
+PURE REAL(EB) FUNCTION GET_CELL_T_AD(NM_IN,I,J,K)
+
+USE COMPLEX_GEOMETRY, ONLY: CC_IDCC
+INTEGER, INTENT(IN) :: NM_IN,I,J,K
+INTEGER :: NR,IC,JCC,IG
+REAL(EB) :: Q_R_POS,Q_R_SUM,T_AD_SUM
+
+GET_CELL_T_AD = T_AD_DEFAULT
+IF (N_REACTIONS<=0) RETURN
+IF (N_REACTIONS==1) THEN
+   GET_CELL_T_AD = REACTION(1)%T_AD
+   RETURN
+ENDIF
+
+IF (REAC_SOURCE_CHECK .AND. ALLOCATED(MESHES(NM_IN)%Q_REAC)) THEN
+   Q_R_SUM  = 0._EB
+   T_AD_SUM = 0._EB
+   DO NR=1,N_REACTIONS
+      Q_R_POS  = MAX(0._EB,MESHES(NM_IN)%Q_REAC(I,J,K,NR))
+      Q_R_SUM  = Q_R_SUM + Q_R_POS
+      T_AD_SUM = T_AD_SUM + Q_R_POS*REACTION(NR)%T_AD
+   ENDDO
+   IF (Q_R_SUM<=TWO_EPSILON_EB .AND. CC_IBM) THEN
+      IF (ALLOCATED(MESHES(NM_IN)%CCVAR) .AND. ALLOCATED(MESHES(NM_IN)%FV%CV%Q_REAC)) THEN
+         IC = MESHES(NM_IN)%CCVAR(I,J,K,CC_IDCC)
+         IF (IC>0) THEN
+            DO JCC=1,MESHES(NM_IN)%CUT_CELL(IC)%NCELL
+               IG = MESHES(NM_IN)%CUT_CELL(IC)%IG(JCC)
+               IF (IG>0) THEN
+                  DO NR=1,N_REACTIONS
+                     Q_R_POS  = MAX(0._EB,MESHES(NM_IN)%FV%CV%Q_REAC(NR,IG))*MESHES(NM_IN)%CUT_CELL(IC)%VOLUME(JCC)
+                     Q_R_SUM  = Q_R_SUM + Q_R_POS
+                     T_AD_SUM = T_AD_SUM + Q_R_POS*REACTION(NR)%T_AD
+                  ENDDO
+               ENDIF
+            ENDDO
+         ENDIF
+      ENDIF
+   ENDIF
+   IF (Q_R_SUM>TWO_EPSILON_EB) GET_CELL_T_AD = T_AD_SUM/Q_R_SUM
+ENDIF
+
+END FUNCTION GET_CELL_T_AD
+
+
+!> \brief Return the effective cell-local subgrid emission multiplier applied by RADIATION_FVM.
+
+PURE REAL(EB) FUNCTION GET_CELL_SGS_FACTOR(NM_IN,I,J,K)
+
+INTEGER, INTENT(IN) :: NM_IN,I,J,K
+
+GET_CELL_SGS_FACTOR = 1._EB
+IF (.NOT.ALLOCATED(RAD_MESH_WORK)) RETURN
+IF (NM_IN<LBOUND(RAD_MESH_WORK,1) .OR. NM_IN>UBOUND(RAD_MESH_WORK,1)) RETURN
+IF (.NOT.ALLOCATED(RAD_MESH_WORK(NM_IN)%SGS_C_FACTOR)) RETURN
+GET_CELL_SGS_FACTOR = RAD_MESH_WORK(NM_IN)%SGS_C_FACTOR(I,J,K)
+
+END FUNCTION GET_CELL_SGS_FACTOR
 
 
 END MODULE RAD

@@ -5879,6 +5879,8 @@ The correction factor that is applied to the RTE source term in the region defin
 
 The time-varying correction factor can be output using a device with the \ct{QUANTITY} called \ct{'RTE SOURCE CORRECTION FACTOR'}. Since this is a global value, the position of the device does not matter.
 
+Alternatively (beta feature), setting \ct{LOCAL_RTE_SOURCE_CORRECTION=T} on the \ct{RADI} line replaces the global radiative-fraction rescaling with a cell-local realizable subgrid radiative emission multiplier bounded between 1 and $(T_{\rm ad}/T)^4$ (see the FDS Technical Reference Guide~\cite{FDS_Math_Guide}). Because it uses only cell-local quantities and the precomputed stoichiometric adiabatic flame temperature $T_{\rm ad}$, no global MPI reduction is required.
+
 \subsection[Radiation Option 4. Optically-Thick; Unspecified Radiative Fraction]{Radiation Option 4. Optically-Thick; Unspecified Radiative Fraction (DNS Default)}
 
 If it can be assumed that the temperature field is well-resolved and the radiation absorption coefficient and RTE source term can be calculated without correction, then \ct{RADIATIVE_FRACTION} ought to be set to zero. This is the default for a DNS (Direct Numerical Simulation), and you can set it for LES calculations that are highly resolved, like where the grid cells are a few millimeters in size. Of course, do a grid resolution study to determine if the resulting radiative fraction, i.e. \ct{-Q_RAD/HRR}, is grid independent.
@@ -13337,6 +13339,7 @@ Keyword                            & Type         & Description                 
 \ct{INITIAL_RADIATION_ITERATIONS}  & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3              \\ \hline
 \ct{KAPPA0}                        & Real         & Section~\ref{info:RADI_Gas_and_Soot} & 1/m             & 0              \\ \hline
 \ct{KBA_SWEEP}                     & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{T}\,(3D),\ct{F}\,(2D) \\ \hline
+\ct{LOCAL_RTE_SOURCE_CORRECTION}   & Logical      & Section~\ref{info:RTE_Source_Correction} &             & \ct{F}         \\ \hline
 \ct{MIE_MINIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 0.5            \\ \hline
 \ct{MIE_MAXIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 1.5$\times D$  \\ \hline
 \ct{MIE_NDG}                       & Integer      & Section~\ref{info:RADI_Two_Phase}    &                 & 50             \\ \hline
