@@ -608,14 +608,25 @@ END SUBROUTINE LINE_INTERSECT_COORDPLANE
 
 SUBROUTINE CC_INIT_GEOM
 
+USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
+
 ! Local Variables:
 INTEGER :: IG, IWSEL, INOD, IEDGE, NVERT, NWSEL, NWSEDG, IEDLIST, IX, N_TENT_EDGES
+INTEGER :: IVERT, F_CUR, F_START, F_NEXT, K_LOC, N_VISITED, ISTEP, E_OUT
+INTEGER :: N_COMP, IC, JC, Q_HEAD, Q_TAIL, F_TOP, F_NBR, NEST_DEPTH, I_F
 INTEGER :: WSELEM(NOD1:NOD3),SEG(NOD1:NOD2)
 REAL(EB):: XYZV(MAX_DIM,NODS_WSEL), V12(MAX_DIM), V23(MAX_DIM), V31(MAX_DIM), WSNORM(MAX_DIM)
 REAL(EB):: X12(MAX_DIM), X23(MAX_DIM), X31(MAX_DIM), SQAREA(MAX_DIM), INT2
 REAL(EB):: MGNRM, XCEN
 REAL(EB):: GEOMEPSSQ ! Local epsilon for GEOM quality check
+REAL(EB):: U_VEC(MAX_DIM), V_VEC(MAX_DIM), W_VEC(MAX_DIM), VXW(MAX_DIM)
+REAL(EB):: U_LEN, V_LEN, W_LEN, SA_NUM, SA_DEN, SOLID_ANGLE, WIND_NUM, F_AREA
 INTEGER, ALLOCATABLE, DIMENSION(:,:):: EDGES2
+INTEGER, ALLOCATABLE, DIMENSION(:)  :: VERT_FACE_COUNT, VERT_FIRST_FACE, COMP_ID, BFS_QUEUE, &
+                                       COMP_FCOUNT, COMP_FSTART, COMP_FACES
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: COMP_VOL, COMP_MAX_AREA
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: COMP_PT, COMP_REF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: COMP_BOX
 LOGICAL, ALLOCATABLE, DIMENSION(:)  :: COUNTED_VERT
 ! REAL(QB) :: V12Q(IAXIS:KAXIS),V23Q(IAXIS:KAXIS),V31Q(IAXIS:KAXIS),WSNORMQ(IAXIS:KAXIS),MGNRMQ
 
@@ -636,6 +647,21 @@ GEOMETRY_LOOP : DO IG=1,N_GEOMETRY
 
    NWSEL = GEOMETRY(IG)%N_FACES
    NVERT = GEOMETRY(IG)%N_VERTS
+
+   ! Check that all vertex coordinates are finite (catch NaN/Inf before comparisons):
+   DO IVERT=1,NVERT
+      IF (.NOT.ALL(IEEE_IS_FINITE(GEOMETRY(IG)%VERTS(MAX_DIM*(IVERT-1)+1:MAX_DIM*IVERT)))) THEN
+         IF (MY_RANK==0) THEN
+            IF (POSITIVE_ERROR_TEST) THEN
+               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ELSE
+               WRITE(LU_ERR,'(A,A,A)') "ERROR(739): GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ENDIF
+            WRITE(LU_ERR,'(A,I8,A)') "  Non-finite (NaN/Inf) vertex coordinate at vertex:",IVERT,"."
+         ENDIF
+         CALL SHUTDOWN("") ; RETURN
+      ENDIF
+   ENDDO
 
    IF (GEOMETRY(IG)%IS_TERRAIN) THEN             ! Terrain is always manifold with volume.
       N_TENT_EDGES = INT(1.55_EB*REAL(NWSEL,EB)) ! Number of edges is 1.5 number of triangles.
@@ -718,7 +744,7 @@ GEOMETRY_LOOP : DO IG=1,N_GEOMETRY
            ELSE
              WRITE(LU_ERR,'(A,A,A)')  "ERROR(727): GEOM ID='", TRIM(GEOMETRY(IG)%ID), "':"
            ENDIF
-           WRITE(MESSAGE,'(A,3F12.3)') "  Edge length too small at:", XYZV(IAXIS:KAXIS,NOD1)
+           WRITE(LU_ERR,'(A,3F12.3)') "  Edge length too small at:", XYZV(IAXIS:KAXIS,NOD1)
            WRITE(LU_ERR,'(A,I8,A,I8,A)')  "  Check that Vertices:",WSELEM(NOD1),', ',WSELEM(NOD3),' are not equal.'
         ENDIF
         CALL SHUTDOWN("") ; RETURN
@@ -877,8 +903,9 @@ GEOMETRY_LOOP : DO IG=1,N_GEOMETRY
    ! Each halfedge should be coupled with an opposite halfedge
    DO IEDLIST=1,NWSEDG
       IF (GEOMETRY(IG)%EDGE_FACES(1,IEDLIST) == 1) THEN
-         XYZV(IAXIS:KAXIS,NOD1) = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(NOD1)-1)+1:MAX_DIM*WSELEM(NOD1))
-         XYZV(IAXIS:KAXIS,NOD2) = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(NOD2)-1)+1:MAX_DIM*WSELEM(NOD2))
+         SEG(NOD1:NOD2) = GEOMETRY(IG)%EDGES(NOD1:NOD2,IEDLIST)
+         XYZV(IAXIS:KAXIS,NOD1) = GEOMETRY(IG)%VERTS(MAX_DIM*(SEG(NOD1)-1)+1:MAX_DIM*SEG(NOD1))
+         XYZV(IAXIS:KAXIS,NOD2) = GEOMETRY(IG)%VERTS(MAX_DIM*(SEG(NOD2)-1)+1:MAX_DIM*SEG(NOD2))
          IF (MY_RANK==0) THEN
             IF (POSITIVE_ERROR_TEST) THEN
               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='", TRIM(GEOMETRY(IG)%ID), "':"
@@ -886,7 +913,7 @@ GEOMETRY_LOOP : DO IG=1,N_GEOMETRY
               WRITE(LU_ERR,'(A,A,A)') "ERROR(733): GEOM ID='", TRIM(GEOMETRY(IG)%ID), "':"
             ENDIF
             WRITE(LU_ERR,'(A,I8,A,3F12.3,A,I8,A,3F12.3,A)') "  Open geometry at edge with nodes: NOD1",&
-            WSELEM(NOD1)," (", XYZV(IAXIS:KAXIS,NOD1), "), NOD2",WSELEM(NOD2)," (", XYZV(IAXIS:KAXIS,NOD2), ")"
+            SEG(NOD1)," (", XYZV(IAXIS:KAXIS,NOD1), "), NOD2",SEG(NOD2)," (", XYZV(IAXIS:KAXIS,NOD2), ")"
          ENDIF
          CALL SHUTDOWN("") ; RETURN
       ENDIF
@@ -898,6 +925,201 @@ GEOMETRY_LOOP : DO IG=1,N_GEOMETRY
       WRITE(LU_ERR,'(A,A,A,I8,A)') " WARNING: GEOM ID='", TRIM(GEOMETRY(IG)%ID), "': Vertex ",INOD," not connected."
    ENDDO
    DEALLOCATE(COUNTED_VERT)
+
+   ! Check for non-manifold (pinch) vertices by walking each connected vertex umbrella.
+   ! Runs after COUNTED_VERT warnings and skips degree-0 loose vertices.
+   ALLOCATE(VERT_FACE_COUNT(1:NVERT),VERT_FIRST_FACE(1:NVERT))
+   VERT_FACE_COUNT = 0
+   VERT_FIRST_FACE = 0
+   DO IWSEL=1,NWSEL
+      WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(NODS_WSEL*(IWSEL-1)+1:NODS_WSEL*IWSEL)
+      DO INOD=NOD1,NOD3
+         IVERT = WSELEM(INOD)
+         VERT_FACE_COUNT(IVERT) = VERT_FACE_COUNT(IVERT) + 1
+         IF (VERT_FIRST_FACE(IVERT)==0) VERT_FIRST_FACE(IVERT) = IWSEL
+      ENDDO
+   ENDDO
+   PINCH_VERT_LOOP: DO IVERT=1,NVERT
+      IF (VERT_FACE_COUNT(IVERT)==0) CYCLE PINCH_VERT_LOOP
+      F_START   = VERT_FIRST_FACE(IVERT)
+      F_CUR     = F_START
+      N_VISITED = 0
+      UMBRELLA_WALK: DO ISTEP=1,VERT_FACE_COUNT(IVERT)
+         N_VISITED = N_VISITED + 1
+         WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(NODS_WSEL*(F_CUR-1)+1:NODS_WSEL*F_CUR)
+         K_LOC = 0
+         DO INOD=NOD1,NOD3
+            IF (WSELEM(INOD)==IVERT) THEN
+               K_LOC = INOD
+               EXIT
+            ENDIF
+         ENDDO
+         IF (K_LOC==0) EXIT UMBRELLA_WALK
+         E_OUT = GEOMETRY(IG)%FACE_EDGES(K_LOC,F_CUR)
+         IF (GEOMETRY(IG)%EDGE_FACES(2,E_OUT)==F_CUR) THEN
+            F_NEXT = GEOMETRY(IG)%EDGE_FACES(4,E_OUT)
+         ELSE
+            F_NEXT = GEOMETRY(IG)%EDGE_FACES(2,E_OUT)
+         ENDIF
+         IF (F_NEXT<=0) EXIT UMBRELLA_WALK
+         F_CUR = F_NEXT
+         IF (F_CUR==F_START) EXIT UMBRELLA_WALK
+      ENDDO UMBRELLA_WALK
+      IF (N_VISITED /= VERT_FACE_COUNT(IVERT) .OR. F_CUR /= F_START) THEN
+         XYZV(IAXIS:KAXIS,NOD1) = GEOMETRY(IG)%VERTS(MAX_DIM*(IVERT-1)+1:MAX_DIM*IVERT)
+         IF (MY_RANK==0) THEN
+            IF (POSITIVE_ERROR_TEST) THEN
+               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ELSE
+               WRITE(LU_ERR,'(A,A,A)') "ERROR(738): GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ENDIF
+            WRITE(LU_ERR,'(A,I8,A,3F12.3,A)') "  Non-manifold vertex:",IVERT," (",XYZV(IAXIS:KAXIS,NOD1),")."
+         ENDIF
+         DEALLOCATE(VERT_FACE_COUNT,VERT_FIRST_FACE)
+         CALL SHUTDOWN("") ; RETURN
+      ENDIF
+   ENDDO PINCH_VERT_LOOP
+   DEALLOCATE(VERT_FACE_COUNT,VERT_FIRST_FACE)
+
+   ! For multi-component geometries, verify per-component signed volume with cavity nesting parity:
+   ALLOCATE(COMP_ID(1:NWSEL),BFS_QUEUE(1:NWSEL))
+   COMP_ID = 0
+   N_COMP  = 0
+   COMP_BFS_LOOP: DO IWSEL=1,NWSEL
+      IF (COMP_ID(IWSEL) /= 0) CYCLE COMP_BFS_LOOP
+      N_COMP = N_COMP + 1
+      COMP_ID(IWSEL) = N_COMP
+      Q_HEAD = 1
+      Q_TAIL = 1
+      BFS_QUEUE(1) = IWSEL
+      DO WHILE (Q_HEAD <= Q_TAIL)
+         F_TOP = BFS_QUEUE(Q_HEAD)
+         Q_HEAD = Q_HEAD + 1
+         DO IEDGE=EDG1,EDG3
+            IEDLIST = GEOMETRY(IG)%FACE_EDGES(IEDGE,F_TOP)
+            IF (GEOMETRY(IG)%EDGE_FACES(2,IEDLIST)==F_TOP) THEN
+               F_NBR = GEOMETRY(IG)%EDGE_FACES(4,IEDLIST)
+            ELSE
+               F_NBR = GEOMETRY(IG)%EDGE_FACES(2,IEDLIST)
+            ENDIF
+            IF (F_NBR > 0) THEN
+               IF (COMP_ID(F_NBR)==0) THEN
+                  COMP_ID(F_NBR) = N_COMP
+                  Q_TAIL = Q_TAIL + 1
+                  BFS_QUEUE(Q_TAIL) = F_NBR
+               ENDIF
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO COMP_BFS_LOOP
+
+   MULTI_COMP_IF: IF (N_COMP > 1) THEN
+      ALLOCATE(COMP_FCOUNT(1:N_COMP),COMP_FSTART(1:N_COMP+1),COMP_FACES(1:NWSEL))
+      ALLOCATE(COMP_VOL(1:N_COMP),COMP_MAX_AREA(1:N_COMP))
+      ALLOCATE(COMP_PT(IAXIS:KAXIS,1:N_COMP),COMP_REF(IAXIS:KAXIS,1:N_COMP))
+      ALLOCATE(COMP_BOX(LOW_IND:HIGH_IND,IAXIS:KAXIS,1:N_COMP))
+      COMP_FCOUNT   = 0
+      COMP_VOL      = 0._EB
+      COMP_MAX_AREA = -1._EB
+      COMP_PT       = 0._EB
+      COMP_REF      = 0._EB
+      COMP_BOX( LOW_IND,:,:) =  HUGE_EB
+      COMP_BOX(HIGH_IND,:,:) = -HUGE_EB
+
+      DO IWSEL=1,NWSEL
+         IC = COMP_ID(IWSEL)
+         IF (COMP_FCOUNT(IC)==0) THEN
+            WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(NODS_WSEL*(IWSEL-1)+1:NODS_WSEL*IWSEL)
+            COMP_REF(IAXIS:KAXIS,IC) = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(NOD1)-1)+1:MAX_DIM*WSELEM(NOD1))
+         ENDIF
+         COMP_FCOUNT(IC) = COMP_FCOUNT(IC) + 1
+      ENDDO
+      COMP_FSTART(1) = 1
+      DO IC=1,N_COMP
+         COMP_FSTART(IC+1) = COMP_FSTART(IC) + COMP_FCOUNT(IC)
+      ENDDO
+      COMP_FCOUNT = 0
+      DO IWSEL=1,NWSEL
+         IC = COMP_ID(IWSEL)
+         COMP_FACES(COMP_FSTART(IC)+COMP_FCOUNT(IC)) = IWSEL
+         COMP_FCOUNT(IC) = COMP_FCOUNT(IC) + 1
+         WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(NODS_WSEL*(IWSEL-1)+1:NODS_WSEL*IWSEL)
+         DO INOD=NOD1,NOD3
+            XYZV(IAXIS:KAXIS,INOD) = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(INOD)-1)+1:MAX_DIM*WSELEM(INOD))
+            DO IX=IAXIS,KAXIS
+               COMP_BOX( LOW_IND,IX,IC) = MIN(COMP_BOX( LOW_IND,IX,IC),XYZV(IX,INOD))
+               COMP_BOX(HIGH_IND,IX,IC) = MAX(COMP_BOX(HIGH_IND,IX,IC),XYZV(IX,INOD))
+            ENDDO
+         ENDDO
+         ! Translation-invariant signed tetrahedron volume relative to COMP_REF:
+         U_VEC = XYZV(IAXIS:KAXIS,NOD1) - COMP_REF(IAXIS:KAXIS,IC)
+         V_VEC = XYZV(IAXIS:KAXIS,NOD2) - COMP_REF(IAXIS:KAXIS,IC)
+         W_VEC = XYZV(IAXIS:KAXIS,NOD3) - COMP_REF(IAXIS:KAXIS,IC)
+         VXW(IAXIS) = V_VEC(JAXIS)*W_VEC(KAXIS) - V_VEC(KAXIS)*W_VEC(JAXIS)
+         VXW(JAXIS) = V_VEC(KAXIS)*W_VEC(IAXIS) - V_VEC(IAXIS)*W_VEC(KAXIS)
+         VXW(KAXIS) = V_VEC(IAXIS)*W_VEC(JAXIS) - V_VEC(JAXIS)*W_VEC(IAXIS)
+         COMP_VOL(IC) = COMP_VOL(IC) + DOT_PRODUCT(U_VEC,VXW)/6._EB
+         F_AREA = GEOMETRY(IG)%FACES_AREA(IWSEL)
+         IF (F_AREA > COMP_MAX_AREA(IC)) THEN
+            COMP_MAX_AREA(IC) = F_AREA
+            COMP_PT(IAXIS:KAXIS,IC) = (XYZV(IAXIS:KAXIS,NOD1) + XYZV(IAXIS:KAXIS,NOD2) + XYZV(IAXIS:KAXIS,NOD3))/3._EB
+         ENDIF
+      ENDDO
+
+      COMP_CHECK_LOOP: DO IC=1,N_COMP
+         NEST_DEPTH = 0
+         ENCLOSE_LOOP: DO JC=1,N_COMP
+            IF (JC==IC) CYCLE ENCLOSE_LOOP
+            IF (ABS(COMP_VOL(JC)) <= ABS(COMP_VOL(IC))) CYCLE ENCLOSE_LOOP
+            IF (ANY(COMP_BOX( LOW_IND,IAXIS:KAXIS,IC) < COMP_BOX( LOW_IND,IAXIS:KAXIS,JC) - GEOMEPS)) CYCLE ENCLOSE_LOOP
+            IF (ANY(COMP_BOX(HIGH_IND,IAXIS:KAXIS,IC) > COMP_BOX(HIGH_IND,IAXIS:KAXIS,JC) + GEOMEPS)) CYCLE ENCLOSE_LOOP
+            ! Exact solid-angle winding number (van Oosterom & Strackee 1983):
+            SOLID_ANGLE = 0._EB
+            DO I_F=COMP_FSTART(JC),COMP_FSTART(JC+1)-1
+               IWSEL = COMP_FACES(I_F)
+               WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(NODS_WSEL*(IWSEL-1)+1:NODS_WSEL*IWSEL)
+               U_VEC = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(NOD1)-1)+1:MAX_DIM*WSELEM(NOD1)) - COMP_PT(IAXIS:KAXIS,IC)
+               V_VEC = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(NOD2)-1)+1:MAX_DIM*WSELEM(NOD2)) - COMP_PT(IAXIS:KAXIS,IC)
+               W_VEC = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(NOD3)-1)+1:MAX_DIM*WSELEM(NOD3)) - COMP_PT(IAXIS:KAXIS,IC)
+               U_LEN = SQRT(DOT_PRODUCT(U_VEC,U_VEC))
+               V_LEN = SQRT(DOT_PRODUCT(V_VEC,V_VEC))
+               W_LEN = SQRT(DOT_PRODUCT(W_VEC,W_VEC))
+               IF (U_LEN < TWO_EPSILON_EB .OR. V_LEN < TWO_EPSILON_EB .OR. W_LEN < TWO_EPSILON_EB) CYCLE
+               U_VEC = U_VEC/U_LEN
+               V_VEC = V_VEC/V_LEN
+               W_VEC = W_VEC/W_LEN
+               VXW(IAXIS) = V_VEC(JAXIS)*W_VEC(KAXIS) - V_VEC(KAXIS)*W_VEC(JAXIS)
+               VXW(JAXIS) = V_VEC(KAXIS)*W_VEC(IAXIS) - V_VEC(IAXIS)*W_VEC(KAXIS)
+               VXW(KAXIS) = V_VEC(IAXIS)*W_VEC(JAXIS) - V_VEC(JAXIS)*W_VEC(IAXIS)
+               SA_NUM = DOT_PRODUCT(U_VEC,VXW)
+               SA_DEN = 1._EB + DOT_PRODUCT(U_VEC,V_VEC) + DOT_PRODUCT(V_VEC,W_VEC) + DOT_PRODUCT(W_VEC,U_VEC)
+               IF (ABS(SA_NUM) + ABS(SA_DEN) > TWO_EPSILON_EB) SOLID_ANGLE = SOLID_ANGLE + 2._EB*ATAN2(SA_NUM,SA_DEN)
+            ENDDO
+            WIND_NUM = SOLID_ANGLE/(4._EB*PI)
+            IF (ABS(WIND_NUM) > 0.5_EB) NEST_DEPTH = NEST_DEPTH + 1
+         ENDDO ENCLOSE_LOOP
+
+         IF ((MOD(NEST_DEPTH,2)==0 .AND. COMP_VOL(IC) < GEOMEPSSQ) .OR. &
+             (MOD(NEST_DEPTH,2)==1 .AND. COMP_VOL(IC) > -GEOMEPSSQ)) THEN
+            IF (MY_RANK==0) THEN
+               IF (POSITIVE_ERROR_TEST) THEN
+                  WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+               ELSE
+                  WRITE(LU_ERR,'(A,A,A)') "ERROR(729): GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+               ENDIF
+               WRITE(LU_ERR,'(A,I6,A,ES12.4,A,I4,A)') "  Component ",IC," has wrong normal orientation (signed volume=",&
+                  COMP_VOL(IC),", nesting depth=",NEST_DEPTH,")."
+               WRITE(LU_ERR,'(A)') "  Face normals are probably pointing in the wrong direction. "
+               WRITE(LU_ERR,'(A)') "  Check they point towards the gas phase."
+            ENDIF
+            DEALLOCATE(COMP_ID,BFS_QUEUE,COMP_FCOUNT,COMP_FSTART,COMP_FACES,COMP_VOL,COMP_MAX_AREA,COMP_PT,COMP_REF,COMP_BOX)
+            CALL SHUTDOWN("") ; RETURN
+         ENDIF
+      ENDDO COMP_CHECK_LOOP
+
+      DEALLOCATE(COMP_FCOUNT,COMP_FSTART,COMP_FACES,COMP_VOL,COMP_MAX_AREA,COMP_PT,COMP_REF,COMP_BOX)
+   ENDIF MULTI_COMP_IF
+   DEALLOCATE(COMP_ID,BFS_QUEUE)
 
    GEOMETRY(IG)%N_EDGES = NWSEDG
 
@@ -1079,6 +1301,7 @@ END SUBROUTINE DEBUG_WAIT
 ! ---------------------------- READ_GEOM ----------------------------------------
 
 SUBROUTINE READ_GEOM
+USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
 USE BOXTETRA_ROUTINES, ONLY: TETRAHEDRON_VOLUME, REMOVE_DUPLICATE_VERTS
 USE MATH_FUNCTIONS, ONLY: CROSS_PRODUCT
 USE MISC_FUNCTIONS, ONLY: GET_MATL_INDEX
@@ -1137,9 +1360,9 @@ REAL(EB), PARAMETER :: VERXY(IAXIS:JAXIS,NOD1:NOD4) = &
                        RESHAPE((/0._EB,1._EB,-1._EB,0._EB,0._EB,-1._EB,1._EB,0._EB/),(/ 2, 4 /))
 CHARACTER(25) :: COLOR='null'
 
-LOGICAL :: DONE
+LOGICAL :: DONE, RESIZE_NEEDED, ZVALS_OVF, VERTS_OVF, FACES_OVF, VOLUS_OVF, SURF_OVF, POLY_OVF
 
-INTEGER :: ILINE, IERR
+INTEGER :: ILINE, IERR, LU_BIN, N_VERTS_REQ, N_FACES_REQ
 INTEGER :: IG, IVERT
 
 INTEGER, ALLOCATABLE, DIMENSION(:) :: GEOM_LINE,GEOM_LINE2
@@ -1187,6 +1410,11 @@ ENDIF
 ALLOCATE(GEOMETRY(0:N_GEOMETRY),STAT=IZERO)
 CALL ChkMemErr('READ_GEOM','GEOMETRY',IZERO)
 
+! Allocate namelist read buffers once and retain high-water-mark capacities across &GEOM entries:
+MAX_ZVALS=0; MAX_VERTS=0; MAX_FACES=0; MAX_VOLUS=0; MAX_IDS=0; MAX_SURF_IDS=0; MAX_POLY_VERTS=0
+CALL GET_GEOM_INFO(MAX_ZVALS,MAX_VERTS,MAX_FACES,MAX_VOLUS,MAX_IDS,MAX_SURF_IDS,MAX_POLY_VERTS)
+CALL ALLOCATE_BUFFERS
+
 ! third pass - read GEOM data
 
 READ_GEOM_LOOP: DO N=1,N_GEOMETRY
@@ -1195,30 +1423,59 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
    CALL CHECKREAD('GEOM',LU_INPUT,IOS)  ; IF (STOP_STATUS==SETUP_STOP) RETURN
    IF (IOS==1) EXIT READ_GEOM_LOOP
 
-   IF(MAX_ZVALS/=MAXIMUM_GEOMETRY_ZVALS) THEN ! Reset to default GEOMETRY values and allocate ARRAYS.
-      MAX_ZVALS=0; MAX_VERTS=0; MAX_FACES=0; MAX_VOLUS=0; MAX_IDS=0; MAX_SURF_IDS=0; MAX_POLY_VERTS=0
-      CALL GET_GEOM_INFO(MAX_ZVALS,MAX_VERTS,MAX_FACES,MAX_VOLUS,MAX_IDS,MAX_SURF_IDS,MAX_POLY_VERTS)
-      CALL ALLOCATE_BUFFERS
-   ENDIF
-
    GEOM_RESIZE_DO : DO
       DONE=.TRUE.
       CALL SET_GEOM_DEFAULTS
       READ(LU_INPUT,GEOM,END=35,ERR=22,IOSTAT=IOS)
-      22 IF (IOS>0) THEN
-         IF (  (ZVALS(MAX_ZVALS+1)   < MAX_VAL) .OR. (VERTS(3*MAX_VERTS+1) < MAX_VAL) .OR.&
-             (FACES(4*MAX_FACES+1)   >       0) .OR. (VOLUS(4*MAX_VOLUS+1) >       0)) THEN
-            ! Resize MAX_ZVALS, MAX_VERTS, MAX_FACES, MAX_VOLUS:
-            MAX_ZVALS = MAX_ZVALS + 25000
-            CALL GET_GEOM_INFO(MAX_ZVALS,MAX_VERTS,MAX_FACES,MAX_VOLUS,MAX_IDS,MAX_SURF_IDS,MAX_POLY_VERTS)
-            CALL ALLOCATE_BUFFERS
-            DONE=.FALSE.
-         ELSE
-            WRITE(BUFFER,'(A,A,A)') 'ERROR(101): GEOM ID=',TRIM(ID),'. Check &GEOM input line.'
-            CALL SHUTDOWN(TRIM(BUFFER))
-            RETURN
-         ENDIF
-         REWIND(LU_INPUT); DO ILINE=1,GEOM_LINE(N)-1; READ(LU_INPUT,'(A)') BUFFER; ENDDO
+      22 RESIZE_NEEDED = .FALSE.
+      ZVALS_OVF = .NOT.IEEE_IS_FINITE(ZVALS(MAX_ZVALS+1))
+      IF (.NOT.ZVALS_OVF) ZVALS_OVF = (ZVALS(MAX_ZVALS+1) < MAX_VAL)
+      VERTS_OVF = .NOT.IEEE_IS_FINITE(VERTS(3*MAX_VERTS+1))
+      IF (.NOT.VERTS_OVF) VERTS_OVF = (VERTS(3*MAX_VERTS+1) < MAX_VAL)
+      FACES_OVF = (FACES(4*MAX_FACES+1) /= 0)
+      VOLUS_OVF = (VOLUS(4*MAX_VOLUS+1) /= 0)
+      SURF_OVF  = (SURF_ID(MAX_SURF_IDS+1) /= 'null')
+      POLY_OVF  = (POLY(MAX_POLY_VERTS+1) /= 0)
+      IF (ZVALS_OVF) THEN
+         MAX_ZVALS = MAX(2*MAX_ZVALS,MAX_ZVALS+25000)
+         MAX_VERTS = MAX(MAX_VERTS,3*MAX_ZVALS)
+         MAX_FACES = MAX(MAX_FACES,6*MAX_ZVALS)
+         RESIZE_NEEDED = .TRUE.
+      ENDIF
+      IF (VERTS_OVF) THEN
+         MAX_VERTS = MAX(2*MAX_VERTS,MAX_VERTS+75000)
+         RESIZE_NEEDED = .TRUE.
+      ENDIF
+      IF (FACES_OVF) THEN
+         MAX_FACES = MAX(2*MAX_FACES,MAX_FACES+25000)
+         RESIZE_NEEDED = .TRUE.
+      ENDIF
+      IF (VOLUS_OVF) THEN
+         MAX_VOLUS = MAX(2*MAX_VOLUS,MAX_VOLUS+25000)
+         MAX_FACES = MAX(MAX_FACES,4*MAX_VOLUS)
+         RESIZE_NEEDED = .TRUE.
+      ENDIF
+      IF (SURF_OVF) THEN
+         MAX_SURF_IDS = MAX(2*MAX_SURF_IDS,MAX_SURF_IDS+100)
+         RESIZE_NEEDED = .TRUE.
+      ENDIF
+      IF (POLY_OVF) THEN
+         MAX_POLY_VERTS = MAX(2*MAX_POLY_VERTS,MAX_POLY_VERTS+1000)
+         MAX_VERTS = MAX(MAX_VERTS,2*MAX_POLY_VERTS)
+         MAX_FACES = MAX(MAX_FACES,5*MAX_POLY_VERTS)
+         RESIZE_NEEDED = .TRUE.
+      ENDIF
+      IF (RESIZE_NEEDED) THEN
+         CALL ALLOCATE_BUFFERS
+         DONE = .FALSE.
+         REWIND(LU_INPUT)
+         DO ILINE=1,GEOM_LINE(N)-1
+            READ(LU_INPUT,'(A)') BUFFER
+         ENDDO
+      ELSEIF (IOS > 0) THEN
+         WRITE(BUFFER,'(A,A,A)') 'ERROR(101): GEOM ID=',TRIM(ID),'. Check &GEOM input line.'
+         CALL SHUTDOWN(TRIM(BUFFER))
+         RETURN
       ENDIF
       IF (DONE) EXIT GEOM_RESIZE_DO
    ENDDO GEOM_RESIZE_DO
@@ -1245,10 +1502,22 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
       IF( SURF_ID(I)=='null' ) EXIT ! First 'null'
       N_SURF_ID = N_SURF_ID + 1
    ENDDO
+   SURF_INDEX_PER_FACE = (N_SURF_ID > 0)
 
    READ_BIN_COND : IF (.NOT.READ_BINARY) THEN
       ! count VERTS
       DO I = 1, MAX_VERTS
+         IF (.NOT.ALL(IEEE_IS_FINITE(VERTS(3*I-2:3*I)))) THEN
+            IF (MY_RANK==0) THEN
+               IF (POSITIVE_ERROR_TEST) THEN
+                  WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(ID),"':"
+               ELSE
+                  WRITE(LU_ERR,'(A,A,A)') "ERROR(739): GEOM ID='",TRIM(ID),"':"
+               ENDIF
+               WRITE(LU_ERR,'(A,I8,A)') "  Non-finite (NaN/Inf) vertex coordinate at vertex:",I,"."
+            ENDIF
+            CALL SHUTDOWN("") ; RETURN
+         ENDIF
          IF (ANY(VERTS(3*I-2:3*I)>=MAX_VAL)) EXIT
          N_VERTS = N_VERTS+1
       ENDDO
@@ -1287,6 +1556,17 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
 
       ! count ZVALS
       DO I = 1, MAX_ZVALS
+         IF (.NOT.IEEE_IS_FINITE(ZVALS(I))) THEN
+            IF (MY_RANK==0) THEN
+               IF (POSITIVE_ERROR_TEST) THEN
+                  WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(ID),"':"
+               ELSE
+                  WRITE(LU_ERR,'(A,A,A)') "ERROR(739): GEOM ID='",TRIM(ID),"':"
+               ENDIF
+               WRITE(LU_ERR,'(A,I8,A)') "  Non-finite (NaN/Inf) ZVALS entry at index:",I,"."
+            ENDIF
+            CALL SHUTDOWN("") ; RETURN
+         ENDIF
          IF (ZVALS(I)>MAX_VAL) EXIT
          N_ZVALS=N_ZVALS+1
       ENDDO
@@ -1308,45 +1588,95 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
       N_LONG=-1
       SPHERE_TYPE=-1
 
-      ! This is to add the SURF_IDS to SURF_ID for analytical geometries being read from bingeom:
-      IF (TRIM(SURF_ID(1))=='null' .AND. TRIM(SURF_IDS(1))/='null') THEN ! Case of cylinders.
+      ! This is to add SURF_IDS or SURF_ID6 to SURF_ID for analytical geometries being read from bingeom:
+      IF (TRIM(SURF_ID(1))=='null' .AND. TRIM(SURF_ID6(1))/='null') THEN ! Case of boxes with SURF_ID6.
+         SURF_ID(1:6) = SURF_ID6(1:6)
+         N_SURF_ID    = 6
+         DO I=2,6
+            IF (TRIM(SURF_ID(I))=='null') THEN
+               WRITE(MESSAGE,'(A,A,A)') 'ERROR(702): problem with GEOM ',TRIM(ID),', SURF_ID6 not defined properly.'
+               CALL SHUTDOWN(MESSAGE); RETURN
+            ENDIF
+         ENDDO
+      ELSEIF (TRIM(SURF_ID(1))=='null' .AND. TRIM(SURF_IDS(1))/='null') THEN ! Case of cylinders/boxes with SURF_IDS.
          SURF_ID(1:3) = SURF_IDS(1:3)
          N_SURF_ID    = 3
          DO I=2,3
-           IF (TRIM(SURF_ID(I))=='null') THEN
-              WRITE(MESSAGE,'(A,A,A)') 'ERROR(702): problem with GEOM ',TRIM(ID),', SURF_IDS not defined properly.'
-              CALL SHUTDOWN(MESSAGE); RETURN
-           ENDIF
+            IF (TRIM(SURF_ID(I))=='null') THEN
+               WRITE(MESSAGE,'(A,A,A)') 'ERROR(702): problem with GEOM ',TRIM(ID),', SURF_IDS not defined properly.'
+               CALL SHUTDOWN(MESSAGE); RETURN
+            ENDIF
          ENDDO
       ENDIF
+      SURF_INDEX_PER_FACE = (N_SURF_ID > 0)
 
       ! Read Binary
-      OPEN(UNIT=731,FILE=TRIM(BINARY_FILE),STATUS='OLD',FORM='UNFORMATTED',ACTION='READ',ERR=221,IOSTAT=IOS)
+      OPEN(NEWUNIT=LU_BIN,FILE=TRIM(BINARY_FILE),STATUS='OLD',FORM='UNFORMATTED',ACTION='READ',ERR=221,IOSTAT=IOS)
       IF (IOS==0) THEN
-         READ(731) GEOM_TYPE
-         READ(731) N_VERTS,N_FACES,N_SURF_ID2,N_VOLUS
+         READ(LU_BIN,IOSTAT=IOS) GEOM_TYPE
+         IF (IOS==0) READ(LU_BIN,IOSTAT=IOS) N_VERTS,N_FACES,N_SURF_ID2,N_VOLUS
+         IF (IOS/=0) THEN
+            CLOSE(LU_BIN)
+            GO TO 221
+         ENDIF
          IF(GEOM_TYPE==TERRAIN_GEOM_TYPE) THEN
             IS_TERRAIN=.TRUE.
          ELSE ! If GEOM is of any type other than terrains, set it to CAD type.
             GEOM_TYPE=CAD_GEOM_TYPE
          ENDIF
-         ! Now reallocate if necessary, twice size is to make sure terrains have sufficient array size allocated:
-         IF (2*N_VERTS > MAX_VERTS) THEN; MAX_VERTS=2*N_VERTS; DEALLOCATE(VERTS); ALLOCATE(VERTS(1:3*MAX_VERTS)); ENDIF
+         ! Now reallocate if necessary, twice size is to make sure terrains have sufficient array size allocated.
+         ! Preserve sentinel sizes (+1 and 4*MAX_FACES+1) so subsequent ASCII &GEOM reads never go out of bounds.
+         IF (2*N_VERTS > MAX_VERTS) THEN
+            MAX_VERTS = 2*N_VERTS
+            DEALLOCATE(VERTS)
+            ALLOCATE(VERTS(3*MAX_VERTS+1),STAT=IZERO)
+            CALL ChkMemErr('READ_GEOM','VERTS',IZERO)
+            VERTS = 1.001_EB*MAX_VAL
+         ENDIF
          IF (2*N_FACES > MAX_FACES) THEN
-            MAX_FACES=2*N_FACES
-            DEALLOCATE(FACES); ALLOCATE(FACES(1:3*MAX_FACES))
-            DEALLOCATE(TFACES); ALLOCATE(TFACES(1:6*MAX_FACES))
+            MAX_FACES = 2*N_FACES
+            DEALLOCATE(FACES)
+            ALLOCATE(FACES(4*MAX_FACES+1),STAT=IZERO)
+            CALL ChkMemErr('READ_GEOM','FACES',IZERO)
+            FACES = 0
+            DEALLOCATE(TFACES)
+            ALLOCATE(TFACES(6*MAX_FACES+1),STAT=IZERO)
+            CALL ChkMemErr('READ_GEOM','TFACES',IZERO)
+            TFACES = -1.0_EB
          ENDIF
-         IF(ALLOCATED(SURFS)) DEALLOCATE(SURFS); ALLOCATE(SURFS(MAX_FACES))
-         IF (2*N_VOLUS > MAX_VOLUS) THEN; MAX_VOLUS=2*N_VOLUS; DEALLOCATE(VOLUS); ALLOCATE(VOLUS(1:4*N_VOLUS)); ENDIF
+         IF(ALLOCATED(SURFS)) DEALLOCATE(SURFS)
+         ALLOCATE(SURFS(MAX(1,MAX_FACES)),STAT=IZERO)
+         CALL ChkMemErr('READ_GEOM','SURFS',IZERO)
+         SURFS = 0
+         IF (2*N_VOLUS > MAX_VOLUS) THEN
+            MAX_VOLUS = 2*N_VOLUS
+            DEALLOCATE(VOLUS)
+            ALLOCATE(VOLUS(4*MAX_VOLUS+1),STAT=IZERO)
+            CALL ChkMemErr('READ_GEOM','VOLUS',IZERO)
+            VOLUS = 0
+         ENDIF
          ! Read Vertices, Faces, Surfs and Volus:
-         IF (N_VERTS > 0 ) READ(731) VERTS(1:3*N_VERTS)
-         IF (N_FACES > 0 ) THEN
-            READ(731) FACES(1:3*N_FACES)
-            READ(731) SURFS(1:N_FACES)
+         IF (N_VERTS > 0 .AND. IOS==0) READ(LU_BIN,IOSTAT=IOS) VERTS(1:3*N_VERTS)
+         IF (N_FACES > 0 .AND. IOS==0) THEN
+            READ(LU_BIN,IOSTAT=IOS) FACES(1:3*N_FACES)
+            IF (IOS==0) READ(LU_BIN,IOSTAT=IOS) SURFS(1:N_FACES)
          ENDIF
-         IF (N_VOLUS > 0 ) READ(731) VOLUS(1:4*N_VOLUS)
-         CLOSE(731)
+         IF (N_VOLUS > 0 .AND. IOS==0) READ(LU_BIN,IOSTAT=IOS) VOLUS(1:4*N_VOLUS)
+         CLOSE(LU_BIN)
+         IF (IOS/=0) GO TO 221
+         DO I = 1, N_VERTS
+            IF (.NOT.ALL(IEEE_IS_FINITE(VERTS(3*I-2:3*I)))) THEN
+               IF (MY_RANK==0) THEN
+                  IF (POSITIVE_ERROR_TEST) THEN
+                     WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(ID),"':"
+                  ELSE
+                     WRITE(LU_ERR,'(A,A,A)') "ERROR(739): GEOM ID='",TRIM(ID),"':"
+                  ENDIF
+                  WRITE(LU_ERR,'(A,I8,A)') "  Non-finite (NaN/Inf) vertex coordinate at vertex:",I,"."
+               ENDIF
+               CALL SHUTDOWN("") ; RETURN
+            ENDIF
+         ENDDO
          IF (ANY(SURFS(1:N_FACES)>0) .AND. TRIM(SURF_ID(1))=='null') THEN
           WRITE(MESSAGE,'(A,A,A,A,A)') 'ERROR(703): missing SURF_ID in &GEOM line ',TRIM(ID),&
                                        ' for binary file ',TRIM(BINARY_FILE),&
@@ -1368,7 +1698,7 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
             ENDIF
          ENDDO
       ENDIF
-221   IF(IOS > 0) THEN
+221   IF(IOS /= 0) THEN
          WRITE(MESSAGE,'(A,A,A,A,A)') 'ERROR(705): could not read binary connectivity for GEOM ',TRIM(ID),&
                                       ' in binary file ',TRIM(BINARY_FILE),&
                                       '. Check file exists.'
@@ -1432,6 +1762,27 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
       IF(ZVAL_HORIZON > MAX_VAL) ZVAL_FACTOR = 0._EB ! Not defined, use boundary polygon heights.
 
       N_VOLUS = 0; N_VOLUS_ORIG  = N_VOLUS
+
+      ! Ensure VERTS, FACES, and TFACES capacities cover terrain grid + extension + skirt + bottom cap:
+      N_VERTS_REQ = IJK(1)*IJK(2) + 4*(IJK(1)+IJK(2))
+      N_FACES_REQ = 2*(IJK(1)-1)*(IJK(2)-1) + 10*(IJK(1)+IJK(2))
+      IF (N_VERTS_REQ > MAX_VERTS) THEN
+         MAX_VERTS = MAX(MAX_VERTS,N_VERTS_REQ)
+         DEALLOCATE(VERTS)
+         ALLOCATE(VERTS(3*MAX_VERTS+1),STAT=IZERO)
+         CALL ChkMemErr('READ_GEOM','VERTS',IZERO)
+         VERTS = 1.001_EB*MAX_VAL
+      ENDIF
+      IF (N_FACES_REQ > MAX_FACES) THEN
+         MAX_FACES = MAX(MAX_FACES,N_FACES_REQ)
+         DEALLOCATE(FACES,TFACES)
+         ALLOCATE(FACES(4*MAX_FACES+1),STAT=IZERO)
+         CALL ChkMemErr('READ_GEOM','FACES',IZERO)
+         ALLOCATE(TFACES(6*MAX_FACES+1),STAT=IZERO)
+         CALL ChkMemErr('READ_GEOM','TFACES',IZERO)
+         FACES  = 0
+         TFACES = -1.0_EB
+      ENDIF
 
       ALLOCATE(B_IND(2*(IJK(1)+IJK(2))-3)); B_IND=-1
       ALLOCATE(E_IND(2*(IJK(1)+IJK(2))-3)); E_IND=-1
@@ -1682,15 +2033,15 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
       ! Here estimate final number of Faces and if necessary reallocate FACE, VERTS, SURFS arrays:
       IF ( (2*N_FACES>MAX_FACES) .AND. .NOT.READ_BINARY) THEN
          ALLOCATE(VERTS_AUX(3*N_VERTS)); VERTS_AUX(1:3*N_VERTS)= VERTS(1:3*N_VERTS)
-         ALLOCATE(FACES_AUX(4*N_FACES)); FACES_AUX(1:4*N_FACES)= FACES(1:4*N_FACES)
+         ALLOCATE(FACES_AUX(3*N_FACES)); FACES_AUX(1:3*N_FACES)= FACES(1:3*N_FACES)
          ALLOCATE(SURFS2(N_FACES));      SURFS2(1:N_FACES)     = SURFS(1:N_FACES)
          MAX_FACES = 2*N_FACES ! Enough for square structured triangulations of more that 200 triangs with domain extension.
          CALL GET_GEOM_INFO(MAX_ZVALS,MAX_VERTS,MAX_FACES,MAX_VOLUS,MAX_IDS,MAX_SURF_IDS,MAX_POLY_VERTS)
          DEALLOCATE(VERTS,FACES,TFACES);
          ALLOCATE(VERTS(3*MAX_VERTS+1)); ALLOCATE(TFACES(6*MAX_FACES+1)); ALLOCATE(FACES(4*MAX_FACES+1))
-         VERTS=1.001_EB*MAX_VAL; FACES=0
+         VERTS=1.001_EB*MAX_VAL; FACES=0; TFACES=-1.0_EB
          VERTS(1:3*N_VERTS) = VERTS_AUX(1:3*N_VERTS)
-         FACES(1:4*N_FACES) = FACES_AUX(1:4*N_FACES)
+         FACES(1:3*N_FACES) = FACES_AUX(1:3*N_FACES)
          DEALLOCATE(SURFS); ALLOCATE(SURFS(MAX_FACES));
          IF(SURF_INDEX_PER_FACE) THEN
             SURFS(:) = 1 ! All external faces point to only entry SURF_ID(1).
@@ -1766,10 +2117,10 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
             YHI  = MAX(YHI ,MESHES(NM)%YF)
          ENDDO
          WRITE_WARNING=.FALSE.
-         IF(ANY(VERTS(1:3:3*N_VERTS-2) <= XLOW)) THEN; WRITE_WARNING =.TRUE.; EXTEND_TERRAIN=.FALSE.; ENDIF
-         IF(ANY(VERTS(1:3:3*N_VERTS-2) >= XHI )) THEN; WRITE_WARNING =.TRUE.; EXTEND_TERRAIN=.FALSE.; ENDIF
-         IF(ANY(VERTS(2:3:3*N_VERTS-1) <= YLOW)) THEN; WRITE_WARNING =.TRUE.; EXTEND_TERRAIN=.FALSE.; ENDIF
-         IF(ANY(VERTS(2:3:3*N_VERTS-1) >= YHI )) THEN; WRITE_WARNING =.TRUE.; EXTEND_TERRAIN=.FALSE.; ENDIF
+         IF(ANY(VERTS(1:3*N_VERTS-2:3) <= XLOW)) THEN; WRITE_WARNING =.TRUE.; EXTEND_TERRAIN=.FALSE.; ENDIF
+         IF(ANY(VERTS(1:3*N_VERTS-2:3) >= XHI )) THEN; WRITE_WARNING =.TRUE.; EXTEND_TERRAIN=.FALSE.; ENDIF
+         IF(ANY(VERTS(2:3*N_VERTS-1:3) <= YLOW)) THEN; WRITE_WARNING =.TRUE.; EXTEND_TERRAIN=.FALSE.; ENDIF
+         IF(ANY(VERTS(2:3*N_VERTS-1:3) >= YHI )) THEN; WRITE_WARNING =.TRUE.; EXTEND_TERRAIN=.FALSE.; ENDIF
          IF(MY_RANK==0 .AND. WRITE_WARNING) WRITE(LU_ERR,'(A,A,A)') 'Warning : Terrain &GEOM ',TRIM(ID),&
          ' cannot be extended. When setting EXTEND_TERRAIN=T, make sure it lays entirely within the computational domain.'
       ENDIF
@@ -2172,11 +2523,29 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
       ENDDO
 
       N_FACES = 5*N_POLY_VERTS ! NOTE : Number larger than actual value.
-      IF (N_FACES > MAX_FACES) THEN
-         MAX_FACES = N_FACES
-         CALL GET_GEOM_INFO(MAX_ZVALS,MAX_VERTS,MAX_FACES,MAX_VOLUS,MAX_IDS,MAX_SURF_IDS,MAX_POLY_VERTS)
-         DEALLOCATE(VERTS,FACES,TFACES); ALLOCATE(VERTS(3*MAX_VERTS+1),TFACES(6*MAX_FACES+1),FACES(4*MAX_FACES+1))
-         VERTS=1.001_EB*MAX_VAL; FACES=0
+      N_VERTS_REQ = MAX(N_VERTS,2*N_POLY_VERTS)
+      IF (N_FACES > MAX_FACES .OR. N_VERTS_REQ > MAX_VERTS) THEN
+         IF (N_VERTS > 0) THEN
+            ALLOCATE(VERTS_AUX(3*N_VERTS),STAT=IZERO)
+            CALL ChkMemErr('READ_GEOM','VERTS_AUX',IZERO)
+            VERTS_AUX(1:3*N_VERTS) = VERTS(1:3*N_VERTS)
+         ENDIF
+         MAX_FACES = MAX(MAX_FACES,N_FACES)
+         MAX_VERTS = MAX(MAX_VERTS,N_VERTS_REQ)
+         DEALLOCATE(VERTS,FACES,TFACES)
+         ALLOCATE(VERTS(3*MAX_VERTS+1),STAT=IZERO)
+         CALL ChkMemErr('READ_GEOM','VERTS',IZERO)
+         ALLOCATE(TFACES(6*MAX_FACES+1),STAT=IZERO)
+         CALL ChkMemErr('READ_GEOM','TFACES',IZERO)
+         ALLOCATE(FACES(4*MAX_FACES+1),STAT=IZERO)
+         CALL ChkMemErr('READ_GEOM','FACES',IZERO)
+         VERTS  = 1.001_EB*MAX_VAL
+         FACES  = 0
+         TFACES = -1.0_EB
+         IF (N_VERTS > 0) THEN
+            VERTS(1:3*N_VERTS) = VERTS_AUX(1:3*N_VERTS)
+            DEALLOCATE(VERTS_AUX)
+         ENDIF
       ENDIF
 
       CALL DEFINE_EXTRUDED_POLY(MAX_VERTS,N_VERTS,VERTS,MAX_POLY_VERTS,N_POLY_VERTS,POLY,&
@@ -2191,9 +2560,9 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
       ELSEIF (TRIM(SURF_IDS(1))/='null' .AND. TRIM(SURF_IDS(2))/='null' .AND. TRIM(SURF_IDS(3))/='null') THEN
          SURF_ID(1:3) = SURF_IDS(1:3)
          ! Then SURF_IDS(1:3), where (1) is top, (2) sides (3) bottom.
-         SURFS(START_FACE_HI +1:START_FACE_HI+START_FACE_MID) = 1
-         SURFS(START_FACE_MID+1:N_FACES)                      = 2
-         SURFS(START_FACE_LO +1:START_FACE_LO+START_FACE_HI)  = 3
+         SURFS(START_FACE_HI +1:START_FACE_MID) = 1
+         SURFS(START_FACE_MID+1:N_FACES)        = 2
+         SURFS(START_FACE_LO +1:START_FACE_HI)  = 3
       ENDIF
 
    ENDIF POLY_COND
@@ -2282,15 +2651,18 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
       DO I = 1, N_VERTS
          TX = VERTS(3*I-2)
          TY = VERTS(3*I-1)
-         IF (TX<TXMIN)TXMIN=TX
-         IF (TX>TXMAX)TXMAX=TX
-         IF (TY<TYMIN)TYMIN=TY
-         IF (TY>TYMAX)TYMAX=TY
+         IF (TX<TXMIN) TXMIN=TX
+         IF (TX>TXMAX) TXMAX=TX
+         IF (TY<TYMIN) TYMIN=TY
+         IF (TY>TYMAX) TYMAX=TY
       ENDDO
-      TEXTURE_ORIGIN(1)=TXMIN
-      TEXTURE_ORIGIN(2)=TYMIN
-      TEXTURE_SCALE(1)=TXMAX-TXMIN
-      TEXTURE_SCALE(2)=TYMAX-TYMIN
+      IF (TEXTURE_ORIGIN(1) > 0.5_EB*HUGE_EB) TEXTURE_ORIGIN(1) = TXMIN
+      IF (TEXTURE_ORIGIN(2) > 0.5_EB*HUGE_EB) TEXTURE_ORIGIN(2) = TYMIN
+      IF (TEXTURE_ORIGIN(3) > 0.5_EB*HUGE_EB) TEXTURE_ORIGIN(3) = 0._EB
+      IF (TXMAX-TXMIN > TWENTY_EPSILON_EB) TEXTURE_SCALE(1) = TXMAX-TXMIN
+      IF (TYMAX-TYMIN > TWENTY_EPSILON_EB) TEXTURE_SCALE(2) = TYMAX-TYMIN
+   ELSE
+      WHERE (TEXTURE_ORIGIN > 0.5_EB*HUGE_EB) TEXTURE_ORIGIN = 0._EB
    ENDIF
 
    G%TEXTURE_ORIGIN = TEXTURE_ORIGIN
@@ -2343,6 +2715,16 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
 
       IF (N_FACES==0) THEN
          N_FACES = 4*N_VOLUS
+         IF (N_FACES > MAX_FACES) THEN
+            MAX_FACES = N_FACES
+            DEALLOCATE(FACES,TFACES)
+            ALLOCATE(FACES(4*MAX_FACES+1),STAT=IZERO)
+            CALL ChkMemErr('READ_GEOM','FACES',IZERO)
+            ALLOCATE(TFACES(6*MAX_FACES+1),STAT=IZERO)
+            CALL ChkMemErr('READ_GEOM','TFACES',IZERO)
+            FACES  = 0
+            TFACES = -1.0_EB
+         ENDIF
          IF(ALLOCATED(IS_EXTERNAL)) DEALLOCATE(IS_EXTERNAL)
          ALLOCATE(IS_EXTERNAL(0:N_FACES-1),STAT=IZERO)
          CALL ChkMemErr('READ_GEOM','IS_EXTERNAL',IZERO)
@@ -2540,14 +2922,14 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
       I = MINVAL(FACES(1:3*N_FACES)); II= MINLOC(FACES(1:3*N_FACES),DIM=1)
       IF (I < 1) THEN
          WRITE(MESSAGE,'(3A,I8,A,I8,A)') 'ERROR(718): Out of Bounds. GEOM: ',TRIM(ID), ', FACE=',&
-         II/3+1,', has vertex index ',I,' less than 1.'
+         (II-1)/3+1,', has vertex index ',I,' less than 1.'
          CALL SHUTDOWN(MESSAGE)
          RETURN
       ENDIF
       I = MAXVAL(FACES(1:3*N_FACES)); II= MAXLOC(FACES(1:3*N_FACES),DIM=1)
       IF (I > N_VERTS) THEN
          WRITE(MESSAGE,'(3A,I8,A,I8,A,I8,A)') 'ERROR(719): Out of Bounds. GEOM: ',TRIM(ID), ', FACE=',&
-         II/3+1,', has vertex index ',I,', higher than number of vertices defined ',N_VERTS,'.'
+         (II-1)/3+1,', has vertex index ',I,', higher than number of vertices defined ',N_VERTS,'.'
          CALL SHUTDOWN(MESSAGE)
          RETURN
       ENDIF
@@ -2573,6 +2955,11 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
          BOX_TYPE_IF: IF ( GEOM_TYPE==BOX_GEOM_TYPE .AND. &
             (SURF_ID(1)/='null' .OR. ALL(SURF_IDS/='null') .OR. ALL(SURF_ID6/='null')) )THEN
             ! This loop allows GEOM to behave similarly to OBST
+            IF (ALL(SURF_ID6/='null')) THEN
+               N_SURF_ID = 6
+            ELSEIF (ALL(SURF_IDS/='null')) THEN
+               N_SURF_ID = 3
+            ENDIF
             FACE_LOOP: DO I=1,N_FACES
                II1=G%FACES(3*(I-1)+1)
                II2=G%FACES(3*(I-1)+2)
@@ -2580,6 +2967,18 @@ READ_GEOM_LOOP: DO N=1,N_GEOMETRY
                DV1(IAXIS:KAXIS)= VERTS(3*II2-2:3*II2) - VERTS(3*II1-2:3*II1)
                DV2(IAXIS:KAXIS)= VERTS(3*II3-2:3*II3) - VERTS(3*II1-2:3*II1)
                CALL CROSS_PRODUCT(NVECI,DV1,DV2)
+               IF (ALL(SURF_ID6/='null')) THEN
+                  IF (NVECI(1)<-TWENTY_EPSILON_EB) SURFS(I) = 1
+                  IF (NVECI(1)> TWENTY_EPSILON_EB) SURFS(I) = 2
+                  IF (NVECI(2)<-TWENTY_EPSILON_EB) SURFS(I) = 3
+                  IF (NVECI(2)> TWENTY_EPSILON_EB) SURFS(I) = 4
+                  IF (NVECI(3)<-TWENTY_EPSILON_EB) SURFS(I) = 5
+                  IF (NVECI(3)> TWENTY_EPSILON_EB) SURFS(I) = 6
+               ELSEIF (ALL(SURF_IDS/='null')) THEN
+                  IF (ABS(NVECI(1))>TWENTY_EPSILON_EB .OR. ABS(NVECI(2))>TWENTY_EPSILON_EB) SURFS(I) = 2
+                  IF (NVECI(3)> TWENTY_EPSILON_EB) SURFS(I) = 1
+                  IF (NVECI(3)<-TWENTY_EPSILON_EB) SURFS(I) = 3
+               ENDIF
                SURF_LOOP: DO NNN=0,N_SURF
                   IF (SURF_ID(1)==SURFACE(NNN)%ID  .AND. ANY(ABS(NVECI(:))>TWENTY_EPSILON_EB)) G%SURFS(I) = NNN ! all sides
                   IF (SURF_IDS(2)==SURFACE(NNN)%ID .AND. (ABS(NVECI(1))>TWENTY_EPSILON_EB .OR. ABS(NVECI(2))>TWENTY_EPSILON_EB) ) &
@@ -2668,15 +3067,34 @@ DO IG = 1, N_GEOMETRY
 
    G=>GEOMETRY(IG)
 
-   ! Define box containing Geometry:
-   DO X1AXIS=IAXIS,KAXIS
-      G%GEOM_BOX( LOW_IND,X1AXIS) = 1._EB/GEOMEPS ! Initialize min location in X1AXIS dir to large (+) number.
-      G%GEOM_BOX(HIGH_IND,X1AXIS) =-1._EB/GEOMEPS ! Initialize max location in X1AXIS dir to large (-) number.
-      DO IVERT=1,G%N_VERTS
-         G%GEOM_BOX( LOW_IND,X1AXIS) = MIN(G%GEOM_BOX( LOW_IND,X1AXIS),G%VERTS(MAX_DIM*(IVERT-1)+X1AXIS))
-         G%GEOM_BOX(HIGH_IND,X1AXIS) = MAX(G%GEOM_BOX(HIGH_IND,X1AXIS),G%VERTS(MAX_DIM*(IVERT-1)+X1AXIS))
-      ENDDO
+   ! Ensure all transformed vertices are finite before computing bounding box:
+   DO IVERT=1,G%N_VERTS
+      IF (.NOT.ALL(IEEE_IS_FINITE(G%VERTS(MAX_DIM*(IVERT-1)+1:MAX_DIM*IVERT)))) THEN
+         IF (MY_RANK==0) THEN
+            IF (POSITIVE_ERROR_TEST) THEN
+               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(G%ID),"':"
+            ELSE
+               WRITE(LU_ERR,'(A,A,A)') "ERROR(739): GEOM ID='",TRIM(G%ID),"':"
+            ENDIF
+            WRITE(LU_ERR,'(A,I8,A)') "  Non-finite (NaN/Inf) vertex coordinate at vertex:",IVERT,"."
+         ENDIF
+         CALL SHUTDOWN("") ; RETURN
+      ENDIF
    ENDDO
+
+   ! Define box containing Geometry:
+   IF (G%N_VERTS > 0) THEN
+      DO X1AXIS=IAXIS,KAXIS
+         G%GEOM_BOX( LOW_IND,X1AXIS) =  HUGE_EB
+         G%GEOM_BOX(HIGH_IND,X1AXIS) = -HUGE_EB
+         DO IVERT=1,G%N_VERTS
+            G%GEOM_BOX( LOW_IND,X1AXIS) = MIN(G%GEOM_BOX( LOW_IND,X1AXIS),G%VERTS(MAX_DIM*(IVERT-1)+X1AXIS))
+            G%GEOM_BOX(HIGH_IND,X1AXIS) = MAX(G%GEOM_BOX(HIGH_IND,X1AXIS),G%VERTS(MAX_DIM*(IVERT-1)+X1AXIS))
+         ENDDO
+      ENDDO
+   ELSE
+      G%GEOM_BOX(LOW_IND:HIGH_IND,IAXIS:KAXIS) = 0._EB
+   ENDIF
 
    ! Check for duct nodes
 
@@ -2882,9 +3300,17 @@ ELSE IS_CONVEX_IF ! Simple polygon, ear clipping.
             V0 = VERT_LIST(IVM1);  V1 = VERT_LIST(IV  );  V2 = VERT_LIST(IVP1);
             IF (.NOT.NODE_EXISTS(IVP1)) EXIT INNER_LOOP
             DV1(IAXIS:KAXIS) = PVERTS(3*V1-2:3*V1)-PVERTS(3*V0-2:3*V0)
-            IF (NORM2(DV1)<TWENTY_EPSILON_EB) CYCLE; DV1=DV1/NORM2(DV1)
+            IF (NORM2(DV1)<TWENTY_EPSILON_EB) THEN
+               IVERT = IVERT + 1
+               CYCLE INNER_LOOP
+            ENDIF
+            DV1=DV1/NORM2(DV1)
             DV2(IAXIS:KAXIS) = PVERTS(3*V2-2:3*V2)-PVERTS(3*V1-2:3*V1)
-            IF (NORM2(DV2)<TWENTY_EPSILON_EB) CYCLE; DV2=DV2/NORM2(DV2)
+            IF (NORM2(DV2)<TWENTY_EPSILON_EB) THEN
+               IVERT = IVERT + 1
+               CYCLE INNER_LOOP
+            ENDIF
+            DV2=DV2/NORM2(DV2)
             CALL CROSS_PRODUCT(N,DV1,DV2)
             NOPT_INTRI=DOT_PRODUCT(NVEC,N)>GEOMEPS
             IF (NOPT_INTRI) THEN
@@ -3243,7 +3669,8 @@ SUBROUTINE SET_GEOM_DEFAULTS
    FYI     = 'null'
    HAVE_SURF = .TRUE.
    HAVE_MATL = .TRUE.
-   TEXTURE_ORIGIN = 0.0_EB
+   SURF_INDEX_PER_FACE = .FALSE.
+   TEXTURE_ORIGIN = HUGE_EB
    TEXTURE_MAPPING = 'RECTANGULAR'
    TEXTURE_SCALE = 1.0_EB
    TRANSPARENCY = -1._EB
@@ -3945,9 +4372,10 @@ USE GEOMETRY_FUNCTIONS, ONLY: TRANSFORM_COORDINATES
    REAL(EB), INTENT(IN) :: TIME
    INTEGER, INTENT(OUT) :: N_VERTS, N_FACES, N_VOLUS
 
-   INTEGER :: I, IVERT, IMOVE, MOVE_INDEX, IFACE
+   INTEGER :: I, IVERT, IMOVE, MOVE_INDEX, IFACE, IVOL
    TYPE(GEOMETRY_TYPE), POINTER :: G
-   REAL(EB) :: DELTA_T, VEC(1:3) ! M(3,3)
+   REAL(EB) :: DELTA_T, VEC(1:3), TUV(1:2)
+   LOGICAL :: SHOULD_FLIP
    TYPE(MOVEMENT_TYPE), POINTER :: MV
 
    IF (IS_DYNAMIC) THEN
@@ -3970,6 +4398,7 @@ USE GEOMETRY_FUNCTIONS, ONLY: TRANSFORM_COORDINATES
       IF (G%IS_DYNAMIC .AND. .NOT.IS_DYNAMIC) CYCLE
       IF (.NOT.G%IS_DYNAMIC .AND. IS_DYNAMIC) CYCLE
       MOVE_INDEX = 0
+      SHOULD_FLIP = .FALSE.
       IF (TRIM(G%MOVE_ID)/='null') THEN
          DO IMOVE=1,N_MOVE
             IF (TRIM(G%MOVE_ID)==TRIM(MOVEMENT(IMOVE)%ID)) THEN
@@ -3986,19 +4415,36 @@ USE GEOMETRY_FUNCTIONS, ONLY: TRANSFORM_COORDINATES
             CALL TRANSFORM_COORDINATES(VEC(1),VEC(2),VEC(3),MOVE_INDEX,1) ! Eventually, time varying motion dealt with here.
             G%VERTS(3*IVERT-2:3*IVERT) = VEC(1:3)
          ENDDO
-         ! Swap face connectivities if we have reflections:
          MV => MOVEMENT(MOVE_INDEX)
-         IF (MV%DET < -TWENTY_EPSILON_EB) THEN ! Swap vertices 2 and 3:
-            DO IFACE=1,G%N_FACES
-               IVERT = G%FACES(3*(IFACE-1)+2)
-               G%FACES(3*(IFACE-1)+2) = G%FACES(3*(IFACE-1)+3)
-               G%FACES(3*(IFACE-1)+3) = IVERT
-            ENDDO
-         ENDIF
+         SHOULD_FLIP = (MV%DET < -TWENTY_EPSILON_EB)
       ELSE
          DO IVERT=1,G%N_VERTS
             G%VERTS(3*IVERT-2:3*IVERT) = G%VERTS_BASE(3*IVERT-2:3*IVERT)
          ENDDO
+      ENDIF
+
+      ! Swap face, texture, and volume connectivities idempotently when reflection parity changes:
+      IF (SHOULD_FLIP .NEQV. G%FACES_FLIPPED) THEN
+         DO IFACE=1,G%N_FACES
+            IVERT = G%FACES(3*(IFACE-1)+2)
+            G%FACES(3*(IFACE-1)+2) = G%FACES(3*(IFACE-1)+3)
+            G%FACES(3*(IFACE-1)+3) = IVERT
+         ENDDO
+         IF (ALLOCATED(G%TFACES)) THEN
+            DO IFACE=1,G%N_FACES
+               TUV(1:2) = G%TFACES(6*(IFACE-1)+3:6*(IFACE-1)+4)
+               G%TFACES(6*(IFACE-1)+3:6*(IFACE-1)+4) = G%TFACES(6*(IFACE-1)+5:6*(IFACE-1)+6)
+               G%TFACES(6*(IFACE-1)+5:6*(IFACE-1)+6) = TUV(1:2)
+            ENDDO
+         ENDIF
+         IF (ALLOCATED(G%VOLUS)) THEN
+            DO IVOL=1,G%N_VOLUS
+               IVERT = G%VOLUS(4*(IVOL-1)+3)
+               G%VOLUS(4*(IVOL-1)+3) = G%VOLUS(4*(IVOL-1)+4)
+               G%VOLUS(4*(IVOL-1)+4) = IVERT
+            ENDDO
+         ENDIF
+         G%FACES_FLIPPED = SHOULD_FLIP
       ENDIF
 
    ENDDO
@@ -4116,51 +4562,11 @@ SUBROUTINE CONVERTGEOM(TIME)
 
 REAL(EB), INTENT(IN) :: TIME
 
-INTEGER :: N_VERTS, N_FACES, N_VOLUS
 INTEGER :: N_VERTS_S, N_FACES_S, N_VOLUS_S
 INTEGER :: N_VERTS_D, N_FACES_D, N_VOLUS_D
-INTEGER, ALLOCATABLE, DIMENSION(:) :: VOLUS, FACES, MATL_IDS, SURF_IDS, GEOM_IDS
-REAL(EB), ALLOCATABLE, DIMENSION(:) :: VERTS, TFACES
-INTEGER :: IZERO
 
 CALL PROCESS_GEOM(.FALSE.,TIME, N_VERTS_S, N_FACES_S, N_VOLUS_S)  ! scale, rotate, translate static GEOM vertices
 CALL PROCESS_GEOM( .TRUE.,TIME, N_VERTS_D, N_FACES_D, N_VOLUS_D)  ! scale, rotate, translate dynamic GEOM vertices
-
-N_VERTS = N_VERTS_S + N_VERTS_D
-N_FACES = N_FACES_S + N_FACES_D
-N_VOLUS = N_VOLUS_S + N_VOLUS_D
-
-ALLOCATE(VERTS(MAX(1,3*N_VERTS)),STAT=IZERO)   ! create arrays to contain all vertices and faces
-CALL ChkMemErr('CONVERTGEOM','VERTS',IZERO)
-
-ALLOCATE(TFACES(MAX(1,6*N_FACES)),STAT=IZERO)   ! create arrays to contain all vertices and faces
-CALL ChkMemErr('CONVERTGEOM','TVERTS',IZERO)
-
-ALLOCATE(FACES(MAX(1,3*N_FACES)),STAT=IZERO)
-CALL ChkMemErr('CONVERTGEOM','FACES',IZERO)
-
-ALLOCATE(SURF_IDS(MAX(1,N_FACES)),STAT=IZERO)
-CALL ChkMemErr('CONVERTGEOM','SURF_IDS',IZERO)
-
-ALLOCATE(GEOM_IDS(MAX(1,N_FACES)),STAT=IZERO)
-CALL ChkMemErr('CONVERTGEOM','SURF_IDS',IZERO)
-
-ALLOCATE(VOLUS(MAX(1,4*N_VOLUS)),STAT=IZERO)
-CALL ChkMemErr('CONVERTGEOM','VOLUS',IZERO)
-
-ALLOCATE(MATL_IDS(MAX(1,N_VOLUS)),STAT=IZERO)
-CALL ChkMemErr('CONVERTGEOM','MATL_IDS',IZERO)
-
-IF (N_VERTS_S>0 .AND. (N_FACES_S>0 .OR. N_VOLUS_S>0)) THEN ! merge static geometry
-   CALL MERGE_GEOMS(VERTS(1:3*N_VERTS_S),N_VERTS_S,&
-      FACES(1:3*N_FACES_S),TFACES(1:3*N_FACES_S),GEOM_IDS(1:N_FACES_S),SURF_IDS(1:N_FACES_S),N_FACES_S,&
-      VOLUS(1:3*N_VOLUS_S),MATL_IDS(1:N_VOLUS_S),N_VOLUS_S,.FALSE.)
-ENDIF
-IF (N_VERTS_D>0 .AND. (N_FACES_D>0 .OR. N_VOLUS_D>0)) THEN ! merge dynamic geometry
-   CALL MERGE_GEOMS(VERTS(3*N_VERTS_S+1:3*N_VERTS),N_VERTS_D,&
-      FACES(3*N_FACES_S+1:3*N_FACES),TFACES(3*N_FACES_S+1:3*N_FACES),GEOM_IDS,SURF_IDS(N_FACES_S+1:N_FACES),N_FACES_D,&
-      VOLUS(3*N_VOLUS_S+1:3*N_VOLUS),MATL_IDS(N_VOLUS_S+1:N_VOLUS),N_VOLUS_D,.TRUE.)
-ENDIF
 
 RETURN
 END SUBROUTINE CONVERTGEOM
@@ -5506,7 +5912,7 @@ END MODULE COMPLEX_GEOMETRY
 
 MODULE COMPLEX_GEOMETRY_GRID
 
-USE PRECISION_PARAMETERS, ONLY: EB
+USE PRECISION_PARAMETERS, ONLY: EB, HUGE_EB, TWO_EPSILON_EB
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
 USE COMP_FUNCTIONS, ONLY: CURRENT_TIME, GET_FILE_NUMBER, SHUTDOWN
@@ -7958,8 +8364,8 @@ TYPE(CC_CUTFACE_TYPE), POINTER :: CF
 CC => MESHES(NM)%CUT_CELL(ICC)
 
 ! Get cut-cell bounding box:
-MINMAX_XYZ_JCC(IAXIS:KAXIS,LOW_IND) =  HUGE(EB)
-MINMAX_XYZ_JCC(IAXIS:KAXIS,HIGH_IND)= -HUGE(EB)
+MINMAX_XYZ_JCC(IAXIS:KAXIS,LOW_IND)  =  HUGE_EB
+MINMAX_XYZ_JCC(IAXIS:KAXIS,HIGH_IND) = -HUGE_EB
 DO IFC=1,CC%CCELEM(1,JCC) ! Loop over cut-faces boundary of this cell.
    IFACE=CC%CCELEM(IFC+1,JCC)
    LOHI    =   CC%FACE_LIST(2,IFACE)
@@ -20589,11 +20995,14 @@ CC_NCUTCELL   = 0
 ! Check Meshes Boundaries match, requirement to get consistent ghost and internal cut-cells.
 CALL CHECK_WALL_CELL_PLANE_MATCH; IF (STOP_STATUS==SETUP_STOP) RETURN
 
-! Get geometry triangle bins in Cartesian directions:
-CALL GET_GEOM_TRIBIN(CC_COMPUTE_MESH)
+! Pre-snap geometry sanity check (finite vertices and non-degenerate edges/faces):
+CALL CHECK_GEOM_PRE_SNAP; IF (STOP_STATUS==SETUP_STOP) RETURN
 
-! Snap to grid planes node positions in the work volume of this process:
-CALL SNAP_GEOM_NODES(ISTR,IEND,JSTR,JEND,KSTR,KEND,CC_COMPUTE_MESH)
+! Snap node positions deterministically to nearest grid planes across all meshes:
+CALL SNAP_GEOM_NODES(ISTR,IEND,JSTR,JEND,KSTR,KEND)
+
+! Get geometry triangle bins in Cartesian directions using final snapped vertices:
+CALL GET_GEOM_TRIBIN(CC_COMPUTE_MESH)
 
 ! Initialize GEOMETRY fields used by CC_IBM:
 CALL CC_INIT_GEOM; IF (STOP_STATUS==SETUP_STOP) RETURN
@@ -21118,50 +21527,172 @@ ENDDO LOOP_GEOM
 RETURN
 END SUBROUTINE GET_GEOM_TRIBIN
 
+! --------------------------- CHECK_GEOM_PRE_SNAP ----------------------------------
+
+SUBROUTINE CHECK_GEOM_PRE_SNAP
+
+USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
+
+INTEGER :: IG, IVERT, IWSEL, INOD, NVERT, NWSEL, WSELEM(NOD1:NOD3)
+REAL(EB) :: GEOMEPSSQ, MGNRM
+REAL(EB) :: XYZV(MAX_DIM,NODS_WSEL), V12(MAX_DIM), V23(MAX_DIM), V31(MAX_DIM), WSNORM(MAX_DIM)
+
+GEOMEPSSQ = (GEOMEPS * GEOMQUALITYFCT)**2
+
+PRE_SNAP_GEOM_LOOP: DO IG=1,N_GEOMETRY
+   NVERT = GEOMETRY(IG)%N_VERTS
+   NWSEL = GEOMETRY(IG)%N_FACES
+
+   DO IVERT=1,NVERT
+      IF (.NOT.ALL(IEEE_IS_FINITE(GEOMETRY(IG)%VERTS(MAX_DIM*(IVERT-1)+1:MAX_DIM*IVERT)))) THEN
+         IF (MY_RANK==0) THEN
+            IF (POSITIVE_ERROR_TEST) THEN
+               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ELSE
+               WRITE(LU_ERR,'(A,A,A)') "ERROR(739): GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ENDIF
+            WRITE(LU_ERR,'(A,I8,A)') "  Non-finite (NaN/Inf) vertex coordinate at vertex:",IVERT,"."
+         ENDIF
+         CALL SHUTDOWN("") ; RETURN
+      ENDIF
+   ENDDO
+
+   DO IWSEL=1,NWSEL
+      WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(NODS_WSEL*(IWSEL-1)+1:NODS_WSEL*IWSEL)
+      DO INOD=NOD1,NOD3
+         XYZV(IAXIS:KAXIS,INOD) = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(INOD)-1)+1:MAX_DIM*WSELEM(INOD))
+      ENDDO
+
+      V12(IAXIS:KAXIS) = XYZV(IAXIS:KAXIS,NOD2) - XYZV(IAXIS:KAXIS,NOD1)
+      V23(IAXIS:KAXIS) = XYZV(IAXIS:KAXIS,NOD3) - XYZV(IAXIS:KAXIS,NOD2)
+      V31(IAXIS:KAXIS) = XYZV(IAXIS:KAXIS,NOD1) - XYZV(IAXIS:KAXIS,NOD3)
+
+      IF ((V12(IAXIS)**2 + V12(JAXIS)**2 + V12(KAXIS)**2) < GEOMEPSSQ) THEN
+         IF (MY_RANK==0) THEN
+            IF (POSITIVE_ERROR_TEST) THEN
+               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ELSE
+               WRITE(LU_ERR,'(A,A,A)') "ERROR(727): GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ENDIF
+            WRITE(LU_ERR,'(A,3F12.3)') "  Edge length too small at:",XYZV(IAXIS:KAXIS,NOD2)
+            WRITE(LU_ERR,'(A,I8,A,I8,A)') "  Check that Vertices:",WSELEM(NOD1),', ',WSELEM(NOD2),' are not equal.'
+         ENDIF
+         CALL SHUTDOWN("") ; RETURN
+      ENDIF
+      IF ((V23(IAXIS)**2 + V23(JAXIS)**2 + V23(KAXIS)**2) < GEOMEPSSQ) THEN
+         IF (MY_RANK==0) THEN
+            IF (POSITIVE_ERROR_TEST) THEN
+               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ELSE
+               WRITE(LU_ERR,'(A,A,A)') "ERROR(727): GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ENDIF
+            WRITE(LU_ERR,'(A,3F12.3)') "  Edge length too small at:",XYZV(IAXIS:KAXIS,NOD3)
+            WRITE(LU_ERR,'(A,I8,A,I8,A)') "  Check that Vertices:",WSELEM(NOD2),', ',WSELEM(NOD3),' are not equal.'
+         ENDIF
+         CALL SHUTDOWN("") ; RETURN
+      ENDIF
+      IF ((V31(IAXIS)**2 + V31(JAXIS)**2 + V31(KAXIS)**2) < GEOMEPSSQ) THEN
+         IF (MY_RANK==0) THEN
+            IF (POSITIVE_ERROR_TEST) THEN
+               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ELSE
+               WRITE(LU_ERR,'(A,A,A)') "ERROR(727): GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ENDIF
+            WRITE(LU_ERR,'(A,3F12.3)') "  Edge length too small at:",XYZV(IAXIS:KAXIS,NOD1)
+            WRITE(LU_ERR,'(A,I8,A,I8,A)') "  Check that Vertices:",WSELEM(NOD1),', ',WSELEM(NOD3),' are not equal.'
+         ENDIF
+         CALL SHUTDOWN("") ; RETURN
+      ENDIF
+
+      WSNORM(IAXIS) = V12(JAXIS)*V23(KAXIS) - V12(KAXIS)*V23(JAXIS)
+      WSNORM(JAXIS) = V12(KAXIS)*V23(IAXIS) - V12(IAXIS)*V23(KAXIS)
+      WSNORM(KAXIS) = V12(IAXIS)*V23(JAXIS) - V12(JAXIS)*V23(IAXIS)
+      MGNRM = SQRT(WSNORM(IAXIS)**2 + WSNORM(JAXIS)**2 + WSNORM(KAXIS)**2)
+
+      IF (MGNRM < GEOMEPSSQ) THEN
+         IF (MY_RANK==0) THEN
+            IF (POSITIVE_ERROR_TEST) THEN
+               WRITE(LU_ERR,'(A,A,A)') "SUCCESS: GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ELSE
+               WRITE(LU_ERR,'(A,A,A)') "ERROR(728): GEOM ID='",TRIM(GEOMETRY(IG)%ID),"':"
+            ENDIF
+            WRITE(LU_ERR,'(A,3F12.3)') "  Face area too small at:",XYZV(IAXIS:KAXIS,NOD1)
+            WRITE(LU_ERR,*) '  Face IWSEL=',IWSEL,', Connectivity=',WSELEM(NOD1:NOD3),', Norm Cross=',MGNRM
+         ENDIF
+         CALL SHUTDOWN("") ; RETURN
+      ENDIF
+   ENDDO
+ENDDO PRE_SNAP_GEOM_LOOP
+
+END SUBROUTINE CHECK_GEOM_PRE_SNAP
+
+
 ! --------------------------- SNAP_GEOM_NODES --------------------------------------
 
-SUBROUTINE SNAP_GEOM_NODES(ISTR,IEND,JSTR,JEND,KSTR,KEND,CC_COMPUTE_MESH)
+SUBROUTINE SNAP_GEOM_NODES(ISTR,IEND,JSTR,JEND,KSTR,KEND)
+
+USE MPI_F08
 
 INTEGER, INTENT(INOUT) :: ISTR, IEND, JSTR, JEND, KSTR, KEND
-LOGICAL, ALLOCATABLE, INTENT(IN), DIMENSION(:) :: CC_COMPUTE_MESH
-INTEGER :: IG, INOD, NM, X1AXIS
-INTEGER :: IBIN,IWSELDUM,IWSEL,WSELEM(NOD1:NOD3),X1LO,X1HI,X1IND,ILO_BIN,IHI_BIN
-REAL(EB):: MIN_MESHGEOM,DELBIN,X1PLN
+INTEGER :: IG, IVERT, IWSEL, INOD, NM, X1AXIS, X1LO, X1HI, K_LO, K_HI, K_MID, K_PLN, IERR_MPI
+INTEGER :: NVERT, NWSEL, TOTAL_VERTS, IOFF, IPASS, N_REVERTED, WSELEM(NOD1:NOD3)
+REAL(EB) :: MAX_SNAP, XV, D_SNAP, GEOMEPSSQ, MGNRM
+REAL(EB) :: XYZV(MAX_DIM,NODS_WSEL), V12(MAX_DIM), V23(MAX_DIM), V31(MAX_DIM), WSNORM(MAX_DIM)
 REAL(EB) :: CPUTIME_START, CPUTIME
+INTEGER, ALLOCATABLE, DIMENSION(:) :: VERT_OFF
+LOGICAL, ALLOCATABLE, DIMENSION(:) :: VERT_USED, VERT_SNAPPED
+LOGICAL, ALLOCATABLE, DIMENSION(:,:) :: HAS_SNAP
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: BEST_DIST, BEST_PLN, GLOBAL_BEST_DIST, GLOBAL_BEST_PLN
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: VERTS_ORIG
+LOGICAL :: ANY_REVERTED, COLLAPSED
 
-IF(MY_RANK==0 .AND. GET_CUTCELLS_VERBOSE) THEN
+IF (N_GEOMETRY <= 0) RETURN
+
+IF (MY_RANK==0 .AND. GET_CUTCELLS_VERBOSE) THEN
    CALL CPU_TIME(CPUTIME_START)
    WRITE(LU_ERR,'(A)',advance="no") ' 1a. Snap node position to grid planes : SNAP_GEOM_NODES'
 ENDIF
 
-! Main Loop over Geometries, set nodes to SNAP_NODE=T:
-MAIN_GEOM_LOOP_1 : DO IG=1,N_GEOMETRY
-   ALLOCATE(GEOMETRY(IG)%SNAP_NODE(IAXIS:KAXIS,1:GEOMETRY(IG)%N_VERTS)); GEOMETRY(IG)%SNAP_NODE = .FALSE.
-   AXIS_LOOP_1 : DO X1AXIS=IAXIS,KAXIS
-      IF (GEOMETRY(IG)%TBAXIS(X1AXIS)%N_BINS<1) CYCLE
-      ! Run all bin on this geometry and set nodes involved to SNAP_NODE=T:
-      IBIN_DO_1 : DO IBIN=1,GEOMETRY(IG)%TBAXIS(X1AXIS)%N_BINS
-         ! Loop surface triangles:
-         DO IWSELDUM=1,GEOMETRY(IG)%TBAXIS(X1AXIS)%TRIBIN(IBIN)%NTL
-            IWSEL=GEOMETRY(IG)%TBAXIS(X1AXIS)%TRIBIN(IBIN)%TRI_LIST(IWSELDUM)
-            WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(MAX_DIM*(IWSEL-1)+1:MAX_DIM*IWSEL)
-            GEOMETRY(IG)%SNAP_NODE(X1AXIS, (/WSELEM(NOD1:NOD3)/) ) = .TRUE. ! Set nodes to test for snapping to grid planes.
-         ENDDO
-      ENDDO IBIN_DO_1
-   ENDDO AXIS_LOOP_1
-ENDDO MAIN_GEOM_LOOP_1
+! Build flat vertex index mapping across all geometries and mark vertices referenced by faces:
+ALLOCATE(VERT_OFF(1:N_GEOMETRY))
+TOTAL_VERTS = 0
+DO IG=1,N_GEOMETRY
+   VERT_OFF(IG) = TOTAL_VERTS
+   TOTAL_VERTS  = TOTAL_VERTS + MAX(0,GEOMETRY(IG)%N_VERTS)
+ENDDO
+IF (TOTAL_VERTS <= 0) THEN
+   DEALLOCATE(VERT_OFF)
+   RETURN
+ENDIF
 
-! Now Mesh loop on mesh + guard planes to test against
-! Main Loop over Meshes:
-MAIN_MESH_LOOP : DO NM=1,NMESHES
+ALLOCATE(VERT_USED(1:TOTAL_VERTS))
+ALLOCATE(HAS_SNAP(IAXIS:KAXIS,1:TOTAL_VERTS))
+ALLOCATE(BEST_DIST(IAXIS:KAXIS,1:TOTAL_VERTS))
+ALLOCATE(BEST_PLN(IAXIS:KAXIS,1:TOTAL_VERTS))
+VERT_USED = .FALSE.
+HAS_SNAP  = .FALSE.
+BEST_DIST = HUGE_EB
+BEST_PLN  = HUGE_EB
 
-   IF (.NOT.CC_COMPUTE_MESH(NM)) CYCLE ! Only MESHES assigned to processor and OMESHES of these.
-   IF (PERIODIC_TEST==105 .AND. PROCESS(NM)/=MY_RANK) CYCLE ! Don't do OMESHES for PERIODIC_TEST==105
+DO IG=1,N_GEOMETRY
+   NVERT = GEOMETRY(IG)%N_VERTS
+   NWSEL = GEOMETRY(IG)%N_FACES
+   IF (NVERT <= 0 .OR. NWSEL <= 0) CYCLE
+   IOFF = VERT_OFF(IG)
+   DO IWSEL=1,NWSEL
+      WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(NODS_WSEL*(IWSEL-1)+1:NODS_WSEL*IWSEL)
+      VERT_USED(IOFF + WSELEM(NOD1:NOD3)) = .TRUE.
+   ENDDO
+ENDDO
+
+! Evaluate candidate planes over this rank's owned meshes, then all-reduce globally so snapping
+! is exact and invariant to mesh ordering and MPI rank partitioning:
+MAIN_MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+
    CALL POINT_TO_MESH(NM)
    M => MESHES(NM)
    CALL DEFINE_XYZFACE_CELL(NM,ALLOC_FLG=.TRUE.,ISTR=ISTR,IEND=IEND,JSTR=JSTR,JEND=JEND,KSTR=KSTR,KEND=KEND)
-   ! Run by coordinate direction, define planes X1PLN on this mesh, look for involved GEOMETRY vertices using TBAXIS and
-   ! after positive test of SNAP_NODE check if node is to be snapped to plane.
+
    AXIS_LOOP_2 : DO X1AXIS=IAXIS,KAXIS
 
       SELECT CASE(X1AXIS)
@@ -21176,35 +21707,56 @@ MAIN_MESH_LOOP : DO NM=1,NMESHES
          ALLOCATE(X1FACE(KSTR:KEND),DX1FACE(KSTR:KEND)); X1FACE = ZFACE; DX1FACE = DZFACE
       END SELECT
 
-      ! Loop planes in X1AXIS direction:
-      X1PLN_LOOP : DO X1IND=X1LO,X1HI
-         X1PLN = X1FACE(X1IND) ! Plane position.
-         MAIN_GEOM_LOOP_2 : DO IG=1,N_GEOMETRY
-            IF (GEOMETRY(IG)%TBAXIS(X1AXIS)%N_BINS<1) CYCLE
-            DELBIN       = GEOMETRY(IG)%TBAXIS(X1AXIS)%DELBIN
-            MIN_MESHGEOM = GEOMETRY(IG)%TBAXIS(X1AXIS)%TRIBIN(1)%X1_LOW
-            ILO_BIN = MAX(1,CEILING((X1PLN-GEOMEPS-MIN_MESHGEOM)/DELBIN))
-            IHI_BIN = MIN(GEOMETRY(IG)%TBAXIS(X1AXIS)%N_BINS,CEILING((X1PLN+GEOMEPS-MIN_MESHGEOM)/DELBIN))
-            IBIN_DO_2 : DO IBIN=ILO_BIN,IHI_BIN
-               IF ( X1PLN < GEOMETRY(IG)%TBAXIS(X1AXIS)%TRIBIN(IBIN)%X1_LOW-GEOMEPS)  CYCLE
-               IF ( X1PLN > GEOMETRY(IG)%TBAXIS(X1AXIS)%TRIBIN(IBIN)%X1_HIGH+GEOMEPS) CYCLE
-               ! Loop surface triangles:
-               DO IWSELDUM=1,GEOMETRY(IG)%TBAXIS(X1AXIS)%TRIBIN(IBIN)%NTL
-                  IWSEL=GEOMETRY(IG)%TBAXIS(X1AXIS)%TRIBIN(IBIN)%TRI_LIST(IWSELDUM)
-                  WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(MAX_DIM*(IWSEL-1)+1:MAX_DIM*IWSEL)
-                  ! Triangles NODES coordinates:
-                  DO INOD=NOD1,NOD3
-                     IF(.NOT.GEOMETRY(IG)%SNAP_NODE(X1AXIS,WSELEM(INOD))) CYCLE
-                     ! Do test to snap to:
-                     IF(ABS(GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(INOD)-1)+X1AXIS)-X1PLN) < SNAP_DIST_FACTOR*DX1FACE(X1IND) ) THEN
-                        GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(INOD)-1)+X1AXIS) = X1PLN  ! Set node position to plane value.
-                        GEOMETRY(IG)%SNAP_NODE(X1AXIS,WSELEM(INOD)) = .FALSE.        ! No need to snap again.
-                     ENDIF
-                  ENDDO
+      MAX_SNAP = SNAP_DIST_FACTOR * MAXVAL(DX1FACE(X1LO:X1HI))
+
+      MAIN_GEOM_LOOP_2 : DO IG=1,N_GEOMETRY
+         NVERT = GEOMETRY(IG)%N_VERTS
+         NWSEL = GEOMETRY(IG)%N_FACES
+         IF (NVERT <= 0 .OR. NWSEL <= 0) CYCLE MAIN_GEOM_LOOP_2
+         IF (X1FACE(X1HI) + MAX_SNAP < GEOMETRY(IG)%GEOM_BOX( LOW_IND,X1AXIS)) CYCLE MAIN_GEOM_LOOP_2
+         IF (X1FACE(X1LO) - MAX_SNAP > GEOMETRY(IG)%GEOM_BOX(HIGH_IND,X1AXIS)) CYCLE MAIN_GEOM_LOOP_2
+
+         IOFF = VERT_OFF(IG)
+         VERT_SNAP_LOOP : DO IVERT=1,NVERT
+            IF (.NOT.VERT_USED(IOFF+IVERT)) CYCLE VERT_SNAP_LOOP
+            XV = GEOMETRY(IG)%VERTS(MAX_DIM*(IVERT-1)+X1AXIS)
+            IF (XV < X1FACE(X1LO) - MAX_SNAP .OR. XV > X1FACE(X1HI) + MAX_SNAP) CYCLE VERT_SNAP_LOOP
+
+            ! Binary search strictly increasing X1FACE(X1LO:X1HI) for bracketing plane(s):
+            IF (XV <= X1FACE(X1LO)) THEN
+               K_LO = X1LO
+               K_HI = X1LO
+            ELSEIF (XV >= X1FACE(X1HI)) THEN
+               K_LO = X1HI
+               K_HI = X1HI
+            ELSE
+               K_LO = X1LO
+               K_HI = X1HI
+               DO WHILE (K_HI - K_LO > 1)
+                  K_MID = (K_LO + K_HI) / 2
+                  IF (X1FACE(K_MID) <= XV) THEN
+                     K_LO = K_MID
+                  ELSE
+                     K_HI = K_MID
+                  ENDIF
                ENDDO
-            ENDDO IBIN_DO_2
-         ENDDO MAIN_GEOM_LOOP_2
-      ENDDO X1PLN_LOOP
+            ENDIF
+
+            DO K_PLN=K_LO,K_HI
+               D_SNAP = ABS(XV - X1FACE(K_PLN))
+               IF (D_SNAP < SNAP_DIST_FACTOR*DX1FACE(K_PLN)) THEN
+                  IF (.NOT.HAS_SNAP(X1AXIS,IOFF+IVERT) .OR. &
+                      D_SNAP < BEST_DIST(X1AXIS,IOFF+IVERT) - TWO_EPSILON_EB .OR. &
+                      (ABS(D_SNAP - BEST_DIST(X1AXIS,IOFF+IVERT)) <= TWO_EPSILON_EB .AND. &
+                       X1FACE(K_PLN) < BEST_PLN(X1AXIS,IOFF+IVERT))) THEN
+                     HAS_SNAP(X1AXIS,IOFF+IVERT)  = .TRUE.
+                     BEST_DIST(X1AXIS,IOFF+IVERT) = MIN(BEST_DIST(X1AXIS,IOFF+IVERT),D_SNAP)
+                     BEST_PLN(X1AXIS,IOFF+IVERT)  = X1FACE(K_PLN)
+                  ENDIF
+               ENDIF
+            ENDDO
+         ENDDO VERT_SNAP_LOOP
+      ENDDO MAIN_GEOM_LOOP_2
 
       DEALLOCATE(X1FACE,DX1FACE)
 
@@ -21212,12 +21764,110 @@ MAIN_MESH_LOOP : DO NM=1,NMESHES
    CALL DEFINE_XYZFACE_CELL(NM,ALLOC_FLG=.FALSE.,ISTR=ISTR,IEND=IEND,JSTR=JSTR,JEND=JEND,KSTR=KSTR,KEND=KEND)
 ENDDO MAIN_MESH_LOOP
 
-! Deallocate SNAP_NODE in geometries:
-DO IG=1,N_GEOMETRY
-   DEALLOCATE(GEOMETRY(IG)%SNAP_NODE)
-ENDDO
+! Reduce nearest plane across all MPI ranks with deterministic smallest-coordinate tie-breaking:
+IF (N_MPI_PROCESSES > 1 .AND. PERIODIC_TEST /= 105) THEN
+   ALLOCATE(GLOBAL_BEST_DIST(IAXIS:KAXIS,1:TOTAL_VERTS),GLOBAL_BEST_PLN(IAXIS:KAXIS,1:TOTAL_VERTS))
+   CALL MPI_ALLREDUCE(BEST_DIST,GLOBAL_BEST_DIST,MAX_DIM*TOTAL_VERTS,MPI_DOUBLE_PRECISION,MPI_MIN,MPI_COMM_WORLD,IERR_MPI)
+   DO IVERT=1,TOTAL_VERTS
+      DO X1AXIS=IAXIS,KAXIS
+         IF (.NOT.HAS_SNAP(X1AXIS,IVERT) .OR. GLOBAL_BEST_DIST(X1AXIS,IVERT) >= 0.5_EB*HUGE_EB) THEN
+            BEST_PLN(X1AXIS,IVERT) = HUGE_EB
+         ELSEIF (BEST_DIST(X1AXIS,IVERT) > GLOBAL_BEST_DIST(X1AXIS,IVERT) + TWO_EPSILON_EB) THEN
+            BEST_PLN(X1AXIS,IVERT) = HUGE_EB
+         ENDIF
+      ENDDO
+   ENDDO
+   CALL MPI_ALLREDUCE(BEST_PLN,GLOBAL_BEST_PLN,MAX_DIM*TOTAL_VERTS,MPI_DOUBLE_PRECISION,MPI_MIN,MPI_COMM_WORLD,IERR_MPI)
+   HAS_SNAP = (GLOBAL_BEST_DIST < 0.5_EB*HUGE_EB)
+   BEST_PLN = GLOBAL_BEST_PLN
+   DEALLOCATE(GLOBAL_BEST_DIST,GLOBAL_BEST_PLN)
+ENDIF
 
-IF(MY_RANK==0 .AND. GET_CUTCELLS_VERBOSE) THEN
+! Apply nearest-plane snaps and roll back any vertices whose snap collapses a valid triangle:
+GEOMEPSSQ = (GEOMEPS * GEOMQUALITYFCT)**2
+
+APPLY_SNAP_GEOM_LOOP : DO IG=1,N_GEOMETRY
+   NVERT = GEOMETRY(IG)%N_VERTS
+   NWSEL = GEOMETRY(IG)%N_FACES
+   IF (NVERT <= 0 .OR. NWSEL <= 0) CYCLE APPLY_SNAP_GEOM_LOOP
+   IOFF = VERT_OFF(IG)
+
+   ALLOCATE(VERTS_ORIG(1:MAX_DIM*NVERT),VERT_SNAPPED(1:NVERT))
+   VERTS_ORIG   = GEOMETRY(IG)%VERTS(1:MAX_DIM*NVERT)
+   VERT_SNAPPED = .FALSE.
+
+   DO IVERT=1,NVERT
+      DO X1AXIS=IAXIS,KAXIS
+         IF (HAS_SNAP(X1AXIS,IOFF+IVERT)) THEN
+            GEOMETRY(IG)%VERTS(MAX_DIM*(IVERT-1)+X1AXIS) = BEST_PLN(X1AXIS,IOFF+IVERT)
+            VERT_SNAPPED(IVERT) = .TRUE.
+         ENDIF
+      ENDDO
+   ENDDO
+
+   N_REVERTED = 0
+   IF (ANY(VERT_SNAPPED)) THEN
+      ROLLBACK_PASS_LOOP : DO IPASS=1,10
+         ANY_REVERTED = .FALSE.
+         DO IWSEL=1,NWSEL
+            WSELEM(NOD1:NOD3) = GEOMETRY(IG)%FACES(NODS_WSEL*(IWSEL-1)+1:NODS_WSEL*IWSEL)
+            IF (.NOT.ANY(VERT_SNAPPED(WSELEM(NOD1:NOD3)))) CYCLE
+            DO INOD=NOD1,NOD3
+               XYZV(IAXIS:KAXIS,INOD) = GEOMETRY(IG)%VERTS(MAX_DIM*(WSELEM(INOD)-1)+1:MAX_DIM*WSELEM(INOD))
+            ENDDO
+            V12(IAXIS:KAXIS) = XYZV(IAXIS:KAXIS,NOD2) - XYZV(IAXIS:KAXIS,NOD1)
+            V23(IAXIS:KAXIS) = XYZV(IAXIS:KAXIS,NOD3) - XYZV(IAXIS:KAXIS,NOD2)
+            V31(IAXIS:KAXIS) = XYZV(IAXIS:KAXIS,NOD1) - XYZV(IAXIS:KAXIS,NOD3)
+            WSNORM(IAXIS) = V12(JAXIS)*V23(KAXIS) - V12(KAXIS)*V23(JAXIS)
+            WSNORM(JAXIS) = V12(KAXIS)*V23(IAXIS) - V12(IAXIS)*V23(KAXIS)
+            WSNORM(KAXIS) = V12(IAXIS)*V23(JAXIS) - V12(JAXIS)*V23(IAXIS)
+            MGNRM = SQRT(WSNORM(IAXIS)**2 + WSNORM(JAXIS)**2 + WSNORM(KAXIS)**2)
+            COLLAPSED = (DOT_PRODUCT(V12,V12) < GEOMEPSSQ) .OR. &
+                        (DOT_PRODUCT(V23,V23) < GEOMEPSSQ) .OR. &
+                        (DOT_PRODUCT(V31,V31) < GEOMEPSSQ) .OR. &
+                        (MGNRM < GEOMEPSSQ)
+            IF (COLLAPSED) THEN
+               DO INOD=NOD1,NOD3
+                  IVERT = WSELEM(INOD)
+                  IF (VERT_SNAPPED(IVERT)) THEN
+                     GEOMETRY(IG)%VERTS(MAX_DIM*(IVERT-1)+1:MAX_DIM*IVERT) = VERTS_ORIG(MAX_DIM*(IVERT-1)+1:MAX_DIM*IVERT)
+                     VERT_SNAPPED(IVERT) = .FALSE.
+                  ENDIF
+               ENDDO
+               ANY_REVERTED = .TRUE.
+               N_REVERTED   = N_REVERTED + 1
+            ENDIF
+         ENDDO
+         IF (.NOT.ANY_REVERTED) EXIT ROLLBACK_PASS_LOOP
+      ENDDO ROLLBACK_PASS_LOOP
+      IF (ANY_REVERTED) THEN
+         ! Fallback safeguard: revert any remaining snapped vertices on this geometry.
+         GEOMETRY(IG)%VERTS(1:MAX_DIM*NVERT) = VERTS_ORIG(1:MAX_DIM*NVERT)
+      ENDIF
+      IF (N_REVERTED > 0 .AND. MY_RANK==0) THEN
+         WRITE(LU_ERR,'(A,A,A,I0,A)') " WARNING: GEOM ID='",TRIM(GEOMETRY(IG)%ID), &
+            "': SNAP_GEOM_NODES reverted snapping on ",N_REVERTED," triangle(s) to prevent edge/face collapse."
+      ENDIF
+   ENDIF
+
+   ! Refresh GEOM_BOX to match final snapped vertices before GET_GEOM_TRIBIN:
+   DO X1AXIS=IAXIS,KAXIS
+      GEOMETRY(IG)%GEOM_BOX( LOW_IND,X1AXIS) =  HUGE_EB
+      GEOMETRY(IG)%GEOM_BOX(HIGH_IND,X1AXIS) = -HUGE_EB
+      DO IVERT=1,NVERT
+         GEOMETRY(IG)%GEOM_BOX( LOW_IND,X1AXIS) = MIN(GEOMETRY(IG)%GEOM_BOX( LOW_IND,X1AXIS), &
+                                                      GEOMETRY(IG)%VERTS(MAX_DIM*(IVERT-1)+X1AXIS))
+         GEOMETRY(IG)%GEOM_BOX(HIGH_IND,X1AXIS) = MAX(GEOMETRY(IG)%GEOM_BOX(HIGH_IND,X1AXIS), &
+                                                      GEOMETRY(IG)%VERTS(MAX_DIM*(IVERT-1)+X1AXIS))
+      ENDDO
+   ENDDO
+
+   DEALLOCATE(VERTS_ORIG,VERT_SNAPPED)
+ENDDO APPLY_SNAP_GEOM_LOOP
+
+DEALLOCATE(VERT_OFF,VERT_USED,HAS_SNAP,BEST_DIST,BEST_PLN)
+
+IF (MY_RANK==0 .AND. GET_CUTCELLS_VERBOSE) THEN
    WRITE(LU_ERR,'(A)',advance="no") '.. done.'
    CALL CPU_TIME(CPUTIME)
    WRITE(LU_ERR  ,'(A,F8.3,A)') ' Time taken : ',CPUTIME-CPUTIME_START,' sec.'
@@ -31163,10 +31813,8 @@ DO K=KLO,KHI
          XYZCELL(IAXIS,LOW_IND) = XFACE(I-1); XYZCELL(IAXIS,HIGH_IND) = XFACE(I);
          XYZCELL(JAXIS,LOW_IND) = YFACE(J-1); XYZCELL(JAXIS,HIGH_IND) = YFACE(J);
          XYZCELL(KAXIS,LOW_IND) = ZFACE(K-1); XYZCELL(KAXIS,HIGH_IND) = ZFACE(K);
-         MINMAX_XYZ_CC(IAXIS:KAXIS,LOW_IND) =  HUGE(EB)
-         MINMAX_XYZ_CC(IAXIS:KAXIS,HIGH_IND)= -HUGE(EB)
          DO JCC=1,NCELL
-            ! Get cut-cell bounding box:
+            ! Get cut-cell bounding box (MINMAX_XYZ_CC initialized to HUGE_EB inside CUT_CELL_BOUNDING_BOX):
             CALL CUT_CELL_BOUNDING_BOX(NM,NCUTCELL,JCC,XYZCELL,MINMAX_XYZ_CC)
             ! Perform Tests:
             DO MYAXIS=IAXIS,KAXIS
