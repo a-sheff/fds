@@ -439,6 +439,8 @@ $QFDS -d HVAC leak_geom.fds
 $QFDS -d HVAC HVAC_leak_exponent.fds
 $QFDS -p 8 -d HVAC HVAC_leak_exponent_2.fds
 $QFDS -d HVAC hvac_relief_damper.fds
+$QFDS -d HVAC hvac_relief_damper_stall.fds
+$QFDS -d HVAC hvac_relief_damper_stall_a.fds
 
 $QFDS -d Miscellaneous layer_1mesh.fds
 $QFDS -p 3 -d Miscellaneous layer_4mesh.fds
@@ -704,6 +706,15 @@ $QFDS -d Radiation volumetric_heat_source_wide_band.fds
 $QFDS -d Radiation wall_internal_radiation.fds
 $QFDS -d Radiation net_rad_1000_cgeom.fds
 $QFDS -d Radiation net_rad_1000_obst.fds
+$QFDS -d Radiation rad_beer_lambert_autosweep.fds
+$QFDS -d Radiation rad_ccibm_nongray_sphere.fds
+$QFDS -p 2 -d Radiation rad_enclosure_optthin_autosweep.fds
+$QFDS -d Radiation rad_nongray_enclosure_autopath.fds
+$QFDS -d Radiation rad_nongray_enclosure_fsk.fds
+$QFDS -d Radiation rad_nongray_enclosure_swg.fds
+$QFDS -d Radiation rad_nongray_enclosure_wsgg.fds
+$QFDS -d Radiation rad_qmc_rot_1mesh.fds
+$QFDS -p 2 -d Radiation rad_qmc_rot_mpi_a.fds
 
 $QFDS -p 4 -d Restart device_restart_a.fds
 $QFDS -p 4 -d Restart device_restart_base_case.fds
@@ -785,6 +796,7 @@ $QFDS -p 3 -d Species favre_test.fds
 $QFDS -p 4 -d Species 1_step_2_step_compare.fds
 $QFDS -d Species fed_iso13571_asphyxiant.fds
 $QFDS -d Species fed_iso13571_thermal.fds
+$QFDS -p 2 -d Species fed_iso13571_mpi_restart_a.fds
 
 $QFDS -d Sprinklers_and_Sprays activate_sprinklers.fds
 $QFDS -d Sprinklers_and_Sprays adiabatic_surf_temp_spray.fds
