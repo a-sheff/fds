@@ -677,7 +677,8 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: MIN_PARTICLE_DIAMETER,MAX_PARTICLE_DIAMET
 ! Number of initial value, pressure zone, and multiplier derived types
 
 INTEGER :: N_INIT,N_ZONE,N_MULT,N_MOVE
-INTEGER, ALLOCATABLE, DIMENSION(:,:) :: CONNECTED_ZONES
+INTEGER, ALLOCATABLE, DIMENSION(:) :: CONNECTED_ZONE_PARENT !< Disjoint-set parent (0:N_ZONE), canonical root = min zone index
+INTEGER, ALLOCATABLE, DIMENSION(:) :: CONNECTED_ZONE_COUNT  !< Number of zones in each connected component (0:N_ZONE)
 REAL(EB) :: MINIMUM_ZONE_VOLUME=0._EB
 REAL(EB) :: PRESSURE_RELAX_TIME=1._EB
 
