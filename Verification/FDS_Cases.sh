@@ -505,6 +505,7 @@ $QFDS -p 2 -d Pressure_Solver ulmat_2zone.fds
 $QFDS -p 4 -d Pressure_Solver obst_activation_default.fds
 $QFDS -p 4 -d Pressure_Solver obst_activation_ulmat.fds
 $QFDS -p 4 -d Pressure_Solver obst_activation_default_gases.fds
+$QFDS -p 2 -d Pressure_Solver poly_pcg_cutcell.fds
 
 $QFDS -d Pyrolysis anca-couce-fig1_10K.fds
 $QFDS -d Pyrolysis anca-couce-fig1_5K.fds

@@ -3246,6 +3246,20 @@ This 2-D channel flow tests the ability of the flow solver to track an eddy from
 \label{dancing_eddies_embed_fig}
 \end{figure}
 
+\subsection{Cut-Cell Polynomial PCG Pressure Solver}
+\label{poly_pcg_cutcell}
+
+This two-mesh MPI verification case exercises the Chebyshev polynomial preconditioned conjugate gradient pressure solver (\ct{SOLVER='UGLMAT POLY'}) on a uniform-density channel flow past a triangulated \ct{GEOM} sphere straddling the inter-mesh boundary at $x=1$~m.
+With free-slip adiabatic side walls, an inflow velocity of $0.5$~m/s over the $1$~m$^2$ inlet plane, and an \ct{OPEN} outlet, incompressible conservation requires the area-integrated exit volume flow rate to equal $0.50$~m$^3$/s.
+Figure~\ref{fig:poly_pcg_cutcell} compares the predicted outlet volume flow rate against the exact analytical value.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/poly_pcg_cutcell}
+\caption[Outlet volume flow rate for \ct{poly_pcg_cutcell}]{Predicted outlet volume flow rate for flow past an interface-straddling \ct{GEOM} sphere using \ct{SOLVER='UGLMAT POLY'} compared with the analytical value of $0.50$~m$^3$/s.}
+\label{fig:poly_pcg_cutcell}
+\end{figure}
+
 
 \section{Overlapping Initialization Regions}
 \label{init_overlap}
