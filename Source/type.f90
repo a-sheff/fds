@@ -9,6 +9,7 @@ MODULE TYPES
 
 USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS, ONLY : IAXIS,JAXIS,KAXIS,MAX_DIM,LOW_IND,HIGH_IND
+USE PRES_POLY_PCG, ONLY : POLY_DIST_CSR_TYPE
 
 #ifdef WITH_MKL
 USE MKL_PARDISO
@@ -1867,6 +1868,9 @@ TYPE ZONE_MESH_TYPE
    REAL(EB),ALLOCATABLE, DIMENSION(:)   :: A_H        !< Matrix coefficients for ZONE_MESH, up triang part, CSR format.
    INTEGER ,ALLOCATABLE, DIMENSION(:)   :: IA_H,JA_H  !< Matrix indexes for ZONE_MESH, up triang part, CSR format.
    REAL(EB),ALLOCATABLE, DIMENSION(:)   :: F_H,X_H    !< RHS and Solution containers for the ZONE_MESH.
+   TYPE(POLY_DIST_CSR_TYPE) :: POLY_CSR               !< Polynomial PCG solver context (CSR + persistent workspace)
+   LOGICAL, ALLOCATABLE, DIMENSION(:)   :: POLY_ACTIVE_ROW !< Active row mask for singular indefinite zones
+   INTEGER :: POLY_N_ACTIVE=0                         !< Count of active rows in ZONE_MESH
 END TYPE ZONE_MESH_TYPE
 
 
@@ -1904,6 +1908,7 @@ TYPE ZONE_SOLVE_TYPE
    REAL(EB),ALLOCATABLE, DIMENSION(:)   :: F_H,X_H    !< RHS and Solution containers for pressure zone.
    REAL(FB),ALLOCATABLE, DIMENSION(:)   :: A_H_FB,F_H_FB,X_H_FB!< Arrays in case of single precision solve.
    TYPE(H_ROW_TYPE), ALLOCATABLE, DIMENSION(:) :: ROW_H !< Variable-nnz per-row storage for assembly.
+   TYPE(POLY_DIST_CSR_TYPE) :: POLY_CSR                 !< Distributed polynomial PCG solver context
 END TYPE ZONE_SOLVE_TYPE
 
 TYPE (ZONE_SOLVE_TYPE), DIMENSION(:), ALLOCATABLE, TARGET :: ZONE_SOLVE

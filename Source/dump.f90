@@ -2880,12 +2880,23 @@ ENDIF
 WRITE(LU_OUTPUT,'(//A/)')  ' Pressure solver information'
 SELECT CASE(PRES_FLAG)
    CASE(FFT_FLAG);    WRITE(LU_OUTPUT,'(3X,A,28X,A)') 'Solver:',    'FFT'
-   CASE(GLMAT_FLAG);  WRITE(LU_OUTPUT,'(3X,A,26X,A)') 'Solver:',  'GLMAT'
-   CASE(UGLMAT_FLAG); WRITE(LU_OUTPUT,'(3X,A,25X,A)') 'Solver:', 'UGLMAT'
+   CASE(GLMAT_FLAG)
+      IF (UGLMAT_SOLVER_LIBRARY==POLY_PCG_FLAG) THEN
+         WRITE(LU_OUTPUT,'(3X,A,26X,A)') 'Solver:',  'GLMAT with POLY_PCG'
+      ELSE
+         WRITE(LU_OUTPUT,'(3X,A,26X,A)') 'Solver:',  'GLMAT'
+      ENDIF
+   CASE(UGLMAT_FLAG)
+      IF (UGLMAT_SOLVER_LIBRARY==POLY_PCG_FLAG) THEN
+         WRITE(LU_OUTPUT,'(3X,A,25X,A)') 'Solver:', 'UGLMAT with POLY_PCG'
+      ELSE
+         WRITE(LU_OUTPUT,'(3X,A,25X,A)') 'Solver:', 'UGLMAT'
+      ENDIF
    CASE(ULMAT_FLAG)
       SELECT CASE(ULMAT_SOLVER_LIBRARY)
          CASE(MKL_PARDISO_FLAG); WRITE(LU_OUTPUT,'(3X,A,26X,A)') 'Solver:',  'ULMAT with MKL PARDISO'
          CASE(HYPRE_FLAG);       WRITE(LU_OUTPUT,'(3X,A,26X,A)') 'Solver:',  'ULMAT with HYPRE'
+         CASE(POLY_PCG_FLAG);    WRITE(LU_OUTPUT,'(3X,A,26X,A)') 'Solver:',  'ULMAT with POLY_PCG'
       END SELECT
 END SELECT
 WRITE(LU_OUTPUT,'(3X,A,ES10.3)' ) 'Velocity tolerance (m/s):   ',VELOCITY_TOLERANCE

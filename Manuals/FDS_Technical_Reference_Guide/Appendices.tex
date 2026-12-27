@@ -3001,6 +3001,12 @@ For general geometries involving mesh refinement, immersed boundaries, or multip
 
 The resulting matrix is sparse and symmetric, incorporates boundary conditions through local row modifications, and includes explicit coarse--fine coupling terms at refinement interfaces. Iterative solvers with multigrid preconditioning are used to obtain $H$, after which velocities are corrected locally on each mesh.
 
+\subsection*{Polynomial-Preconditioned Conjugate Gradient Solver (POLY)}
+
+As a communication-avoiding native alternative requiring no external linear algebra library, FDS supports an optional Chebyshev polynomial preconditioned conjugate gradient (PCG) solver (\ct{SOLVER='UGLMAT POLY'}, \ct{'ULMAT POLY'}, or \ct{'GLMAT POLY'}).
+With the $\ell_1$-guarded Gershgorin diagonal scaling $d_i = \max\!\left(a_{ii} + \omega s_i,\, \tfrac{1}{2}(a_{ii} + s_i)\right)$, where $s_i = \sum_{j \ne i} |a_{ij}|$ and $\omega \in [0, 2]$, the scaled operator $D^{-1/2} A D^{-1/2}$ has spectrum strictly contained in $[0, 2]$ for any symmetric positive semidefinite Poisson matrix $A$.
+Applying a Fej\'{e}r--Riesz sum-of-squares positive Chebyshev polynomial preconditioner $p_m(\lambda) > 0$ on $[0, 2]$ ($m \in \{0, 2, \dots, 10\}$ via \ct{POLY_DEGREE}; $m=0$ recovers Jacobi PCG) via a three-term recurrence in $T = I - D^{-1/2} A D^{-1/2}$ requires only nearest-neighbor halo exchanges during the polynomial pass and reduces global \ct{MPI_ALLREDUCE} synchronization counts relative to unpreconditioned or Jacobi-PCG iterations.
+
 %=============================================================================
 \section{Coarse--Fine Interface Consistency}
 \label{sec:flux_matching_uglmat}

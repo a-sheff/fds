@@ -560,8 +560,12 @@ INTEGER, PARAMETER :: ULMAT_FLAG=3                               !< Integer pres
 INTEGER, PARAMETER :: MKL_PARDISO_FLAG=1                         !< Integer matrix solver library flag for MKL PARDISO
 INTEGER, PARAMETER :: MKL_CPARDISO_FLAG=1                        !< Integer matrix solver library flag for MKL CLUSTER PARDISO
 INTEGER, PARAMETER :: HYPRE_FLAG=2                               !< Integer matrix solver library flag for HYPRE
+INTEGER, PARAMETER :: POLY_PCG_FLAG=3                            !< Integer matrix solver library flag for Chebyshev polynomial PCG
 INTEGER :: ULMAT_SOLVER_LIBRARY=MKL_PARDISO_FLAG                 !< Integer ULMAT library flag (defaults to MKL PARDISO)
 INTEGER :: UGLMAT_SOLVER_LIBRARY=MKL_CPARDISO_FLAG               !< Integer UGLMAT library flag (defaults to MKL CPARDISO)
+INTEGER :: POLY_DEGREE=10                                        !< Polynomial preconditioner degree (0 or 2..10)
+INTEGER :: POLY_MAXIT=600                                        !< Maximum outer iterations for polynomial PCG solver
+REAL(EB) :: POLY_TOL=1.0E-10_EB                                  !< Relative residual tolerance for polynomial PCG solver
 INTEGER :: PRES_FLAG = FFT_FLAG                                  !< Pressure solver
 LOGICAL :: TUNNEL_PRECONDITIONER=.FALSE.                         !< Use special pressure preconditioner for tunnels
 INTEGER :: TUNNEL_NXP                                            !< Number of x points in the entire tunnel
