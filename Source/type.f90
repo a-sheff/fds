@@ -795,6 +795,7 @@ TYPE REACTION_TYPE
    REAL(EB) :: FUEL_N_TO_HCN_FRACTION       !< For 2-step simple chemistry fuel N that goes to HCN instead of N2
    REAL(EB) :: RHO_EXPONENT                 !< Exponent of density in reaction expression
    REAL(EB) :: CRITICAL_FLAME_TEMPERATURE   !< Effective flame extinction temperature (K)
+   REAL(EB) :: T_AD=2200._EB                !< Stoichiometric adiabatic flame temperature ceiling (K)
    REAL(EB) :: AUTO_IGNITION_TEMPERATURE    !< Minimum ignition temperature (K)
    REAL(EB) :: NU_O2=0._EB                  !< Oxygen coefficient in SIMPLE_CHEMISTRY model
    REAL(EB) :: NU_N2=0._EB                  !< Nitrogen coefficient in SIMPLE_CHEMISTRY model

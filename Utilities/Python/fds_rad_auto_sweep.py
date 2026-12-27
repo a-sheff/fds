@@ -384,14 +384,13 @@ def analyze_fds_deck(
         auto_path_length = kappa0 < 0.0
 
     if n_crit <= 32.0:
-        t_ord = 2
-    elif n_crit <= 72.0:
-        t_ord = 3
+        nra = 32
+    elif n_crit <= 96.0:
+        nra = 96
     elif n_crit <= 128.0:
-        t_ord = 4
+        nra = 128
     else:
-        t_ord = 3 if eps_tol >= 0.04 else 4
-    nra = 8 * t_ord * t_ord
+        nra = 96 if eps_tol >= 0.04 else 128
     hybrid_qmc = n_crit > float(nra)
 
     if eps_tol <= 0.025:
@@ -426,7 +425,7 @@ def analyze_fds_deck(
         spectral_model=spectral_model,
         number_spectral_bands=nsb,
         number_radiation_angles=nra,
-        thurgood_order=t_ord,
+        thurgood_order=0,
         time_step_increment=tsi,
         band_increment=band_inc,
         radiation_fp32=rad_fp32,
@@ -593,7 +592,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"  Accuracy Tier / Tol    : {rec.accuracy_mode} (eps_tol={rec.tolerance:.4f})")
     print(f"  Spectral Closure       : {rec.spectral_model} (NSB={rec.number_spectral_bands}, "
           f"AUTO_PATH_LENGTH={rec.auto_path_length}, PREDICTIVE_CHI_R={rec.predictive_chi_r})")
-    print(f"  Angular & QMC Hybrid   : Thurgood T{rec.thurgood_order} (NRA={rec.number_radiation_angles}), "
+    print(f"  Angular & QMC Hybrid   : S3 conical Laguerre (NRA={rec.number_radiation_angles}), "
           f"QMC hybrid={rec.hybrid_qmc_recommended} (RAY_TRACE_RAYS={rec.ray_trace_rays})")
     print(f"  KBA-Safe Reductions    : KBA={rec.kba_compatible}, FP32={rec.radiation_fp32}, "
           f"COARSEN={rec.farfield_radiation_coarsen}, ADAPT={rec.adaptive_radiation_stepping}, "
