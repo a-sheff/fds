@@ -1799,8 +1799,8 @@ LOGICAL, INTENT(OUT) :: NO_REACTIONS
 INTEGER, INTENT(IN) :: KINETICS
 INTEGER, INTENT(IN), OPTIONAL :: PRIORITY
 REAL(EB) :: DZ_F,YY_PRIMITIVE(1:N_SPECIES),MW,DT_TMP(1:N_TRACKED_SPECIES),DT_MIN,DT_LOC,&
-            ZZ_TMP(1:N_TRACKED_SPECIES),ZZ_NEW(1:N_TRACKED_SPECIES),Q_REAC_TMP(1:N_REACTIONS),AA,X_Y(1:N_SPECIES),X_Y_SUM,&
-            K_INF,K_0,P_RI,FCENT,C_I,RRTMP0
+            ZZ_TMP(1:N_TRACKED_SPECIES),ZZ_NEW(1:N_TRACKED_SPECIES),Q_REAC_TMP(1:N_REACTIONS),AA,X_Y(1:N_SPECIES),&
+            K_INF,K_INF_SI,K_0,K_0_M,P_RI,FCENT,C_I,RRTMP0,M_CONC_SI
 INTEGER :: I,NS,OUTER_IT
 LOGICAL :: REACTANTS_PRESENT
 INTEGER, PARAMETER :: INFINITELY_FAST=1,FINITE_RATE=2
@@ -1877,40 +1877,48 @@ KINETICS_SELECT: SELECT CASE(KINETICS)
             IF (DZ_F0(I) < 0._EB) THEN
                K_INF = RN%A_PRIME*RHO_0**RN%RHO_EXPONENT*TMP_0**RN%N_T*EXP(-RN%E*RRTMP0)
                DZ_F0(I) = K_INF
-               IF (RN%THIRD_BODY) THEN
-                  IF (RN%N_THIRD <=0) THEN
-                     IF (MOLPCM3 < 0._EB) THEN
-                        CALL GET_MOLECULAR_WEIGHT(ZZ_TMP,MW)
-                        MOLPCM3 = RHO_0/MW*0.001_EB ! mol/cm^3
-                     ENDIF
-                     DZ_F0(I) = DZ_F0(I)*MOLPCM3
-                  ENDIF
-                  IF (RN%REACTYPE==FALLOFF_LINDEMANN_TYPE .OR. RN%REACTYPE==FALLOFF_TROE_TYPE) THEN
-                     K_0 = RN%A_LOW_PR*TMP_0**(RN%N_T_LOW_PR)*EXP(-RN%E_LOW_PR*RRTMP0)
-                     P_RI = K_0/K_INF
-                     FCENT = CALC_FCENT(TMP_0,P_RI,I)
-                     C_I = P_RI/(1._EB+P_RI)*FCENT
-                     DZ_F0(I) = DZ_F0(I)*C_I
-                  ENDIF
-               ENDIF
-               IF (RN%REVERSE) THEN ! compute equilibrium constant
+               IF (RN%THIRD_BODY .OR. RN%REVERSE) THEN
                   IF (MOLPCM3 < 0._EB) THEN
                      CALL GET_MOLECULAR_WEIGHT(ZZ_TMP,MW)
                      MOLPCM3 = RHO_0/MW*0.001_EB ! mol/cm^3
                   ENDIF
+               ENDIF
+               IF (RN%THIRD_BODY .AND. RN%N_THIRD <= 0 .AND. &
+                   RN%REACTYPE/=FALLOFF_LINDEMANN_TYPE .AND. RN%REACTYPE/=FALLOFF_TROE_TYPE) THEN
+                  DZ_F0(I) = DZ_F0(I)*MOLPCM3
+               ENDIF
+               IF (RN%REVERSE) THEN ! compute equilibrium constant
                   DZ_F0(I) = DZ_F0(I)*EXP(RN%DELTA_G(MIN(I_MAX_TEMP,NINT(TMP_0)))/TMP_0)*MOLPCM3**RN%C0_EXP
                ENDIF
             ENDIF
             DZ_F = DZ_F0(I)
             IF (RN%THIRD_BODY) THEN
                IF (RN%N_THIRD > 0) THEN
-                  X_Y_SUM = 0._EB
                   DO NS=1,N_SPECIES
-                     X_Y(NS) = YY_PRIMITIVE(NS)/SPECIES(NS)%MW
-                     X_Y_SUM = X_Y_SUM + X_Y(NS)
-                     X_Y(NS) = X_Y(NS)*RN%THIRD_EFF(NS)
+                     X_Y(NS) = YY_PRIMITIVE(NS)/SPECIES(NS)%MW*RN%THIRD_EFF(NS)
                   ENDDO
-                  DZ_F = DZ_F * MOLPCM3 * SUM(X_Y)/X_Y_SUM
+                  M_CONC_SI = RHO_0 * SUM(X_Y) ! kmol/m^3
+               ELSE
+                  M_CONC_SI = 1000._EB * MOLPCM3 ! kmol/m^3
+               ENDIF
+               IF (RN%REACTYPE==FALLOFF_LINDEMANN_TYPE .OR. RN%REACTYPE==FALLOFF_TROE_TYPE) THEN
+                  K_INF_SI = RN%A_SI*TMP_0**RN%N_T*EXP(-RN%E*RRTMP0)
+                  K_0      = RN%A_LOW_PR*TMP_0**(RN%N_T_LOW_PR)*EXP(-RN%E_LOW_PR*RRTMP0)
+                  K_0_M    = K_0*M_CONC_SI
+                  IF (K_0_M<=TINY_EB) THEN
+                     C_I = 0._EB
+                  ELSEIF (K_INF_SI<=TINY_EB .OR. K_0_M>=1.E30_EB*K_INF_SI) THEN
+                     P_RI  = 1.E30_EB
+                     FCENT = CALC_FCENT(TMP_0,P_RI,I)
+                     C_I   = FCENT
+                  ELSE
+                     P_RI  = K_0_M/K_INF_SI
+                     FCENT = CALC_FCENT(TMP_0,P_RI,I)
+                     C_I   = (K_0_M/(K_INF_SI + K_0_M))*FCENT
+                  ENDIF
+                  DZ_F     = DZ_F*C_I
+               ELSEIF (RN%N_THIRD > 0) THEN
+                  DZ_F = DZ_F * 0.001_EB * M_CONC_SI
                ENDIF
             ENDIF
             DO NS=1,RN%N_SPEC
@@ -2117,9 +2125,10 @@ USE PHYSICAL_FUNCTIONS, ONLY : GET_SPECIFIC_HEAT, GET_MASS_FRACTION_ALL, GET_VIS
 USE COMPLEX_GEOMETRY, ONLY : CC_CGSC, CC_GASPHASE
 INTEGER, INTENT(IN):: NM
 REAL(EB), INTENT(IN):: DT
-INTEGER:: I,J,K, NS, NS2, Y_INDEX, Z_COND_INDEX, IW, NMAT, ITMP
+INTEGER:: I,J,K, NS, NS2, Y_INDEX, Z_COND_INDEX, IW, NMAT, ITMP, EVAP_ITER
+INTEGER, PARAMETER :: MAX_EVAP_ITER = 60
 REAL(EB), PARAMETER :: P_STP = 101325._EB
-REAL(EB):: Y_GAS, DHOR, H_V_B, H_V_A, H_V, H_V_N, MW_RATIO, MW_GAS, ZZ_GET(1:N_TRACKED_SPECIES),&
+REAL(EB):: Y_GAS, DHOR, H_V_B0, H_V_B, H_V_A, H_V, H_V_N, MW_RATIO, MW_GAS, ZZ_GET(1:N_TRACKED_SPECIES),&
            X_CLOUD, Y_CLOUD, CP, TMP_N, Y_N, Y_1, Y_2, X_GUESS,Y_GUESS, Y_ALL(1:N_SPECIES), P_RATIO, Y_COND, &
            T_BOIL_EFF, RHO_G, TMP_G, TMP_W, Y_NN, D_AIR,H_MASS,N_PART,X_WALL,Y_WALL, M_WALL, M_WALL2, RVC, B_NUMBER, &
            MU_AIR, SC_AIR, TMP_N2, M_DOT, M_VAP, Y_PLUS, Y_S_PLUS, GAMMA, RHOCBAR, MCBAR, H_L_1, H_L_2
@@ -2157,7 +2166,7 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
    SM2 => SPECIES_MIXTURE(SM%CONDENSATION_SMIX_INDEX)
    Y_INDEX = SM2%SINGLE_SPEC_INDEX
    SS => SPECIES(Y_INDEX)
-   CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_V,1),SS%H_V,SS%TMP_V,H_V_B)
+   CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_V,1),SS%H_V,SS%TMP_V,H_V_B0)
 
    ! Gas Phase
 
@@ -2171,9 +2180,9 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
 
             ZZ_GET(1:N_TRACKED_SPECIES) = ZZ_INTERIM(I,J,K,1:N_TRACKED_SPECIES)
             IF (ZZ_GET(NS) < ZZ_MIN_GLOBAL .AND. ZZ_GET(Z_COND_INDEX) < ZZ_MIN_GLOBAL) CYCLE ILOOP
-            DHOR = H_V_B*SS%MW/R0
+            DHOR = H_V_B0*SS%MW/R0
 
-            P_RATIO = PBAR(0,PRESSURE_ZONE(I,J,K))/P_STP
+            P_RATIO = PBAR(K,PRESSURE_ZONE(I,J,K))/P_STP
 
             TMP_G = TMP(I,J,K)
             RHO_G = RHO(I,J,K)
@@ -2226,9 +2235,9 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
 
             CALL GET_SPECIFIC_HEAT(ZZ_GET,CP,TMP_G)
             TMP_N = TMP_G
-            EVAP_LOOP: DO
+            EVAP_LOOP: DO EVAP_ITER = 1, MAX_EVAP_ITER
                TMP_N2 = TMP_N
-               TMP_N = (Y_GAS-Y_N)*H_V/CP+TMP_G
+               TMP_N = MAX(1._EB,(Y_GAS-Y_N)*H_V/CP+TMP_G)
                IF (ABS(TMP_N - TMP_N2)<1.E-2_EB) EXIT EVAP_LOOP
                CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_V,1),SS%H_V,TMP_N,H_V_N)
                H_V_A = 0.5_EB*(H_V_N+H_V_B)
@@ -2242,11 +2251,11 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
                   Y_2 = Y_N
                   Y_N = 0.5_EB*(Y_N+Y_1)
                ENDIF
-               IF (ABS(Y_NN-Y_N)/Y_N < 1.E-4_EB) EXIT EVAP_LOOP
+               IF (ABS(Y_NN-Y_N) <= 1.E-4_EB*MAX(Y_N,TWENTY_EPSILON_EB)) EXIT EVAP_LOOP
             ENDDO EVAP_LOOP
 
             ! Limit based on evaporation rate (assume condensation has same mass transfer number)
-            D_AIR = D_Z(NINT(TMP_G),NS)
+            D_AIR = D_Z(MAX(0,MIN(I_MAX_TEMP,NINT(TMP_G))),NS)
             H_MASS = 2._EB*D_AIR/SM%MEAN_DIAMETER
             N_PART = Y_COND * RHO_G / (FOTHPI* SS%DENSITY_LIQUID * (0.5_EB*SM%MEAN_DIAMETER)**3)
             N_PART = MAX(NUCLEATION_SITES,N_PART)
@@ -2282,8 +2291,8 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
       K = BC%KKG
       IF (B1%AWM_AEROSOL(SS%AWM_INDEX) < TWENTY_EPSILON_EB .AND. ZZ_INTERIM(I,J,K,NS) < ZZ_MIN_GLOBAL) CYCLE WALL_LOOP
 
-      DHOR = H_V_B*SS%MW/R0
-      P_RATIO = PBAR(0,PRESSURE_ZONE(I,J,K))/P_STP
+      DHOR = H_V_B0*SS%MW/R0
+      P_RATIO = PBAR(K,PRESSURE_ZONE(I,J,K))/P_STP
 
       ! Boiling temperature at current background pressure
       T_BOIL_EFF = MAX(0._EB,DHOR*SS%TMP_V/(DHOR-SS%TMP_V*LOG(P_RATIO)+TWENTY_EPSILON_EB))
@@ -2344,7 +2353,7 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
 
       ! Compute mdot Paper CFD4NRS-2016
       CALL GET_VISCOSITY(ZZ_GET,MU_AIR,TMP_G)
-      D_AIR = D_Z(NINT(TMP_G),NS)
+      D_AIR = D_Z(MAX(0,MIN(I_MAX_TEMP,NINT(TMP_G))),NS)
       SC_AIR = MU_AIR/(RHO_G*D_AIR)
       Y_PLUS = RHO_G*MAX(0.0001_EB,B2%U_TAU)*0.5_EB/(B1%RDN*MU_AIR) ! FDS Tech Guide (8.36)
       GAMMA = 0.01_EB*(SC_AIR*Y_PLUS)**4/(1._EB+5._EB*SC_AIR**3*Y_PLUS) ! FDS Tech Guide (8.38)
@@ -2361,26 +2370,30 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
          ENDDO
          MCBAR = RHOCBAR*B1%AREA*(ONE_D%X(1)-ONE_D%X(0))
 
-         TMP_N = TMP_W
-         EVAP_LOOP_2: DO
-            TMP_N2 = TMP_N
-            TMP_N = TMP_W + ((Y_GAS-Y_N)*RHO_G/RVC)*(H_V+H_L_1-H_L_2)/MCBAR
-            IF (ABS(TMP_N2- TMP_N)<1.E-2_EB) EXIT EVAP_LOOP_2
-            CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_V,1),SS%H_V,TMP_N,H_V_N)
-            CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_L,1),SS%H_L,TMP_N,H_L_2)
-            H_V_A = 0.5_EB*(H_V_N+H_V_B)
-            X_GUESS  = MIN(1._EB,EXP(H_V_A*SS%MW/R0*(1._EB/T_BOIL_EFF-1._EB/TMP_N)))
-            Y_GUESS  = X_GUESS/(MW_RATIO + (1._EB-MW_RATIO)*X_GUESS)
-            Y_NN = Y_N
-            IF (Y_GUESS > Y_N) THEN
-               Y_1 = Y_N
-               Y_N = 0.5_EB*(Y_N+Y_2)
-            ELSE
-               Y_2 = Y_N
-               Y_N = 0.5_EB*(Y_N+Y_1)
-            ENDIF
-            IF (ABS(Y_NN-Y_N)/Y_N < 1.E-4_EB) EXIT EVAP_LOOP_2
-         ENDDO EVAP_LOOP_2
+         IF (MCBAR > TWENTY_EPSILON_EB) THEN
+            TMP_N = TMP_W
+            EVAP_LOOP_2: DO EVAP_ITER = 1, MAX_EVAP_ITER
+               TMP_N2 = TMP_N
+               TMP_N = MAX(1._EB,TMP_W + ((Y_GAS-Y_N)*RHO_G/RVC)*(H_V+H_L_1-H_L_2)/MCBAR)
+               IF (ABS(TMP_N2- TMP_N)<1.E-2_EB) EXIT EVAP_LOOP_2
+               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_V,1),SS%H_V,TMP_N,H_V_N)
+               CALL INTERPOLATE1D_UNIFORM(LBOUND(SS%H_L,1),SS%H_L,TMP_N,H_L_2)
+               H_V_A = 0.5_EB*(H_V_N+H_V_B)
+               X_GUESS  = MIN(1._EB,EXP(H_V_A*SS%MW/R0*(1._EB/T_BOIL_EFF-1._EB/TMP_N)))
+               Y_GUESS  = X_GUESS/(MW_RATIO + (1._EB-MW_RATIO)*X_GUESS)
+               Y_NN = Y_N
+               IF (Y_GUESS > Y_N) THEN
+                  Y_1 = Y_N
+                  Y_N = 0.5_EB*(Y_N+Y_2)
+               ELSE
+                  Y_2 = Y_N
+                  Y_N = 0.5_EB*(Y_N+Y_1)
+               ENDIF
+               IF (ABS(Y_NN-Y_N) <= 1.E-4_EB*MAX(Y_N,TWENTY_EPSILON_EB)) EXIT EVAP_LOOP_2
+            ENDDO EVAP_LOOP_2
+         ELSE
+            Y_N = Y_GAS
+         ENDIF
       ELSE
          IF (Y_GAS > Y_WALL) THEN
             Y_N = Y_1
@@ -2393,10 +2406,22 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
       ZZ_INTERIM(I,J,K,:) = ZZ_INTERIM(I,J,K,:) * RHO_G
       IF (Y_GAS > Y_WALL) THEN
          M_DOT = RHO_G*MAX(0.0001_EB,B2%U_TAU)*(Y_GAS-Y_WALL)/Y_S_PLUS
-         M_VAP = -MIN((Y_GAS-Y_N)*RHO_G/(RVC*(1._EB-Y_N)),M_DOT*B1%AREA*DT)
+         IF (1._EB - Y_N > TWENTY_EPSILON_EB) THEN
+            M_VAP = -MIN((Y_GAS-Y_N)*RHO_G/(RVC*(1._EB-Y_N)),M_DOT*B1%AREA*DT)
+         ELSEIF (Y_GAS - Y_N <= TWENTY_EPSILON_EB) THEN
+            M_VAP = 0._EB
+         ELSE
+            M_VAP = -M_DOT*B1%AREA*DT
+         ENDIF
       ELSE
          M_DOT = RHO_G*MAX(0.0001_EB,B2%U_TAU)*(Y_WALL-Y_GAS)/Y_S_PLUS
-         M_VAP = MIN((Y_N-Y_GAS)*RHO_G/(RVC*(1._EB-Y_N)),M_DOT*B1%AREA*DT)
+         IF (1._EB - Y_N > TWENTY_EPSILON_EB) THEN
+            M_VAP = MIN((Y_N-Y_GAS)*RHO_G/(RVC*(1._EB-Y_N)),M_DOT*B1%AREA*DT)
+         ELSEIF (Y_N - Y_GAS <= TWENTY_EPSILON_EB) THEN
+            M_VAP = 0._EB
+         ELSE
+            M_VAP = M_DOT*B1%AREA*DT
+         ENDIF
       ENDIF
 
       ZZ_INTERIM(I,J,K,NS) = ZZ_INTERIM(I,J,K,NS)+M_VAP*RVC

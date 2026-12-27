@@ -240,6 +240,7 @@ LOGICAL :: TMP_RESTART=.FALSE.              !< Initialize temperature field with
 LOGICAL :: SPEC_RESTART=.FALSE.             !< Initialize tracked species field with values from a file
 LOGICAL :: PARTICLE_CFL=.FALSE.             !< Include particle velocity as a constraint on time step
 LOGICAL :: RTE_SOURCE_CORRECTION=.TRUE.     !< Apply a correction to the radiation source term to achieve desired rad fraction
+LOGICAL :: LOCAL_RTE_SOURCE_CORRECTION=.FALSE. !< Use cell-local subgrid kappa*T^4 closure without global MPI reduction
 LOGICAL :: OBST_CREATED_OR_REMOVED=.FALSE.  !< An obstruction has just been created or removed and wall cells must be reassigned
 LOGICAL :: ANY_REMOVABLE_OBST=.TRUE.        !< Indicator that at least one obstruction in the domain is removable
 LOGICAL :: CHECK_REALIZABILITY=.FALSE.
@@ -509,6 +510,7 @@ REAL(EB) :: KFST4_SUM=0._EB   !< \f$ \sum_{ijk} 4 \kappa_{ijk} \sigma T_{ijk}^4 
 REAL(EB) :: QR_CLIP=1._EB     !< Lower bound of \f$ \chi_{\rm r} \dot{q}_{ijk}''' \f$ below which no source correction is made
 REAL(EB) :: C_MAX=100._EB     !< Maximum value of RAD_Q_SUM/KFST4_SUM
 REAL(EB) :: C_MIN=0.1_EB      !< Minimum value of RAD_Q_SUM/KFST4_SUM
+REAL(EB) :: T_AD_DEFAULT=2200._EB !< Default stoichiometric adiabatic flame temperature ceiling (K)
 
 ! Ramping parameters
 
@@ -916,6 +918,10 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: MONTE_CARLO            !< Deviational Spectral Photon Monte Carlo radiation solver
+INTEGER :: N_MC_BUNDLES           !< Total deviational photon bundles per radiation update
+INTEGER :: N_MC_QUADRATURE        !< Number of correlated-k quantile nodes in universal narrow-band tables
+CHARACTER(LABEL_LENGTH) :: MC_SPECTRAL_MODE !< Monte Carlo spectral model ('SNB_CK' or 'GRAY')
 
 END MODULE RADCONS
 

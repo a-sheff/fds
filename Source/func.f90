@@ -1036,6 +1036,248 @@ ENDDO
 END SUBROUTINE GAUSSJ
 
 
+!> \brief Solve A*x=b via scaled partial-pivoting LU factorization with column-contiguous loops.
+!> \param A Coefficient matrix (overwritten with LU factors)
+!> \param N Active dimension of A and B
+!> \param NP Leading dimension of A and B
+!> \param B Right-hand side vector on input, solution vector x on output
+!> \param IERROR Error code (0 on success, 103 if singular)
+
+SUBROUTINE LU_SOLVE(A,N,NP,B,IERROR)
+
+USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
+INTEGER, INTENT(IN) :: N,NP
+REAL(EB), INTENT(INOUT) :: A(NP,NP),B(NP)
+INTEGER, INTENT(OUT) :: IERROR
+INTEGER, PARAMETER :: EXP_ZERO = -1000000
+REAL(EB) :: ROW_SCALE(N),RMAX(N),BIG,TEST,DUM,PIVINV,PIV_TOL
+INTEGER :: A_EXP(N,N),ER(N),EC(N),RMAX_E(N),I,J,K,IPIV,ISWEEP,IEXP,CMAX_E,ISHIFT,IB_SHIFT,BMAX_E,EMAX_LIM,EMIN_LIM
+LOGICAL :: CHANGED,HAS_B
+
+IERROR = 0
+IF (N<=0) RETURN
+
+EMAX_LIM = MAXEXPONENT(1._EB) - 2
+EMIN_LIM = MINEXPONENT(1._EB)
+
+! Reject non-finite matrix or RHS entries up front and extract exact IEEE exponents
+DO I=1,N
+   IF (.NOT.IEEE_IS_FINITE(B(I))) THEN
+      IERROR = 103
+      RETURN
+   ENDIF
+ENDDO
+DO J=1,N
+   DO I=1,N
+      IF (.NOT.IEEE_IS_FINITE(A(I,J))) THEN
+         IERROR = 103
+         RETURN
+      ENDIF
+      TEST = ABS(A(I,J))
+      IF (TEST>0._EB) THEN
+         A_EXP(I,J) = EXPONENT(TEST)
+      ELSE
+         A(I,J)     = 0._EB
+         A_EXP(I,J) = EXP_ZERO
+      ENDIF
+   ENDDO
+ENDDO
+
+! Exact integer-exponent power-of-2 Ruiz equilibration (zero mantissa rounding, zero intermediate underflow/overflow)
+ER = 0
+EC = 0
+SWEEP_LOOP: DO ISWEEP=1,8
+   CHANGED = .FALSE.
+   RMAX_E  = EXP_ZERO
+   DO J=1,N
+      DO I=1,N
+         IF (A_EXP(I,J)==EXP_ZERO) CYCLE
+         IEXP = A_EXP(I,J) + ER(I) + EC(J)
+         IF (IEXP>RMAX_E(I)) RMAX_E(I) = IEXP
+      ENDDO
+   ENDDO
+   DO I=1,N
+      IF (RMAX_E(I)==EXP_ZERO) THEN
+         IERROR = 103
+         RETURN
+      ENDIF
+      IEXP = -RMAX_E(I)/2
+      IF (IEXP/=0) THEN
+         ER(I)   = ER(I) + IEXP
+         CHANGED = .TRUE.
+      ENDIF
+   ENDDO
+   DO J=1,N
+      CMAX_E = EXP_ZERO
+      DO I=1,N
+         IF (A_EXP(I,J)==EXP_ZERO) CYCLE
+         IEXP = A_EXP(I,J) + ER(I) + EC(J)
+         IF (IEXP>CMAX_E) CMAX_E = IEXP
+      ENDDO
+      IF (CMAX_E==EXP_ZERO) THEN
+         IERROR = 103
+         RETURN
+      ENDIF
+      IEXP = -CMAX_E/2
+      IF (IEXP/=0) THEN
+         EC(J)   = EC(J) + IEXP
+         CHANGED = .TRUE.
+      ENDIF
+   ENDDO
+   IF (.NOT.CHANGED) EXIT SWEEP_LOOP
+ENDDO SWEEP_LOOP
+
+! Final exact power-of-2 row normalization so every scaled row max lies in [0.5, 1.0) with zero overflow
+RMAX_E = EXP_ZERO
+DO J=1,N
+   DO I=1,N
+      IF (A_EXP(I,J)==EXP_ZERO) CYCLE
+      IEXP = A_EXP(I,J) + ER(I) + EC(J)
+      IF (IEXP>RMAX_E(I)) RMAX_E(I) = IEXP
+   ENDDO
+ENDDO
+DO I=1,N
+   IF (RMAX_E(I)==EXP_ZERO) THEN
+      IERROR = 103
+      RETURN
+   ENDIF
+   ER(I) = ER(I) - RMAX_E(I)
+ENDDO
+
+RMAX = 0._EB
+DO J=1,N
+   DO I=1,N
+      IF (A_EXP(I,J)==EXP_ZERO) CYCLE
+      ISHIFT = ER(I) + EC(J)
+      IF (A_EXP(I,J)+ISHIFT<EMIN_LIM) THEN
+         A(I,J) = 0._EB
+      ELSE
+         A(I,J) = SCALE(A(I,J),ISHIFT)
+         TEST   = ABS(A(I,J))
+         IF (TEST>RMAX(I)) RMAX(I) = TEST
+      ENDIF
+   ENDDO
+ENDDO
+DO I=1,N
+   IF (.NOT.(RMAX(I)>TINY_EB)) THEN
+      IERROR = 103
+      RETURN
+   ENDIF
+   ROW_SCALE(I) = 1._EB/RMAX(I)
+ENDDO
+
+! Normalize RHS with a single global power-of-2 shift IB_SHIFT to prevent intermediate underflow/overflow
+BMAX_E = EXP_ZERO
+HAS_B  = .FALSE.
+DO I=1,N
+   TEST = ABS(B(I))
+   IF (TEST>0._EB) THEN
+      IEXP = EXPONENT(TEST) + ER(I)
+      IF (.NOT.HAS_B .OR. IEXP>BMAX_E) BMAX_E = IEXP
+      HAS_B = .TRUE.
+   ENDIF
+ENDDO
+IF (HAS_B) THEN
+   IB_SHIFT = -BMAX_E
+   DO I=1,N
+      TEST = ABS(B(I))
+      IF (TEST<=0._EB) THEN
+         B(I) = 0._EB
+      ELSE
+         ISHIFT = ER(I) + IB_SHIFT
+         IF (EXPONENT(TEST)+ISHIFT<EMIN_LIM) THEN
+            B(I) = 0._EB
+         ELSE
+            B(I) = SCALE(B(I),ISHIFT)
+         ENDIF
+      ENDIF
+   ENDDO
+ELSE
+   IB_SHIFT = 0
+   B(1:N)   = 0._EB
+ENDIF
+
+PIV_TOL = MAX(100._EB,10._EB*REAL(N,EB))*EPSILON(1._EB)
+
+DO K=1,N
+   IPIV = K
+   BIG  = ABS(A(K,K))*ROW_SCALE(K)
+   DO I=K+1,N
+      TEST = ABS(A(I,K))*ROW_SCALE(I)
+      IF (TEST>BIG) THEN
+         BIG  = TEST
+         IPIV = I
+      ENDIF
+   ENDDO
+   IF (.NOT.IEEE_IS_FINITE(A(IPIV,K)) .OR. .NOT.(ABS(A(IPIV,K))*ROW_SCALE(IPIV)>PIV_TOL)) THEN
+      IERROR = 103
+      RETURN
+   ENDIF
+   IF (IPIV/=K) THEN
+      DO J=K,N
+         DUM       = A(K,J)
+         A(K,J)    = A(IPIV,J)
+         A(IPIV,J) = DUM
+      ENDDO
+      DUM             = B(K)
+      B(K)            = B(IPIV)
+      B(IPIV)         = DUM
+      DUM             = ROW_SCALE(K)
+      ROW_SCALE(K)    = ROW_SCALE(IPIV)
+      ROW_SCALE(IPIV) = DUM
+   ENDIF
+   PIVINV = 1._EB/A(K,K)
+   DO I=K+1,N
+      A(I,K) = A(I,K)*PIVINV
+   ENDDO
+   DO J=K+1,N
+      DUM = A(K,J)
+      IF (ABS(DUM)<=TINY_EB) CYCLE
+      DO I=K+1,N
+         A(I,J) = A(I,J) - A(I,K)*DUM
+      ENDDO
+   ENDDO
+   DUM = B(K)
+   IF (ABS(DUM)>TINY_EB) THEN
+      DO I=K+1,N
+         B(I) = B(I) - A(I,K)*DUM
+      ENDDO
+   ENDIF
+ENDDO
+
+DO J=N,1,-1
+   B(J) = B(J)/A(J,J)
+   DUM  = B(J)
+   IF (ABS(DUM)<=TINY_EB) CYCLE
+   DO I=1,J-1
+      B(I) = B(I) - A(I,J)*DUM
+   ENDDO
+ENDDO
+
+DO I=1,N
+   IF (.NOT.IEEE_IS_FINITE(B(I))) THEN
+      IERROR = 103
+      RETURN
+   ENDIF
+   TEST = ABS(B(I))
+   IF (TEST<=0._EB) THEN
+      B(I) = 0._EB
+   ELSE
+      ISHIFT = EC(I) - IB_SHIFT
+      IF (EXPONENT(TEST)+ISHIFT>EMAX_LIM) THEN
+         IERROR = 103
+         RETURN
+      ELSEIF (EXPONENT(TEST)+ISHIFT<EMIN_LIM) THEN
+         B(I) = 0._EB
+      ELSE
+         B(I) = SCALE(B(I),ISHIFT)
+      ENDIF
+   ENDIF
+ENDDO
+
+END SUBROUTINE LU_SOLVE
+
+
 !> \brief Solve a linear system of equations for m=n and m/=n
 !> \param A Primary matrix of A*x=b
 !> \param X Solution vector of A*x=b
@@ -1045,45 +1287,268 @@ END SUBROUTINE GAUSSJ
 !> \param IERR Error code
 
 SUBROUTINE LINEAR_SYSTEM_SOLVE(M,N,A,B,X,IERR)
+
+USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
 INTEGER, INTENT(IN) :: M,N
 REAL(EB), INTENT(INOUT) :: A(N,M),B(N),X(M)
-REAL(EB) :: AT(M,N),AAT(N,N),ATA(M,M),ATB(M)
 INTEGER, INTENT(OUT) :: IERR
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: QMAT
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: TAU,Y_VEC,CNORM
+INTEGER, ALLOCATABLE, DIMENSION(:) :: PERM,EC_Q
+INTEGER :: NR,NC,I,J,K,IPIV,IDUM,ISHIFT,EMAX_LIM,EMIN_LIM,BMAX_E,IB_SHIFT,IEXP
+LOGICAL :: HAS_B
+REAL(EB) :: BIG,TEST,S_NORM,ALPHA,BETA,GAMMA,DOT_V,DUM,PIV_TOL
 
 IERR = 0
-! System is underdetermined - find a minimal solution
-! Solution is given by x = A^T t, solve t = (A A^T)**-1 b, get x as A^T t.
-IF (M > N) THEN
-   AT = TRANSPOSE(A)
-   AAT = MATMUL(A,AT)
-   CALL GAUSSJ(AAT,N,N,B,1,1,IERR)
-   IF (IERR > 0) THEN
-      X = 0._EB
-   ELSE
-      X = MATMUL(AT,B)
-   ENDIF
-! System is overdetermined - find least squares solution
-! Solution is x = (A^T A)**-1 A^T b
-ELSEIF (N > M) THEN
-   AT = TRANSPOSE(A)
-   ATA = MATMUL(AT,A)
-   ATB = MATMUL(AT,B)
-   CALL GAUSSJ(ATA,M,M,ATB,1,1,IERR)
-   IF (IERR > 0) THEN
-      X = 0._EB
-   ELSE
-      IERR = 200
-      X = ATB
-   ENDIF
-! Solution is x = A**-1 b
-ELSE
-   CALL GAUSSJ(A,M,M,B,1,1,IERR)
-   IF (IERR > 0) THEN
-      X = 0._EB
-   ELSE
-      X = B
-   ENDIF
+X    = 0._EB
+
+IF (M==N) THEN
+   CALL LU_SOLVE(A,M,M,B,IERR)
+   IF (IERR==0) X = B
+   RETURN
 ENDIF
+
+EMAX_LIM = MAXEXPONENT(1._EB) - 2
+EMIN_LIM = MINEXPONENT(1._EB)
+
+DO I=1,N
+   IF (.NOT.IEEE_IS_FINITE(B(I))) THEN ; IERR = 103 ; RETURN ; ENDIF
+   DO J=1,M
+      IF (.NOT.IEEE_IS_FINITE(A(I,J))) THEN ; IERR = 103 ; RETURN ; ENDIF
+   ENDDO
+ENDDO
+
+! Equilibrated column-pivoted Householder QR avoids squaring kappa(A) in normal equations (A^T A / A A^T):
+!   N > M (overdetermined):  A*P*D = Q*R   -> solve R*(D^-1*P^T*x) = Q^T*b, IERR=200
+!   M > N (underdetermined): A^T*P*D = Q*R -> solve R^T*y = D*P^T*b, x = Q*[y; 0], IERR=0
+IF (N > M) THEN
+   NR = N ; NC = M
+   ALLOCATE(QMAT(NR,NC))
+   QMAT = A
+ELSE
+   NR = M ; NC = N
+   ALLOCATE(QMAT(NR,NC))
+   QMAT = TRANSPOSE(A)
+ENDIF
+ALLOCATE(TAU(NC),Y_VEC(NR),CNORM(NC),PERM(NC),EC_Q(NC))
+
+! Exact power-of-2 column equilibration on QMAT
+DO J=1,NC
+   PERM(J) = J
+   BIG     = MAXVAL(ABS(QMAT(1:NR,J)))
+   IF (.NOT.(BIG>0._EB)) THEN
+      IERR = 103
+      DEALLOCATE(QMAT,TAU,Y_VEC,CNORM,PERM,EC_Q)
+      RETURN
+   ENDIF
+   EC_Q(J) = -EXPONENT(BIG)
+   IF (EC_Q(J)/=0) THEN
+      DO I=1,NR
+         TEST = ABS(QMAT(I,J))
+         IF (TEST<=0._EB .OR. EXPONENT(TEST)+EC_Q(J)<EMIN_LIM) THEN
+            QMAT(I,J) = 0._EB
+         ELSE
+            QMAT(I,J) = SCALE(QMAT(I,J),EC_Q(J))
+         ENDIF
+      ENDDO
+   ENDIF
+   CNORM(J) = SQRT(DOT_PRODUCT(QMAT(1:NR,J),QMAT(1:NR,J)))
+ENDDO
+
+PIV_TOL = MAX(100._EB,10._EB*REAL(NR,EB))*EPSILON(1._EB)
+
+! Column-pivoted Householder QR factorization
+DO K=1,NC
+   IPIV = K
+   BIG  = CNORM(K)
+   DO J=K+1,NC
+      IF (CNORM(J)>BIG) THEN
+         BIG  = CNORM(J)
+         IPIV = J
+      ENDIF
+   ENDDO
+   IF (IPIV/=K) THEN
+      DO I=1,NR
+         DUM          = QMAT(I,K)
+         QMAT(I,K)    = QMAT(I,IPIV)
+         QMAT(I,IPIV) = DUM
+      ENDDO
+      IDUM       = PERM(K) ; PERM(K) = PERM(IPIV) ; PERM(IPIV) = IDUM
+      IDUM       = EC_Q(K) ; EC_Q(K) = EC_Q(IPIV) ; EC_Q(IPIV) = IDUM
+      DUM        = CNORM(K) ; CNORM(K) = CNORM(IPIV) ; CNORM(IPIV) = DUM
+   ENDIF
+
+   S_NORM = SQRT(DOT_PRODUCT(QMAT(K:NR,K),QMAT(K:NR,K)))
+   IF (.NOT.IEEE_IS_FINITE(S_NORM) .OR. .NOT.(S_NORM>TINY_EB)) THEN
+      IERR = 103
+      DEALLOCATE(QMAT,TAU,Y_VEC,CNORM,PERM,EC_Q)
+      RETURN
+   ENDIF
+   IF (K>1 .AND. S_NORM<=PIV_TOL*ABS(QMAT(1,1))) THEN
+      IERR = 103
+      DEALLOCATE(QMAT,TAU,Y_VEC,CNORM,PERM,EC_Q)
+      RETURN
+   ENDIF
+
+   ALPHA = -SIGN(S_NORM,QMAT(K,K))
+   BETA  = QMAT(K,K) - ALPHA
+   IF (ABS(BETA)>TINY_EB) THEN
+      QMAT(K+1:NR,K) = QMAT(K+1:NR,K)/BETA
+      TAU(K)         = -BETA/ALPHA
+   ELSE
+      TAU(K)         = 0._EB
+   ENDIF
+   QMAT(K,K) = ALPHA
+
+   DO J=K+1,NC
+      IF (TAU(K)>TINY_EB) THEN
+         DOT_V = QMAT(K,J) + DOT_PRODUCT(QMAT(K+1:NR,K),QMAT(K+1:NR,J))
+         GAMMA = TAU(K)*DOT_V
+         QMAT(K,J)      = QMAT(K,J)      - GAMMA
+         QMAT(K+1:NR,J) = QMAT(K+1:NR,J) - GAMMA*QMAT(K+1:NR,K)
+      ENDIF
+      IF (K<NR) THEN
+         CNORM(J) = SQRT(DOT_PRODUCT(QMAT(K+1:NR,J),QMAT(K+1:NR,J)))
+      ELSE
+         CNORM(J) = 0._EB
+      ENDIF
+   ENDDO
+ENDDO
+
+IF (N > M) THEN
+   ! Overdetermined: normalize RHS by single power-of-2 shift IB_SHIFT, apply Q^T, back-substitute R*y = (Q^T*B_s)(1:M)
+   BMAX_E = 0
+   HAS_B  = .FALSE.
+   DO I=1,NR
+      TEST = ABS(B(I))
+      IF (TEST>0._EB) THEN
+         IEXP = EXPONENT(TEST)
+         IF (.NOT.HAS_B .OR. IEXP>BMAX_E) BMAX_E = IEXP
+         HAS_B = .TRUE.
+      ENDIF
+   ENDDO
+   IF (HAS_B) THEN
+      IB_SHIFT = -BMAX_E
+      DO I=1,NR
+         TEST = ABS(B(I))
+         IF (TEST<=0._EB .OR. EXPONENT(TEST)+IB_SHIFT<EMIN_LIM) THEN
+            Y_VEC(I) = 0._EB
+         ELSE
+            Y_VEC(I) = SCALE(B(I),IB_SHIFT)
+         ENDIF
+      ENDDO
+   ELSE
+      IB_SHIFT = 0
+      Y_VEC    = 0._EB
+   ENDIF
+   DO K=1,NC
+      IF (TAU(K)<=TINY_EB) CYCLE
+      DOT_V = Y_VEC(K) + DOT_PRODUCT(QMAT(K+1:NR,K),Y_VEC(K+1:NR))
+      GAMMA = TAU(K)*DOT_V
+      Y_VEC(K)      = Y_VEC(K)      - GAMMA
+      Y_VEC(K+1:NR) = Y_VEC(K+1:NR) - GAMMA*QMAT(K+1:NR,K)
+   ENDDO
+   DO J=NC,1,-1
+      Y_VEC(J) = Y_VEC(J)/QMAT(J,J)
+      DUM      = Y_VEC(J)
+      IF (ABS(DUM)<=TINY_EB) CYCLE
+      DO I=1,J-1
+         Y_VEC(I) = Y_VEC(I) - QMAT(I,J)*DUM
+      ENDDO
+   ENDDO
+   DO J=1,NC
+      TEST = ABS(Y_VEC(J))
+      IF (.NOT.IEEE_IS_FINITE(Y_VEC(J))) THEN
+         IERR = 103 ; X = 0._EB
+         DEALLOCATE(QMAT,TAU,Y_VEC,CNORM,PERM,EC_Q)
+         RETURN
+      ENDIF
+      IF (TEST<=0._EB) THEN
+         X(PERM(J)) = 0._EB
+      ELSE
+         ISHIFT = EC_Q(J) - IB_SHIFT
+         IF (EXPONENT(TEST)+ISHIFT>EMAX_LIM) THEN
+            IERR = 103 ; X = 0._EB
+            DEALLOCATE(QMAT,TAU,Y_VEC,CNORM,PERM,EC_Q)
+            RETURN
+         ELSEIF (EXPONENT(TEST)+ISHIFT<EMIN_LIM) THEN
+            X(PERM(J)) = 0._EB
+         ELSE
+            X(PERM(J)) = SCALE(Y_VEC(J),ISHIFT)
+         ENDIF
+      ENDIF
+   ENDDO
+   IERR = 200
+ELSE
+   ! Underdetermined: normalize D*P^T*b by power-of-2 shift IB_SHIFT, solve R^T*y = 2^IB_SHIFT*D*P^T*b, x = 2^-IB_SHIFT*Q*[y;0]
+   BMAX_E = 0
+   HAS_B  = .FALSE.
+   DO I=1,NC
+      TEST = ABS(B(PERM(I)))
+      IF (TEST>0._EB) THEN
+         IEXP = EXPONENT(TEST) + EC_Q(I)
+         IF (.NOT.HAS_B .OR. IEXP>BMAX_E) BMAX_E = IEXP
+         HAS_B = .TRUE.
+      ENDIF
+   ENDDO
+   Y_VEC = 0._EB
+   IF (HAS_B) THEN
+      IB_SHIFT = -BMAX_E
+      DO I=1,NC
+         TEST = ABS(B(PERM(I)))
+         IF (TEST<=0._EB) THEN
+            Y_VEC(I) = 0._EB
+         ELSE
+            ISHIFT = EC_Q(I) + IB_SHIFT
+            IF (EXPONENT(TEST)+ISHIFT<EMIN_LIM) THEN
+               Y_VEC(I) = 0._EB
+            ELSE
+               Y_VEC(I) = SCALE(B(PERM(I)),ISHIFT)
+            ENDIF
+         ENDIF
+      ENDDO
+   ELSE
+      IB_SHIFT = 0
+   ENDIF
+   DO I=1,NC
+      DUM = Y_VEC(I)
+      DO J=1,I-1
+         DUM = DUM - QMAT(J,I)*Y_VEC(J)
+      ENDDO
+      Y_VEC(I) = DUM/QMAT(I,I)
+   ENDDO
+   DO K=NC,1,-1
+      IF (TAU(K)<=TINY_EB) CYCLE
+      DOT_V = Y_VEC(K) + DOT_PRODUCT(QMAT(K+1:NR,K),Y_VEC(K+1:NR))
+      GAMMA = TAU(K)*DOT_V
+      Y_VEC(K)      = Y_VEC(K)      - GAMMA
+      Y_VEC(K+1:NR) = Y_VEC(K+1:NR) - GAMMA*QMAT(K+1:NR,K)
+   ENDDO
+   DO I=1,NR
+      IF (.NOT.IEEE_IS_FINITE(Y_VEC(I))) THEN
+         IERR = 103 ; X = 0._EB
+         DEALLOCATE(QMAT,TAU,Y_VEC,CNORM,PERM,EC_Q)
+         RETURN
+      ENDIF
+      TEST = ABS(Y_VEC(I))
+      IF (TEST<=0._EB) THEN
+         X(I) = 0._EB
+      ELSE
+         ISHIFT = -IB_SHIFT
+         IF (EXPONENT(TEST)+ISHIFT>EMAX_LIM) THEN
+            IERR = 103 ; X = 0._EB
+            DEALLOCATE(QMAT,TAU,Y_VEC,CNORM,PERM,EC_Q)
+            RETURN
+         ELSEIF (EXPONENT(TEST)+ISHIFT<EMIN_LIM) THEN
+            X(I) = 0._EB
+         ELSE
+            X(I) = SCALE(Y_VEC(I),ISHIFT)
+         ENDIF
+      ENDIF
+   ENDDO
+ENDIF
+
+DEALLOCATE(QMAT,TAU,Y_VEC,CNORM,PERM,EC_Q)
 
 END SUBROUTINE LINEAR_SYSTEM_SOLVE
 
@@ -2052,7 +2517,7 @@ REAL(EB), INTENT(INOUT) :: TMP
 INTEGER :: ITCOUNT
 REAL(EB) :: CP, CP2, DCPDT, HGAS, TGUESS
 
-TGUESS = TMP
+TGUESS = MAX(1._EB,TMP)
 ITCOUNT = 0
 CP_LOOP: DO ! Newton method to find solution of T (and hence cpbar) from enthalpy
    ITCOUNT = ITCOUNT + 1
@@ -2068,12 +2533,12 @@ CP_LOOP: DO ! Newton method to find solution of T (and hence cpbar) from enthalp
    CP = HGAS / TGUESS
    TMP =TGUESS+(ETOT-HGAS)/(CP+TGUESS*DCPDT)
    IF (ABS(TMP - TGUESS) < TWENTY_EPSILON_EB) EXIT CP_LOOP
-   IF (ABS(TMP - TGUESS)/(TMP+TWENTY_EPSILON_EB) < 0.0005_EB) EXIT CP_LOOP
+   IF (ABS(TMP - TGUESS)/(ABS(TMP)+TWENTY_EPSILON_EB) < 0.0005_EB) EXIT CP_LOOP
    IF (ITCOUNT > 10) THEN
-      TMP = 0.5_EB*(TMP+TGUESS)
+      TMP = MAX(1._EB,0.5_EB*(TMP+TGUESS))
       EXIT CP_LOOP
    ENDIF
-   TGUESS = MAX(0._EB,TMP)
+   TGUESS = MAX(1._EB,TMP)
 ENDDO CP_LOOP
 
 END SUBROUTINE GET_TEMPERATURE
