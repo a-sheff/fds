@@ -1597,7 +1597,7 @@ static NSString *const kFdsPolyChebMSL = @
 "    if (i >= p.n) return; z_acc[i] *= dsqrt[i]; }\n";
 
 static int fds_poly_ensure_metal(void) {
-    if (g_poly_init_done) return (g_poly_pso_stepk != nil) ? 1 : 0;
+    if (g_poly_init_done) return (g_poly_pso_scale && g_poly_pso_step1 && g_poly_pso_stepk && g_poly_pso_finish) ? 1 : 0;
     g_poly_init_done = 1;
     memset(g_poly_slots, 0, sizeof(g_poly_slots));
     for (int i = 0; i < FDS_POLY_MAX_SLOTS; ++i) g_poly_slots[i].slot_id = -1;
@@ -1664,7 +1664,9 @@ int fds_gpu_metal_poly_setup_c(
     int ok = 0;
     @autoreleasepool {
         do {
-            if (n <= 0 || nnz <= 0 || !rp1 || !ci1 || !val64) break;
+            if (slot_id < 0 || n <= 0 || nnz <= 0 || !rp1 || !ci1 || !val64 || !isfinite(omega_l1)) break;
+            if (omega_l1 < 0.0) omega_l1 = 0.0;
+            if (omega_l1 > 2.0) omega_l1 = 2.0;
             if (!fds_poly_ensure_metal()) break;
             FdsPolySlot *s = fds_poly_find_slot(slot_id, 1);
             if (!s) break;
@@ -1674,7 +1676,7 @@ int fds_gpu_metal_poly_setup_c(
             s->nnz = nnz;
 
             MTLResourceOptions opt = MTLResourceStorageModeShared;
-            s->buf_rp    = [g_poly_dev newBufferWithLength:(size_t)(n + 1) * sizeof(int)   options:opt];
+            s->buf_rp    = [g_poly_dev newBufferWithLength:((size_t)n + 1u) * sizeof(int)  options:opt];
             s->buf_ci    = [g_poly_dev newBufferWithLength:(size_t)nnz     * sizeof(int)   options:opt];
             s->buf_val   = [g_poly_dev newBufferWithLength:(size_t)nnz     * sizeof(float) options:opt];
             s->buf_dsqrt = [g_poly_dev newBufferWithLength:(size_t)n       * sizeof(float) options:opt];
@@ -1705,6 +1707,7 @@ int fds_gpu_metal_poly_setup_c(
                     if (j < 0 || j >= n) { valid = 0; break; }
                     ci0[k] = j;
                     double v = val64[k];
+                    if (!isfinite(v)) { valid = 0; break; }
                     vf[k] = (float)v;
                     if (j == i) a_ii += v;
                     else off_abs += fabs(v);
@@ -1712,7 +1715,7 @@ int fds_gpu_metal_poly_setup_c(
                 double d1 = a_ii + omega_l1 * off_abs;
                 double d2 = 0.5 * (a_ii + off_abs);
                 double d_guard = (d1 > d2) ? d1 : d2;
-                ds[i] = (d_guard > 1.0e-30) ? (float)(1.0 / sqrt(d_guard)) : 1.0f;
+                ds[i] = (isfinite(d_guard) && d_guard > 4.440892098500626e-15) ? (float)(1.0 / sqrt(d_guard)) : 1.0f;
             }
             if (!valid) {
                 fds_poly_clear_slot(s);
@@ -1735,15 +1738,23 @@ int fds_gpu_metal_poly_apply_c(
     int ok = 0;
     @autoreleasepool {
         do {
-            if (!g_poly_init_done || m_deg < 0 || !coeffs || !r64 || !z64) break;
+            if (!g_poly_init_done || slot_id < 0 || n <= 0 || m_deg < 0 || !coeffs || !r64 || !z64) break;
             FdsPolySlot *s = fds_poly_find_slot(slot_id, 0);
             if (!s || s->n != n) break;
+            int fin_ok = 1;
+            for (int k = 0; k <= m_deg; ++k) {
+                if (!isfinite(coeffs[k])) { fin_ok = 0; break; }
+            }
+            if (!fin_ok) break;
 
             double r_max = 0.0;
             for (int i = 0; i < n; ++i) {
-                double av = fabs(r64[i]);
+                double rv = r64[i];
+                if (!isfinite(rv)) { fin_ok = 0; break; }
+                double av = fabs(rv);
                 if (av > r_max) r_max = av;
             }
+            if (!fin_ok || !isfinite(r_max)) break;
             if (r_max < 1.0e-30) {
                 for (int i = 0; i < n; ++i) z64[i] = 0.0;
                 ok = 1;
@@ -1830,7 +1841,14 @@ int fds_gpu_metal_poly_apply_c(
             if ([cmd status] == MTLCommandBufferStatusError) break;
 
             const float *zf = (const float *)[s->buf_z contents];
-            for (int i = 0; i < n; ++i) z64[i] = (double)zf[i] * r_max;
+            int out_ok = 1;
+            for (int i = 0; i < n; ++i) {
+                float zfv = zf[i];
+                double zv = (double)zfv * r_max;
+                if (!isfinite(zfv) || !isfinite(zv)) { out_ok = 0; break; }
+                z64[i] = zv;
+            }
+            if (!out_ok) break;
             ok = 1;
         } while (0);
     }
