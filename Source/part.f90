@@ -2675,7 +2675,7 @@ REAL(EB) :: UBAR,VBAR,WBAR,UREL,VREL,WREL,QREL,RHO_G,TMP_G,MU_FILM, &
             EMBER_PACKING_RATIO,LOCAL_PACKING_RATIO,LPC_GEOM_FACTOR
 REAL(EB) :: WGT(2,2,2,3),VEL_G(2,2,2)
 REAL(EB), POINTER, DIMENSION(:,:,:) :: FV_D
-REAL(EB) :: BETA
+REAL(EB) :: BETA,BETA_DT,PHI1_EXP,E_FAC
 INTEGER :: IIX,JJY,KKZ,IL,JL,KL,AXIS,N_LPC2
 LOGICAL :: STUCK
 TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC2
@@ -2989,15 +2989,25 @@ PARTICLE_NON_STATIC_IF: IF (.NOT.LPC%STATIC .OR. (LP%EMBER .AND. .NOT.STUCK)) TH
    ! Update particle velocity
 
    BETA = 0.5_EB*RHO_G*C_DRAG*A_DRAG*QREL/LP%MASS
+   BETA_DT = BETA*DT_P
 
-   IF (BETA>TWENTY_EPSILON_EB) THEN
-      LP%U = UBAR + (UREL-G_LOC(IAXIS)/BETA)*EXP(-BETA*DT_P) + G_LOC(IAXIS)/BETA
-      LP%V = VBAR + (VREL-G_LOC(JAXIS)/BETA)*EXP(-BETA*DT_P) + G_LOC(JAXIS)/BETA
-      LP%W = WBAR + (WREL-G_LOC(KAXIS)/BETA)*EXP(-BETA*DT_P) + G_LOC(KAXIS)/BETA
+   ! Cancellation-free exponential integrator across all beta*dt >= 0:
+   !   large beta*dt (>1): u_new = u_gas + u_rel*exp(-beta*dt) + (g/beta)*(1 - exp(-beta*dt))
+   !   small beta*dt (<=1): u_new = u_cur + dt*phi1(beta*dt)*(g - beta*u_rel), phi1(x) = (1 - exp(-x))/x
+   IF (BETA_DT > 1._EB) THEN
+      E_FAC = EXP(-BETA_DT)
+      LP%U  = UBAR + UREL*E_FAC + (G_LOC(IAXIS)/BETA)*(1._EB - E_FAC)
+      LP%V  = VBAR + VREL*E_FAC + (G_LOC(JAXIS)/BETA)*(1._EB - E_FAC)
+      LP%W  = WBAR + WREL*E_FAC + (G_LOC(KAXIS)/BETA)*(1._EB - E_FAC)
    ELSE
-      LP%U = U_OLD + DT_P*G_LOC(IAXIS)
-      LP%V = V_OLD + DT_P*G_LOC(JAXIS)
-      LP%W = W_OLD + DT_P*G_LOC(KAXIS)
+      IF (BETA_DT > 1.E-4_EB) THEN
+         PHI1_EXP = (1._EB - EXP(-BETA_DT))/BETA_DT
+      ELSE
+         PHI1_EXP = 1._EB - BETA_DT*(0.5_EB - BETA_DT*(1._EB/6._EB - BETA_DT*(1._EB/24._EB - BETA_DT/120._EB)))
+      ENDIF
+      LP%U = LP%U + DT_P*PHI1_EXP*(G_LOC(IAXIS) - BETA*UREL)
+      LP%V = LP%V + DT_P*PHI1_EXP*(G_LOC(JAXIS) - BETA*VREL)
+      LP%W = LP%W + DT_P*PHI1_EXP*(G_LOC(KAXIS) - BETA*WREL)
    ENDIF
 
    ! Fluid momentum source term
