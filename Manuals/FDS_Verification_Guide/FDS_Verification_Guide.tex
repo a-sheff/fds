@@ -5162,6 +5162,19 @@ D     &  10.0     & 10000        &  1            &  10           & 0.1     \\ \h
 \label{heat_conduction}
 \end{figure}
 
+\section{Foster-RC Wall Thermal Impedance}
+\label{wall_foster_impedance}
+
+This case verifies the opt-in positive-real Foster-RC wall thermal impedance boundary (\ct{FOSTER_IMPEDANCE_BC=T}, \ct{N_FOSTER_POLES=8}) for a 1-D single-layer solid slab of thickness $L = 0.05$~m, thermal conductivity $k = 1.0$~W/(m$\cdot$K), density $\rho = 1000$~kg/m$^3$, and specific heat $c_p = 1000$~J/(kg$\cdot$K), initially at $20$~\unit{\degreeCelsius} and heated convectively ($h = 50$~W/(m$^2\cdot$K), $T_{\rm g} = 500$~\unit{\degreeCelsius}, $\mathrm{Bi} = hL/k = 2.5$) with an insulated back face.
+Figure~\ref{fig:wall_foster_impedance} compares the predicted front surface temperature against the analytical eigenfunction series solution~\cite{Carslaw:1}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/wall_foster_impedance}
+\caption[Surface temperature for \ct{wall_foster_impedance}]{Predicted front surface temperature using the 8-pole Foster-RC thermal impedance boundary (\ct{FOSTER_IMPEDANCE_BC=T}) compared with the analytical insulated-slab solution.}
+\label{fig:wall_foster_impedance}
+\end{figure}
+
 \section{Heat Conduction Through a Solid Slab Part 2}
 \label{back_wall}
 

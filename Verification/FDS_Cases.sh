@@ -380,6 +380,7 @@ $QFDS -d Heat_Transfer SFPE_Case_9.fds
 $QFDS -d Heat_Transfer SFPE_Case_13.fds
 $QFDS -p 8 -d Heat_Transfer SFPE_Case_16.fds
 $QFDS -d Heat_Transfer thermocouple_time_constant.fds
+$QFDS -d Heat_Transfer wall_foster_impedance.fds
 
 $QFDS -d HVAC ashrae7_fixed_flow.fds
 $QFDS -d HVAC ashrae7_quadratic.fds

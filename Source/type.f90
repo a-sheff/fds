@@ -258,6 +258,9 @@ TYPE BOUNDARY_ONE_D_TYPE
 
    LOGICAL, ALLOCATABLE, DIMENSION(:) :: HT3D_LAYER           !< (1:N_LAYERS) Indicator that layer in 3D
    LOGICAL :: INTERNAL_RADIATION=.FALSE.                      !< Indicator that internal radiation transport done in solid
+   REAL(EB) :: FOSTER_M_INT=0._EB                             !< Foster-RC bulk caloric integrator state (K)
+   REAL(EB) :: FOSTER_M_INS(8)=0._EB                          !< Foster-RC insulated/even modal states (K)
+   REAL(EB) :: FOSTER_M_ISO(8)=0._EB                          !< Foster-RC isothermal/odd modal states (K)
 
    TYPE(MATL_COMP_TYPE), ALLOCATABLE, DIMENSION(:) :: MATL_COMP !< (1:%N_MATL) Material component
 
@@ -956,6 +959,16 @@ TYPE SURFACE_TYPE
    INTEGER :: N_MATL          !< Total number of unique materials over all layers
    INTEGER :: NODE_INDEX=0    !< Ductnode index
    INTEGER :: I_GRAD = 1      !< Geometry factor for volume
+   INTEGER :: N_FOSTER_POLES=6      !< Pole count for Foster-RC thermal impedance network
+   INTEGER :: FOSTER_N_KNOTS=0      !< Knot count for piecewise-linear Kirchhoff k(T) table
+   LOGICAL :: FOSTER_IMPEDANCE_BC=.FALSE. !< Allow opt-in Foster-RC impedance dispatch if eligible
+   LOGICAL :: FOSTER_ACTIVE=.FALSE.       !< Resolved Foster-RC dispatch status set in INIT
+   LOGICAL :: FOSTER_USE_KIRCHHOFF=.FALSE. !< Enable Kirchhoff potential transform for k(T)
+   REAL(EB) :: FOSTER_ALPHA_REF=0._EB     !< Reference thermal diffusivity for Foster BC (m2/s)
+   REAL(EB) :: FOSTER_K_REF=0._EB         !< Reference thermal conductivity at T_init (W/m/K)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: FOSTER_T_KNOTS   !< Kirchhoff temperature knots (K)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: FOSTER_K_KNOTS   !< Kirchhoff conductivity knots (W/m/K)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: FOSTER_PHI_KNOTS !< Kirchhoff potential knots (W/m)
    INTEGER, DIMENSION(30) :: ONE_D_REALS_ARRAY_SIZE=0,ONE_D_INTEGERS_ARRAY_SIZE=0,ONE_D_LOGICALS_ARRAY_SIZE=0
    INTEGER, ALLOCATABLE, DIMENSION(:) :: N_LAYER_CELLS      !< Number of wall cells per material layer
    INTEGER, ALLOCATABLE, DIMENSION(:) :: LAYER_INDEX        !< The layer each wall cell belongs to

@@ -199,6 +199,18 @@ h = \frac{\dot{q}_{\rm c}''}{(T_{\rm g} - T_{\rm w})}= \frac{{\rho}{c_p}{u_{\tau
 \end{align}
 
 
+\subsection{Positive-Real Foster-RC Thermal Impedance Boundary}
+\label{sec:foster_impedance}
+
+For eligible single-layer, non-reacting Cartesian slabs without internal radiation, heat sources, or in-depth profiles, FDS provides an opt-in positive-real Foster-RC thermal impedance boundary (\ct{FOSTER_IMPEDANCE_BC=T} on \ct{SURF}) that replaces the 1-D stretched Crank-Nicolson tridiagonal solve with $L$-stable exponential modal recurrences.
+With dimensionless diffusion time $\Delta\tau = \Delta t / \tau$, $\tau = L^2/\alpha_{\rm ref}$, and normalized surface potential $\psi = \Phi(T)/k_{\rm ref}$ (where $\Phi(T) = \int_{T_{\rm ref}}^T k(T')\,\d T'$ is the piecewise-linear Kirchhoff potential when \ct{CONDUCTIVITY_RAMP} is present and $\Phi(T) = k_{\rm ref}(T - T_{\rm ref})$ otherwise), the step impedance operator uses $P \in \{4, 5, 6, 8\}$ strictly positive poles $\lambda_p > 0$ and residues $r_p > 0$ (\ct{N_FOSTER_POLES}, default 6):
+\be
+Z_{\rm ins}(\Delta\tau) = \frac{L}{k_{\rm ref}}\!\left[\Delta\tau + R_{0,\rm ins} + \sum_{p=1}^{P} r_{p,\rm ins}\,\Delta\tau\,\varphi_1(\lambda_{p,\rm ins}\Delta\tau)\right], \qquad
+\varphi_1(z) = \frac{1 - e^{-z}}{z}.
+\ee
+Isothermal back faces use the analogous Dirichlet series $Z_{\rm iso}(\Delta\tau)$ without the bulk caloric term $\Delta\tau$, and two-sided \ct{EXPOSED} slabs combine even ($Z_{\rm ins}$) and odd ($Z_{\rm iso}$) modes on the half-thickness $L/2$ ($\tau_{\rm half} = \tau/4$).
+The nonlinear front (and, when \ct{EXPOSED}, back) radiative-convective surface balance is solved with eight unrolled Newton iterations per time step.
+
 \subsection{Component-Averaged Thermal Properties}
 \label{matcoefs}
 

@@ -2504,6 +2504,10 @@ Use \ct{GEOMETRY='SPHERICAL'} to describe a spherical object. Add \ct{HORIZONTAL
 Inside solids, FDS solves the one-dimensional heat transfer equation numerically in the direction normal to the surface. The node spacing for the numerical solver is not uniform, in general. The size of first cell at the surface is automatically chosen to be less than or equal to $\sqrt{\tau k/\rho c}$, where $\tau$ is a time constant set to 1~s and $k/\rho c$ is the thermal diffusivity. By default, the node spacing is less dense in the center of the layer and more dense at the boundaries to better resolve steep gradients in the temperature.
 
 The default parameters governing the node spacing are appropriate for simple heat transfer calculations, but sometimes pyrolysis reactions cause spurious fluctuations in temperature and burning rate. The numerical accuracy and stability of the solid phase solution may be improved as follows:
+
+Alternatively (beta feature), setting \ct{FOSTER_IMPEDANCE_BC=T} on a \ct{SURF} line replaces the 1-D stretched Crank-Nicolson solve on eligible single-layer, non-reacting Cartesian slabs with an $L$-stable positive-real Foster-RC thermal impedance boundary (see the FDS Technical Reference Guide~\cite{FDS_Math_Guide}).
+The pole count is selected with \ct{N_FOSTER_POLES} (4, 5, 6, or 8; default 6).
+Ineligible surfaces---including multi-layer, reacting, internally radiating, non-Cartesian, or variable-thickness solids, and surfaces with in-depth profiles or \ct{BACK WALL TEMPERATURE} outputs on \ct{INSULATED} walls---automatically fall back to the standard 1-D solid solver.
 \begin{description}
     \item[Make the node spacing more uniform] inside the material by setting \ct{STRETCH_FACTOR(NL)=1.} on the \ct{SURF} line, where \ct{NL} designates a particular layer. This will generate a perfectly uniform mesh. Values between 1 and 2 give different levels of stretching. The default value of 2 indicates that the second cell is twice as thick as the first, the third is twice the second, and so on until the mid-depth of the layer is reached, at which point the cells shrink following the same pattern.
     \item[Make the mesh cells smaller] by setting \ct{CELL_SIZE_FACTOR(NL)} less than 1, where \ct{NL} designates a particular layer. For example, a value of 0.5 makes the mesh cells in the layer half the size.
@@ -13652,6 +13656,7 @@ Keyword                                               & Type            & Descri
 \ct{EMISSIVITY_BACK}                                  & Real            & Section~\ref{info:BACKING}                &                     &                         \\ \hline
 \ct{EXTERNAL_FLUX}                                    & Real            & Section~\ref{info:net_and_convective_heat_flux} & \unit{kW/m^2}       &   \rule{0pt}{2.3ex}     \\ \hline
 \ct{EXTINCTION_TEMPERATURE}                           & Real            & Section~\ref{info:specified_burning}      & \unit{\degreeCelsius} & -273.15               \\ \hline
+\ct{FOSTER_IMPEDANCE_BC}                              & Logical         & Section~\ref{info:solid_phase_stability}  &                     & \ct{F}                  \\ \hline
 \ct{FREE_SLIP}                                        & Logical         & Section~\ref{info:WALL_MODEL}             &                     & \ct{F}                  \\ \hline
 \ct{FTP_CR}                                           & Real            & Section~\ref{info:flux_time_product}      & \unit{kJ/m^2}       &                         \\ \hline
 \ct{FTP_N}                                            & Real            & Section~\ref{info:flux_time_product}      &                     & 1                       \\ \hline
@@ -13693,6 +13698,7 @@ Keyword                                               & Type            & Descri
 \ct{MINIMUM_SCALING_HEAT_FLUX}                        & Real            & Section~\ref{info:scaled_burning}         & \unit{kW/m^2}       & 0                       \\ \hline
 \ct{MLRPUA}                                           & Real            & Section~\ref{info:gas_burner}             & \unit{kg/(m^2.s)}   &                         \\ \hline
 \ct{MOISTURE_CONTENT(:)}                              & Real Array      & Section~\ref{info:vegetation}             &                     & 0                       \\ \hline
+\ct{N_FOSTER_POLES}                                   & Integer         & Section~\ref{info:solid_phase_stability}  &                     & 6                       \\ \hline
 \ct{N_LAYER_CELLS_MAX(:)}                             & Integer Array   & Section~\ref{info:solid_phase_stability}  &                     & 1000                    \\ \hline
 \ct{NEAR_WALL_EDDY_VISCOSITY}                         & Real            & Section~\ref{info:LES}                    & \unit{m^2/s}        &                         \\ \hline
 \ct{NEAR_WALL_TURBULENCE_MODEL}                       & Character       & Section~\ref{info:LES}                    &                     &                         \\ \hline
