@@ -878,13 +878,14 @@ END SUBROUTINE DIVERGENCE_PART_1
 SUBROUTINE ENTHALPY_ADVECTION_NEW(U_DOT_DEL_RHO_H_S)
 
 USE PHYSICAL_FUNCTIONS, ONLY: GET_SENSIBLE_ENTHALPY
-USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
+USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE,SCALAR_FACE_VALUE
 REAL(EB), POINTER, DIMENSION(:,:,:) :: FX_H_S,FY_H_S,FZ_H_S,RHO_H_S_P,U_DOT_DEL_RHO_H_S
 REAL(EB) :: UN,UN_P,TMP_F_GAS,DU_P,DU_M,DV_P,DV_M,DW_P,DW_M,DU,H_S,RHO_H_S_F
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP
+REAL(EB) :: Q_FAR
 INTEGER :: IC,I,J,K,IW
 TYPE(WALL_TYPE), POINTER :: WC
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -921,6 +922,10 @@ CALL GET_SCALAR_FACE_VALUE(VV,RHO_H_S_P,FY_H_S,1,IBAR,0,JBAR,1,KBAR,2,I_FLUX_LIM
 CALL GET_SCALAR_FACE_VALUE(WW,RHO_H_S_P,FZ_H_S,1,IBAR,1,JBAR,0,KBAR,3,I_FLUX_LIMITER)
 
 ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+
+U_WORK = 0._EB
+F_WORK = 0._EB
+Z_WORK = 0._EB
 
 WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
 
@@ -975,49 +980,181 @@ WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
             !      ghost          FX/UU(II+1)
             ! ///   II   ///  II+1  |  II+2  | ...
             !                       ^ WALL_INDEX(II+1,+1)
-            IF ((UU(BC%II+1,BC%JJ,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
-               Z_TEMP(0:2,1,1) = (/RHO_H_S_P(BC%II+1,BC%JJ,BC%KK),RHO_H_S_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
-               U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
-               CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
-               FX_H_S(BC%II+1,BC%JJ,BC%KK) = F_TEMP(1,1,1)
+            IF (.NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
+               IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER .AND. WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
+                  IF (BC%II+2>=IBAR .OR. IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                     Q_FAR = RHO_H_S_P(BC%II+2,BC%JJ,BC%KK)
+                  ELSE
+                     Q_FAR = RHO_H_S_P(BC%II+3,BC%JJ,BC%KK)
+                  ENDIF
+                  IF (UU(BC%II+1,BC%JJ,BC%KK)>0._EB) THEN
+                     FX_H_S(BC%II+1,BC%JJ,BC%KK) = SCALAR_FACE_VALUE( &
+                        RHO_H_S_P(BC%II+1,BC%JJ,BC%KK),RHO_H_S_P(BC%II+1,BC%JJ,BC%KK), &
+                        RHO_H_S_P(BC%II+2,BC%JJ,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                  ELSEIF (UU(BC%II+1,BC%JJ,BC%KK)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                     FX_H_S(BC%II+1,BC%JJ,BC%KK) = SCALAR_FACE_VALUE( &
+                        Q_FAR,RHO_H_S_P(BC%II+2,BC%JJ,BC%KK), &
+                        RHO_H_S_P(BC%II+1,BC%JJ,BC%KK),RHO_H_S_P(BC%II+1,BC%JJ,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                  ENDIF
+               ELSEIF (I_FLUX_LIMITER/=FOURTH_ORDER_PLUME_LIMITER .AND. UU(BC%II+1,BC%JJ,BC%KK)>0._EB) THEN
+                  Z_TEMP(0:2,1,1) = (/RHO_H_S_P(BC%II+1,BC%JJ,BC%KK),RHO_H_S_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
+                  IF (BC%II+2>=IBAR .OR. IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                     Z_TEMP(3,1,1) = RHO_H_S_P(BC%II+2,BC%JJ,BC%KK)
+                  ELSE
+                     Z_TEMP(3,1,1) = RHO_H_S_P(BC%II+3,BC%JJ,BC%KK)
+                  ENDIF
+                  U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+                  FX_H_S(BC%II+1,BC%JJ,BC%KK) = F_TEMP(1,1,1)
+               ENDIF
             ENDIF
          CASE(-1) OFF_WALL_SELECT_1
             !            FX/UU(II-2)     ghost
             ! ... |  II-2  |  II-1  ///   II   ///
             !              ^ WALL_INDEX(II-1,-1)
-            IF ((UU(BC%II-2,BC%JJ,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
-               Z_TEMP(1:3,1,1) = (/RHO_H_S_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_H_S_P(BC%II-1,BC%JJ,BC%KK)/)
-               U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
-               CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
-               FX_H_S(BC%II-2,BC%JJ,BC%KK) = F_TEMP(1,1,1)
+            IF (.NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
+               IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER .AND. WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
+                  IF (BC%II-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                     Q_FAR = RHO_H_S_P(BC%II-2,BC%JJ,BC%KK)
+                  ELSE
+                     Q_FAR = RHO_H_S_P(BC%II-3,BC%JJ,BC%KK)
+                  ENDIF
+                  IF (UU(BC%II-2,BC%JJ,BC%KK)<0._EB) THEN
+                     FX_H_S(BC%II-2,BC%JJ,BC%KK) = SCALAR_FACE_VALUE( &
+                        RHO_H_S_P(BC%II-1,BC%JJ,BC%KK),RHO_H_S_P(BC%II-1,BC%JJ,BC%KK), &
+                        RHO_H_S_P(BC%II-2,BC%JJ,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                  ELSEIF (UU(BC%II-2,BC%JJ,BC%KK)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                     FX_H_S(BC%II-2,BC%JJ,BC%KK) = SCALAR_FACE_VALUE( &
+                        Q_FAR,RHO_H_S_P(BC%II-2,BC%JJ,BC%KK), &
+                        RHO_H_S_P(BC%II-1,BC%JJ,BC%KK),RHO_H_S_P(BC%II-1,BC%JJ,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                  ENDIF
+               ELSEIF (I_FLUX_LIMITER/=FOURTH_ORDER_PLUME_LIMITER .AND. UU(BC%II-2,BC%JJ,BC%KK)<0._EB) THEN
+                  Z_TEMP(1:3,1,1) = (/RHO_H_S_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_H_S_P(BC%II-1,BC%JJ,BC%KK)/)
+                  IF (BC%II-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                     Z_TEMP(0,1,1) = RHO_H_S_P(BC%II-2,BC%JJ,BC%KK)
+                  ELSE
+                     Z_TEMP(0,1,1) = RHO_H_S_P(BC%II-3,BC%JJ,BC%KK)
+                  ENDIF
+                  U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+                  FX_H_S(BC%II-2,BC%JJ,BC%KK) = F_TEMP(1,1,1)
+               ENDIF
             ENDIF
          CASE( 2) OFF_WALL_SELECT_1
-            IF ((VV(BC%II,BC%JJ+1,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
-               Z_TEMP(1,0:2,1) = (/RHO_H_S_P(BC%II,BC%JJ+1,BC%KK),RHO_H_S_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
-               U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
-               CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
-               FY_H_S(BC%II,BC%JJ+1,BC%KK) = F_TEMP(1,1,1)
+            IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
+               IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER .AND. WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
+                  IF (BC%JJ+2>=JBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                     Q_FAR = RHO_H_S_P(BC%II,BC%JJ+2,BC%KK)
+                  ELSE
+                     Q_FAR = RHO_H_S_P(BC%II,BC%JJ+3,BC%KK)
+                  ENDIF
+                  IF (VV(BC%II,BC%JJ+1,BC%KK)>0._EB) THEN
+                     FY_H_S(BC%II,BC%JJ+1,BC%KK) = SCALAR_FACE_VALUE( &
+                        RHO_H_S_P(BC%II,BC%JJ+1,BC%KK),RHO_H_S_P(BC%II,BC%JJ+1,BC%KK), &
+                        RHO_H_S_P(BC%II,BC%JJ+2,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                  ELSEIF (VV(BC%II,BC%JJ+1,BC%KK)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                     FY_H_S(BC%II,BC%JJ+1,BC%KK) = SCALAR_FACE_VALUE( &
+                        Q_FAR,RHO_H_S_P(BC%II,BC%JJ+2,BC%KK), &
+                        RHO_H_S_P(BC%II,BC%JJ+1,BC%KK),RHO_H_S_P(BC%II,BC%JJ+1,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                  ENDIF
+               ELSEIF (I_FLUX_LIMITER/=FOURTH_ORDER_PLUME_LIMITER .AND. VV(BC%II,BC%JJ+1,BC%KK)>0._EB) THEN
+                  Z_TEMP(1,0:2,1) = (/RHO_H_S_P(BC%II,BC%JJ+1,BC%KK),RHO_H_S_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
+                  IF (BC%JJ+2>=JBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                     Z_TEMP(1,3,1) = RHO_H_S_P(BC%II,BC%JJ+2,BC%KK)
+                  ELSE
+                     Z_TEMP(1,3,1) = RHO_H_S_P(BC%II,BC%JJ+3,BC%KK)
+                  ENDIF
+                  U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
+                  FY_H_S(BC%II,BC%JJ+1,BC%KK) = F_TEMP(1,1,1)
+               ENDIF
             ENDIF
          CASE(-2) OFF_WALL_SELECT_1
-            IF ((VV(BC%II,BC%JJ-2,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
-               Z_TEMP(1,1:3,1) = (/RHO_H_S_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_H_S_P(BC%II,BC%JJ-1,BC%KK)/)
-               U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
-               CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
-               FY_H_S(BC%II,BC%JJ-2,BC%KK) = F_TEMP(1,1,1)
+            IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
+               IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER .AND. WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
+                  IF (BC%JJ-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                     Q_FAR = RHO_H_S_P(BC%II,BC%JJ-2,BC%KK)
+                  ELSE
+                     Q_FAR = RHO_H_S_P(BC%II,BC%JJ-3,BC%KK)
+                  ENDIF
+                  IF (VV(BC%II,BC%JJ-2,BC%KK)<0._EB) THEN
+                     FY_H_S(BC%II,BC%JJ-2,BC%KK) = SCALAR_FACE_VALUE( &
+                        RHO_H_S_P(BC%II,BC%JJ-1,BC%KK),RHO_H_S_P(BC%II,BC%JJ-1,BC%KK), &
+                        RHO_H_S_P(BC%II,BC%JJ-2,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                  ELSEIF (VV(BC%II,BC%JJ-2,BC%KK)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                     FY_H_S(BC%II,BC%JJ-2,BC%KK) = SCALAR_FACE_VALUE( &
+                        Q_FAR,RHO_H_S_P(BC%II,BC%JJ-2,BC%KK), &
+                        RHO_H_S_P(BC%II,BC%JJ-1,BC%KK),RHO_H_S_P(BC%II,BC%JJ-1,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                  ENDIF
+               ELSEIF (I_FLUX_LIMITER/=FOURTH_ORDER_PLUME_LIMITER .AND. VV(BC%II,BC%JJ-2,BC%KK)<0._EB) THEN
+                  Z_TEMP(1,1:3,1) = (/RHO_H_S_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_H_S_P(BC%II,BC%JJ-1,BC%KK)/)
+                  IF (BC%JJ-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                     Z_TEMP(1,0,1) = RHO_H_S_P(BC%II,BC%JJ-2,BC%KK)
+                  ELSE
+                     Z_TEMP(1,0,1) = RHO_H_S_P(BC%II,BC%JJ-3,BC%KK)
+                  ENDIF
+                  U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
+                  FY_H_S(BC%II,BC%JJ-2,BC%KK) = F_TEMP(1,1,1)
+               ENDIF
             ENDIF
          CASE( 3) OFF_WALL_SELECT_1
-            IF ((WW(BC%II,BC%JJ,BC%KK+1)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
-               Z_TEMP(1,1,0:2) = (/RHO_H_S_P(BC%II,BC%JJ,BC%KK+1),RHO_H_S_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
-               U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
-               CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
-               FZ_H_S(BC%II,BC%JJ,BC%KK+1) = F_TEMP(1,1,1)
+            IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
+               IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER .AND. WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
+                  IF (BC%KK+2>=KBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                     Q_FAR = RHO_H_S_P(BC%II,BC%JJ,BC%KK+2)
+                  ELSE
+                     Q_FAR = RHO_H_S_P(BC%II,BC%JJ,BC%KK+3)
+                  ENDIF
+                  IF (WW(BC%II,BC%JJ,BC%KK+1)>0._EB) THEN
+                     FZ_H_S(BC%II,BC%JJ,BC%KK+1) = SCALAR_FACE_VALUE( &
+                        RHO_H_S_P(BC%II,BC%JJ,BC%KK+1),RHO_H_S_P(BC%II,BC%JJ,BC%KK+1), &
+                        RHO_H_S_P(BC%II,BC%JJ,BC%KK+2),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                  ELSEIF (WW(BC%II,BC%JJ,BC%KK+1)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                     FZ_H_S(BC%II,BC%JJ,BC%KK+1) = SCALAR_FACE_VALUE( &
+                        Q_FAR,RHO_H_S_P(BC%II,BC%JJ,BC%KK+2), &
+                        RHO_H_S_P(BC%II,BC%JJ,BC%KK+1),RHO_H_S_P(BC%II,BC%JJ,BC%KK+1),FOURTH_ORDER_PLUME_LIMITER)
+                  ENDIF
+               ELSEIF (I_FLUX_LIMITER/=FOURTH_ORDER_PLUME_LIMITER .AND. WW(BC%II,BC%JJ,BC%KK+1)>0._EB) THEN
+                  Z_TEMP(1,1,0:2) = (/RHO_H_S_P(BC%II,BC%JJ,BC%KK+1),RHO_H_S_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
+                  IF (BC%KK+2>=KBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                     Z_TEMP(1,1,3) = RHO_H_S_P(BC%II,BC%JJ,BC%KK+2)
+                  ELSE
+                     Z_TEMP(1,1,3) = RHO_H_S_P(BC%II,BC%JJ,BC%KK+3)
+                  ENDIF
+                  U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
+                  FZ_H_S(BC%II,BC%JJ,BC%KK+1) = F_TEMP(1,1,1)
+               ENDIF
             ENDIF
          CASE(-3) OFF_WALL_SELECT_1
-            IF ((WW(BC%II,BC%JJ,BC%KK-2)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
-               Z_TEMP(1,1,1:3) = (/RHO_H_S_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_H_S_P(BC%II,BC%JJ,BC%KK-1)/)
-               U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
-               CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
-               FZ_H_S(BC%II,BC%JJ,BC%KK-2) = F_TEMP(1,1,1)
+            IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
+               IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER .AND. WC%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY) THEN
+                  IF (BC%KK-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                     Q_FAR = RHO_H_S_P(BC%II,BC%JJ,BC%KK-2)
+                  ELSE
+                     Q_FAR = RHO_H_S_P(BC%II,BC%JJ,BC%KK-3)
+                  ENDIF
+                  IF (WW(BC%II,BC%JJ,BC%KK-2)<0._EB) THEN
+                     FZ_H_S(BC%II,BC%JJ,BC%KK-2) = SCALAR_FACE_VALUE( &
+                        RHO_H_S_P(BC%II,BC%JJ,BC%KK-1),RHO_H_S_P(BC%II,BC%JJ,BC%KK-1), &
+                        RHO_H_S_P(BC%II,BC%JJ,BC%KK-2),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                  ELSEIF (WW(BC%II,BC%JJ,BC%KK-2)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                     FZ_H_S(BC%II,BC%JJ,BC%KK-2) = SCALAR_FACE_VALUE( &
+                        Q_FAR,RHO_H_S_P(BC%II,BC%JJ,BC%KK-2), &
+                        RHO_H_S_P(BC%II,BC%JJ,BC%KK-1),RHO_H_S_P(BC%II,BC%JJ,BC%KK-1),FOURTH_ORDER_PLUME_LIMITER)
+                  ENDIF
+               ELSEIF (I_FLUX_LIMITER/=FOURTH_ORDER_PLUME_LIMITER .AND. WW(BC%II,BC%JJ,BC%KK-2)<0._EB) THEN
+                  Z_TEMP(1,1,1:3) = (/RHO_H_S_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_H_S_P(BC%II,BC%JJ,BC%KK-1)/)
+                  IF (BC%KK-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                     Z_TEMP(1,1,0) = RHO_H_S_P(BC%II,BC%JJ,BC%KK-2)
+                  ELSE
+                     Z_TEMP(1,1,0) = RHO_H_S_P(BC%II,BC%JJ,BC%KK-3)
+                  ENDIF
+                  U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
+                  FZ_H_S(BC%II,BC%JJ,BC%KK-2) = F_TEMP(1,1,1)
+               ENDIF
             ENDIF
       END SELECT OFF_WALL_SELECT_1
 
@@ -1076,12 +1213,12 @@ END SUBROUTINE ENTHALPY_ADVECTION_NEW
 
 SUBROUTINE SPECIES_ADVECTION_PART_1_NEW
 
-USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
+USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE,SCALAR_FACE_VALUE
 USE PHYSICAL_FUNCTIONS, ONLY: GET_MOLECULAR_WEIGHT
 ! INTEGER, INTENT(IN) :: N
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHO_Z_P,RHO_RMW,FX_P,FY_P,FZ_P
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: FX_ZZ,FY_ZZ,FZ_ZZ
-REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES),MW_G
+REAL(EB) :: ZZ_GET(1:N_TRACKED_SPECIES),MW_G,Q_FAR
 REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
 REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
 REAL(EB), POINTER, DIMENSION(:,:,:) :: F_TEMP,U_TEMP,Z_TEMP
@@ -1118,7 +1255,10 @@ SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
    CALL GET_SCALAR_FACE_VALUE(VV,RHO_Z_P,FY_P,1,IBAR,0,JBAR,1,KBAR,2,I_FLUX_LIMITER)
    CALL GET_SCALAR_FACE_VALUE(WW,RHO_Z_P,FZ_P,1,IBAR,1,JBAR,0,KBAR,3,I_FLUX_LIMITER)
 
-   !$OMP PARALLEL PRIVATE(IW,WC,BC,B1,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK)
+   !$OMP PARALLEL PRIVATE(IW,WC,BC,B1,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK,Q_FAR)
+   U_WORK = 0._EB
+   F_WORK = 0._EB
+   Z_WORK = 0._EB
    U_TEMP => U_WORK
    F_TEMP => F_WORK
    Z_TEMP => Z_WORK
@@ -1138,49 +1278,181 @@ SPECIES_LOOP: DO N=1,N_TOTAL_SCALARS
                !      ghost          FX/UU(II+1)
                ! ///   II   ///  II+1  |  II+2  | ...
                !                       ^ WALL_INDEX(II+1,+1)
-               IF ((UU(BC%II+1,BC%JJ,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
-                  Z_TEMP(0:2,1,1) = (/RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
-                  U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
-                  FX_ZZ(BC%II+1,BC%JJ,BC%KK,N) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%II+2>=IBAR .OR. IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                        Q_FAR = RHO_Z_P(BC%II+2,BC%JJ,BC%KK)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II+3,BC%JJ,BC%KK)
+                     ENDIF
+                     IF (UU(BC%II+1,BC%JJ,BC%KK)>0._EB) THEN
+                        FX_ZZ(BC%II+1,BC%JJ,BC%KK,N) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1,BC%JJ,BC%KK), &
+                           RHO_Z_P(BC%II+2,BC%JJ,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (UU(BC%II+1,BC%JJ,BC%KK)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                        FX_ZZ(BC%II+1,BC%JJ,BC%KK,N) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II+2,BC%JJ,BC%KK), &
+                           RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1,BC%JJ,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (UU(BC%II+1,BC%JJ,BC%KK)>0._EB) THEN
+                     Z_TEMP(0:2,1,1) = (/RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
+                     IF (BC%II+2>=IBAR .OR. IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                        Z_TEMP(3,1,1) = RHO_Z_P(BC%II+2,BC%JJ,BC%KK)
+                     ELSE
+                        Z_TEMP(3,1,1) = RHO_Z_P(BC%II+3,BC%JJ,BC%KK)
+                     ENDIF
+                     U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+                     FX_ZZ(BC%II+1,BC%JJ,BC%KK,N) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE(-1) OFF_WALL_SELECT_2
                !            FX/UU(II-2)     ghost
                ! ... |  II-2  |  II-1  ///   II   ///
                !              ^ WALL_INDEX(II-1,-1)
-               IF ((UU(BC%II-2,BC%JJ,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
-                  Z_TEMP(1:3,1,1) = (/RHO_Z_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK)/)
-                  U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
-                  FX_ZZ(BC%II-2,BC%JJ,BC%KK,N) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%II-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                        Q_FAR = RHO_Z_P(BC%II-2,BC%JJ,BC%KK)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II-3,BC%JJ,BC%KK)
+                     ENDIF
+                     IF (UU(BC%II-2,BC%JJ,BC%KK)<0._EB) THEN
+                        FX_ZZ(BC%II-2,BC%JJ,BC%KK,N) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK), &
+                           RHO_Z_P(BC%II-2,BC%JJ,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (UU(BC%II-2,BC%JJ,BC%KK)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                        FX_ZZ(BC%II-2,BC%JJ,BC%KK,N) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II-2,BC%JJ,BC%KK), &
+                           RHO_Z_P(BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (UU(BC%II-2,BC%JJ,BC%KK)<0._EB) THEN
+                     Z_TEMP(1:3,1,1) = (/RHO_Z_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK)/)
+                     IF (BC%II-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                        Z_TEMP(0,1,1) = RHO_Z_P(BC%II-2,BC%JJ,BC%KK)
+                     ELSE
+                        Z_TEMP(0,1,1) = RHO_Z_P(BC%II-3,BC%JJ,BC%KK)
+                     ENDIF
+                     U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+                     FX_ZZ(BC%II-2,BC%JJ,BC%KK,N) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE( 2) OFF_WALL_SELECT_2
-               IF ((VV(BC%II,BC%JJ+1,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
-                  Z_TEMP(1,0:2,1) = (/RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
-                  U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
-                  FY_ZZ(BC%II,BC%JJ+1,BC%KK,N) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%JJ+2>=JBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ+2,BC%KK)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ+3,BC%KK)
+                     ENDIF
+                     IF (VV(BC%II,BC%JJ+1,BC%KK)>0._EB) THEN
+                        FY_ZZ(BC%II,BC%JJ+1,BC%KK,N) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1,BC%KK), &
+                           RHO_Z_P(BC%II,BC%JJ+2,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (VV(BC%II,BC%JJ+1,BC%KK)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                        FY_ZZ(BC%II,BC%JJ+1,BC%KK,N) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II,BC%JJ+2,BC%KK), &
+                           RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (VV(BC%II,BC%JJ+1,BC%KK)>0._EB) THEN
+                     Z_TEMP(1,0:2,1) = (/RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
+                     IF (BC%JJ+2>=JBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                        Z_TEMP(1,3,1) = RHO_Z_P(BC%II,BC%JJ+2,BC%KK)
+                     ELSE
+                        Z_TEMP(1,3,1) = RHO_Z_P(BC%II,BC%JJ+3,BC%KK)
+                     ENDIF
+                     U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
+                     FY_ZZ(BC%II,BC%JJ+1,BC%KK,N) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE(-2) OFF_WALL_SELECT_2
-               IF ((VV(BC%II,BC%JJ-2,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
-                  Z_TEMP(1,1:3,1) = (/RHO_Z_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK)/)
-                  U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
-                  FY_ZZ(BC%II,BC%JJ-2,BC%KK,N) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%JJ-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ-2,BC%KK)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ-3,BC%KK)
+                     ENDIF
+                     IF (VV(BC%II,BC%JJ-2,BC%KK)<0._EB) THEN
+                        FY_ZZ(BC%II,BC%JJ-2,BC%KK,N) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II,BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK), &
+                           RHO_Z_P(BC%II,BC%JJ-2,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (VV(BC%II,BC%JJ-2,BC%KK)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                        FY_ZZ(BC%II,BC%JJ-2,BC%KK,N) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II,BC%JJ-2,BC%KK), &
+                           RHO_Z_P(BC%II,BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (VV(BC%II,BC%JJ-2,BC%KK)<0._EB) THEN
+                     Z_TEMP(1,1:3,1) = (/RHO_Z_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK)/)
+                     IF (BC%JJ-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                        Z_TEMP(1,0,1) = RHO_Z_P(BC%II,BC%JJ-2,BC%KK)
+                     ELSE
+                        Z_TEMP(1,0,1) = RHO_Z_P(BC%II,BC%JJ-3,BC%KK)
+                     ENDIF
+                     U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
+                     FY_ZZ(BC%II,BC%JJ-2,BC%KK,N) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE( 3) OFF_WALL_SELECT_2
-               IF ((WW(BC%II,BC%JJ,BC%KK+1)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
-                  Z_TEMP(1,1,0:2) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
-                  U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
-                  FZ_ZZ(BC%II,BC%JJ,BC%KK+1,N) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%KK+2>=KBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ,BC%KK+2)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ,BC%KK+3)
+                     ENDIF
+                     IF (WW(BC%II,BC%JJ,BC%KK+1)>0._EB) THEN
+                        FZ_ZZ(BC%II,BC%JJ,BC%KK+1,N) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1), &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK+2),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (WW(BC%II,BC%JJ,BC%KK+1)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                        FZ_ZZ(BC%II,BC%JJ,BC%KK+1,N) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II,BC%JJ,BC%KK+2), &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (WW(BC%II,BC%JJ,BC%KK+1)>0._EB) THEN
+                     Z_TEMP(1,1,0:2) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
+                     IF (BC%KK+2>=KBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                        Z_TEMP(1,1,3) = RHO_Z_P(BC%II,BC%JJ,BC%KK+2)
+                     ELSE
+                        Z_TEMP(1,1,3) = RHO_Z_P(BC%II,BC%JJ,BC%KK+3)
+                     ENDIF
+                     U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
+                     FZ_ZZ(BC%II,BC%JJ,BC%KK+1,N) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE(-3) OFF_WALL_SELECT_2
-               IF ((WW(BC%II,BC%JJ,BC%KK-2)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
-                  Z_TEMP(1,1,1:3) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1)/)
-                  U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
-                  FZ_ZZ(BC%II,BC%JJ,BC%KK-2,N) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%KK-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ,BC%KK-2)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ,BC%KK-3)
+                     ENDIF
+                     IF (WW(BC%II,BC%JJ,BC%KK-2)<0._EB) THEN
+                        FZ_ZZ(BC%II,BC%JJ,BC%KK-2,N) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1), &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK-2),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (WW(BC%II,BC%JJ,BC%KK-2)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                        FZ_ZZ(BC%II,BC%JJ,BC%KK-2,N) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II,BC%JJ,BC%KK-2), &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (WW(BC%II,BC%JJ,BC%KK-2)<0._EB) THEN
+                     Z_TEMP(1,1,1:3) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1)/)
+                     IF (BC%KK-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                        Z_TEMP(1,1,0) = RHO_Z_P(BC%II,BC%JJ,BC%KK-2)
+                     ELSE
+                        Z_TEMP(1,1,0) = RHO_Z_P(BC%II,BC%JJ,BC%KK-3)
+                     ENDIF
+                     U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
+                     FZ_ZZ(BC%II,BC%JJ,BC%KK-2,N) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
          END SELECT OFF_WALL_SELECT_2
 
@@ -1217,7 +1489,10 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
    CALL GET_SCALAR_FACE_VALUE(VV,RHO_RMW,FY_P,1,IBAR,0,JBAR,1,KBAR,2,I_FLUX_LIMITER)
    CALL GET_SCALAR_FACE_VALUE(WW,RHO_RMW,FZ_P,1,IBAR,1,JBAR,0,KBAR,3,I_FLUX_LIMITER)
 
-   !$OMP PARALLEL PRIVATE(IW,WC,BC,B1,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK,ZZ_GET)
+   !$OMP PARALLEL PRIVATE(IW,WC,BC,B1,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK,ZZ_GET,Q_FAR)
+   U_WORK = 0._EB
+   F_WORK = 0._EB
+   Z_WORK = 0._EB
    U_TEMP => U_WORK
    F_TEMP => F_WORK
    Z_TEMP => Z_WORK
@@ -1237,49 +1512,181 @@ FACE_CORRECTION_IF: IF (FLUX_LIMITER_MW_CORRECTION) THEN
                !      ghost          FX/UU(II+1)
                ! ///   II   ///  II+1  |  II+2  | ...
                !                       ^ WALL_INDEX(II+1,+1)
-               IF ((UU(BC%II+1,BC%JJ,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
-                  Z_TEMP(0:2,1,1) = (/RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
-                  U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
-                  FX_ZZ(BC%II+1,BC%JJ,BC%KK,0) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II+1,BC%JJ,BC%KK))%WALL_INDEX(+1)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%II+2>=IBAR .OR. IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                        Q_FAR = RHO_Z_P(BC%II+2,BC%JJ,BC%KK)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II+3,BC%JJ,BC%KK)
+                     ENDIF
+                     IF (UU(BC%II+1,BC%JJ,BC%KK)>0._EB) THEN
+                        FX_ZZ(BC%II+1,BC%JJ,BC%KK,0) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1,BC%JJ,BC%KK), &
+                           RHO_Z_P(BC%II+2,BC%JJ,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (UU(BC%II+1,BC%JJ,BC%KK)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                        FX_ZZ(BC%II+1,BC%JJ,BC%KK,0) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II+2,BC%JJ,BC%KK), &
+                           RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1,BC%JJ,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (UU(BC%II+1,BC%JJ,BC%KK)>0._EB) THEN
+                     Z_TEMP(0:2,1,1) = (/RHO_Z_P(BC%II+1,BC%JJ,BC%KK),RHO_Z_P(BC%II+1:BC%II+2,BC%JJ,BC%KK)/)
+                     IF (BC%II+2>=IBAR .OR. IS_CLOSED_WALL_FACE(BC%II+2,BC%JJ,BC%KK,+1)) THEN
+                        Z_TEMP(3,1,1) = RHO_Z_P(BC%II+2,BC%JJ,BC%KK)
+                     ELSE
+                        Z_TEMP(3,1,1) = RHO_Z_P(BC%II+3,BC%JJ,BC%KK)
+                     ENDIF
+                     U_TEMP(1,1,1) = UU(BC%II+1,BC%JJ,BC%KK)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+                     FX_ZZ(BC%II+1,BC%JJ,BC%KK,0) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE(-1) OFF_WALL_SELECT_3
                !            FX/UU(II-2)     ghost
                ! ... |  II-2  |  II-1  ///   II   ///
                !              ^ WALL_INDEX(II-1,-1)
-               IF ((UU(BC%II-2,BC%JJ,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
-                  Z_TEMP(1:3,1,1) = (/RHO_Z_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK)/)
-                  U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
-                  FX_ZZ(BC%II-2,BC%JJ,BC%KK,0) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II-1,BC%JJ,BC%KK))%WALL_INDEX(-1)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%II-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                        Q_FAR = RHO_Z_P(BC%II-2,BC%JJ,BC%KK)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II-3,BC%JJ,BC%KK)
+                     ENDIF
+                     IF (UU(BC%II-2,BC%JJ,BC%KK)<0._EB) THEN
+                        FX_ZZ(BC%II-2,BC%JJ,BC%KK,0) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK), &
+                           RHO_Z_P(BC%II-2,BC%JJ,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (UU(BC%II-2,BC%JJ,BC%KK)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                        FX_ZZ(BC%II-2,BC%JJ,BC%KK,0) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II-2,BC%JJ,BC%KK), &
+                           RHO_Z_P(BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (UU(BC%II-2,BC%JJ,BC%KK)<0._EB) THEN
+                     Z_TEMP(1:3,1,1) = (/RHO_Z_P(BC%II-2:BC%II-1,BC%JJ,BC%KK),RHO_Z_P(BC%II-1,BC%JJ,BC%KK)/)
+                     IF (BC%II-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II-2,BC%JJ,BC%KK,-1)) THEN
+                        Z_TEMP(0,1,1) = RHO_Z_P(BC%II-2,BC%JJ,BC%KK)
+                     ELSE
+                        Z_TEMP(0,1,1) = RHO_Z_P(BC%II-3,BC%JJ,BC%KK)
+                     ENDIF
+                     U_TEMP(1,1,1) = UU(BC%II-2,BC%JJ,BC%KK)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+                     FX_ZZ(BC%II-2,BC%JJ,BC%KK,0) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE( 2) OFF_WALL_SELECT_3
-               IF ((VV(BC%II,BC%JJ+1,BC%KK)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
-                  Z_TEMP(1,0:2,1) = (/RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
-                  U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
-                  FY_ZZ(BC%II,BC%JJ+1,BC%KK,0) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ+1,BC%KK))%WALL_INDEX(+2)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%JJ+2>=JBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ+2,BC%KK)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ+3,BC%KK)
+                     ENDIF
+                     IF (VV(BC%II,BC%JJ+1,BC%KK)>0._EB) THEN
+                        FY_ZZ(BC%II,BC%JJ+1,BC%KK,0) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1,BC%KK), &
+                           RHO_Z_P(BC%II,BC%JJ+2,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (VV(BC%II,BC%JJ+1,BC%KK)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                        FY_ZZ(BC%II,BC%JJ+1,BC%KK,0) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II,BC%JJ+2,BC%KK), &
+                           RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (VV(BC%II,BC%JJ+1,BC%KK)>0._EB) THEN
+                     Z_TEMP(1,0:2,1) = (/RHO_Z_P(BC%II,BC%JJ+1,BC%KK),RHO_Z_P(BC%II,BC%JJ+1:BC%JJ+2,BC%KK)/)
+                     IF (BC%JJ+2>=JBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ+2,BC%KK,+2)) THEN
+                        Z_TEMP(1,3,1) = RHO_Z_P(BC%II,BC%JJ+2,BC%KK)
+                     ELSE
+                        Z_TEMP(1,3,1) = RHO_Z_P(BC%II,BC%JJ+3,BC%KK)
+                     ENDIF
+                     U_TEMP(1,1,1) = VV(BC%II,BC%JJ+1,BC%KK)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
+                     FY_ZZ(BC%II,BC%JJ+1,BC%KK,0) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE(-2) OFF_WALL_SELECT_3
-               IF ((VV(BC%II,BC%JJ-2,BC%KK)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
-                  Z_TEMP(1,1:3,1) = (/RHO_Z_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK)/)
-                  U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
-                  FY_ZZ(BC%II,BC%JJ-2,BC%KK,0) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ-1,BC%KK))%WALL_INDEX(-2)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%JJ-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ-2,BC%KK)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ-3,BC%KK)
+                     ENDIF
+                     IF (VV(BC%II,BC%JJ-2,BC%KK)<0._EB) THEN
+                        FY_ZZ(BC%II,BC%JJ-2,BC%KK,0) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II,BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK), &
+                           RHO_Z_P(BC%II,BC%JJ-2,BC%KK),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (VV(BC%II,BC%JJ-2,BC%KK)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                        FY_ZZ(BC%II,BC%JJ-2,BC%KK,0) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II,BC%JJ-2,BC%KK), &
+                           RHO_Z_P(BC%II,BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (VV(BC%II,BC%JJ-2,BC%KK)<0._EB) THEN
+                     Z_TEMP(1,1:3,1) = (/RHO_Z_P(BC%II,BC%JJ-2:BC%JJ-1,BC%KK),RHO_Z_P(BC%II,BC%JJ-1,BC%KK)/)
+                     IF (BC%JJ-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ-2,BC%KK,-2)) THEN
+                        Z_TEMP(1,0,1) = RHO_Z_P(BC%II,BC%JJ-2,BC%KK)
+                     ELSE
+                        Z_TEMP(1,0,1) = RHO_Z_P(BC%II,BC%JJ-3,BC%KK)
+                     ENDIF
+                     U_TEMP(1,1,1) = VV(BC%II,BC%JJ-2,BC%KK)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
+                     FY_ZZ(BC%II,BC%JJ-2,BC%KK,0) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE( 3) OFF_WALL_SELECT_3
-               IF ((WW(BC%II,BC%JJ,BC%KK+1)>0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
-                  Z_TEMP(1,1,0:2) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
-                  U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
-                  FZ_ZZ(BC%II,BC%JJ,BC%KK+1,0) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK+1))%WALL_INDEX(+3)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%KK+2>=KBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ,BC%KK+2)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ,BC%KK+3)
+                     ENDIF
+                     IF (WW(BC%II,BC%JJ,BC%KK+1)>0._EB) THEN
+                        FZ_ZZ(BC%II,BC%JJ,BC%KK+1,0) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1), &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK+2),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (WW(BC%II,BC%JJ,BC%KK+1)<=0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                        FZ_ZZ(BC%II,BC%JJ,BC%KK+1,0) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II,BC%JJ,BC%KK+2), &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (WW(BC%II,BC%JJ,BC%KK+1)>0._EB) THEN
+                     Z_TEMP(1,1,0:2) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK+1),RHO_Z_P(BC%II,BC%JJ,BC%KK+1:BC%KK+2)/)
+                     IF (BC%KK+2>=KBAR .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK+2,+3)) THEN
+                        Z_TEMP(1,1,3) = RHO_Z_P(BC%II,BC%JJ,BC%KK+2)
+                     ELSE
+                        Z_TEMP(1,1,3) = RHO_Z_P(BC%II,BC%JJ,BC%KK+3)
+                     ENDIF
+                     U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK+1)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
+                     FZ_ZZ(BC%II,BC%JJ,BC%KK+1,0) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
             CASE(-3) OFF_WALL_SELECT_3
-               IF ((WW(BC%II,BC%JJ,BC%KK-2)<0._EB) .AND. .NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
-                  Z_TEMP(1,1,1:3) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1)/)
-                  U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
-                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
-                  FZ_ZZ(BC%II,BC%JJ,BC%KK-2,0) = F_TEMP(1,1,1)
+               IF (.NOT.(CELL(CELL_INDEX(BC%II,BC%JJ,BC%KK-1))%WALL_INDEX(-3)>0)) THEN
+                  IF (I_FLUX_LIMITER==FOURTH_ORDER_PLUME_LIMITER) THEN
+                     IF (BC%KK-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ,BC%KK-2)
+                     ELSE
+                        Q_FAR = RHO_Z_P(BC%II,BC%JJ,BC%KK-3)
+                     ENDIF
+                     IF (WW(BC%II,BC%JJ,BC%KK-2)<0._EB) THEN
+                        FZ_ZZ(BC%II,BC%JJ,BC%KK-2,0) = SCALAR_FACE_VALUE( &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1), &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK-2),Q_FAR,FOURTH_ORDER_PLUME_LIMITER)
+                     ELSEIF (WW(BC%II,BC%JJ,BC%KK-2)>0._EB .AND. .NOT.IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                        FZ_ZZ(BC%II,BC%JJ,BC%KK-2,0) = SCALAR_FACE_VALUE( &
+                           Q_FAR,RHO_Z_P(BC%II,BC%JJ,BC%KK-2), &
+                           RHO_Z_P(BC%II,BC%JJ,BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1),FOURTH_ORDER_PLUME_LIMITER)
+                     ENDIF
+                  ELSEIF (WW(BC%II,BC%JJ,BC%KK-2)<0._EB) THEN
+                     Z_TEMP(1,1,1:3) = (/RHO_Z_P(BC%II,BC%JJ,BC%KK-2:BC%KK-1),RHO_Z_P(BC%II,BC%JJ,BC%KK-1)/)
+                     IF (BC%KK-2<=1 .OR. IS_CLOSED_WALL_FACE(BC%II,BC%JJ,BC%KK-2,-3)) THEN
+                        Z_TEMP(1,1,0) = RHO_Z_P(BC%II,BC%JJ,BC%KK-2)
+                     ELSE
+                        Z_TEMP(1,1,0) = RHO_Z_P(BC%II,BC%JJ,BC%KK-3)
+                     ENDIF
+                     U_TEMP(1,1,1) = WW(BC%II,BC%JJ,BC%KK-2)
+                     CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
+                     FZ_ZZ(BC%II,BC%JJ,BC%KK-2,0) = F_TEMP(1,1,1)
+                  ENDIF
                ENDIF
          END SELECT OFF_WALL_SELECT_3
 
@@ -1827,6 +2234,26 @@ ENDDO
 
 T_USED(2)=T_USED(2)+CURRENT_TIME()-TNOW
 END SUBROUTINE CHECK_DIVERGENCE
+
+
+!> \brief Return .TRUE. if gas cell (I_C,J_C,K_C) has a closed wall on face IOR_C
+
+LOGICAL FUNCTION IS_CLOSED_WALL_FACE(I_C,J_C,K_C,IOR_C)
+INTEGER, INTENT(IN) :: I_C,J_C,K_C,IOR_C
+INTEGER :: IC_C,IW_C
+
+IS_CLOSED_WALL_FACE = .FALSE.
+IF (I_C<1 .OR. I_C>IBAR .OR. J_C<1 .OR. J_C>JBAR .OR. K_C<1 .OR. K_C>KBAR) RETURN
+IC_C = CELL_INDEX(I_C,J_C,K_C)
+IF (IC_C<=0) RETURN
+IW_C = CELL(IC_C)%WALL_INDEX(IOR_C)
+IF (IW_C>0) THEN
+   IF (WALL(IW_C)%BOUNDARY_TYPE/=NULL_BOUNDARY .AND. &
+       WALL(IW_C)%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY .AND. &
+       WALL(IW_C)%BOUNDARY_TYPE/=OPEN_BOUNDARY) IS_CLOSED_WALL_FACE = .TRUE.
+ENDIF
+
+END FUNCTION IS_CLOSED_WALL_FACE
 
 
 END MODULE DIVG

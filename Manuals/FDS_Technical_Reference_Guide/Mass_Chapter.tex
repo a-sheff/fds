@@ -121,6 +121,13 @@ For CHARM, the face value is given by~\cite{Kempf:2003}
 
 In practice, we set $r=0$ initially and only compute $r$ if the denominator is not zero.  Note that for $\delta \phi_{loc}=0$, it does not matter which limiter is used: all the limiters yield the same scalar face value.  For CHARM, we set both $r=0$ and $B=0$ initially and only compute $B$ if $r>0$ (this requires data variations to have the same sign). Otherwise, CHARM reduces to Godunov's scheme.
 
+As an opt-in beta alternative (\ct{FLUX_LIMITER='FOURTH_ORDER_PLUME'}), FDS provides a four-point $(A,B,C,D)$ scale-invariant, extremum- and positivity-preserving limiter that blends upwind/downwind differences $(\Delta_-, \Delta_0, \Delta_+)$ normalized by $S = \max(|\Delta_-|, |\Delta_0|, |\Delta_+|)$:
+\be
+\psi_n = \mathrm{minmod}\!\left(\mathrm{minmod}\!\left(c_{\rm up}\tilde{\Delta}_-,\;\tilde{\Delta}_0 + c_{\rm mm}\mathrm{minmod}(\tilde{\Delta}_0,\tilde{\Delta}_+)\right),\;\tilde{\Delta}_0\left[c_0 - \tanh\!\left(\mathrm{clip}\!\left(c_1 \tilde{\Delta}_+/\tilde{\Delta}_0 - c_2, -25, 25\right)\right)\right] - c_{\rm d}(\tilde{\Delta}_- + \tilde{\Delta}_+)\right),
+\ee
+with $c_{\rm up}=1.221$, $c_{\rm mm}=0.22$, $c_0=1.52384159$, $c_1=4.75$, $c_2=1.86$, and $c_{\rm d}=0.015$, returning $\phi_f = B + S\psi_n$.
+Off-wall stencils guard closed walls and mesh boundaries strictly inside $1 \le i \le \mathrm{IBAR}$ (and analogously in $y$ and $z$) to prevent out-of-bounds ghost reads.
+
 The Central Difference and Godunov limiters are included for completeness, debugging, and educational purposes.  These schemes have little utility for typical FDS applications.
 
 \subsubsection{Dealing with Variable Molecular Weights}

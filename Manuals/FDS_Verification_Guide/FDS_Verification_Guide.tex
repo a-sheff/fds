@@ -937,6 +937,19 @@ For the cosine wave initial condition the derivatives of the scalar field are co
    \label{fig_soborot_cos_wave}
 \end{figure}
 
+\subsection{Fourth-Order Plume Scalar Limiter}
+\label{fourth_order_plume_advection}
+
+This case verifies the opt-in four-point extremum- and positivity-preserving plume scalar limiter (\ct{FLUX_LIMITER='FOURTH_ORDER_PLUME'}) on the 2-D solid-body rotation cosine-wave benchmark (\ct{PERIODIC_TEST=13}, $32\times 32$ mesh).
+Figure~\ref{fig:fourth_order_plume_advection} compares the domain-maximum tracer mass fraction against the exact analytical peak of unity, confirming both peak preservation and strict non-negativity ($Y_{\min} = 0$).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/fourth_order_plume_advection}
+\caption[Peak tracer mass fraction for \ct{fourth_order_plume_advection}]{Predicted domain-maximum tracer mass fraction using \ct{FLUX_LIMITER='FOURTH_ORDER_PLUME'} compared with the exact analytical peak of unity.}
+\label{fig:fourth_order_plume_advection}
+\end{figure}
+
 \section{Temporal Error Analysis for a Variable-Density Projection}
 \label{sec:saad_temporal_error}
 

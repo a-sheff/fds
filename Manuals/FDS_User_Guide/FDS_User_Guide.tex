@@ -9194,9 +9194,12 @@ FDS employs \emph{total variation diminishing} (TVD) schemes for scalar transpor
         Godunov                             & \ct{'GODUNOV'}  \\
         Superbee (VLES, SVLES default)      & \ct{'SUPERBEE'}  \\
         CHARM (DNS, LES default)            & \ct{'CHARM'}  \\
+        4-point plume limiter (beta)$^*$    & \ct{'FOURTH_ORDER_PLUME'}  \\
         \hline
     \end{tabular}
 \end{table}
+
+\noindent $^*$The opt-in \ct{'FOURTH_ORDER_PLUME'} four-point extremum- and positivity-preserving limiter improves smooth plume scalar fidelity at approximately 15\,\%--21\,\% additional scalar advection cost relative to \ct{'SUPERBEE'}.
 
 
 

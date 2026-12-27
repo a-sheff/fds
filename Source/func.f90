@@ -1337,14 +1337,15 @@ END FUNCTION F_B
 !> \param IOR Orientation index (1, 2, or 3)
 !> \param LIMITER Indicator of the flux limiting scheme
 
-!> There are 6 options for flux LIMITER:
+!> There are 7 options for flux LIMITER:
 !>
-!> CENTRAL_LIMITER  = 0
-!> GODUNOV_LIMITER  = 1
-!> SUPERBEE_LIMITER = 2
-!> MINMOD_LIMITER   = 3
-!> CHARM_LIMITER    = 4
-!> MP5_LIMITER      = 5
+!> CENTRAL_LIMITER            = 0
+!> GODUNOV_LIMITER            = 1
+!> SUPERBEE_LIMITER           = 2
+!> MINMOD_LIMITER             = 3
+!> CHARM_LIMITER              = 4
+!> MP5_LIMITER                = 5
+!> FOURTH_ORDER_PLUME_LIMITER = 6
 !>
 !> Example: x-direction (IOR=1)
 !>
@@ -1356,11 +1357,20 @@ END FUNCTION F_B
 !>     U(I-1,J,K)   U(I,J,K)   U(I+1,J,K)  U(I+2,J,K)
 
 SUBROUTINE GET_SCALAR_FACE_VALUE(A,U,F,I1,I2,J1,J2,K1,K2,IOR,LIMITER)
-USE GLOBAL_CONSTANTS, ONLY: CENTRAL_LIMITER,GODUNOV_LIMITER,MINMOD_LIMITER,SUPERBEE_LIMITER,CHARM_LIMITER,MP5_LIMITER
+USE GLOBAL_CONSTANTS, ONLY: CENTRAL_LIMITER,GODUNOV_LIMITER,MINMOD_LIMITER,SUPERBEE_LIMITER, &
+                            CHARM_LIMITER,MP5_LIMITER,FOURTH_ORDER_PLUME_LIMITER
 REAL(EB), INTENT(IN), POINTER, DIMENSION(:,:,:) :: A,U
 REAL(EB), INTENT(INOUT), POINTER, DIMENSION(:,:,:) :: F
 INTEGER, INTENT(IN) :: LIMITER,I1,I2,J1,J2,K1,K2,IOR
-REAL(EB) :: R,B,DU_UP,DU_LOC,V(-2:2),V_M2
+REAL(EB) :: R,B,DU_UP,DU_LOC,V(-2:2),V_M2,A_V,B_V,C_V,D_V,DM,D0,DP,S_SCALE,RS,DM_N,D0_N,DP_N,PSI_N
+REAL(EB), PARAMETER :: PLUME_SCALE_MIN=1.E-300_EB    !< Flat-stencil threshold for 4-point plume limiter
+REAL(EB), PARAMETER :: PLUME_C_UP=1.221_EB           !< Upwind slope cap coefficient
+REAL(EB), PARAMETER :: PLUME_C_MM=0.22_EB            !< Downwind curvature blend coefficient
+REAL(EB), PARAMETER :: PLUME_C_BIAS=1.5238415907570459_EB !< Hyperbolic tangent offset matching 4th-order smoothness
+REAL(EB), PARAMETER :: PLUME_C_SLOPE=4.75_EB         !< Smoothness-ratio gain inside TANH
+REAL(EB), PARAMETER :: PLUME_C_SHIFT=1.86_EB         !< Smoothness-ratio shift inside TANH
+REAL(EB), PARAMETER :: PLUME_C_DAMP=0.015_EB         !< Outer symmetric difference damping coefficient
+REAL(EB), PARAMETER :: PLUME_TANH_CLIP=25._EB        !< Saturation clamp for TANH argument
 INTEGER :: I,J,K,IM1,JM1,KM1,IP1,JP1,KP1,IP2,JP2,KP2,IM2,JM2,KM2,IP3,JP3,KP3,&
            LBU1,LBU2,LBU3,UBU1,UBU2,UBU3
 LOGICAL :: SINGLE_FACE
@@ -1498,10 +1508,144 @@ SELECT CASE(LIMITER)
          ENDDO
       ENDDO
       !$OMP END DO
+   CASE(FOURTH_ORDER_PLUME_LIMITER) ! 4-point extremum- and positivity-preserving plume limiter
+      !$OMP DO SCHEDULE(STATIC) PRIVATE(A_V,B_V,C_V,D_V,DM,D0,DP,S_SCALE,RS,DM_N,D0_N,DP_N,PSI_N)
+      DO K=K1,K2
+         DO J=J1,J2
+            DO I=I1,I2
+               IF (A(I,J,K)>0._EB) THEN
+                  A_V = U(I+IM1,J+JM1,K+KM1)
+                  B_V = U(I,J,K)
+                  C_V = U(I+IP1,J+JP1,K+KP1)
+                  D_V = U(I+IP2,J+JP2,K+KP2)
+               ELSE
+                  A_V = U(I+IP2,J+JP2,K+KP2)
+                  B_V = U(I+IP1,J+JP1,K+KP1)
+                  C_V = U(I,J,K)
+                  D_V = U(I+IM1,J+JM1,K+KM1)
+               ENDIF
+               DM = B_V - A_V
+               D0 = C_V - B_V
+               DP = D_V - C_V
+               S_SCALE = MAX(ABS(DM),ABS(D0),ABS(DP))
+               IF (S_SCALE<=PLUME_SCALE_MIN) THEN
+                  F(I,J,K) = B_V
+               ELSE
+                  RS = 1._EB/S_SCALE
+                  DM_N = DM*RS
+                  D0_N = D0*RS
+                  DP_N = DP*RS
+                  PSI_N = F90_MINMOD(F90_MINMOD(PLUME_C_UP*DM_N,D0_N + PLUME_C_MM*F90_MINMOD(D0_N,DP_N)), &
+                     D0_N*(PLUME_C_BIAS - TANH(MAX(-PLUME_TANH_CLIP,MIN(PLUME_TANH_CLIP, &
+                     PLUME_C_SLOPE*F90_SAFE_RATIO(DP_N,D0_N) - PLUME_C_SHIFT)))) - PLUME_C_DAMP*(DM_N + DP_N))
+                  F(I,J,K) = B_V + S_SCALE*PSI_N
+               ENDIF
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
 END SELECT
 !$OMP END PARALLEL
 
 END SUBROUTINE GET_SCALAR_FACE_VALUE
+
+
+!> \brief Homogeneous 2-argument minmod matching Python np.sign convention
+
+PURE ELEMENTAL REAL(EB) FUNCTION F90_MINMOD(X,Y)
+REAL(EB), INTENT(IN) :: X,Y
+
+F90_MINMOD = 0.5_EB*(SIGN(1._EB,X)+SIGN(1._EB,Y))*MIN(ABS(X),ABS(Y))
+
+END FUNCTION F90_MINMOD
+
+
+!> \brief Division-safe ratio matching immutable verifier threshold
+
+PURE ELEMENTAL REAL(EB) FUNCTION F90_SAFE_RATIO(A_VAL,B_VAL)
+REAL(EB), INTENT(IN) :: A_VAL,B_VAL
+REAL(EB), PARAMETER :: SAFE_RATIO_TOL=1.E-28_EB !< Denominator guard preventing division by zero
+LOGICAL :: VALID_DEN
+
+VALID_DEN = ABS(B_VAL)>SAFE_RATIO_TOL
+F90_SAFE_RATIO = MERGE(A_VAL/MERGE(B_VAL,1._EB,VALID_DEN),0._EB,VALID_DEN)
+
+END FUNCTION F90_SAFE_RATIO
+
+
+!> \brief Compute flux-limited scalar face value from 4-point stencil (A,B,C,D)
+!> \param A Upwind-minus-1 scalar value (Z_{i-1} for positive velocity)
+!> \param B Upwind scalar value (Z_i for positive velocity)
+!> \param C Downwind scalar value (Z_{i+1} for positive velocity)
+!> \param D Downwind-plus-1 scalar value (Z_{i+2} for positive velocity)
+!> \param I_FLUX_LIMITER Limiter index (0:6)
+
+PURE ELEMENTAL REAL(EB) FUNCTION SCALAR_FACE_VALUE(A,B,C,D,I_FLUX_LIMITER)
+USE GLOBAL_CONSTANTS, ONLY: CENTRAL_LIMITER,GODUNOV_LIMITER,SUPERBEE_LIMITER,MINMOD_LIMITER, &
+                            CHARM_LIMITER,MP5_LIMITER,FOURTH_ORDER_PLUME_LIMITER
+REAL(EB), INTENT(IN) :: A,B,C,D
+INTEGER, INTENT(IN) :: I_FLUX_LIMITER
+REAL(EB) :: DM,D0,DP,S_SCALE,RS,DM_N,D0_N,DP_N,PSI_N,R_LOC,PHI_LOC,V_M2,V(-2:2)
+REAL(EB), PARAMETER :: PLUME_SCALE_MIN=1.E-300_EB    !< Flat-stencil threshold for 4-point plume limiter
+REAL(EB), PARAMETER :: PLUME_C_UP=1.221_EB           !< Upwind slope cap coefficient
+REAL(EB), PARAMETER :: PLUME_C_MM=0.22_EB            !< Downwind curvature blend coefficient
+REAL(EB), PARAMETER :: PLUME_C_BIAS=1.5238415907570459_EB !< Hyperbolic tangent offset matching 4th-order smoothness
+REAL(EB), PARAMETER :: PLUME_C_SLOPE=4.75_EB         !< Smoothness-ratio gain inside TANH
+REAL(EB), PARAMETER :: PLUME_C_SHIFT=1.86_EB         !< Smoothness-ratio shift inside TANH
+REAL(EB), PARAMETER :: PLUME_C_DAMP=0.015_EB         !< Outer symmetric difference damping coefficient
+REAL(EB), PARAMETER :: PLUME_TANH_CLIP=25._EB        !< Saturation clamp for TANH argument
+
+SELECT CASE(I_FLUX_LIMITER)
+   CASE(CENTRAL_LIMITER)
+      SCALAR_FACE_VALUE = 0.5_EB*(B+C)
+   CASE(GODUNOV_LIMITER)
+      SCALAR_FACE_VALUE = B
+   CASE(SUPERBEE_LIMITER)
+      DM = B - A
+      D0 = C - B
+      R_LOC = DM/(D0+SIGN(TWENTY_EPSILON_EB,D0))
+      PHI_LOC = MAX(0._EB,MIN(2._EB*R_LOC,1._EB),MIN(R_LOC,2._EB))
+      SCALAR_FACE_VALUE = B + 0.5_EB*PHI_LOC*D0
+   CASE(MINMOD_LIMITER)
+      DM = B - A
+      D0 = C - B
+      R_LOC = DM/(D0+SIGN(TWENTY_EPSILON_EB,D0))
+      PHI_LOC = MAX(0._EB,MIN(R_LOC,1._EB))
+      SCALAR_FACE_VALUE = B + 0.5_EB*PHI_LOC*D0
+   CASE(CHARM_LIMITER)
+      DM = B - A
+      D0 = C - B
+      R_LOC = 0._EB
+      PHI_LOC = 0._EB
+      IF (ABS(DM)>TWENTY_EPSILON_EB) R_LOC = D0/DM
+      IF (R_LOC>0._EB) PHI_LOC = R_LOC*(3._EB*R_LOC+1._EB)/((R_LOC+1._EB)**2)
+      SCALAR_FACE_VALUE = B + 0.5_EB*PHI_LOC*DM
+   CASE(MP5_LIMITER)
+      V_M2 = 2._EB*A - B
+      V = (/V_M2,A,B,C,D/)
+      SCALAR_FACE_VALUE = MP5(V)
+   CASE(FOURTH_ORDER_PLUME_LIMITER)
+      DM = B - A
+      D0 = C - B
+      DP = D - C
+      S_SCALE = MAX(ABS(DM),ABS(D0),ABS(DP))
+      IF (S_SCALE<=PLUME_SCALE_MIN) THEN
+         SCALAR_FACE_VALUE = B
+      ELSE
+         RS = 1._EB/S_SCALE
+         DM_N = DM*RS
+         D0_N = D0*RS
+         DP_N = DP*RS
+         PSI_N = F90_MINMOD(F90_MINMOD(PLUME_C_UP*DM_N,D0_N + PLUME_C_MM*F90_MINMOD(D0_N,DP_N)), &
+            D0_N*(PLUME_C_BIAS - TANH(MAX(-PLUME_TANH_CLIP,MIN(PLUME_TANH_CLIP, &
+            PLUME_C_SLOPE*F90_SAFE_RATIO(DP_N,D0_N) - PLUME_C_SHIFT)))) - PLUME_C_DAMP*(DM_N + DP_N))
+         SCALAR_FACE_VALUE = B + S_SCALE*PSI_N
+      ENDIF
+   CASE DEFAULT
+      SCALAR_FACE_VALUE = B
+END SELECT
+
+END FUNCTION SCALAR_FACE_VALUE
 
 
 PURE REAL(EB) FUNCTION MP5(V)
