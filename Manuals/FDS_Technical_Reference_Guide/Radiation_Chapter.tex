@@ -414,6 +414,11 @@ the total number of angles is $N_{\Omega} = N_{\theta} \times
 N_{\phi}$. In addition, the angle of the vertical slice of the cylinder is
 chosen to be the same as $\delta\phi$.
 
+In three-dimensional Cartesian simulations (with or without random rotation), FDS supports $S_3$-symmetric conical Laguerre spherical quadratures (\ct{S3_QUADRATURE=T} on the \ct{RADI} line) for angle counts matching the built-in tables (32, 96, 104, 120, and 128 angles).
+Each octant stores $M = a + 3b + 6c$ ($a \in \{0,1\}$, $b,c \ge 0$) positive direction generators in $\mathbb{R}^3_{+++}$ mirrored identically across all eight octants ($N_{\Omega} = 8M$), guaranteeing exact octant separation (zero overhangs) and exact permutation symmetry across the $x$, $y$, and $z$ coordinate axes.
+Solid-angle weights $\delta\Omega^l$ are determined by exact conical Laguerre clipping on the unit octant sphere $\mathbb{S}^2_{+++}$, conserving both total solid angle ($\sum_l \delta\Omega^l = 4\pi$) and coordinate half-range projections ($\sum_{s_i > 0} s_i\,\delta\Omega^l = \pi$) to machine precision while keeping solid-angle area ratios bounded.
+For sub-cycled sweeps (\ct{ANGLE_INCREMENT} $= K$) without random rotation, directions are partitioned into $K$ octant-balanced zero-dipole colorings so each sub-step maintains balanced wall flux and negligible dipole bias.
+
 
 
 \subsection{Spatial Discretization}

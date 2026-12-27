@@ -3537,6 +3537,20 @@ The results with a fixed set of angles (left column of Fig.~\ref{fig_incident_he
 
 The results with random rotation (right column of Fig.~\ref{fig_incident_heat_flux}) use the default settings: the angle set is rotated at every radiation update, the incident heat flux is averaged over the 20 time steps, and the spatial differencing is \ct{EXPONENTIAL}, which reduces to \ct{DIAMOND} in this non-absorbing medium. The second-order differencing removes most of the spatial error found with the \ct{STEP} scheme, and the rotation removes the ray effect, which is stronger with the less diffusive differencing. As a result, the root-mean-square error is less than 1$\%$ at both resolutions with 1000 or more angles, approximately 1$\%$ with 300 angles, and up to 8$\%$ with 50 angles. By increasing the number of timesteps used for averaging, the errors for both the 300 and 50 angles can be reduced to below 1\%.
 
+\section{$S_3$ Conical Laguerre Quadrature}
+\label{s3_conical_quadrature}
+
+This case verifies the $S_3$-symmetric conical Laguerre spherical quadrature (\ct{S3_QUADRATURE=T}, \ct{NUMBER_RADIATION_ANGLES=104}, \ct{ANGLE_INCREMENT=5}, \ct{RANDOM_ROTATION=F}) in a non-absorbing, isothermal cubic cavity whose six blackbody walls are held at 1000~K (726.85~\unit{\degreeCelsius}).
+With zero convective heat transfer and unit emissivity, the exact hemispherical incident radiative heat flux at every wall center is $\sigma T^4 = 56.70373$~kW/m$^2$.
+Figure~\ref{fig:s3_conical_quadrature} compares the predicted incident radiative heat flux at the six wall centers against the analytical blackbody value, confirming exact octant half-range flux conservation and $x$--$y$--$z$ permutation symmetry across sub-cycled angular sweeps.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/s3_conical_quadrature}
+\caption[Incident heat flux for \ct{s3_conical_quadrature}]{Predicted incident radiative heat flux at all six face centers of an isothermal 1000~K blackbody cavity using the $S_3$ conical Laguerre quadrature (\ct{NUMBER_RADIATION_ANGLES=104}, \ct{ANGLE_INCREMENT=5}) compared with $\sigma T^4$.}
+\label{fig:s3_conical_quadrature}
+\end{figure}
+
 \section{Radiation from a Polygonal Plate}
 \label{radiating_polygon}
 
