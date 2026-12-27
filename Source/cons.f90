@@ -916,6 +916,10 @@ INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+LOGICAL :: MONTE_CARLO            !< Deviational Spectral Photon Monte Carlo radiation solver
+INTEGER :: N_MC_BUNDLES           !< Total deviational photon bundles per radiation update
+INTEGER :: N_MC_QUADRATURE        !< Number of correlated-k quantile nodes in universal narrow-band tables
+CHARACTER(LABEL_LENGTH) :: MC_SPECTRAL_MODE !< Monte Carlo spectral model ('SNB_CK' or 'GRAY')
 
 END MODULE RADCONS
 

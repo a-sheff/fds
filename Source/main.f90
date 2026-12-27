@@ -20,7 +20,7 @@ USE PART
 USE VEGE
 USE VELO
 USE RAD
-USE RADCONS, ONLY : DLN,TIME_STEP_INCREMENT
+USE RADCONS, ONLY : DLN,TIME_STEP_INCREMENT,MONTE_CARLO
 USE MISC_FUNCTIONS, ONLY : VERBOSE_PRINTOUT, READ_STOP
 USE OUTPUT_DATA
 USE MEMORY_FUNCTIONS, ONLY: EXCHANGE_GEOMETRY_INFO
@@ -171,6 +171,7 @@ CALL INITIALIZE_GLOBAL_VARIABLES
 ! Initialize radiation
 
 IF (RADIATION) CALL INIT_RADIATION
+CALL STOP_CHECK(1)
 
 ! Set up persistent MPI communicators for neighborhoods
 
@@ -462,14 +463,14 @@ IF (.NOT.RESTART) THEN
          ENDIF
       ENDIF
 
-      ! The KBA sweep solves all meshes of the process together
-      IF (RADIATION .AND. KBA_SWEEP) THEN
+      ! The KBA sweep and Monte Carlo solver solve all meshes of the process together
+      IF (RADIATION .AND. (KBA_SWEEP .OR. MONTE_CARLO)) THEN
          CALL COMPUTE_RADIATION(T_BEGIN,0,ITER)
-         CALL KBA_COMPLETE_SENDS
+         IF (KBA_SWEEP) CALL KBA_COMPLETE_SENDS
       ENDIF
       DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          IF (RADIATION) THEN
-            IF (KBA_SWEEP) THEN
+            IF (KBA_SWEEP .OR. MONTE_CARLO) THEN
                CALL POINT_TO_MESH(NM)
             ELSE
                CALL COMPUTE_RADIATION(T_BEGIN,NM,ITER)
@@ -478,7 +479,7 @@ IF (.NOT.RESTART) THEN
          ENDIF
          CALL WALL_BC(T_BEGIN,DT,NM)
       ENDDO
-      IF (RADIATION .AND. EXCHANGE_RADIATION .AND. .NOT.KBA_SWEEP) THEN
+      IF (RADIATION .AND. EXCHANGE_RADIATION .AND. .NOT.KBA_SWEEP .AND. .NOT.MONTE_CARLO) THEN
          DO ANG_INC_COUNTER=1,ANGLE_INCREMENT
             CALL MESH_EXCHANGE(2)
          ENDDO
@@ -992,20 +993,20 @@ MAIN_LOOP: DO
             CALL ALLOCATE_RADIATION_SEND_PKG()
          ENDIF
       ENDIF
-      ! The KBA sweep solves all meshes of the process together
-      IF (KBA_SWEEP) THEN
+      ! The KBA sweep and Monte Carlo solver solve all meshes of the process together
+      IF (KBA_SWEEP .OR. MONTE_CARLO) THEN
          CALL COMPUTE_RADIATION(T,0,ITER)
-         CALL KBA_COMPLETE_SENDS
+         IF (KBA_SWEEP) CALL KBA_COMPLETE_SENDS
       ENDIF
       DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-         IF (KBA_SWEEP) THEN
+         IF (KBA_SWEEP .OR. MONTE_CARLO) THEN
             CALL POINT_TO_MESH(NM)
          ELSE
             CALL COMPUTE_RADIATION(T,NM,ITER)
          ENDIF
          IF (CC_IBM) CALL CCCOMPUTE_RADIATION(T,NM,ITER)
       ENDDO
-      IF (RADIATION .AND. EXCHANGE_RADIATION .AND. RADIATION_ITERATIONS>1 .AND. .NOT.KBA_SWEEP) THEN
+      IF (RADIATION .AND. EXCHANGE_RADIATION .AND. RADIATION_ITERATIONS>1 .AND. .NOT.KBA_SWEEP .AND. .NOT.MONTE_CARLO) THEN
          ! Only do an MPI exchange of radiation intensity if multiple iterations are requested.
          ! KBA exchanges the intensities during the sweep itself.
          DO ANG_INC_COUNTER=1,ANGLE_INCREMENT
@@ -1081,7 +1082,7 @@ MAIN_LOOP: DO
    ! Exchange radiation intensity at interpolated boundaries if only one iteration of the solver is requested.
 
 
-   IF (RADIATION .AND. EXCHANGE_RADIATION .AND. RADIATION_ITERATIONS==1 .AND. .NOT.KBA_SWEEP) THEN
+   IF (RADIATION .AND. EXCHANGE_RADIATION .AND. RADIATION_ITERATIONS==1 .AND. .NOT.KBA_SWEEP .AND. .NOT.MONTE_CARLO) THEN
       DO ANG_INC_COUNTER=1,ANGLE_INCREMENT
          CALL MESH_EXCHANGE(2)
          IF (ICYC>1) EXIT

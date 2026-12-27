@@ -2764,7 +2764,8 @@ IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
 
 PUBLIC INIT_RADIATION,COMPUTE_RADIATION,BLACKBODY_FRACTION,CALCULATE_DIRECTION_COEFFICIENTS,INTERPOLATE_IL,&
-       CHECK_FOR_MIRROR_BOUNDARY,KBA_SETUP,KBA_COMPLETE_SENDS,SET_DYNAMIC_RADIATION_WEIGHT
+       CHECK_FOR_MIRROR_BOUNDARY,KBA_SETUP,KBA_COMPLETE_SENDS,SET_DYNAMIC_RADIATION_WEIGHT,&
+       DUMP_MC_RESTART,READ_MC_RESTART
 
 ! KBA (Koch-Baker-Alcouffe) sweep: each angle is swept across the meshes in upwind order within one solve.
 ! A mesh sweeps an angle once its upwind neighbours have sent their outgoing face intensities for that angle.
@@ -2859,6 +2860,113 @@ REAL(EB) :: EXP_WEIGHT_A(0:N_EXP_WEIGHT)                    !< 1/w(tau) = EXP_WE
 REAL(EB) :: EXP_WEIGHT_B(0:N_EXP_WEIGHT)                    !< Change of 1/w(tau) over interval I of the table
 REAL(EB) :: RDTAU_EXP_WEIGHT                                !< 1/(table spacing)
 
+! Deviational Spectral Correlated-k / Gray Photon Monte Carlo radiation solver data
+
+INTEGER, PARAMETER :: MC_N_A=100                            !< Number of log-spaced fine-structure a-grid intervals
+INTEGER, PARAMETER :: MC_BOUNCE_CONT=4000                   !< Max continuous-absorption bounces before analog survival
+INTEGER, PARAMETER :: MC_BOUNCE_MAX=1000000                 !< Hard safety ceiling on absorbing wall bounces
+INTEGER, PARAMETER :: MC_HOP_MAX=500000                     !< Hard safety ceiling on multi-mesh MPI handoff hops
+REAL(EB), PARAMETER :: MC_LOGA_MIN=-9.210340371976182_EB    !< ln(1e-4) minimum fine-structure parameter
+REAL(EB), PARAMETER :: MC_LOGA_MAX= 4.605170185988092_EB    !< ln(1e+2) maximum fine-structure parameter
+REAL(EB), PARAMETER :: MC_LOGIT_MIN=-16._EB                 !< Minimum absorption logit coordinate u = ln(g/(1-g))
+REAL(EB), PARAMETER :: MC_LOGIT_MAX= 16._EB                 !< Maximum absorption logit coordinate u = ln(g/(1-g))
+REAL(EB), PARAMETER :: MC_EMIT_LOGIT_MIN=-12._EB            !< Minimum emission logit coordinate u_e = ln(p/(1-p))
+REAL(EB), PARAMETER :: MC_EMIT_LOGIT_MAX= 12._EB            !< Maximum emission logit coordinate u_e = ln(p/(1-p))
+REAL(EB) :: MC_RLOGA_STEP                                   !< 1 / (log-a grid spacing)
+REAL(EB) :: MC_T_REF_CACHED=-1._EB                          !< Reference temperature for cached deviational CDFs
+REAL(EB) :: MC_GAMMA(4,7)=0._EB                             !< Cached RadCal collision-broadening matrix
+LOGICAL :: MC_INITIALIZED=.FALSE.                           !< True once MC tables are initialized
+LOGICAL :: MC_USE_SNB_CK=.FALSE.                            !< True when narrow-band correlated-k spectral MC is active
+LOGICAL :: MC_HAS_SOOT=.FALSE.                              !< True when soot is present in RadCal species
+LOGICAL :: MC_HAS_GOODY=.FALSE.                             !< True when any active gas species uses Goody (I_MODEL=1)
+LOGICAL :: MC_HAS_MALKMUS=.FALSE.                           !< True when any active gas species uses Malkmus (I_MODEL=2)
+INTEGER :: MC_IT_REF=0                                      !< Temperature table interval containing cached T_REF
+INTEGER :: MC_N_WN=0                                        !< Number of RadCal narrow-band wavenumbers
+INTEGER :: MC_N_T=0                                         !< Number of temperature intervals (0:MC_N_T)
+INTEGER :: MC_N_GAS=0                                       !< Number of active non-soot RadCal gas species
+INTEGER :: MC_SOOT_RADCAL_POS=0                             !< Index of soot in RADCAL_SPECIES_INDEX
+INTEGER :: MC_GAS_RADCAL_POS(12)=0                          !< Mapping from MC gas index to N_RADCAL_ARRAY_SIZE slot
+INTEGER :: MC_GAS_SPEC_ID(12)=0                             !< RadCal species ID (1..12) for each MC gas species
+INTEGER :: MC_GAS_MODEL(12)=1                               !< RadCal band model per gas species (1=Goody,2=Malkmus,3=Elsasser)
+LOGICAL :: MC_IS_GC_LINEAR(12)=.FALSE.                      !< True for CO2, H2O, CO (a_c = GC * DINV)
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_GOODY_LOGK      !< (0:N_MC_Q,0:MC_N_A) Universal Goody ln(k_tilde) quantile table
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_GOODY_EMIT_U    !< (0:N_MC_Q,0:MC_N_A) Exact Goody emission->absorption logit map
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_IG_LOGK         !< (0:N_MC_Q,0:MC_N_A) Universal Malkmus ln(k_tilde) quantile table
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_IG_EMIT_U       !< (0:N_MC_Q,0:MC_N_A) Exact Malkmus emission->absorption logit map
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: MC_WN,MC_DWN,MC_TEMP !< Narrow-band wavenumbers, widths (1/cm), temperature grid (K)
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_IB,MC_SOOT_K    !< (0:MC_N_T,MC_N_WN) Band-integrated Planck (W/m2/sr), soot k/fv (1/m)
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_DEV_WALL_CDF    !< (MC_N_WN,0:MC_N_T) Contiguous deviational wall emission CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_DEV_SOOT_CDF    !< (MC_N_WN,0:MC_N_T) Contiguous deviational soot emission CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_PLANCK_WALL_CDF !< (MC_N_WN,0:MC_N_T) Full Planck wall/volumetric emission CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_PLANCK_SOOT_CDF !< (MC_N_WN,0:MC_N_T) Full Planck soot emission CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_REF_SOOT_CDF    !< (MC_N_WN,0:MC_N_T) Reference-spectrum soot emission CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: MC_DEV_WALL_TREF_CDF !< (MC_N_WN) Exact dI_b/dT(T_ref) wall deviational CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: MC_DEV_SOOT_TREF_CDF !< (MC_N_WN) Exact k_soot*dI_b/dT(T_ref) soot deviational CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: MC_KBAR_STP      !< (MC_N_GAS,0:MC_N_T,MC_N_WN) Weak-line mean k (1/m/atm at 273 K)
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: MC_DINV          !< (MC_N_GAS,0:MC_N_T,MC_N_WN) Inverse line spacing (cm)
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: MC_ACOLL_REF     !< (MC_N_GAS,0:MC_N_T,MC_N_WN) Foreign-broadened a at PTOT=1 atm
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: MC_ACOLL_SELF    !< (MC_N_GAS,0:MC_N_T,MC_N_WN) Self-broadening excess da/dP_spec
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: MC_DEV_SPEC_CDF  !< (MC_N_WN,0:MC_N_T,MC_N_GAS) Contiguous gas species emission CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: MC_PLANCK_SPEC_CDF !< (MC_N_WN,0:MC_N_T,MC_N_GAS) Full Planck gas emission CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: MC_REF_SPEC_CDF    !< (MC_N_WN,0:MC_N_T,MC_N_GAS) Reference-spectrum gas emission CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_DEV_SPEC_TREF_CDF !< (MC_N_WN,MC_N_GAS) Exact k*dI_b/dT(T_ref) gas deviational CDF
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: MC_KP00,MC_KP01,MC_KP10,MC_KP11,MC_KP_REF !< Precomputed O(1) emission integrals
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: MC_SKP00,MC_SKP01,MC_SKP10,MC_SKP11,MC_SKP_REF !< Precomputed O(1) soot integrals
+
+TYPE MC_MESH_WORK_TYPE
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: P_GAS       !< (MC_N_GAS,I,J,K) Gas partial pressure (atm)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: GC_GAS      !< (MC_N_GAS,I,J,K) Local collision width (1/cm) or PTOT (atm)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: Q_DEV_COMP  !< (MC_N_GAS+4,I,J,K) Unscaled component deviational emission (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: Q_REF_COMP  !< (MC_N_GAS+1,I,J,K) Reference gas/soot emission for RTE_CORR (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: FV_SOOT       !< Soot volume fraction
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: T_POS         !< Continuous temperature table index
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: Q_DEV_GAS     !< Gas+soot+fog+vol deviational emitted power (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: Q_DEV_GRAY_GAS !< Gray-mode gas-only deviational emission (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: Q_DEV_GRAY_OTHER !< Gray-mode non-flame fog+vol deviational emission (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: Q_DEV_PART    !< Particle/droplet deviational emitted power (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: Q_FULL_CELL   !< Cell total scaled gas+soot+fog+vol emitted power (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: Q_REF_GAS     !< Reference-temperature gas+soot+fog emission power (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: Q_INIT_VOL    !< Volumetric INIT_HRRPUV radiative emission power (W)
+   LOGICAL, ALLOCATABLE, DIMENSION(:,:,:) :: IS_FLAME       !< True for cells with CHI_R*Q > QR_CLIP (RTE correction)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: QR_ABS        !< Accumulated deviational gas+soot+fog absorbed power (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: QR_ABS_LAST   !< Last solve total gas+soot+fog absorbed power (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: QR_ABS_MEAN   !< Running-averaged total gas+soot+fog absorbed power (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: UII_ACC       !< Accumulated deviational path-length fluence (W*m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: KAP_GRAY      !< Gray gas absorption coefficient (1/m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: KAP_FOG       !< Condensed-fog gray absorption coefficient (1/m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: SCA_EFF       !< Effective isotropic droplet+fog Mie scattering coeff (1/m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: KAP_PART      !< Gray particle/droplet absorption coefficient (1/m)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: KFST4_PART    !< Gray particle/droplet emission 4*kappa_p*sigma*T_p^4 (W/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: T_PART        !< Effective particle/droplet emission temperature (K)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: QW_ACC            !< Accumulated wall deviational incident power (W)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: Q_DEV_WALL        !< Wall deviational emitted power (W)
+   INTEGER, ALLOCATABLE, DIMENSION(:,:,:) :: CELL_TGT_HEAD  !< Per-cell linked-list head of oriented radiometer targets
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: TGT_NEXT,TGT_LP    !< Linked-list next pointer and particle index
+   LOGICAL, ALLOCATABLE, DIMENSION(:) :: TGT_IS_SOLID       !< True for absorbing solid particle targets (gas-only estimator)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TGT_ORIENT      !< (3,N_OTGT) Target outward unit orientation vectors
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: TGT_COS_HALF      !< cos(half view angle) per target
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: TGT_INV_SIN2      !< 1 / sin^2(half view angle) cone normalization factor
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: TGT_KAP_SELF      !< Solid target own absorption coeff (1/m) excluded from self-view
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: TGT_F_OTHER       !< Fraction of cell particle emission from other particles/droplets
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: TGT_ACC           !< Accumulated directional deviational fluence (W/m2 * V)
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: EMIT_TYPE          !< 1=gas/part cell, 2=wall cell
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: EMIT_I,EMIT_J,EMIT_K,EMIT_IW
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: EMIT_CDF,EMIT_QDEV
+   LOGICAL :: HAS_PART=.FALSE.                              !< True when mesh has active absorbing/emitting particles
+   LOGICAL :: HAS_SCA=.FALSE.                               !< True when mesh has active droplet/fog Mie scattering
+   LOGICAL :: HAS_FOG=.FALSE.                               !< True when mesh has active condensed-fog absorption
+   LOGICAL :: HAS_ORIENTED_TGT=.FALSE.                      !< True when mesh has oriented directional targets
+   LOGICAL :: HAS_FLAME_CACHE=.FALSE.                       !< True when per-mesh cached flame RTE correction sums are valid
+   INTEGER :: N_OTGT=0                                      !< Number of oriented directional targets on mesh
+   INTEGER :: N_EMIT=0
+   REAL(EB) :: TOT_ABS_POWER=0._EB
+   REAL(EB) :: CHI_Q_CACHE=0._EB,E_ESC_CACHE=0._EB,A_EXT_CACHE=0._EB !< Per-mesh cached RTE correction terms (W)
+   REAL(EB) :: CHI_Q_STEP=0._EB,E_THIN_STEP=0._EB,Q_ABS_FLAME_STEP=0._EB !< Current-solve per-mesh flame integrals (W)
+END TYPE MC_MESH_WORK_TYPE
+
+TYPE(MC_MESH_WORK_TYPE), ALLOCATABLE, DIMENSION(:), TARGET :: MC_MESH_WORK
+
+
 CONTAINS
 
 
@@ -2885,11 +2993,38 @@ USE MIEV
 USE RADCAL_CALC
 USE WSGG_ARRAYS
 REAL(EB) :: PLANCK_C2,KSI,LT,RCRHO,YY,BBF,AP0,AMEAN,RADIANCE,TRANSMISSIVITY,XX
-INTEGER  :: N,I,J,K,IPC,IZERO,IBND,NS,NRA,NSB,RADCAL_TEMP(16)=0,RCT_SKIP=-1,NM
+INTEGER  :: N,I,J,K,IPC,IZERO,IBND,NS,NRA,NSB,RADCAL_TEMP(16)=0,RCT_SKIP=-1,NM,N_RADF_LOC,N_RADF_GLOB,IERR
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE (RAD_FILE_TYPE), POINTER :: RF
 TYPE (SPECIES_TYPE), POINTER :: SS
 TYPE (MESH_TYPE), POINTER :: M
+
+! Validate MONTE_CARLO compatibility across all ranks before building expensive spectral tables
+
+IF (MONTE_CARLO) THEN
+   IF (CYLINDRICAL) THEN
+      CALL SHUTDOWN('ERROR: MONTE_CARLO radiation solver is not supported for CYLINDRICAL geometry.')
+      RETURN
+   ENDIF
+   IF (CC_IBM) THEN
+      CALL SHUTDOWN('ERROR: MONTE_CARLO radiation solver is not supported with immersed-boundary GEOM (CC_IBM).')
+      RETURN
+   ENDIF
+   N_RADF_LOC = 0
+   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+      N_RADF_LOC = N_RADF_LOC + MESHES(NM)%N_RADF
+   ENDDO
+   IF (N_MPI_PROCESSES>1) THEN
+      CALL MPI_ALLREDUCE(N_RADF_LOC,N_RADF_GLOB,1,MPI_INTEGER,MPI_SUM,MPI_COMM_WORLD,IERR)
+   ELSE
+      N_RADF_GLOB = N_RADF_LOC
+   ENDIF
+   IF (N_RADF_GLOB>0) THEN
+      CALL SHUTDOWN('ERROR: MONTE_CARLO radiation solver is not supported with RADF output files.')
+      RETURN
+   ENDIF
+ENDIF
+
 
 ! A few miscellaneous constants
 
@@ -3305,6 +3440,7 @@ MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null'
       ENDDO BAND_LOOP_Z
       !Adjust values from /cm to /m
       RADCAL_SPECIES2KAPPA =  RADCAL_SPECIES2KAPPA * 100._EB
+      IF (MONTE_CARLO .AND. TRIM(MC_SPECTRAL_MODE)=='SNB_CK' .AND. KAPPA0<0._EB) CALL INIT_MC_RADIATION(.TRUE.)
       CALL RCDEALLOC  ! Deallocate RadCal arrays
 
    ENDIF BUILD_KAPPA_ARRAY
@@ -3392,6 +3528,7 @@ ENDDO
 ! Table of the EXPONENTIAL differencing weight w(tau)=1/(1-exp(-tau))-1/tau
 
 IF (RAD_DIFF_SCHEME==3) CALL INIT_EXP_WEIGHT
+IF (MONTE_CARLO .AND. .NOT.MC_INITIALIZED) CALL INIT_MC_RADIATION(.FALSE.)
 
 END SUBROUTINE INIT_RADIATION
 
@@ -4292,7 +4429,23 @@ IF (RADIATION) THEN
          ENDDO
       ENDIF
    ENDDO
-   CALL RADIATION_FVM
+   IF (MONTE_CARLO) THEN
+      IF (INIT_HRRPUV .AND. RAD_ITER>1) THEN
+         DO NM=NM_FIRST,NM_LAST
+            CALL POINT_TO_MESH(NM)
+            CALL ADD_VOLUMETRIC_HEAT_SOURCE(2)
+         ENDDO
+      ENDIF
+      CALL RADIATION_MC(T,RAD_ITER,USE_G_MEAN)
+      IF (INIT_HRRPUV) THEN
+         DO NM=NM_FIRST,NM_LAST
+            CALL POINT_TO_MESH(NM)
+            CALL ADD_VOLUMETRIC_HEAT_SOURCE(0)
+         ENDDO
+      ENDIF
+   ELSE
+      CALL RADIATION_FVM
+   ENDIF
 ELSE
    DO NM=NM_FIRST,NM_LAST
       CALL POINT_TO_MESH(NM)
@@ -5597,24 +5750,6 @@ DEALLOCATE(MESH_ORDER,HEAD_M,TASK_MESH,TASK_HEAD,TASK_SIZE)
 
 END SUBROUTINE RADIATION_FVM
 
-!> \brief Provide the temporary orientation of a particle, given a ramp.
-SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION(T, ORIENTATION_RAMP_INDEX, TEMP_ORIENTATION)
-
-REAL(EB), INTENT(IN)  :: T
-INTEGER,  INTENT(IN)  :: ORIENTATION_RAMP_INDEX(3)
-REAL(EB), INTENT(OUT) :: TEMP_ORIENTATION(3)
-
-REAL(EB) :: NORM
-
-TEMP_ORIENTATION(1) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(1))
-TEMP_ORIENTATION(2) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(2))
-TEMP_ORIENTATION(3) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(3))
-
-NORM = SQRT(SUM(TEMP_ORIENTATION**2)) + TWENTY_EPSILON_EB
-
-TEMP_ORIENTATION = TEMP_ORIENTATION / NORM
-
-END SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION
 
 
 
@@ -5694,6 +5829,26 @@ ENDDO
 END SUBROUTINE ADD_VOLUMETRIC_HEAT_SOURCE
 
 END SUBROUTINE COMPUTE_RADIATION
+
+!> \brief Provide the temporary orientation of a particle, given a ramp.
+SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION(T, ORIENTATION_RAMP_INDEX, TEMP_ORIENTATION)
+
+USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
+REAL(EB), INTENT(IN)  :: T
+INTEGER,  INTENT(IN)  :: ORIENTATION_RAMP_INDEX(3)
+REAL(EB), INTENT(OUT) :: TEMP_ORIENTATION(3)
+
+REAL(EB) :: NORM
+
+TEMP_ORIENTATION(1) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(1))
+TEMP_ORIENTATION(2) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(2))
+TEMP_ORIENTATION(3) = EVALUATE_RAMP(T, ORIENTATION_RAMP_INDEX(3))
+
+NORM = SQRT(SUM(TEMP_ORIENTATION**2)) + TWENTY_EPSILON_EB
+
+TEMP_ORIENTATION = TEMP_ORIENTATION / NORM
+
+END SUBROUTINE CALC_PARTICLE_TEMP_ORIENTATION
 
 
 !> \brief Running average of the integrated intensity G (UII_MEAN) and of the incident radiative flux on walls and CFACEs
@@ -5955,13 +6110,22 @@ REAL(EB) FUNCTION GET_KAPPA(Z_IN,TMP,IBND)
 
 REAL(EB), INTENT(IN) :: Z_IN(1:N_TRACKED_SPECIES)
 REAL(EB), INTENT(IN) :: TMP
-REAL(EB) :: KAPPA_TEMP,INT_FAC,KAPPA_SUM,SCALED_X_RADCAL_SPECIES,MWA
+REAL(EB) :: KAPPA_TEMP,KAPPA_LOW,KAPPA_HIGH,INT_FAC,T_POS,T_FRAC,KAPPA_SUM,SCALED_X_RADCAL_SPECIES,MWA
 INTEGER, INTENT(IN) :: IBND
-INTEGER :: LBND,UBND,N,TYY
+INTEGER :: LBND,UBND,N,TYY,TYY2
 
 KAPPA_SUM = 0._EB
 
-TYY = MAX(0 , MIN(N_KAPPA_T,INT((TMP - RTMPMIN) * TYY_FAC)))
+IF (MONTE_CARLO) THEN
+   T_POS  = MAX(0._EB, MIN(REAL(N_KAPPA_T,EB), (TMP - RTMPMIN) * TYY_FAC))
+   TYY    = MIN(INT(T_POS), N_KAPPA_T - 1)
+   TYY2   = TYY + 1
+   T_FRAC = T_POS - REAL(TYY,EB)
+ELSE
+   TYY    = MAX(0 , MIN(N_KAPPA_T,INT((TMP - RTMPMIN) * TYY_FAC)))
+   TYY2   = TYY
+   T_FRAC = 0._EB
+ENDIF
 
 MWA = 1._EB/DOT_PRODUCT(MWR_Z_COND,Z_IN)
 
@@ -5977,8 +6141,16 @@ DO N = 1, N_RADCAL_ARRAY_SIZE
    INT_FAC = INT_FAC - LBND
    LBND = MIN(LBND,N_KAPPA_X)
    UBND = MIN(LBND+1,N_KAPPA_X)
-   KAPPA_TEMP = RADCAL_SPECIES2KAPPA(N,LBND,TYY,IBND)
-   KAPPA_SUM  = KAPPA_SUM + KAPPA_TEMP + INT_FAC*(RADCAL_SPECIES2KAPPA(N,UBND,TYY,IBND)-KAPPA_TEMP)
+   IF (MONTE_CARLO) THEN
+      KAPPA_LOW  = RADCAL_SPECIES2KAPPA(N,LBND,TYY,IBND)  + &
+                   INT_FAC*(RADCAL_SPECIES2KAPPA(N,UBND,TYY,IBND)  - RADCAL_SPECIES2KAPPA(N,LBND,TYY,IBND))
+      KAPPA_HIGH = RADCAL_SPECIES2KAPPA(N,LBND,TYY2,IBND) + &
+                   INT_FAC*(RADCAL_SPECIES2KAPPA(N,UBND,TYY2,IBND) - RADCAL_SPECIES2KAPPA(N,LBND,TYY2,IBND))
+      KAPPA_SUM  = KAPPA_SUM + KAPPA_LOW + T_FRAC*(KAPPA_HIGH - KAPPA_LOW)
+   ELSE
+      KAPPA_TEMP = RADCAL_SPECIES2KAPPA(N,LBND,TYY,IBND)
+      KAPPA_SUM  = KAPPA_SUM + KAPPA_TEMP + INT_FAC*(RADCAL_SPECIES2KAPPA(N,UBND,TYY,IBND)-KAPPA_TEMP)
+   ENDIF
 ENDDO
 
 GET_KAPPA = KAPPA_SUM
@@ -6778,6 +6950,3234 @@ REAL(EB),INTENT(IN) :: SOOT_MASS_CONCENTRATION,TTMP
 KAPPA_SOOT = SOOT_MASS_CONCENTRATION*(1232.4_EB+0.591552_EB*(TTMP-2000._EB))
 
 END FUNCTION KAPPA_SOOT
+
+
+
+
+!======================================================================================================================
+! DEVIATIONAL SPECTRAL CORRELATED-K / GRAY PHOTON MONTE CARLO RADIATION SOLVER
+!======================================================================================================================
+
+!> \brief Strictly overflow-free 64-bit Feistel seed initializer (Fortran 2018 UB-free at all optimization levels)
+
+PURE INTEGER(KIND=8) FUNCTION MC_INIT_RNG(IB,NM,CSEED) RESULT(ST)
+
+INTEGER, INTENT(IN) :: IB,NM,CSEED
+INTEGER(KIND=8), PARAMETER :: MASK31 = 2147483647_8
+INTEGER(KIND=8) :: LO,HI,TMP
+INTEGER :: R
+
+LO = IAND(IEOR(INT(IB,KIND=8),1357924681_8),MASK31)
+HI = IAND(IEOR(IAND(INT(NM,KIND=8),MASK31)*104729_8 + IAND(INT(CSEED,KIND=8),MASK31)*15485863_8,987654321_8),MASK31)
+DO R=1,4
+   TMP = LO
+   LO  = IEOR(HI,IAND(LO*1103515245_8 + 12345_8 + INT(R,KIND=8)*65537_8,MASK31))
+   LO  = IEOR(LO,ISHFT(LO,-15))
+   HI  = TMP
+ENDDO
+ST = IOR(ISHFT(HI,31),LO)
+IF (ST == 0_8) ST = 1_8
+
+END FUNCTION MC_INIT_RNG
+
+
+!> \brief Losslessly pack 64-bit PRNG state into two exact REAL(EB) 32-bit unsigned integer values for MPI handoff
+
+PURE SUBROUTINE MC_PACK_RNG(STATE,LO_R,HI_R)
+
+INTEGER(KIND=8), INTENT(IN) :: STATE
+REAL(EB), INTENT(OUT) :: LO_R,HI_R
+INTEGER(KIND=8), PARAMETER :: MASK32 = 4294967295_8
+
+LO_R = REAL(IAND(STATE,MASK32),EB)
+HI_R = REAL(IAND(ISHFT(STATE,-32),MASK32),EB)
+
+END SUBROUTINE MC_PACK_RNG
+
+
+!> \brief Losslessly unpack 64-bit PRNG state from two exact REAL(EB) 32-bit unsigned integer values
+
+PURE INTEGER(KIND=8) FUNCTION MC_UNPACK_RNG(LO_R,HI_R) RESULT(STATE)
+
+REAL(EB), INTENT(IN) :: LO_R,HI_R
+INTEGER(KIND=8) :: LO32,HI32
+
+LO32  = NINT(LO_R,KIND=8)
+HI32  = NINT(HI_R,KIND=8)
+STATE = IOR(ISHFT(HI32,32),LO32)
+IF (STATE == 0_8) STATE = 1_8
+
+END FUNCTION MC_UNPACK_RNG
+
+
+!> \brief Overflow-free deterministic full-period 64-bit Xorshift (13,-7,17) + LCG mixer returning exact 53-bit uniform in [0, 1)
+!> \param STATE 64-bit PRNG state (updated in place)
+
+REAL(EB) FUNCTION MC_RAND_U01(STATE) RESULT(R)
+
+INTEGER(KIND=8), INTENT(INOUT) :: STATE
+INTEGER(KIND=8), PARAMETER :: MASK31 = 2147483647_8
+REAL(EB), PARAMETER :: INV_2P53 = 1._EB/9007199254740992._EB
+INTEGER(KIND=8) :: LO,HI,Z,U53
+
+STATE = IEOR(STATE,ISHFT(STATE, 13))
+STATE = IEOR(STATE,ISHFT(STATE, -7))
+STATE = IEOR(STATE,ISHFT(STATE, 17))
+Z   = STATE
+LO  = IAND(Z,MASK31)
+HI  = IAND(ISHFT(Z,-31),MASK31)
+LO  = IAND(LO*1103515245_8 + 12345_8,MASK31)
+HI  = IAND(HI*1664525_8 + 1013904223_8,MASK31)
+HI  = IEOR(HI,ISHFT(LO,-11))
+LO  = IEOR(LO,ISHFT(HI,-11))
+U53 = IOR(ISHFT(ISHFT(HI,-9),31),LO)
+R   = REAL(U53,EB)*INV_2P53
+
+END FUNCTION MC_RAND_U01
+
+
+!> \brief Overflow-free analytical CDF g(k_tilde; a) of dimensionless Malkmus Inverse-Gaussian k-distribution
+!> \param KTILDE Dimensionless absorption coefficient k / k_bar (> 0)
+!> \param APARAM Fine-structure line-overlap parameter a (> 0)
+
+PURE REAL(EB) FUNCTION MC_MALKMUS_CDF(KTILDE,APARAM) RESULT(GVAL)
+
+REAL(EB), INTENT(IN) :: KTILDE,APARAM
+REAL(EB) :: SQA,SQK,ZM,ZP,E2
+
+SQA = SQRT(MAX(APARAM,1.E-12_EB))
+SQK = SQRT(MAX(KTILDE,1.E-30_EB))
+ZM  = SQA/SQK - SQA*SQK
+ZP  = SQA/SQK + SQA*SQK
+E2  = ZM*ZM
+IF (E2 > 700._EB) THEN
+   GVAL = 0.5_EB*ERFC(ZM)
+ELSE
+   GVAL = 0.5_EB*ERFC(ZM) + 0.5_EB*EXP(-E2)*ERFC_SCALED(ZP)
+ENDIF
+GVAL = MAX(1.E-12_EB,MIN(1._EB - 1.E-12_EB,GVAL))
+
+END FUNCTION MC_MALKMUS_CDF
+
+
+!> \brief Safeguarded Newton-bisection inverse of the dimensionless Malkmus IG CDF in s = ln(k_tilde)
+!> \param GTGT Target cumulative probability in (0, 1)
+!> \param APARAM Fine-structure line-overlap parameter a (> 0)
+
+PURE REAL(EB) FUNCTION MC_INVERT_MALKMUS_CDF(GTGT,APARAM) RESULT(KTILDE)
+
+REAL(EB), INTENT(IN) :: GTGT,APARAM
+REAL(EB) :: SLO,SHI,S,K,G,ZM,DGDS,SNEW
+REAL(EB), PARAMETER :: RSQPI = 0.5641895835477563_EB
+INTEGER :: IT
+
+SLO = -10._EB
+SHI =  10._EB
+DO IT=1,12
+   IF (MC_MALKMUS_CDF(EXP(SLO),APARAM) <= GTGT) EXIT
+   SLO = 2._EB*SLO
+ENDDO
+DO IT=1,12
+   IF (MC_MALKMUS_CDF(EXP(SHI),APARAM) >= GTGT) EXIT
+   SHI = 2._EB*SHI
+ENDDO
+
+S = 0.5_EB*(SLO + SHI)
+DO IT=1,60
+   K = EXP(S)
+   G = MC_MALKMUS_CDF(K,APARAM)
+   IF (ABS(G - GTGT) < 1.E-13_EB) EXIT
+   IF (G < GTGT) THEN
+      SLO = S
+   ELSE
+      SHI = S
+   ENDIF
+   IF (SHI - SLO < 1.E-13_EB) EXIT
+   ZM = SQRT(APARAM/K) - SQRT(APARAM*K)
+   IF (ZM*ZM < 700._EB) THEN
+      DGDS = SQRT(APARAM/K)*RSQPI*EXP(-ZM*ZM)
+   ELSE
+      DGDS = 0._EB
+   ENDIF
+   IF (DGDS > 1.E-30_EB) THEN
+      SNEW = S - (G - GTGT)/DGDS
+   ELSE
+      SNEW = 0.5_EB*(SLO + SHI)
+   ENDIF
+   IF (SNEW > SLO .AND. SNEW < SHI) THEN
+      S = SNEW
+   ELSE
+      S = 0.5_EB*(SLO + SHI)
+   ENDIF
+ENDDO
+KTILDE = EXP(S)
+
+END FUNCTION MC_INVERT_MALKMUS_CDF
+
+
+!> \brief Exact Goody narrow-band k-distribution CDF g(k_tilde; a) and PDF f(k_tilde; a) via Talbot Bromwich inversion
+!> \details Inverts L[f](s) = exp(-s/sqrt(1 + s/(4a))) on the fixed Talbot contour for a < 10 and switches to the
+!> \details variance-matched IG(1, 4a) asymptote for a >= 10 (avoiding the branch point at s = -4a; max|dtau| < 1e-4).
+
+PURE SUBROUTINE MC_GOODY_CDF_PDF(KTILDE,APARAM,GVAL,FVAL)
+
+REAL(EB), INTENT(IN) :: KTILDE,APARAM
+REAL(EB), INTENT(OUT) :: GVAL,FVAL
+INTEGER, PARAMETER :: MT = 28
+REAL(EB) :: R,THETA,COT_T,SIG,S_RE,K,A2,A4,DEN_R,E_R,ZM
+COMPLEX(EB) :: Z,S,DEN,EXPO,E_Z,C_FAC,ACC_G,ACC_F
+INTEGER :: J
+
+K = MAX(KTILDE,1.E-30_EB)
+IF (APARAM >= 10._EB) THEN
+   A2   = 2._EB*APARAM
+   GVAL = MC_MALKMUS_CDF(K,A2)
+   ZM   = SQRT(A2/K) - SQRT(A2*K)
+   IF (ZM*ZM < 700._EB) THEN
+      FVAL = SQRT(A2/(PI*K*K*K))*EXP(-ZM*ZM)
+   ELSE
+      FVAL = 0._EB
+   ENDIF
+   RETURN
+ENDIF
+
+A4    = 4._EB*MAX(APARAM,1.E-12_EB)
+R     = 0.4_EB*REAL(MT,EB)
+S_RE  = R/K
+DEN_R = SQRT(1._EB + S_RE/A4)
+E_R   = EXP(MAX(-700._EB,MIN(700._EB,R - S_RE/DEN_R)))
+ACC_G = CMPLX(0.5_EB*E_R/R,0._EB,KIND=EB)
+ACC_F = CMPLX(0.5_EB*E_R/K,0._EB,KIND=EB)
+
+DO J=1,MT - 1
+   THETA = REAL(J,EB)*PI/REAL(MT,EB)
+   COT_T = COS(THETA)/SIN(THETA)
+   Z     = CMPLX(R*THETA*COT_T,R*THETA,KIND=EB)
+   SIG   = THETA + (THETA*COT_T - 1._EB)*COT_T
+   S     = Z/K
+   DEN   = SQRT(CMPLX(1._EB,0._EB,KIND=EB) + S/A4)
+   EXPO  = Z - S/DEN
+   IF (REAL(EXPO,EB) > -700._EB .AND. REAL(EXPO,EB) < 700._EB) THEN
+      E_Z   = EXP(EXPO)
+      C_FAC = CMPLX(1._EB,SIG,KIND=EB)
+      ACC_G = ACC_G + (E_Z/Z)*C_FAC
+      ACC_F = ACC_F + (E_Z/K)*C_FAC
+   ENDIF
+ENDDO
+
+GVAL = MAX(1.E-13_EB,MIN(1._EB - 1.E-13_EB,(R/REAL(MT,EB))*REAL(ACC_G,EB)))
+FVAL = MAX(0._EB,(R/REAL(MT,EB))*REAL(ACC_F,EB))
+
+END SUBROUTINE MC_GOODY_CDF_PDF
+
+
+!> \brief Safeguarded Newton-bisection inverse of the exact Goody narrow-band k-distribution CDF in s = ln(k_tilde)
+
+PURE REAL(EB) FUNCTION MC_INVERT_GOODY_CDF(GTGT,APARAM) RESULT(KTILDE)
+
+REAL(EB), INTENT(IN) :: GTGT,APARAM
+REAL(EB) :: SLO,SHI,S,K,G,F,DGDS,SNEW
+INTEGER :: IT
+
+IF (APARAM >= 10._EB) THEN
+   KTILDE = MC_INVERT_MALKMUS_CDF(GTGT,2._EB*APARAM)
+   RETURN
+ENDIF
+
+SLO = -10._EB
+SHI =  10._EB
+DO IT=1,12
+   CALL MC_GOODY_CDF_PDF(EXP(SLO),APARAM,G,F)
+   IF (G <= GTGT) EXIT
+   SLO = 2._EB*SLO
+ENDDO
+DO IT=1,12
+   CALL MC_GOODY_CDF_PDF(EXP(SHI),APARAM,G,F)
+   IF (G >= GTGT) EXIT
+   SHI = 2._EB*SHI
+ENDDO
+
+S = 0.5_EB*(SLO + SHI)
+DO IT=1,45
+   K = EXP(S)
+   CALL MC_GOODY_CDF_PDF(K,APARAM,G,F)
+   IF (ABS(G - GTGT) < 1.E-12_EB) EXIT
+   IF (G < GTGT) THEN
+      SLO = S
+   ELSE
+      SHI = S
+   ENDIF
+   IF (SHI - SLO < 1.E-12_EB) EXIT
+   DGDS = K*F
+   IF (DGDS > 1.E-30_EB) THEN
+      SNEW = S - (G - GTGT)/DGDS
+   ELSE
+      SNEW = 0.5_EB*(SLO + SHI)
+   ENDIF
+   IF (SNEW > SLO .AND. SNEW < SHI) THEN
+      S = SNEW
+   ELSE
+      S = 0.5_EB*(SLO + SHI)
+   ENDIF
+ENDDO
+KTILDE = EXP(S)
+
+END FUNCTION MC_INVERT_GOODY_CDF
+
+
+!> \brief Invert monotone CDF(0:N) -> UVAL(0:N) at target probability TGT via binary search + linear interpolation
+
+PURE REAL(EB) FUNCTION MC_INTERP_INV_CDF(CDF,UVAL,N,TGT) RESULT(RES)
+
+INTEGER, INTENT(IN) :: N
+REAL(EB), INTENT(IN) :: CDF(0:N),UVAL(0:N),TGT
+INTEGER :: LO,HI,MID
+REAL(EB) :: DEN
+
+LO = 0
+HI = N
+DO WHILE (LO + 1 < HI)
+   MID = (LO + HI)/2
+   IF (CDF(MID) < TGT) THEN
+      LO = MID
+   ELSE
+      HI = MID
+   ENDIF
+ENDDO
+DEN = MAX(CDF(HI) - CDF(LO),1.E-30_EB)
+RES = UVAL(LO) + ((TGT - CDF(LO))/DEN)*(UVAL(HI) - UVAL(LO))
+
+END FUNCTION MC_INTERP_INV_CDF
+
+
+!> \brief O(1) lookup/evaluation of dimensionless narrow-band k_tilde(g; a) for Goody (1), Malkmus (2), or Elsasser (3)
+
+PURE REAL(EB) FUNCTION MC_LOOKUP_KTILDE(GVAL,APARAM,IMODEL) RESULT(KTILDE)
+
+REAL(EB), INTENT(IN) :: GVAL,APARAM
+INTEGER, INTENT(IN) :: IMODEL
+REAL(EB) :: GC,ULOGIT,QPOS,QF,LA,APOS,AF,LK0,LK1,BETA_E,SHB,CG
+INTEGER :: IQ,IA,NQ
+
+IF (IMODEL == 3) THEN
+   ! Exact analytical Elsasser periodic-Lorentzian k-distribution (monotonically increasing in g, exact mean 1)
+   BETA_E = 8._EB*MAX(APARAM,1.E-12_EB)
+   IF (BETA_E >= 25._EB) THEN
+      KTILDE = 1._EB
+   ELSE
+      GC     = MAX(1.E-12_EB,MIN(1._EB - 1.E-12_EB,GVAL))
+      SHB    = SINH(0.5_EB*BETA_E)
+      CG     = COS(0.5_EB*PI*GC)
+      KTILDE = SINH(BETA_E)/MAX(2._EB*SHB*SHB + 2._EB*CG*CG,1.E-30_EB)
+   ENDIF
+   RETURN
+ENDIF
+
+IF (APARAM >= 1.E2_EB) THEN
+   KTILDE = 1._EB
+   RETURN
+ENDIF
+NQ     = N_MC_QUADRATURE
+GC     = MAX(1.E-12_EB,MIN(1._EB - 1.E-12_EB,GVAL))
+ULOGIT = MAX(MC_LOGIT_MIN,MIN(MC_LOGIT_MAX,LOG(GC/(1._EB - GC))))
+QPOS   = (ULOGIT - MC_LOGIT_MIN)*(REAL(NQ,EB)/(MC_LOGIT_MAX - MC_LOGIT_MIN))
+IQ     = MIN(INT(QPOS),NQ - 1)
+QF     = QPOS - REAL(IQ,EB)
+
+LA   = LOG(MAX(APARAM,1.E-4_EB))
+APOS = MAX(0._EB,MIN(REAL(MC_N_A,EB),(LA - MC_LOGA_MIN)*MC_RLOGA_STEP))
+IA   = MIN(INT(APOS),MC_N_A - 1)
+AF   = APOS - REAL(IA,EB)
+
+IF (IMODEL == 1) THEN
+   LK0 = MC_GOODY_LOGK(IQ,IA)   + QF*(MC_GOODY_LOGK(IQ+1,IA)   - MC_GOODY_LOGK(IQ,IA))
+   LK1 = MC_GOODY_LOGK(IQ,IA+1) + QF*(MC_GOODY_LOGK(IQ+1,IA+1) - MC_GOODY_LOGK(IQ,IA+1))
+ELSE
+   LK0 = MC_IG_LOGK(IQ,IA)      + QF*(MC_IG_LOGK(IQ+1,IA)      - MC_IG_LOGK(IQ,IA))
+   LK1 = MC_IG_LOGK(IQ,IA+1)    + QF*(MC_IG_LOGK(IQ+1,IA+1)    - MC_IG_LOGK(IQ,IA+1))
+ENDIF
+KTILDE = EXP(LK0 + AF*(LK1 - LK0))
+
+END FUNCTION MC_LOOKUP_KTILDE
+
+
+!> \brief O(1) Kirchhoff-exact emission quantile sampler mapping uniform U_RAND in (0,1) -> absorption quantile g in (0,1)
+
+PURE REAL(EB) FUNCTION MC_SAMPLE_EMIT_G(U_RAND,APARAM,IMODEL) RESULT(G_OUT)
+
+REAL(EB), INTENT(IN) :: U_RAND,APARAM
+INTEGER, INTENT(IN) :: IMODEL
+REAL(EB) :: UC,ULOGIT,QPOS,QF,LA,APOS,AF,U0,U1,U_ABS,BETA_E
+INTEGER :: IQ,IA,NQ
+
+UC = MAX(1.E-12_EB,MIN(1._EB - 1.E-12_EB,U_RAND))
+
+IF (IMODEL == 3) THEN
+   ! Exact closed-form analytical inverse of Elsasser emission CDF int_0^g k_tilde(g') dg'
+   BETA_E = 8._EB*MAX(APARAM,1.E-12_EB)
+   IF (BETA_E >= 25._EB) THEN
+      G_OUT = UC
+   ELSE
+      G_OUT = (2._EB/PI)*ATAN2(COSH(0.5_EB*BETA_E)*SIN(0.5_EB*PI*UC),SINH(0.5_EB*BETA_E)*COS(0.5_EB*PI*UC))
+   ENDIF
+   G_OUT = MAX(1.E-12_EB,MIN(1._EB - 1.E-12_EB,G_OUT))
+   RETURN
+ENDIF
+
+IF (APARAM >= 1.E2_EB) THEN
+   G_OUT = UC
+   RETURN
+ENDIF
+
+NQ     = N_MC_QUADRATURE
+ULOGIT = MAX(MC_EMIT_LOGIT_MIN,MIN(MC_EMIT_LOGIT_MAX,LOG(UC/(1._EB - UC))))
+QPOS   = (ULOGIT - MC_EMIT_LOGIT_MIN)*(REAL(NQ,EB)/(MC_EMIT_LOGIT_MAX - MC_EMIT_LOGIT_MIN))
+IQ     = MIN(INT(QPOS),NQ - 1)
+QF     = QPOS - REAL(IQ,EB)
+
+LA   = LOG(MAX(APARAM,1.E-4_EB))
+APOS = MAX(0._EB,MIN(REAL(MC_N_A,EB),(LA - MC_LOGA_MIN)*MC_RLOGA_STEP))
+IA   = MIN(INT(APOS),MC_N_A - 1)
+AF   = APOS - REAL(IA,EB)
+
+IF (IMODEL == 1) THEN
+   U0 = MC_GOODY_EMIT_U(IQ,IA)   + QF*(MC_GOODY_EMIT_U(IQ+1,IA)   - MC_GOODY_EMIT_U(IQ,IA))
+   U1 = MC_GOODY_EMIT_U(IQ,IA+1) + QF*(MC_GOODY_EMIT_U(IQ+1,IA+1) - MC_GOODY_EMIT_U(IQ,IA+1))
+ELSE
+   U0 = MC_IG_EMIT_U(IQ,IA)      + QF*(MC_IG_EMIT_U(IQ+1,IA)      - MC_IG_EMIT_U(IQ,IA))
+   U1 = MC_IG_EMIT_U(IQ,IA+1)    + QF*(MC_IG_EMIT_U(IQ+1,IA+1)    - MC_IG_EMIT_U(IQ,IA+1))
+ENDIF
+U_ABS = MAX(MC_LOGIT_MIN,MIN(MC_LOGIT_MAX,U0 + AF*(U1 - U0)))
+G_OUT = 1._EB/(1._EB + EXP(-U_ABS))
+
+END FUNCTION MC_SAMPLE_EMIT_G
+
+
+!> \brief Binary search on a normalized CDF array of length N returning smallest index with CDF(idx) > U (skips zero-mass bins)
+
+PURE INTEGER FUNCTION MC_BINARY_SEARCH(CDF,N,U) RESULT(IDX)
+
+INTEGER, INTENT(IN) :: N
+REAL(EB), INTENT(IN) :: CDF(N),U
+INTEGER :: LO,HI,MID
+
+LO = 1
+HI = N
+DO WHILE (LO < HI)
+   MID = (LO + HI)/2
+   IF (CDF(MID) > U) THEN
+      HI = MID
+   ELSE
+      LO = MID + 1
+   ENDIF
+ENDDO
+IDX = LO
+
+END FUNCTION MC_BINARY_SEARCH
+
+
+!> \brief Sample a cosine-weighted Lambertian hemisphere unit vector pointing in direction IOR
+
+SUBROUTINE MC_SAMPLE_WALL_DIR(IOR,U1,U2,DX_R,DY_R,DZ_R)
+
+INTEGER, INTENT(IN) :: IOR
+REAL(EB), INTENT(IN) :: U1,U2
+REAL(EB), INTENT(OUT) :: DX_R,DY_R,DZ_R
+REAL(EB) :: COS_T,SIN_T,PHI,T1,T2
+
+COS_T = SQRT(MAX(0._EB,MIN(1._EB,U1)))
+SIN_T = SQRT(MAX(0._EB,1._EB - COS_T*COS_T))
+PHI   = TWOPI*U2
+T1    = SIN_T*COS(PHI)
+T2    = SIN_T*SIN(PHI)
+
+SELECT CASE (IOR)
+   CASE ( 1) ; DX_R =  COS_T ; DY_R = T1    ; DZ_R = T2
+   CASE (-1) ; DX_R = -COS_T ; DY_R = T1    ; DZ_R = T2
+   CASE ( 2) ; DX_R = T1     ; DY_R =  COS_T ; DZ_R = T2
+   CASE (-2) ; DX_R = T1     ; DY_R = -COS_T ; DZ_R = T2
+   CASE ( 3) ; DX_R = T1     ; DY_R = T2    ; DZ_R =  COS_T
+   CASE (-3) ; DX_R = T1     ; DY_R = T2    ; DZ_R = -COS_T
+   CASE DEFAULT ; DX_R = COS_T ; DY_R = T1 ; DZ_R = T2
+END SELECT
+
+END SUBROUTINE MC_SAMPLE_WALL_DIR
+
+
+!> \brief Initialize universal Goody/Malkmus correlated-k tables and RadCal narrow-band spectral tables
+!> \param BUILD_SNB True to build full RadCal narrow-band + short-wave continuum SNB-CK tables (must be called before RCDEALLOC)
+
+SUBROUTINE INIT_MC_RADIATION(BUILD_SNB)
+
+USE RADCAL_VAR, ONLY: RC_GAMMA => GAMMA
+USE RADCAL_CALC, ONLY: INIT_RADCAL,RCDEALLOC2,PLANCK_WN,GET_RADCAL_NB_PARAMS,GET_RADCAL_SOOT_K,GET_RADCAL_COLLISION_WIDTH
+LOGICAL, INTENT(IN) :: BUILD_SNB
+INTEGER :: IQ,IA,NQ,N,NS,IT,M,ISPEC,IM,IMOD
+INTEGER, PARAMETER :: N_INT = 2048, N_SHORT = 151
+REAL(EB), PARAMETER :: WN_SHORT_START = 10000._EB, WN_SHORT_STEP = 100._EB
+REAL(EB) :: ULOGIT,GVAL,APARAM,TEMP_K,SDWEAK,ACOLL,ACOLL1,ADOPP,IB_SUM,IB_EXACT
+REAL(EB) :: P_ATM_ZERO(N_RADCAL_SPECIES),P_ATM_ONE(N_RADCAL_SPECIES),GC_ZERO(N_RADCAL_SPECIES),GC_ONE(N_RADCAL_SPECIES)
+REAL(EB) :: DWN_L,DWN_R,DU_INT,U_MID,G_MID,QPOS,QF,K_MID,MEAN_K,SHIFT_LK,UE_LOGIT,PE_TGT
+REAL(EB) :: EMIT_CDF(0:N_INT),EMIT_U(0:N_INT)
+
+MC_INITIALIZED     = .TRUE.
+MC_USE_SNB_CK      = .FALSE.
+MC_HAS_SOOT        = .FALSE.
+MC_HAS_GOODY       = .FALSE.
+MC_HAS_MALKMUS     = .FALSE.
+MC_N_GAS           = 0
+MC_SOOT_RADCAL_POS = 0
+MC_T_REF_CACHED    = -1._EB
+MC_RLOGA_STEP      = REAL(MC_N_A,EB)/(MC_LOGA_MAX - MC_LOGA_MIN)
+
+IF (.NOT.BUILD_SNB) RETURN
+
+! Identify active RadCal gas species (1..12) and soot (16), and query exact RadCal band model per species
+
+DO N=1,N_RADCAL_ARRAY_SIZE
+   ISPEC = RADCAL_SPECIES_INDEX(N)
+   IF (ISPEC>=1 .AND. ISPEC<=12) THEN
+      MC_N_GAS = MC_N_GAS + 1
+      MC_GAS_RADCAL_POS(MC_N_GAS) = N
+      MC_GAS_SPEC_ID(MC_N_GAS)    = ISPEC
+      MC_IS_GC_LINEAR(MC_N_GAS)   = (ISPEC==I_CO2 .OR. ISPEC==I_H2O .OR. ISPEC==I_CO)
+      CALL GET_RADCAL_NB_PARAMS(ISPEC,2000._EB,1000._EB,0.1_EB,1._EB,0.05_EB,SDWEAK,ACOLL,ADOPP,I_MODEL_OUT=IMOD)
+      MC_GAS_MODEL(MC_N_GAS)      = IMOD
+      IF (IMOD == 1) MC_HAS_GOODY   = .TRUE.
+      IF (IMOD == 2) MC_HAS_MALKMUS = .TRUE.
+   ELSEIF (ISPEC==I_FV) THEN
+      MC_HAS_SOOT = .TRUE.
+      MC_SOOT_RADCAL_POS = N
+   ENDIF
+ENDDO
+
+IF (MC_N_GAS==0 .AND. .NOT.MC_HAS_SOOT) RETURN
+
+MC_USE_SNB_CK     = .TRUE.
+MC_GAMMA(1:4,1:7) = RC_GAMMA(1:4,1:7)
+
+NQ     = N_MC_QUADRATURE
+DU_INT = (MC_LOGIT_MAX - MC_LOGIT_MIN)/REAL(N_INT,EB)
+
+! Build universal mean-normalized Goody k-distribution & exact emission-quantile map (I_MODEL = 1: H2O, CO2, CO)
+
+IF (MC_HAS_GOODY) THEN
+   IF (ALLOCATED(MC_GOODY_LOGK)) DEALLOCATE(MC_GOODY_LOGK,MC_GOODY_EMIT_U)
+   ALLOCATE(MC_GOODY_LOGK(0:NQ,0:MC_N_A),MC_GOODY_EMIT_U(0:NQ,0:MC_N_A))
+
+   !$OMP PARALLEL DO PRIVATE(IA,IQ,APARAM,ULOGIT,GVAL,IM,U_MID,G_MID,QPOS,QF,K_MID,MEAN_K,SHIFT_LK, &
+   !$OMP& EMIT_CDF,EMIT_U,UE_LOGIT,PE_TGT) SCHEDULE(STATIC)
+   DO IA=0,MC_N_A
+      APARAM = EXP(MC_LOGA_MIN + REAL(IA,EB)/MC_RLOGA_STEP)
+      DO IQ=0,NQ
+         ULOGIT = MC_LOGIT_MIN + REAL(IQ,EB)*(MC_LOGIT_MAX - MC_LOGIT_MIN)/REAL(NQ,EB)
+         GVAL   = 1._EB/(1._EB + EXP(-ULOGIT))
+         MC_GOODY_LOGK(IQ,IA) = LOG(MC_INVERT_GOODY_CDF(GVAL,APARAM))
+      ENDDO
+      ! Normalize E[k_tilde] == 1.0 identically and build exact Kirchhoff emission inverse table
+      MEAN_K      = 0._EB
+      EMIT_CDF(0) = 0._EB
+      EMIT_U(0)   = MC_LOGIT_MIN
+      DO IM=1,N_INT
+         U_MID = MC_LOGIT_MIN + (REAL(IM,EB) - 0.5_EB)*DU_INT
+         G_MID = 1._EB/(1._EB + EXP(-U_MID))
+         QPOS  = (U_MID - MC_LOGIT_MIN)*(REAL(NQ,EB)/(MC_LOGIT_MAX - MC_LOGIT_MIN))
+         IQ    = MIN(INT(QPOS),NQ - 1)
+         QF    = QPOS - REAL(IQ,EB)
+         K_MID = EXP(MC_GOODY_LOGK(IQ,IA) + QF*(MC_GOODY_LOGK(IQ+1,IA) - MC_GOODY_LOGK(IQ,IA)))
+         MEAN_K       = MEAN_K + K_MID*G_MID*(1._EB - G_MID)*DU_INT
+         EMIT_CDF(IM) = MEAN_K
+         EMIT_U(IM)   = MC_LOGIT_MIN + REAL(IM,EB)*DU_INT
+      ENDDO
+      IF (MEAN_K > TINY_EB) THEN
+         SHIFT_LK = LOG(MEAN_K)
+         MC_GOODY_LOGK(0:NQ,IA) = MC_GOODY_LOGK(0:NQ,IA) - SHIFT_LK
+         EMIT_CDF(0:N_INT)      = EMIT_CDF(0:N_INT)/MEAN_K
+      ENDIF
+      EMIT_CDF(N_INT) = 1._EB
+      DO IQ=0,NQ
+         UE_LOGIT = MC_EMIT_LOGIT_MIN + REAL(IQ,EB)*(MC_EMIT_LOGIT_MAX - MC_EMIT_LOGIT_MIN)/REAL(NQ,EB)
+         PE_TGT   = 1._EB/(1._EB + EXP(-UE_LOGIT))
+         MC_GOODY_EMIT_U(IQ,IA) = MC_INTERP_INV_CDF(EMIT_CDF,EMIT_U,N_INT,PE_TGT)
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+ENDIF
+
+! Build universal mean-normalized Malkmus IG k-distribution & exact emission-quantile map (I_MODEL = 2: hydrocarbons)
+
+IF (MC_HAS_MALKMUS) THEN
+   IF (ALLOCATED(MC_IG_LOGK)) DEALLOCATE(MC_IG_LOGK,MC_IG_EMIT_U)
+   ALLOCATE(MC_IG_LOGK(0:NQ,0:MC_N_A),MC_IG_EMIT_U(0:NQ,0:MC_N_A))
+
+   !$OMP PARALLEL DO PRIVATE(IA,IQ,APARAM,ULOGIT,GVAL,IM,U_MID,G_MID,QPOS,QF,K_MID,MEAN_K,SHIFT_LK, &
+   !$OMP& EMIT_CDF,EMIT_U,UE_LOGIT,PE_TGT) SCHEDULE(STATIC)
+   DO IA=0,MC_N_A
+      APARAM = EXP(MC_LOGA_MIN + REAL(IA,EB)/MC_RLOGA_STEP)
+      DO IQ=0,NQ
+         ULOGIT = MC_LOGIT_MIN + REAL(IQ,EB)*(MC_LOGIT_MAX - MC_LOGIT_MIN)/REAL(NQ,EB)
+         GVAL   = 1._EB/(1._EB + EXP(-ULOGIT))
+         MC_IG_LOGK(IQ,IA) = LOG(MC_INVERT_MALKMUS_CDF(GVAL,APARAM))
+      ENDDO
+      ! Normalize E[k_tilde] == 1.0 identically and build exact Kirchhoff emission inverse table
+      MEAN_K      = 0._EB
+      EMIT_CDF(0) = 0._EB
+      EMIT_U(0)   = MC_LOGIT_MIN
+      DO IM=1,N_INT
+         U_MID = MC_LOGIT_MIN + (REAL(IM,EB) - 0.5_EB)*DU_INT
+         G_MID = 1._EB/(1._EB + EXP(-U_MID))
+         QPOS  = (U_MID - MC_LOGIT_MIN)*(REAL(NQ,EB)/(MC_LOGIT_MAX - MC_LOGIT_MIN))
+         IQ    = MIN(INT(QPOS),NQ - 1)
+         QF    = QPOS - REAL(IQ,EB)
+         K_MID = EXP(MC_IG_LOGK(IQ,IA) + QF*(MC_IG_LOGK(IQ+1,IA) - MC_IG_LOGK(IQ,IA)))
+         MEAN_K       = MEAN_K + K_MID*G_MID*(1._EB - G_MID)*DU_INT
+         EMIT_CDF(IM) = MEAN_K
+         EMIT_U(IM)   = MC_LOGIT_MIN + REAL(IM,EB)*DU_INT
+      ENDDO
+      IF (MEAN_K > TINY_EB) THEN
+         SHIFT_LK = LOG(MEAN_K)
+         MC_IG_LOGK(0:NQ,IA) = MC_IG_LOGK(0:NQ,IA) - SHIFT_LK
+         EMIT_CDF(0:N_INT)   = EMIT_CDF(0:N_INT)/MEAN_K
+      ENDIF
+      EMIT_CDF(N_INT) = 1._EB
+      DO IQ=0,NQ
+         UE_LOGIT = MC_EMIT_LOGIT_MIN + REAL(IQ,EB)*(MC_EMIT_LOGIT_MAX - MC_EMIT_LOGIT_MIN)/REAL(NQ,EB)
+         PE_TGT   = 1._EB/(1._EB + EXP(-UE_LOGIT))
+         MC_IG_EMIT_U(IQ,IA) = MC_INTERP_INV_CDF(EMIT_CDF,EMIT_U,N_INT,PE_TGT)
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+ENDIF
+
+! Build full RadCal narrow-band wavenumber grid (50..9950 cm^-1) plus short-wave continuum (10000..25000 cm^-1, matching rcal.f90)
+
+OMMIN = 50._EB
+OMMAX = 10000._EB
+NPT   = 1
+CALL INIT_RADCAL
+
+MC_N_WN = NOM + N_SHORT
+MC_N_T  = N_KAPPA_T
+
+ALLOCATE(MC_WN(MC_N_WN),MC_DWN(MC_N_WN),MC_TEMP(0:MC_N_T))
+ALLOCATE(MC_IB(0:MC_N_T,MC_N_WN))
+ALLOCATE(MC_DEV_WALL_CDF(MC_N_WN,0:MC_N_T),MC_PLANCK_WALL_CDF(MC_N_WN,0:MC_N_T),MC_DEV_WALL_TREF_CDF(MC_N_WN))
+
+MC_WN(1:NOM) = WAVE_NUMBER(1:NOM)
+DO M=1,N_SHORT
+   MC_WN(NOM + M) = WN_SHORT_START + REAL(M - 1,EB)*WN_SHORT_STEP
+ENDDO
+DO M=1,MC_N_WN
+   IF (M==1) THEN
+      DWN_L = 0._EB
+      DWN_R = 0.5_EB*(MC_WN(2) - MC_WN(1))
+   ELSEIF (M==MC_N_WN) THEN
+      DWN_L = 0.5_EB*(MC_WN(MC_N_WN) - MC_WN(MC_N_WN-1))
+      DWN_R = 0._EB
+   ELSE
+      DWN_L = 0.5_EB*(MC_WN(M) - MC_WN(M-1))
+      DWN_R = 0.5_EB*(MC_WN(M+1) - MC_WN(M))
+   ENDIF
+   MC_DWN(M) = DWN_L + DWN_R
+ENDDO
+
+! Precompute Planck band intensities normalized so PI*SUM(MC_IB(IT,:)) == SIGMA*T**4 exactly, plus full Planck CDFs
+
+DO IT=0,MC_N_T
+   TEMP_K      = RTMPMIN + REAL(IT,EB)*(RTMPMAX - RTMPMIN)/REAL(MC_N_T,EB)
+   MC_TEMP(IT) = TEMP_K
+   DO M=1,MC_N_WN
+      MC_IB(IT,M) = PLANCK_WN(TEMP_K,MC_WN(M))*MC_DWN(M)
+   ENDDO
+   IB_SUM   = SUM(MC_IB(IT,1:MC_N_WN))
+   IB_EXACT = RPI_SIGMA*TEMP_K**4
+   IF (IB_SUM > TINY_EB) MC_IB(IT,1:MC_N_WN) = MC_IB(IT,1:MC_N_WN)*(IB_EXACT/IB_SUM)
+   IB_SUM = 0._EB
+   DO M=1,MC_N_WN
+      IB_SUM = IB_SUM + MC_IB(IT,M)
+      MC_PLANCK_WALL_CDF(M,IT) = IB_SUM
+   ENDDO
+   IF (IB_SUM > TINY_EB) MC_PLANCK_WALL_CDF(1:MC_N_WN,IT) = MC_PLANCK_WALL_CDF(1:MC_N_WN,IT)/IB_SUM
+   MC_PLANCK_WALL_CDF(MC_N_WN,IT) = 1._EB
+ENDDO
+
+! Precompute species narrow-band weak-line absorption coefficients (1/m/atm at 273 K) and exact Lorentz fine-structure params
+
+IF (MC_N_GAS > 0) THEN
+   ALLOCATE(MC_KBAR_STP(MC_N_GAS,0:MC_N_T,MC_N_WN))
+   ALLOCATE(MC_DINV(MC_N_GAS,0:MC_N_T,MC_N_WN))
+   ALLOCATE(MC_ACOLL_REF(MC_N_GAS,0:MC_N_T,MC_N_WN))
+   ALLOCATE(MC_ACOLL_SELF(MC_N_GAS,0:MC_N_T,MC_N_WN))
+   ALLOCATE(MC_DEV_SPEC_CDF(MC_N_WN,0:MC_N_T,MC_N_GAS))
+   ALLOCATE(MC_PLANCK_SPEC_CDF(MC_N_WN,0:MC_N_T,MC_N_GAS))
+   ALLOCATE(MC_REF_SPEC_CDF(MC_N_WN,0:MC_N_T,MC_N_GAS))
+   ALLOCATE(MC_DEV_SPEC_TREF_CDF(MC_N_WN,MC_N_GAS))
+   ALLOCATE(MC_KP00(MC_N_GAS,0:MC_N_T),MC_KP01(MC_N_GAS,0:MC_N_T))
+   ALLOCATE(MC_KP10(MC_N_GAS,0:MC_N_T),MC_KP11(MC_N_GAS,0:MC_N_T))
+   ALLOCATE(MC_KP_REF(MC_N_GAS,0:MC_N_T))
+
+   MC_KBAR_STP   = 0._EB
+   MC_DINV       = 1._EB
+   MC_ACOLL_REF  = 1._EB
+   MC_ACOLL_SELF = 0._EB
+
+   DO NS=1,MC_N_GAS
+      ISPEC = MC_GAS_SPEC_ID(NS)
+      P_ATM_ZERO = 0._EB ; P_ATM_ZERO(I_N2)  = 1._EB
+      P_ATM_ONE  = 0._EB ; P_ATM_ONE(ISPEC)  = 1._EB
+      DO IT=0,MC_N_T
+         TEMP_K = MC_TEMP(IT)
+         IF (.NOT.MC_IS_GC_LINEAR(NS)) THEN
+            CALL GET_RADCAL_COLLISION_WIDTH(P_ATM_ZERO,1._EB,TEMP_K,GC_ZERO)
+            CALL GET_RADCAL_COLLISION_WIDTH(P_ATM_ONE, 1._EB,TEMP_K,GC_ONE)
+         ENDIF
+         DO M=1,NOM
+            IF (MC_IS_GC_LINEAR(NS)) THEN
+               CALL GET_RADCAL_NB_PARAMS(ISPEC,MC_WN(M),TEMP_K,0.1_EB,1._EB,1._EB,SDWEAK,ACOLL,ADOPP)
+               MC_KBAR_STP(NS,IT,M)   = MAX(0._EB,100._EB*SDWEAK)
+               MC_DINV(NS,IT,M)       = MAX(1.E-6_EB,ACOLL)
+               MC_ACOLL_REF(NS,IT,M)  = MAX(1.E-6_EB,ACOLL)
+               MC_ACOLL_SELF(NS,IT,M) = 0._EB
+            ELSE
+               ! Exact linear decomposition a_c(PTOT, P_spec) = PTOT*MC_ACOLL_REF + P_spec*MC_ACOLL_SELF
+               CALL GET_RADCAL_NB_PARAMS(ISPEC,MC_WN(M),TEMP_K,0._EB,1._EB,MAX(GC_ZERO(ISPEC),1.E-4_EB),SDWEAK,ACOLL,ADOPP)
+               CALL GET_RADCAL_NB_PARAMS(ISPEC,MC_WN(M),TEMP_K,1._EB,1._EB,MAX(GC_ONE(ISPEC), 1.E-4_EB),SDWEAK,ACOLL1,ADOPP)
+               MC_KBAR_STP(NS,IT,M)   = MAX(0._EB,100._EB*SDWEAK)
+               MC_DINV(NS,IT,M)       = 1._EB
+               MC_ACOLL_REF(NS,IT,M)  = MAX(1.E-6_EB,ACOLL)
+               MC_ACOLL_SELF(NS,IT,M) = MAX(0._EB,ACOLL1 - ACOLL)
+            ENDIF
+         ENDDO
+      ENDDO
+
+      ! Precompute O(1) bilinear temperature emission integrals and full Planck gas emission CDFs
+      DO IT=0,MC_N_T
+         MC_KP00(NS,IT) = DOT_PRODUCT(MC_KBAR_STP(NS,IT,:),MC_IB(IT,:))
+         IF (IT < MC_N_T) THEN
+            MC_KP01(NS,IT) = DOT_PRODUCT(MC_KBAR_STP(NS,IT,:),  MC_IB(IT+1,:))
+            MC_KP10(NS,IT) = DOT_PRODUCT(MC_KBAR_STP(NS,IT+1,:),MC_IB(IT,:))
+            MC_KP11(NS,IT) = DOT_PRODUCT(MC_KBAR_STP(NS,IT+1,:),MC_IB(IT+1,:))
+         ELSE
+            MC_KP01(NS,IT) = MC_KP00(NS,IT)
+            MC_KP10(NS,IT) = MC_KP00(NS,IT)
+            MC_KP11(NS,IT) = MC_KP00(NS,IT)
+         ENDIF
+         IB_SUM = 0._EB
+         DO M=1,MC_N_WN
+            IB_SUM = IB_SUM + MC_KBAR_STP(NS,IT,M)*MC_IB(IT,M)
+            MC_PLANCK_SPEC_CDF(M,IT,NS) = IB_SUM
+         ENDDO
+         IF (IB_SUM > TINY_EB) THEN
+            MC_PLANCK_SPEC_CDF(1:MC_N_WN,IT,NS) = MC_PLANCK_SPEC_CDF(1:MC_N_WN,IT,NS)/IB_SUM
+         ELSE
+            MC_PLANCK_SPEC_CDF(1:MC_N_WN,IT,NS) = MC_PLANCK_WALL_CDF(1:MC_N_WN,IT)
+         ENDIF
+         MC_PLANCK_SPEC_CDF(MC_N_WN,IT,NS) = 1._EB
+      ENDDO
+   ENDDO
+ENDIF
+
+! Precompute spectral soot absorption coefficient (1/m per unit fv)
+
+IF (MC_HAS_SOOT) THEN
+   ALLOCATE(MC_SOOT_K(0:MC_N_T,MC_N_WN),MC_DEV_SOOT_CDF(MC_N_WN,0:MC_N_T))
+   ALLOCATE(MC_PLANCK_SOOT_CDF(MC_N_WN,0:MC_N_T),MC_REF_SOOT_CDF(MC_N_WN,0:MC_N_T),MC_DEV_SOOT_TREF_CDF(MC_N_WN))
+   ALLOCATE(MC_SKP00(0:MC_N_T),MC_SKP01(0:MC_N_T),MC_SKP10(0:MC_N_T),MC_SKP11(0:MC_N_T),MC_SKP_REF(0:MC_N_T))
+   DO IT=0,MC_N_T
+      TEMP_K = MC_TEMP(IT)
+      DO M=1,MC_N_WN
+         MC_SOOT_K(IT,M) = MAX(0._EB,GET_RADCAL_SOOT_K(MC_WN(M),TEMP_K))
+      ENDDO
+   ENDDO
+   DO IT=0,MC_N_T
+      MC_SKP00(IT) = DOT_PRODUCT(MC_SOOT_K(IT,:),MC_IB(IT,:))
+      IF (IT < MC_N_T) THEN
+         MC_SKP01(IT) = DOT_PRODUCT(MC_SOOT_K(IT,:),  MC_IB(IT+1,:))
+         MC_SKP10(IT) = DOT_PRODUCT(MC_SOOT_K(IT+1,:),MC_IB(IT,:))
+         MC_SKP11(IT) = DOT_PRODUCT(MC_SOOT_K(IT+1,:),MC_IB(IT+1,:))
+      ELSE
+         MC_SKP01(IT) = MC_SKP00(IT)
+         MC_SKP10(IT) = MC_SKP00(IT)
+         MC_SKP11(IT) = MC_SKP00(IT)
+      ENDIF
+      IB_SUM = 0._EB
+      DO M=1,MC_N_WN
+         IB_SUM = IB_SUM + MC_SOOT_K(IT,M)*MC_IB(IT,M)
+         MC_PLANCK_SOOT_CDF(M,IT) = IB_SUM
+      ENDDO
+      IF (IB_SUM > TINY_EB) THEN
+         MC_PLANCK_SOOT_CDF(1:MC_N_WN,IT) = MC_PLANCK_SOOT_CDF(1:MC_N_WN,IT)/IB_SUM
+      ELSE
+         MC_PLANCK_SOOT_CDF(1:MC_N_WN,IT) = MC_PLANCK_WALL_CDF(1:MC_N_WN,IT)
+      ENDIF
+      MC_PLANCK_SOOT_CDF(MC_N_WN,IT) = 1._EB
+   ENDDO
+ENDIF
+
+CALL RCDEALLOC2
+
+END SUBROUTINE INIT_MC_RADIATION
+
+
+!> \brief Precompute deviational, tangent (dI_b/dT at T_ref), and reference-spectrum CDFs for reference temperature T_REF
+
+SUBROUTINE MC_BUILD_DEV_TABLES(T_REF)
+
+REAL(EB), INTENT(IN) :: T_REF
+REAL(EB), PARAMETER :: PLANCK_C2_CM = 1.4387769_EB
+REAL(EB) :: IB_REF(MC_N_WN),DIB_DT(MC_N_WN),TPOS_R,TF_R,TS_R,C0_R,C1_R,WVAL,CSUM,T_EFF,X_PL,X_FAC,K_REF
+INTEGER :: IT,IT_R,M,NS
+
+IF (ABS(T_REF - MC_T_REF_CACHED) < 1.E-6_EB) RETURN
+MC_T_REF_CACHED = T_REF
+
+! Interpolate IB_REF using the exact same Stefan-Boltzmann-scaled linear basis as gas/wall emission
+! so that any cell or wall at T == T_REF has identically zero deviational emission to machine precision
+
+TPOS_R    = MAX(0._EB,MIN(REAL(MC_N_T,EB),(T_REF - RTMPMIN)*TYY_FAC))
+IT_R      = MIN(INT(TPOS_R),MC_N_T - 1)
+MC_IT_REF = IT_R
+TF_R      = TPOS_R - REAL(IT_R,EB)
+TS_R      = T_REF**4/((1._EB - TF_R)*MC_TEMP(IT_R)**4 + TF_R*MC_TEMP(IT_R+1)**4)
+C0_R      = (1._EB - TF_R)*TS_R
+C1_R      = TF_R*TS_R
+T_EFF     = MAX(T_REF,100._EB)
+DO M=1,MC_N_WN
+   IB_REF(M) = C0_R*MC_IB(IT_R,M) + C1_R*MC_IB(IT_R+1,M)
+   X_PL = PLANCK_C2_CM*MC_WN(M)/T_EFF
+   IF (X_PL > 1.E-4_EB) THEN
+      X_FAC = X_PL/(1._EB - EXP(-MIN(X_PL,700._EB)))
+   ELSE
+      X_FAC = 1._EB + 0.5_EB*X_PL
+   ENDIF
+   DIB_DT(M) = IB_REF(M)*X_FAC
+ENDDO
+
+! Exact tangent (T -> T_ref) wall/continuum deviational CDF
+
+CSUM = 0._EB
+DO M=1,MC_N_WN
+   CSUM = CSUM + DIB_DT(M)
+   MC_DEV_WALL_TREF_CDF(M) = CSUM
+ENDDO
+IF (CSUM > TINY_EB) THEN
+   MC_DEV_WALL_TREF_CDF(1:MC_N_WN) = MC_DEV_WALL_TREF_CDF(1:MC_N_WN)/CSUM
+ELSE
+   MC_DEV_WALL_TREF_CDF(1:MC_N_WN) = MC_PLANCK_WALL_CDF(1:MC_N_WN,IT_R)
+ENDIF
+MC_DEV_WALL_TREF_CDF(MC_N_WN) = 1._EB
+
+! Wall / gray-particle deviational emission CDF |I_b(T) - I_b(T_ref)|
+
+DO IT=0,MC_N_T
+   CSUM = 0._EB
+   DO M=1,MC_N_WN
+      WVAL = ABS(MC_IB(IT,M) - IB_REF(M))
+      CSUM = CSUM + WVAL
+      MC_DEV_WALL_CDF(M,IT) = CSUM
+   ENDDO
+   IF (CSUM > TINY_EB) THEN
+      MC_DEV_WALL_CDF(1:MC_N_WN,IT) = MC_DEV_WALL_CDF(1:MC_N_WN,IT)/CSUM
+   ELSE
+      MC_DEV_WALL_CDF(1:MC_N_WN,IT) = MC_DEV_WALL_TREF_CDF(1:MC_N_WN)
+   ENDIF
+   MC_DEV_WALL_CDF(MC_N_WN,IT) = 1._EB
+ENDDO
+
+! Gas species deviational, tangent (T -> T_ref), and reference-spectrum emission CDFs
+
+DO NS=1,MC_N_GAS
+   CSUM = 0._EB
+   DO M=1,MC_N_WN
+      K_REF = (1._EB - TF_R)*MC_KBAR_STP(NS,IT_R,M) + TF_R*MC_KBAR_STP(NS,IT_R+1,M)
+      CSUM  = CSUM + K_REF*DIB_DT(M)
+      MC_DEV_SPEC_TREF_CDF(M,NS) = CSUM
+   ENDDO
+   IF (CSUM > TINY_EB) THEN
+      MC_DEV_SPEC_TREF_CDF(1:MC_N_WN,NS) = MC_DEV_SPEC_TREF_CDF(1:MC_N_WN,NS)/CSUM
+   ELSE
+      MC_DEV_SPEC_TREF_CDF(1:MC_N_WN,NS) = MC_PLANCK_SPEC_CDF(1:MC_N_WN,IT_R,NS)
+   ENDIF
+   MC_DEV_SPEC_TREF_CDF(MC_N_WN,NS) = 1._EB
+
+   DO IT=0,MC_N_T
+      MC_KP_REF(NS,IT) = DOT_PRODUCT(MC_KBAR_STP(NS,IT,:),IB_REF(:))
+      CSUM = 0._EB
+      DO M=1,MC_N_WN
+         WVAL = MC_KBAR_STP(NS,IT,M)*ABS(MC_IB(IT,M) - IB_REF(M))
+         CSUM = CSUM + WVAL
+         MC_DEV_SPEC_CDF(M,IT,NS) = CSUM
+      ENDDO
+      IF (CSUM > TINY_EB) THEN
+         MC_DEV_SPEC_CDF(1:MC_N_WN,IT,NS) = MC_DEV_SPEC_CDF(1:MC_N_WN,IT,NS)/CSUM
+      ELSE
+         MC_DEV_SPEC_CDF(1:MC_N_WN,IT,NS) = MC_DEV_SPEC_TREF_CDF(1:MC_N_WN,NS)
+      ENDIF
+      MC_DEV_SPEC_CDF(MC_N_WN,IT,NS) = 1._EB
+
+      CSUM = 0._EB
+      DO M=1,MC_N_WN
+         CSUM = CSUM + MC_KBAR_STP(NS,IT,M)*IB_REF(M)
+         MC_REF_SPEC_CDF(M,IT,NS) = CSUM
+      ENDDO
+      IF (CSUM > TINY_EB) THEN
+         MC_REF_SPEC_CDF(1:MC_N_WN,IT,NS) = MC_REF_SPEC_CDF(1:MC_N_WN,IT,NS)/CSUM
+      ELSE
+         MC_REF_SPEC_CDF(1:MC_N_WN,IT,NS) = MC_PLANCK_SPEC_CDF(1:MC_N_WN,IT,NS)
+      ENDIF
+      MC_REF_SPEC_CDF(MC_N_WN,IT,NS) = 1._EB
+   ENDDO
+ENDDO
+
+! Soot deviational, tangent (T -> T_ref), and reference-spectrum emission CDFs
+
+IF (MC_HAS_SOOT) THEN
+   CSUM = 0._EB
+   DO M=1,MC_N_WN
+      K_REF = (1._EB - TF_R)*MC_SOOT_K(IT_R,M) + TF_R*MC_SOOT_K(IT_R+1,M)
+      CSUM  = CSUM + K_REF*DIB_DT(M)
+      MC_DEV_SOOT_TREF_CDF(M) = CSUM
+   ENDDO
+   IF (CSUM > TINY_EB) THEN
+      MC_DEV_SOOT_TREF_CDF(1:MC_N_WN) = MC_DEV_SOOT_TREF_CDF(1:MC_N_WN)/CSUM
+   ELSE
+      MC_DEV_SOOT_TREF_CDF(1:MC_N_WN) = MC_PLANCK_SOOT_CDF(1:MC_N_WN,IT_R)
+   ENDIF
+   MC_DEV_SOOT_TREF_CDF(MC_N_WN) = 1._EB
+
+   DO IT=0,MC_N_T
+      MC_SKP_REF(IT) = DOT_PRODUCT(MC_SOOT_K(IT,:),IB_REF(:))
+      CSUM = 0._EB
+      DO M=1,MC_N_WN
+         WVAL = MC_SOOT_K(IT,M)*ABS(MC_IB(IT,M) - IB_REF(M))
+         CSUM = CSUM + WVAL
+         MC_DEV_SOOT_CDF(M,IT) = CSUM
+      ENDDO
+      IF (CSUM > TINY_EB) THEN
+         MC_DEV_SOOT_CDF(1:MC_N_WN,IT) = MC_DEV_SOOT_CDF(1:MC_N_WN,IT)/CSUM
+      ELSE
+         MC_DEV_SOOT_CDF(1:MC_N_WN,IT) = MC_DEV_SOOT_TREF_CDF(1:MC_N_WN)
+      ENDIF
+      MC_DEV_SOOT_CDF(MC_N_WN,IT) = 1._EB
+
+      CSUM = 0._EB
+      DO M=1,MC_N_WN
+         CSUM = CSUM + MC_SOOT_K(IT,M)*IB_REF(M)
+         MC_REF_SOOT_CDF(M,IT) = CSUM
+      ENDDO
+      IF (CSUM > TINY_EB) THEN
+         MC_REF_SOOT_CDF(1:MC_N_WN,IT) = MC_REF_SOOT_CDF(1:MC_N_WN,IT)/CSUM
+      ELSE
+         MC_REF_SOOT_CDF(1:MC_N_WN,IT) = MC_PLANCK_SOOT_CDF(1:MC_N_WN,IT)
+      ENDIF
+      MC_REF_SOOT_CDF(MC_N_WN,IT) = 1._EB
+   ENDDO
+ENDIF
+
+END SUBROUTINE MC_BUILD_DEV_TABLES
+
+
+!> \brief Sample a narrow-band wavenumber index smoothly (no near-T_ref snapping bias; supports deviational, Planck, and ref CDFs)
+!> \param MODE_E 1=dev wall/part/fog, 2=dev gas, 3=dev soot, 4=Planck wall/vol, 5=Planck gas, 6=Planck soot, 7=ref gas, 8=ref soot
+
+SUBROUTINE MC_SAMPLE_WN(TMP_E,IT_E,TF_E,T_REF_IN,T_REF4_IN,MODE_E,S_IDX,RNG_S,I_WN)
+
+REAL(EB), INTENT(IN) :: TMP_E,TF_E,T_REF_IN,T_REF4_IN
+INTEGER, INTENT(IN) :: IT_E,MODE_E,S_IDX
+INTEGER(KIND=8), INTENT(INOUT) :: RNG_S
+INTEGER, INTENT(OUT) :: I_WN
+REAL(EB) :: P0,P1,DEN_T,ALPHA_T
+INTEGER :: EMIT_IT
+LOGICAL :: USE_TREF
+
+USE_TREF = .FALSE.
+EMIT_IT  = IT_E
+
+IF (MODE_E <= 3) THEN
+   IF (IT_E == MC_IT_REF) THEN
+      IF (TMP_E >= T_REF_IN) THEN
+         DEN_T   = MAX(MC_TEMP(IT_E+1) - T_REF_IN,1.E-6_EB)
+         ALPHA_T = MAX(0._EB,MIN(1._EB,(TMP_E - T_REF_IN)/DEN_T))
+         EMIT_IT = IT_E + 1
+      ELSE
+         DEN_T   = MAX(T_REF_IN - MC_TEMP(IT_E),1.E-6_EB)
+         ALPHA_T = MAX(0._EB,MIN(1._EB,(T_REF_IN - TMP_E)/DEN_T))
+         EMIT_IT = IT_E
+      ENDIF
+      USE_TREF = (MC_RAND_U01(RNG_S) >= ALPHA_T)
+   ELSE
+      SELECT CASE (MODE_E)
+         CASE (1)
+            P0 = (1._EB - TF_E)*ABS(MC_TEMP(IT_E)**4 - T_REF4_IN)
+            P1 = TF_E*ABS(MC_TEMP(IT_E+1)**4 - T_REF4_IN)
+         CASE (2)
+            P0 = (1._EB - TF_E)*ABS(MC_KP00(S_IDX,IT_E) - MC_KP_REF(S_IDX,IT_E))
+            P1 = TF_E*ABS(MC_KP11(S_IDX,IT_E) - MC_KP_REF(S_IDX,IT_E+1))
+         CASE (3)
+            P0 = (1._EB - TF_E)*ABS(MC_SKP00(IT_E) - MC_SKP_REF(IT_E))
+            P1 = TF_E*ABS(MC_SKP11(IT_E) - MC_SKP_REF(IT_E+1))
+      END SELECT
+      IF (P0 + P1 > TINY_EB) THEN
+         IF (MC_RAND_U01(RNG_S)*(P0 + P1) < P1) EMIT_IT = IT_E + 1
+      ELSE
+         IF (MC_RAND_U01(RNG_S) < TF_E) EMIT_IT = IT_E + 1
+      ENDIF
+   ENDIF
+ELSE
+   SELECT CASE (MODE_E)
+      CASE (4)
+         P0 = (1._EB - TF_E)*MC_TEMP(IT_E)**4
+         P1 = TF_E*MC_TEMP(IT_E+1)**4
+      CASE (5)
+         P0 = (1._EB - TF_E)*MC_KP00(S_IDX,IT_E)
+         P1 = TF_E*MC_KP11(S_IDX,IT_E)
+      CASE (6)
+         P0 = (1._EB - TF_E)*MC_SKP00(IT_E)
+         P1 = TF_E*MC_SKP11(IT_E)
+      CASE (7)
+         P0 = (1._EB - TF_E)*MC_KP_REF(S_IDX,IT_E)
+         P1 = TF_E*MC_KP_REF(S_IDX,IT_E+1)
+      CASE (8)
+         P0 = (1._EB - TF_E)*MC_SKP_REF(IT_E)
+         P1 = TF_E*MC_SKP_REF(IT_E+1)
+      CASE DEFAULT
+         P0 = 1._EB - TF_E ; P1 = TF_E
+   END SELECT
+   IF (P0 + P1 > TINY_EB) THEN
+      IF (MC_RAND_U01(RNG_S)*(P0 + P1) < P1) EMIT_IT = IT_E + 1
+   ELSE
+      IF (MC_RAND_U01(RNG_S) < TF_E) EMIT_IT = IT_E + 1
+   ENDIF
+ENDIF
+
+SELECT CASE (MODE_E)
+   CASE (1)
+      IF (USE_TREF) THEN
+         I_WN = MC_BINARY_SEARCH(MC_DEV_WALL_TREF_CDF,MC_N_WN,MC_RAND_U01(RNG_S))
+      ELSE
+         I_WN = MC_BINARY_SEARCH(MC_DEV_WALL_CDF(:,EMIT_IT),MC_N_WN,MC_RAND_U01(RNG_S))
+      ENDIF
+   CASE (2)
+      IF (USE_TREF) THEN
+         I_WN = MC_BINARY_SEARCH(MC_DEV_SPEC_TREF_CDF(:,S_IDX),MC_N_WN,MC_RAND_U01(RNG_S))
+      ELSE
+         I_WN = MC_BINARY_SEARCH(MC_DEV_SPEC_CDF(:,EMIT_IT,S_IDX),MC_N_WN,MC_RAND_U01(RNG_S))
+      ENDIF
+   CASE (3)
+      IF (USE_TREF) THEN
+         I_WN = MC_BINARY_SEARCH(MC_DEV_SOOT_TREF_CDF,MC_N_WN,MC_RAND_U01(RNG_S))
+      ELSE
+         I_WN = MC_BINARY_SEARCH(MC_DEV_SOOT_CDF(:,EMIT_IT),MC_N_WN,MC_RAND_U01(RNG_S))
+      ENDIF
+   CASE (4)
+      I_WN = MC_BINARY_SEARCH(MC_PLANCK_WALL_CDF(:,EMIT_IT),MC_N_WN,MC_RAND_U01(RNG_S))
+   CASE (5)
+      I_WN = MC_BINARY_SEARCH(MC_PLANCK_SPEC_CDF(:,EMIT_IT,S_IDX),MC_N_WN,MC_RAND_U01(RNG_S))
+   CASE (6)
+      I_WN = MC_BINARY_SEARCH(MC_PLANCK_SOOT_CDF(:,EMIT_IT),MC_N_WN,MC_RAND_U01(RNG_S))
+   CASE (7)
+      I_WN = MC_BINARY_SEARCH(MC_REF_SPEC_CDF(:,EMIT_IT,S_IDX),MC_N_WN,MC_RAND_U01(RNG_S))
+   CASE (8)
+      I_WN = MC_BINARY_SEARCH(MC_REF_SOOT_CDF(:,EMIT_IT),MC_N_WN,MC_RAND_U01(RNG_S))
+   CASE DEFAULT
+      I_WN = 1
+END SELECT
+
+END SUBROUTINE MC_SAMPLE_WN
+
+
+!> \brief Trace one deviational photon ray across mesh NM via exact 3D Amanatides-Woo DDA with continuous absorption & scattering
+
+SUBROUTINE TRACE_MC_RAY(NM,MMW,I_IN,J_IN,K_IN,PX_IN,PY_IN,PZ_IN,DX_IN,DY_IN,DZ_IN,W_REM_IN,W_INIT,I_WN,G_SPEC, &
+                        N_BOUNCE_IN,N_NOABS_BOUNCE,IS_FLAME_RAY,FROM_PART,RNG_STATE,QR_ABS_T,UII_T,QW_T,TGT_T,Q_SELF_T, &
+                        HIT_OMESH,NOM_HIT,RAY_OUT)
+
+INTEGER, INTENT(IN) :: NM,I_IN,J_IN,K_IN,I_WN,N_BOUNCE_IN
+INTEGER, INTENT(INOUT) :: N_NOABS_BOUNCE
+TYPE(MC_MESH_WORK_TYPE), INTENT(IN) :: MMW
+REAL(EB), INTENT(IN) :: PX_IN,PY_IN,PZ_IN,DX_IN,DY_IN,DZ_IN,W_REM_IN,W_INIT,G_SPEC(*)
+LOGICAL, INTENT(IN) :: IS_FLAME_RAY,FROM_PART
+INTEGER(KIND=8), INTENT(INOUT) :: RNG_STATE
+REAL(EB), INTENT(INOUT) :: QR_ABS_T(1:MESHES(NM)%IBAR,1:MESHES(NM)%JBAR,1:MESHES(NM)%KBAR)
+REAL(EB), INTENT(INOUT) :: UII_T(1:MESHES(NM)%IBAR,1:MESHES(NM)%JBAR,1:MESHES(NM)%KBAR)
+REAL(EB), INTENT(INOUT) :: QW_T(:),TGT_T(:),Q_SELF_T
+LOGICAL, INTENT(OUT) :: HIT_OMESH
+INTEGER, INTENT(OUT) :: NOM_HIT
+REAL(EB), INTENT(OUT) :: RAY_OUT(:)
+
+TYPE(MESH_TYPE), POINTER :: M,M2
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
+INTEGER :: I,J,K,IC,IW,STEP_X,STEP_Y,STEP_Z,EXIT_AXIS,WALL_IOR,N_BOUNCE,IT,NS,IB_M,JB_M,KB_M,ITGT
+INTEGER(KIND=8) :: ISTEP,MAX_STEPS
+REAL(EB) :: PX,PY,PZ,DX_R,DY_R,DZ_R,W_REM,W_ENTRY,W_ABS_CUT,W_WALL_RR,TX,TY,TZ,DS,KAP_GAS_S,KAP_PART_S,KAP_TOT
+REAL(EB) :: TAU_STEP,ONE_M_EXP,PHI1_TAU,FLUENCE_STEP,TAU_GAS,PHI1_GAS,FLUENCE_GAS,DE_GAS,TPOS,TF,TMP_C
+REAL(EB) :: KAP_OTH_P,KAP_EFF_T,TAU_TGT,PHI1_TGT,FLUENCE_TGT,W_TGT_FAC
+REAL(EB) :: KBAR_S,A_S,A_REF,A_SELF,KTILDE,KSOOT,SCA_S,DS_SCA,COS_T,SIN_T,PHI,P_SURV,U1,U2,EMIS,MU_TGT
+LOGICAL :: SCATTERED
+
+M => MESHES(NM)
+IB_M = M%IBAR
+JB_M = M%JBAR
+KB_M = M%KBAR
+
+I = I_IN ; J = J_IN ; K = K_IN
+PX = PX_IN ; PY = PY_IN ; PZ = PZ_IN
+DX_R = DX_IN ; DY_R = DY_IN ; DZ_R = DZ_IN
+W_REM = W_REM_IN
+N_BOUNCE       = N_BOUNCE_IN
+W_ABS_CUT      = 1.E-5_EB*ABS(W_INIT)
+W_WALL_RR      = 0.05_EB*ABS(W_INIT)
+HIT_OMESH      = .FALSE.
+NOM_HIT        = 0
+MAX_STEPS      = MAX(10000000_8,1500000_8*INT(IB_M + JB_M + KB_M,KIND=8))
+
+STEP_LOOP: DO ISTEP=1,MAX_STEPS
+
+   IF (I<1 .OR. I>IB_M .OR. J<1 .OR. J>JB_M .OR. K<1 .OR. K>KB_M) EXIT STEP_LOOP
+   IC = M%CELL_INDEX(I,J,K)
+   IF (M%CELL(IC)%SOLID) EXIT STEP_LOOP
+
+   ! Clamp position inside current cell to prevent roundoff-negative chord lengths
+   PX = MAX(M%X(I-1),MIN(M%X(I),PX))
+   PY = MAX(M%Y(J-1),MIN(M%Y(J),PY))
+   PZ = MAX(M%Z(K-1),MIN(M%Z(K),PZ))
+
+   IF (DX_R > TWENTY_EPSILON_EB) THEN
+      TX = (M%X(I) - PX)/DX_R ; STEP_X =  1
+   ELSEIF (DX_R < -TWENTY_EPSILON_EB) THEN
+      TX = (M%X(I-1) - PX)/DX_R ; STEP_X = -1
+   ELSE
+      TX = HUGE_EB ; STEP_X = 0
+   ENDIF
+
+   IF (TWO_D) THEN
+      ! Unfold infinite 2D slab in Y: preserves exact 3D chord length DS = MIN(TX, TZ) with zero Y-bounces
+      TY = HUGE_EB ; STEP_Y = 0
+   ELSEIF (DY_R > TWENTY_EPSILON_EB) THEN
+      TY = (M%Y(J) - PY)/DY_R ; STEP_Y =  1
+   ELSEIF (DY_R < -TWENTY_EPSILON_EB) THEN
+      TY = (M%Y(J-1) - PY)/DY_R ; STEP_Y = -1
+   ELSE
+      TY = HUGE_EB ; STEP_Y = 0
+   ENDIF
+
+   IF (DZ_R > TWENTY_EPSILON_EB) THEN
+      TZ = (M%Z(K) - PZ)/DZ_R ; STEP_Z =  1
+   ELSEIF (DZ_R < -TWENTY_EPSILON_EB) THEN
+      TZ = (M%Z(K-1) - PZ)/DZ_R ; STEP_Z = -1
+   ELSE
+      TZ = HUGE_EB ; STEP_Z = 0
+   ENDIF
+
+   IF (TX <= TY .AND. TX <= TZ) THEN
+      DS = MAX(0._EB,TX) ; EXIT_AXIS = 1
+   ELSEIF (TY <= TZ) THEN
+      DS = MAX(0._EB,TY) ; EXIT_AXIS = 2
+   ELSE
+      DS = MAX(0._EB,TZ) ; EXIT_AXIS = 3
+   ENDIF
+
+   ! Evaluate local spectral gas+soot+fog absorption coefficient along chord DS
+   IF (MC_USE_SNB_CK) THEN
+      TPOS  = MMW%T_POS(I,J,K)
+      IT    = MIN(INT(TPOS),MC_N_T - 1)
+      TF    = TPOS - REAL(IT,EB)
+      TMP_C = MAX(M%TMP(I,J,K),100._EB)
+      KAP_GAS_S = 0._EB
+      DO NS=1,MC_N_GAS
+         IF (MMW%P_GAS(NS,I,J,K) <= TWENTY_EPSILON_EB) CYCLE
+         KBAR_S = (MC_KBAR_STP(NS,IT,I_WN) + TF*(MC_KBAR_STP(NS,IT+1,I_WN) - MC_KBAR_STP(NS,IT,I_WN))) * &
+                  MMW%P_GAS(NS,I,J,K)*(273._EB/TMP_C)
+         IF (KBAR_S <= TINY_EB) CYCLE
+         IF (MC_IS_GC_LINEAR(NS)) THEN
+            A_S = MMW%GC_GAS(NS,I,J,K)*(MC_DINV(NS,IT,I_WN) + TF*(MC_DINV(NS,IT+1,I_WN) - MC_DINV(NS,IT,I_WN)))
+         ELSE
+            A_REF  = MC_ACOLL_REF(NS,IT,I_WN)  + TF*(MC_ACOLL_REF(NS,IT+1,I_WN)  - MC_ACOLL_REF(NS,IT,I_WN))
+            A_SELF = MC_ACOLL_SELF(NS,IT,I_WN) + TF*(MC_ACOLL_SELF(NS,IT+1,I_WN) - MC_ACOLL_SELF(NS,IT,I_WN))
+            A_S    = MMW%GC_GAS(NS,I,J,K)*A_REF + MMW%P_GAS(NS,I,J,K)*A_SELF
+         ENDIF
+         KTILDE    = MC_LOOKUP_KTILDE(G_SPEC(NS),A_S,MC_GAS_MODEL(NS))
+         KAP_GAS_S = KAP_GAS_S + KBAR_S*KTILDE
+      ENDDO
+      IF (MC_HAS_SOOT) THEN
+         IF (MMW%FV_SOOT(I,J,K) > TINY_EB) THEN
+            KSOOT     = MC_SOOT_K(IT,I_WN) + TF*(MC_SOOT_K(IT+1,I_WN) - MC_SOOT_K(IT,I_WN))
+            KAP_GAS_S = KAP_GAS_S + KSOOT*MMW%FV_SOOT(I,J,K)
+         ENDIF
+      ENDIF
+   ELSE
+      KAP_GAS_S = MMW%KAP_GRAY(I,J,K)
+   ENDIF
+   IF (MMW%HAS_FOG) KAP_GAS_S = KAP_GAS_S + MMW%KAP_FOG(I,J,K)
+
+   IF (MMW%HAS_PART) THEN
+      KAP_PART_S = MMW%KAP_PART(I,J,K)
+   ELSE
+      KAP_PART_S = 0._EB
+   ENDIF
+   KAP_TOT = KAP_GAS_S + KAP_PART_S
+
+   ! Handle measure-zero 2D ray strictly parallel to Y-axis without overflow
+   IF (TWO_D .AND. TX >= HUGE_EB .AND. TZ >= HUGE_EB) THEN
+      IF (KAP_TOT > TINY_EB) THEN
+         FLUENCE_STEP    = W_REM/KAP_TOT
+         DE_GAS          = KAP_GAS_S*FLUENCE_STEP
+         QR_ABS_T(I,J,K) = QR_ABS_T(I,J,K) + DE_GAS
+         UII_T(I,J,K)    = UII_T(I,J,K)    + FLUENCE_STEP
+         IF (IS_FLAME_RAY .AND. MMW%IS_FLAME(I,J,K)) Q_SELF_T = Q_SELF_T + DE_GAS
+      ENDIF
+      EXIT STEP_LOOP
+   ENDIF
+
+   ! Transport-corrected isotropic Mie scattering by droplets / condensed fog (zero cost when absent)
+   SCATTERED = .FALSE.
+   IF (MMW%HAS_SCA) THEN
+      SCA_S = MMW%SCA_EFF(I,J,K)
+      IF (SCA_S > TINY_EB) THEN
+         DS_SCA = -LOG(MAX(MC_RAND_U01(RNG_STATE),TINY_EB))/SCA_S
+         IF (DS_SCA < DS) THEN
+            DS        = DS_SCA
+            SCATTERED = .TRUE.
+         ENDIF
+      ENDIF
+   ENDIF
+
+   ! Continuous path-length absorption & fluence deposition (cancellation- and overflow-free, exact gas/particle split)
+   W_ENTRY  = W_REM
+   TAU_STEP = KAP_TOT*DS
+   IF (TAU_STEP > 1.E-6_EB) N_NOABS_BOUNCE = 0
+   IF (TAU_STEP > 1.E-4_EB) THEN
+      ONE_M_EXP    = 1._EB - EXP(-MIN(TAU_STEP,700._EB))
+      FLUENCE_STEP = W_ENTRY*ONE_M_EXP/KAP_TOT
+   ELSE
+      PHI1_TAU     = 1._EB - TAU_STEP*(0.5_EB - TAU_STEP*(1._EB/6._EB - TAU_STEP/24._EB))
+      ONE_M_EXP    = TAU_STEP*PHI1_TAU
+      FLUENCE_STEP = W_ENTRY*DS*PHI1_TAU
+   ENDIF
+
+   DE_GAS          = KAP_GAS_S*FLUENCE_STEP
+   QR_ABS_T(I,J,K) = QR_ABS_T(I,J,K) + DE_GAS
+   UII_T(I,J,K)    = UII_T(I,J,K)    + FLUENCE_STEP
+   IF (IS_FLAME_RAY .AND. MMW%IS_FLAME(I,J,K)) Q_SELF_T = Q_SELF_T + DE_GAS
+   W_REM           = W_ENTRY*(1._EB - ONE_M_EXP)
+
+   ! Exact directional radiometer / oriented target fluence estimation (zero cost if no targets on mesh)
+   ! Massless targets use total cell-averaged fluence; solid targets exclude only their own self-absorption (TGT_KAP_SELF)
+   ! and own self-emission (via TGT_F_OTHER), preserving local hot-gas & neighbor-particle irradiation and exact equilibrium.
+   IF (MMW%HAS_ORIENTED_TGT) THEN
+      ITGT = MMW%CELL_TGT_HEAD(I,J,K)
+      IF (ITGT > 0) THEN
+         TAU_GAS = KAP_GAS_S*DS
+         IF (TAU_GAS > 1.E-4_EB) THEN
+            FLUENCE_GAS = W_ENTRY*(1._EB - EXP(-MIN(TAU_GAS,700._EB)))/KAP_GAS_S
+         ELSE
+            PHI1_GAS    = 1._EB - TAU_GAS*(0.5_EB - TAU_GAS*(1._EB/6._EB - TAU_GAS/24._EB))
+            FLUENCE_GAS = W_ENTRY*DS*PHI1_GAS
+         ENDIF
+         DO WHILE (ITGT > 0)
+            MU_TGT = -(MMW%TGT_ORIENT(1,ITGT)*DX_R + MMW%TGT_ORIENT(2,ITGT)*DY_R + MMW%TGT_ORIENT(3,ITGT)*DZ_R)
+            IF (MU_TGT > MMW%TGT_COS_HALF(ITGT)) THEN
+               IF (MMW%TGT_IS_SOLID(ITGT)) THEN
+                  IF (ISTEP > 1 .OR. .NOT.FROM_PART) THEN
+                     W_TGT_FAC = 1._EB
+                  ELSE
+                     W_TGT_FAC = MMW%TGT_F_OTHER(ITGT)
+                  ENDIF
+                  IF (ABS(W_TGT_FAC) > TINY_EB) THEN
+                     KAP_OTH_P = MAX(0._EB,KAP_PART_S - MMW%TGT_KAP_SELF(ITGT))
+                     IF (KAP_OTH_P <= TINY_EB) THEN
+                        FLUENCE_TGT = FLUENCE_GAS
+                     ELSE
+                        KAP_EFF_T = KAP_GAS_S + KAP_OTH_P
+                        TAU_TGT   = KAP_EFF_T*DS
+                        IF (TAU_TGT > 1.E-4_EB) THEN
+                           FLUENCE_TGT = W_ENTRY*(1._EB - EXP(-MIN(TAU_TGT,700._EB)))/KAP_EFF_T
+                        ELSE
+                           PHI1_TGT    = 1._EB - TAU_TGT*(0.5_EB - TAU_TGT*(1._EB/6._EB - TAU_TGT/24._EB))
+                           FLUENCE_TGT = W_ENTRY*DS*PHI1_TGT
+                        ENDIF
+                     ENDIF
+                     TGT_T(ITGT) = TGT_T(ITGT) + W_TGT_FAC*FLUENCE_TGT*MU_TGT*MMW%TGT_INV_SIN2(ITGT)
+                  ENDIF
+               ELSE
+                  TGT_T(ITGT) = TGT_T(ITGT) + FLUENCE_STEP*MU_TGT*MMW%TGT_INV_SIN2(ITGT)
+               ENDIF
+            ENDIF
+            ITGT = MMW%TGT_NEXT(ITGT)
+         ENDDO
+      ENDIF
+   ENDIF
+
+   ! Unbiased Russian roulette termination when bundle weight becomes tiny due to volumetric absorption
+   IF (ABS(W_REM) < W_ABS_CUT) THEN
+      IF (MC_RAND_U01(RNG_STATE) < 0.2_EB) THEN
+         W_REM = 5._EB*W_REM
+      ELSE
+         EXIT STEP_LOOP
+      ENDIF
+   ENDIF
+
+   ! Handle elastic isotropic scattering event inside the current cell
+   IF (SCATTERED) THEN
+      PX = PX + DS*DX_R
+      IF (.NOT.TWO_D) PY = PY + DS*DY_R
+      PZ = PZ + DS*DZ_R
+      N_NOABS_BOUNCE = N_NOABS_BOUNCE + 1
+      IF (N_NOABS_BOUNCE > 2000) THEN
+         IF (N_NOABS_BOUNCE > 4000) THEN ; P_SURV = 0.85_EB ; ELSE ; P_SURV = 0.95_EB ; ENDIF
+         IF (MC_RAND_U01(RNG_STATE) < P_SURV) THEN
+            W_REM = W_REM/P_SURV
+         ELSE
+            EXIT STEP_LOOP
+         ENDIF
+      ENDIF
+      IF (N_NOABS_BOUNCE > 8000) EXIT STEP_LOOP
+      COS_T = 1._EB - 2._EB*MC_RAND_U01(RNG_STATE)
+      SIN_T = SQRT(MAX(0._EB,1._EB - COS_T*COS_T))
+      PHI   = TWOPI*MC_RAND_U01(RNG_STATE)
+      DX_R  = SIN_T*COS(PHI)
+      DY_R  = SIN_T*SIN(PHI)
+      DZ_R  = COS_T
+      CYCLE STEP_LOOP
+   ENDIF
+
+   ! Advance position to the exit face
+   PX = PX + DS*DX_R
+   IF (.NOT.TWO_D) PY = PY + DS*DY_R
+   PZ = PZ + DS*DZ_R
+   SELECT CASE (EXIT_AXIS)
+      CASE (1)
+         IF (STEP_X > 0) THEN ; PX = M%X(I)   ; WALL_IOR =  1
+         ELSE                 ; PX = M%X(I-1) ; WALL_IOR = -1 ; ENDIF
+      CASE (2)
+         IF (STEP_Y > 0) THEN ; PY = M%Y(J)   ; WALL_IOR =  2
+         ELSE                 ; PY = M%Y(J-1) ; WALL_IOR = -2 ; ENDIF
+      CASE (3)
+         IF (STEP_Z > 0) THEN ; PZ = M%Z(K)   ; WALL_IOR =  3
+         ELSE                 ; PZ = M%Z(K-1) ; WALL_IOR = -3 ; ENDIF
+   END SELECT
+
+   ! Check for a wall / boundary / thin obstruction on the crossed face
+   IW = M%CELL(IC)%WALL_INDEX(WALL_IOR)
+   IF (IW > 0) THEN
+      WC => M%WALL(IW)
+      SELECT CASE (WC%BOUNDARY_TYPE)
+         CASE (OPEN_BOUNDARY)
+            QW_T(IW) = QW_T(IW) + W_REM
+            EXIT STEP_LOOP
+         CASE (MIRROR_BOUNDARY)
+            N_NOABS_BOUNCE = N_NOABS_BOUNCE + 1
+            IF (N_NOABS_BOUNCE > 2000) THEN
+               IF (N_NOABS_BOUNCE > 4000) THEN ; P_SURV = 0.85_EB ; ELSE ; P_SURV = 0.95_EB ; ENDIF
+               IF (MC_RAND_U01(RNG_STATE) < P_SURV) THEN
+                  W_REM = W_REM/P_SURV
+               ELSE
+                  EXIT STEP_LOOP
+               ENDIF
+            ENDIF
+            IF (N_NOABS_BOUNCE > 8000) EXIT STEP_LOOP
+            SELECT CASE (EXIT_AXIS)
+               CASE (1) ; DX_R = -DX_R
+               CASE (2) ; DY_R = -DY_R
+               CASE (3) ; DZ_R = -DZ_R
+            END SELECT
+            CYCLE STEP_LOOP
+         CASE (INTERPOLATED_BOUNDARY)
+            EWC => M%EXTERNAL_WALL(IW)
+            NOM_HIT = EWC%NOM
+            IF (NOM_HIT <= 0) EXIT STEP_LOOP
+            N_NOABS_BOUNCE = N_NOABS_BOUNCE + 1
+            IF (N_NOABS_BOUNCE > 2000) THEN
+               IF (N_NOABS_BOUNCE > 4000) THEN ; P_SURV = 0.85_EB ; ELSE ; P_SURV = 0.95_EB ; ENDIF
+               IF (MC_RAND_U01(RNG_STATE) < P_SURV) THEN
+                  W_REM = W_REM/P_SURV
+               ELSE
+                  NOM_HIT = 0
+                  EXIT STEP_LOOP
+               ENDIF
+            ENDIF
+            IF (N_NOABS_BOUNCE > 8000) THEN
+               NOM_HIT = 0
+               EXIT STEP_LOOP
+            ENDIF
+            M2 => MESHES(NOM_HIT)
+            ! Map crossed face coordinate to receiving mesh face (handles adjacent meshes and periodic boundaries identically)
+            SELECT CASE (WALL_IOR)
+               CASE ( 1) ; PX = M2%X(EWC%IIO_MIN - 1)
+               CASE (-1) ; PX = M2%X(EWC%IIO_MAX)
+               CASE ( 2) ; PY = M2%Y(EWC%JJO_MIN - 1)
+               CASE (-2) ; PY = M2%Y(EWC%JJO_MAX)
+               CASE ( 3) ; PZ = M2%Z(EWC%KKO_MIN - 1)
+               CASE (-3) ; PZ = M2%Z(EWC%KKO_MAX)
+            END SELECT
+            IF (NOM_HIT == NM) THEN
+               ! Single-mesh periodic boundary wrap: continue tracing in-place with zero MPI overhead
+               SELECT CASE (WALL_IOR)
+                  CASE ( 1) ; I = EWC%IIO_MIN
+                  CASE (-1) ; I = EWC%IIO_MAX
+                  CASE ( 2) ; J = EWC%JJO_MIN
+                  CASE (-2) ; J = EWC%JJO_MAX
+                  CASE ( 3) ; K = EWC%KKO_MIN
+                  CASE (-3) ; K = EWC%KKO_MAX
+               END SELECT
+               CYCLE STEP_LOOP
+            ENDIF
+            HIT_OMESH   = .TRUE.
+            RAY_OUT(1)  = PX
+            RAY_OUT(2)  = PY
+            RAY_OUT(3)  = PZ
+            RAY_OUT(4)  = DX_R
+            RAY_OUT(5)  = DY_R
+            RAY_OUT(6)  = DZ_R
+            RAY_OUT(7)  = W_REM
+            RAY_OUT(8)  = W_INIT
+            RAY_OUT(9)  = REAL(I_WN,EB)
+            RAY_OUT(10) = REAL(N_BOUNCE,EB)
+            CALL MC_PACK_RNG(RNG_STATE,RAY_OUT(11),RAY_OUT(12))
+            RAY_OUT(13) = REAL(NOM_HIT,EB)
+            RAY_OUT(14) = REAL(WALL_IOR,EB)
+            IF (IS_FLAME_RAY) THEN ; RAY_OUT(15) = 1._EB ; ELSE ; RAY_OUT(15) = 0._EB ; ENDIF
+            RAY_OUT(16) = REAL(NM,EB)
+            RAY_OUT(17) = REAL(N_NOABS_BOUNCE,EB)
+            IF (MC_USE_SNB_CK .AND. MC_N_GAS > 0) RAY_OUT(18:17+MC_N_GAS) = G_SPEC(1:MC_N_GAS)
+            EXIT STEP_LOOP
+         CASE (SOLID_BOUNDARY)
+            QW_T(IW) = QW_T(IW) + W_REM
+            IF (WC%B1_INDEX <= 0) EXIT STEP_LOOP
+            B1 => M%BOUNDARY_PROP1(WC%B1_INDEX)
+            EMIS = B1%EMISSIVITY
+            IF (EMIS >= 1._EB - TINY_EB) EXIT STEP_LOOP
+            IF (EMIS > 1.E-6_EB) THEN
+               ! Continuous absorption until |W_REM| < W_WALL_RR or N_BOUNCE >= MC_BOUNCE_CONT, then constant-weight analog
+               ! survival (P_surv = 1 - EMIS, W_REM unchanged -> strictly bounded |W_REM| <= |W_INIT|, unbiased finite variance
+               ! for all EMIS > 0, no weight-amplifying RR).
+               N_NOABS_BOUNCE = 0
+               IF (ABS(W_REM) >= W_WALL_RR .AND. N_BOUNCE < MC_BOUNCE_CONT) THEN
+                  W_REM = (1._EB - EMIS)*W_REM
+               ELSE
+                  IF (MC_RAND_U01(RNG_STATE) >= 1._EB - EMIS) EXIT STEP_LOOP
+               ENDIF
+               N_BOUNCE = N_BOUNCE + 1
+               IF (N_BOUNCE > MC_BOUNCE_MAX) EXIT STEP_LOOP
+            ELSE
+               ! Pure diffuse reflector (EMIS == 0): high-bounce Russian roulette prevents infinite cavity loops
+               N_NOABS_BOUNCE = N_NOABS_BOUNCE + 1
+               IF (N_NOABS_BOUNCE > 4000) THEN
+                  P_SURV = 0.95_EB
+                  IF (MC_RAND_U01(RNG_STATE) < P_SURV) THEN
+                     W_REM = W_REM/P_SURV
+                  ELSE
+                     EXIT STEP_LOOP
+                  ENDIF
+               ENDIF
+               IF (N_NOABS_BOUNCE > 10000) EXIT STEP_LOOP
+            ENDIF
+            U1 = MC_RAND_U01(RNG_STATE)
+            U2 = MC_RAND_U01(RNG_STATE)
+            CALL MC_SAMPLE_WALL_DIR(-WALL_IOR,U1,U2,DX_R,DY_R,DZ_R)
+            CYCLE STEP_LOOP
+         CASE DEFAULT
+            EXIT STEP_LOOP
+      END SELECT
+   ENDIF
+
+   ! No wall on exit face: step into neighboring gas cell
+   SELECT CASE (EXIT_AXIS)
+      CASE (1) ; I = I + STEP_X
+      CASE (2) ; J = J + STEP_Y
+      CASE (3) ; K = K + STEP_Z
+   END SELECT
+
+ENDDO STEP_LOOP
+
+END SUBROUTINE TRACE_MC_RAY
+
+
+!> \brief Deviational Spectral Correlated-k / Gray Photon Monte Carlo radiation solver
+
+SUBROUTINE RADIATION_MC(T,RAD_ITER,USE_G_MEAN)
+
+USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP,INTERPOLATE1D
+USE TRAN, ONLY: GET_IJK
+USE COMPLEX_GEOMETRY, ONLY: CC_CGSC,CC_SOLID,CC_IDCC
+REAL(EB), INTENT(IN) :: T
+INTEGER, INTENT(IN) :: RAD_ITER
+LOGICAL, INTENT(IN) :: USE_G_MEAN
+INTEGER :: NM_LOOP,NM,I,J,K,IW,N,NS,ISPEC,IT,IB,IP,N_WALL_TOT,NE_CNT,IE,I_WN,N_COMP,S_EMIT,LAST_NZ,I_NEW,J_NEW,K_NEW
+INTEGER :: HOP,N_OUT_LOC,N_OUT_GLOB,IERR,RAY_STRIDE,N_RECV_TOT,IR,N_BOUNCE_IN,N_NOABS_IN,N_SEND_REQ,N_RECV_REQ
+INTEGER :: I_G,J_G,K_G,IOR_W,NB_MESH,CALL_SEED,IC,IW_HIT,WALL_IOR_IN,NOM_BACK,DST_RANK,R_IDX,OFFSET
+INTEGER :: N_OTGT,ITGT,IO,ARRAY_INDEX,N_CLASS,IID,JJD,KKD,NM_DST,NM_SRC,N_MESH_RAYS,I_PREV,J_PREV,K_PREV,IC_PREV
+INTEGER :: SLOT_SOOT,SLOT_PART,SLOT_FOG,SLOT_VOL,MODE_SUB
+INTEGER(KIND=8) :: RNG_STATE
+REAL(EB) :: T_MIN_LOC,T_MAX_LOC,T_MIN_GLOB,T_MAX_GLOB,T_REF,T_REF4,VOL,MWA,PTOT_ATM,TMP_C,TPOS,TF,AZOTEMP,SQ_AZO
+REAL(EB) :: P_CO2,P_H2O,P_CO,P_FUEL,P_AIR,P_O2,P_N2,T_SCALE,C0,C1,Q_SPEC_FULL,Q_SPEC_REF,Q_SPEC_DEV,Q_TOT_DEV,Q_TOT_FULL
+REAL(EB) :: Q_TOT_REF,Q_PART_DEV,Q_FOG_FULL,Q_FOG_REF,Q_FOG_DEV,Q_INIT_C,SCALED_X,Q_WALL_DEV,TMP_EXT,TSI,E_UNIT
+REAL(EB) :: U_EMIT,W_INIT,W_REM,PX,PY,PZ,PX_R,PY_R,PZ_R,DX_R,DY_R,DZ_R,COS_T,SIN_T,PHI,U1,U2,U_SPEC,Q_RUN
+REAL(EB) :: A_EMIT,A_REF,A_SELF,KBAR_S,Q_INC,EFLUX,XI_G,YJ_G,ZK_G,EPS_NUDGE,TIME_RAMP_FACTOR,RR_CONE,P_SURV
+REAL(EB) :: Q_COMP_ABS,Q_NS,Q_SUB1,Q_SUB2,Q_DEV0,Q_REF0,TMP_W_EMIT,TMP_P_EMIT,C_PREV,EMIS_OB,RSA_RAT
+REAL(EB) :: CHI_Q_M,E_THIN_M,E_THIN_LOC,Q_DEV_FLAME_LOC,Q_SELF_LOC,Q_SELF_T,Q_ABS_FLAME_M,F_SELF,FLAME_RED(3)
+REAL(EB) :: TOT_POWER_LOC,TOT_POWER_GLOB,NCSDROP,QVAL,KAPPA_PART_SINGLE,SIN2_HALF,TEMP_ORIENTATION(3),DT_AVG,WGT_G
+REAL(EB) :: KAP_SELF_T,E_SELF_T,Q_PART_C,I_INC_W,I_OUT_W,DLO_P,DLO_SUM,C_CELL,KAP_GAS_RAW,ALPHA_CC_MC,Q_GAS_MC
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET,G_SPEC,RAY_BUF,QW_T,TGT_T
+REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: QR_ABS_T,UII_T
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: RECV_BUF
+INTEGER, ALLOCATABLE, DIMENSION(:) :: SEND_CNT_R,RECV_CNT_R,MESH_RAY_CNT,MESH_RAY_OFF,MESH_RAY_IDX
+LOGICAL :: UPDATE_INTENSITY,HIT_OMESH,IS_PARTICLE_ORIENTATION_RAMP,IS_FLAME_RAY,FROM_PART_RAY,ANY_FOG_SPEC,KEEP_RAY
+INTEGER :: NOM_HIT
+TYPE(MC_MESH_WORK_TYPE), POINTER :: MMW
+TYPE(MESH_TYPE), POINTER :: M2
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
+TYPE(BOUNDARY_RADIA_TYPE), POINTER :: BR
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(SURFACE_TYPE), POINTER :: SF
+TYPE(VENTS_TYPE), POINTER :: VT
+TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP
+TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
+TYPE(INITIALIZATION_TYPE), POINTER :: IN
+
+! Rank-coalesced multi-mesh ray transfer queue (fixed MPI tag 401 -> zero MPI_TAG_UB overflow at any mesh/rank count!)
+TYPE MC_RAY_QUEUE_TYPE
+   INTEGER :: COUNT=0,CAP=0
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: DATA
+END TYPE MC_RAY_QUEUE_TYPE
+TYPE(MC_RAY_QUEUE_TYPE), ALLOCATABLE, DIMENSION(:) :: SEND_Q
+#ifdef WITHOUT_MPIF08
+INTEGER, ALLOCATABLE, DIMENSION(:) :: SREQ,RREQ
+INTEGER, ALLOCATABLE, DIMENSION(:,:) :: STAT_ARR
+#else
+TYPE(MPI_REQUEST), ALLOCATABLE, DIMENSION(:) :: SREQ,RREQ
+TYPE(MPI_STATUS), ALLOCATABLE, DIMENSION(:) :: STAT_ARR
+#endif
+
+! Check if this time step updates radiation (keep all ranks synchronized)
+
+UPDATE_INTENSITY = .FALSE.
+DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   CALL POINT_TO_MESH(NM_LOOP)
+   IF (MOD(RAD_CALL_COUNTER,TIME_STEP_INCREMENT)==0 .OR. INITIALIZATION_PHASE .OR. ICYC==1 .OR. UPDATE_ALL_ANGLES) &
+      UPDATE_INTENSITY = .TRUE.
+   IF (RAD_ITER==RADIATION_ITERATIONS) RAD_CALL_COUNTER = RAD_CALL_COUNTER + 1
+   RADIATION_COMPLETED(NM_LOOP) = .TRUE.
+   EXCHANGE_RADIATION = .FALSE.
+ENDDO
+
+IF (.NOT.UPDATE_INTENSITY) THEN
+   SKIP_MESH_LOOP: DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+      NM = NM_LOOP
+      CALL POINT_TO_MESH(NM)
+
+      ! Keep RTE_SOURCE_CORRECTION_FACTOR relaxation synchronized with FVDOM on skipped radiation steps
+      IF (ALLOCATED(MC_MESH_WORK)) THEN
+         MMW => MC_MESH_WORK(NM)
+         IF (RTE_SOURCE_CORRECTION .AND. MMW%HAS_FLAME_CACHE .AND. &
+             RAD_ITER==RADIATION_ITERATIONS) THEN
+            RAD_Q_SUM = RAD_Q_SUM + MMW%CHI_Q_CACHE + MMW%A_EXT_CACHE
+            KFST4_SUM = KFST4_SUM + MMW%E_ESC_CACHE
+         ENDIF
+      ENDIF
+
+      ! Keep RADIATION_AVERAGE and DYNAMIC_RAD_AVERAGE synchronized on skipped steps (matching RADIATION_FVM even
+      ! before MC_MESH_WORK is allocated on a cross-solver FVDOM -> MC restart)
+      DT_AVG = -1._EB
+      IF (USE_G_MEAN .AND. RAD_ITER==RADIATION_ITERATIONS) THEN
+         IF (ALLOCATED(MC_MESH_WORK)) THEN
+            MMW => MC_MESH_WORK(NM)
+            WGT_G = GAS_MEAN_WEIGHT(T,NM)
+            IF (.NOT.ALLOCATED(MMW%QR_ABS_MEAN)) THEN
+               ALLOCATE(MMW%QR_ABS_MEAN(1:IBAR,1:JBAR,1:KBAR))
+               IF (ALLOCATED(MMW%QR_ABS_LAST)) THEN
+                  MMW%QR_ABS_MEAN = MMW%QR_ABS_LAST
+               ELSE
+                  MMW%QR_ABS_MEAN = 0._EB
+               ENDIF
+            ELSEIF (ALLOCATED(MMW%QR_ABS_LAST)) THEN
+               MMW%QR_ABS_MEAN = (1._EB - WGT_G)*MMW%QR_ABS_MEAN + WGT_G*MMW%QR_ABS_LAST
+            ENDIF
+         ENDIF
+         CALL APPLY_RADIATION_AVERAGE(T,NM,DT_AVG)
+         IF (ALLOCATED(MC_MESH_WORK)) THEN
+            MMW => MC_MESH_WORK(NM)
+            IF (ALLOCATED(MMW%Q_FULL_CELL)) THEN
+               !$OMP PARALLEL DO PRIVATE(I,J,K,VOL) SCHEDULE(STATIC)
+               DO K=1,KBAR
+                  DO J=1,JBAR
+                     DO I=1,IBAR
+                        IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                        VOL = DX(I)*DY(J)*DZ(K)
+                        QR(I,J,K) = (MMW%QR_ABS_MEAN(I,J,K) - MMW%Q_FULL_CELL(I,J,K))/VOL
+                        IF (STORE_RADIATION_TERMS) THEN
+                           RADIATION_EMISSION(I,J,K)   = MMW%Q_FULL_CELL(I,J,K)/VOL
+                           RADIATION_ABSORPTION(I,J,K) = MAX(0._EB,RADIATION_EMISSION(I,J,K) + QR(I,J,K))
+                        ENDIF
+                        IF (N_LP_ARRAY_INDICES > 0 .AND. MMW%HAS_PART .AND. ALLOCATED(MESHES(NM)%UII_MEAN)) THEN
+                           QR_W(I,J,K) = MMW%KAP_PART(I,J,K)*MESHES(NM)%UII_MEAN(I,J,K) - MMW%KFST4_PART(I,J,K)
+                        ENDIF
+                     ENDDO
+                  ENDDO
+               ENDDO
+               !$OMP END PARALLEL DO
+            ENDIF
+         ENDIF
+         IF (SOLID_PARTICLES .AND. NLP > 0) THEN
+            DO IP=1,NLP
+               LP  => LAGRANGIAN_PARTICLE(IP)
+               LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+               IF (.NOT.(LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET)) CYCLE
+               SF => SURFACE(LPC%SURF_INDEX)
+               IF (SF%TMP_GAS_FRONT>0._EB .AND. SF%EXTERNAL_FLUX<=TWENTY_EPSILON_EB) CYCLE
+               B1 => BOUNDARY_PROP1(LP%B1_INDEX)
+               IF (LP%ORIENTATION_INDEX > 0) THEN
+                  IS_PARTICLE_ORIENTATION_RAMP = .FALSE.
+                  IF (LP%INIT_INDEX > 0) THEN
+                     IN => INITIALIZATION(LP%INIT_INDEX)
+                     IF (ANY(IN%ORIENTATION_RAMP_INDEX > 0)) IS_PARTICLE_ORIENTATION_RAMP = .TRUE.
+                  ENDIF
+                  IF (DT_AVG >= 0._EB .AND. (LPC%STATIC .OR. LPC%MASSLESS_TARGET) .AND. .NOT.LP%EMBER .AND. &
+                      .NOT.IS_PARTICLE_ORIENTATION_RAMP) CALL AVERAGE_INCIDENT_FLUX(B1,T,DT_AVG)
+                  IF (LPC%MASSLESS_TARGET .AND. LP%BR_INDEX > 0) THEN
+                     EFLUX = 0._EB
+                     IF (SF%EXTERNAL_FLUX > TWENTY_EPSILON_EB) THEN
+                        IF (ABS(T_BEGIN) <= SPACING(B1%T_IGN)) THEN ; TSI = T ; ELSE ; TSI = T - B1%T_IGN ; ENDIF
+                        EFLUX = EVALUATE_RAMP(TSI,SF%RAMP(TIME_EFLUX)%INDEX,TAU=SF%RAMP(TIME_EFLUX)%TAU)*SF%EXTERNAL_FLUX
+                     ENDIF
+                     BR => BOUNDARY_RADIA(LP%BR_INDEX)
+                     IF (ALLOCATED(BR%IL)) &
+                        BR%IL(1) = RPI*MAX(0._EB,B1%Q_RAD_IN/MAX(B1%EMISSIVITY,TINY_EB) - EFLUX)
+                  ENDIF
+               ELSEIF (ALLOCATED(MESHES(NM)%UII_MEAN)) THEN
+                  BC => BOUNDARY_COORD(LP%BC_INDEX)
+                  I_G = MAX(1,MIN(IBAR,BC%IIG)) ; J_G = MAX(1,MIN(JBAR,BC%JJG)) ; K_G = MAX(1,MIN(KBAR,BC%KKG))
+                  EFLUX = 0._EB
+                  IF (SF%EXTERNAL_FLUX > TWENTY_EPSILON_EB) THEN
+                     IF (ABS(T_BEGIN) <= SPACING(B1%T_IGN)) THEN ; TSI = T ; ELSE ; TSI = T - B1%T_IGN ; ENDIF
+                     EFLUX = EVALUATE_RAMP(TSI,SF%RAMP(TIME_EFLUX)%INDEX,TAU=SF%RAMP(TIME_EFLUX)%TAU)*SF%EXTERNAL_FLUX
+                  ENDIF
+                  B1%Q_RAD_IN = B1%EMISSIVITY*(0.25_EB*MESHES(NM)%UII_MEAN(I_G,J_G,K_G) + EFLUX)
+               ENDIF
+            ENDDO
+         ENDIF
+      ENDIF
+   ENDDO SKIP_MESH_LOOP
+   RETURN
+ENDIF
+
+IF (.NOT.ALLOCATED(MC_MESH_WORK)) ALLOCATE(MC_MESH_WORK(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+
+! Pre-scan participating particles/droplets and compute global temperature bounds for optimal deviational T_REF
+
+T_MIN_LOC =  HUGE_EB
+T_MAX_LOC = -HUGE_EB
+DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   NM = NM_LOOP
+   CALL POINT_TO_MESH(NM)
+   MMW => MC_MESH_WORK(NM)
+
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            T_MIN_LOC = MIN(T_MIN_LOC,TMP(I,J,K))
+            T_MAX_LOC = MAX(T_MAX_LOC,TMP(I,J,K))
+         ENDDO
+      ENDDO
+   ENDDO
+
+   DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+      WC => WALL(IW)
+      IF (WC%B1_INDEX==0 .OR. WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==MIRROR_BOUNDARY .OR. &
+          WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE
+      B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+      IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
+         VT => VENTS(WC%VENT_INDEX)
+         IF (VT%TMP_EXTERIOR>0._EB) THEN
+            BC => BOUNDARY_COORD(WC%BC_INDEX)
+            TSI = T - T_BEGIN
+            TMP_EXT = TMP_0(BC%KK) + EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(BC%KK))
+         ELSE
+            TMP_EXT = TMPA
+         ENDIF
+         T_MIN_LOC = MIN(T_MIN_LOC,TMP_EXT)
+         T_MAX_LOC = MAX(T_MAX_LOC,TMP_EXT)
+      ELSE
+         T_MIN_LOC = MIN(T_MIN_LOC,B1%TMP_F)
+         T_MAX_LOC = MAX(T_MAX_LOC,B1%TMP_F)
+      ENDIF
+   ENDDO
+
+   ! Include participating droplet/solid-particle temperatures in global bounds
+   IF (LIQUID_DROPLETS .AND. PARTICLES_EXISTED .AND. N_LP_ARRAY_INDICES>0) THEN
+      DO N_CLASS=1,N_LAGRANGIAN_CLASSES
+         LPC => LAGRANGIAN_PARTICLE_CLASS(N_CLASS)
+         IF (.NOT.LPC%LIQUID_DROPLET .OR. LPC%ARRAY_INDEX==0) CYCLE
+         ARRAY_INDEX = LPC%ARRAY_INDEX
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (ABS(AVG_DROP_AREA(I,J,K,ARRAY_INDEX))<TWENTY_EPSILON_EB) CYCLE
+                  T_MIN_LOC = MIN(T_MIN_LOC,AVG_DROP_TMP(I,J,K,ARRAY_INDEX))
+                  T_MAX_LOC = MAX(T_MAX_LOC,AVG_DROP_TMP(I,J,K,ARRAY_INDEX))
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
+   IF (NLP>0 .AND. SOLID_PARTICLES) THEN
+      DO IP=1,NLP
+         LP => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF (.NOT.LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET) CYCLE
+         B1 => BOUNDARY_PROP1(LP%B1_INDEX)
+         T_MIN_LOC = MIN(T_MIN_LOC,B1%TMP_F)
+         T_MAX_LOC = MAX(T_MAX_LOC,B1%TMP_F)
+      ENDDO
+   ENDIF
+ENDDO
+
+CALL MPI_ALLREDUCE(T_MIN_LOC,T_MIN_GLOB,1,MPI_DOUBLE_PRECISION,MPI_MIN,MPI_COMM_WORLD,IERR)
+CALL MPI_ALLREDUCE(T_MAX_LOC,T_MAX_GLOB,1,MPI_DOUBLE_PRECISION,MPI_MAX,MPI_COMM_WORLD,IERR)
+IF (T_MIN_GLOB > 0.5_EB*HUGE_EB) T_MIN_GLOB = TMPA
+
+! Select T_REF = T_MIN_GLOB: guarantees non-negative deviational weights, ambient subtraction, and exact isothermal equilibrium
+T_REF  = MAX(0._EB,T_MIN_GLOB)
+T_REF4 = T_REF**4
+
+IF (MC_USE_SNB_CK) CALL MC_BUILD_DEV_TABLES(T_REF)
+
+! Phase 1: Per-mesh spectral state, particle/fog coupling, oriented target map, and deviational emission power setup
+
+RAY_STRIDE      = 17 + MAX(1,MC_N_GAS)
+SLOT_SOOT       = MC_N_GAS + 1
+SLOT_PART       = MC_N_GAS + 2
+SLOT_FOG        = MC_N_GAS + 3
+SLOT_VOL        = MC_N_GAS + 4
+N_COMP          = SLOT_VOL
+C_PREV          = RTE_SOURCE_CORRECTION_FACTOR
+RSA_RAT         = 1._EB/(1._EB - 1._EB/REAL(MAX(2,NUMBER_RADIATION_ANGLES),EB))
+E_THIN_LOC      = 0._EB
+Q_DEV_FLAME_LOC = 0._EB
+Q_SELF_LOC      = 0._EB
+ANY_FOG_SPEC    = ANY(SPECIES_MIXTURE%EVAPORATION_SMIX_INDEX > 0)
+
+SETUP_MESH_LOOP: DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+
+   NM = NM_LOOP
+   CALL POINT_TO_MESH(NM)
+   MMW => MC_MESH_WORK(NM)
+   N_WALL_TOT = N_EXTERNAL_WALL_CELLS + N_INTERNAL_WALL_CELLS
+
+   IF (.NOT.ALLOCATED(MMW%QR_ABS)) THEN
+      ALLOCATE(MMW%QR_ABS(1:IBAR,1:JBAR,1:KBAR),MMW%UII_ACC(1:IBAR,1:JBAR,1:KBAR))
+      ALLOCATE(MMW%Q_DEV_GAS(1:IBAR,1:JBAR,1:KBAR),MMW%Q_DEV_PART(1:IBAR,1:JBAR,1:KBAR))
+      ALLOCATE(MMW%Q_REF_GAS(1:IBAR,1:JBAR,1:KBAR),MMW%IS_FLAME(1:IBAR,1:JBAR,1:KBAR),MMW%T_POS(1:IBAR,1:JBAR,1:KBAR))
+      ALLOCATE(MMW%QW_ACC(1:N_WALL_TOT),MMW%Q_DEV_WALL(1:N_WALL_TOT))
+      ALLOCATE(MMW%T_PART(1:IBAR,1:JBAR,1:KBAR),MMW%CELL_TGT_HEAD(1:IBAR,1:JBAR,1:KBAR))
+      IF (MC_USE_SNB_CK) THEN
+         ALLOCATE(MMW%P_GAS(MAX(1,MC_N_GAS),1:IBAR,1:JBAR,1:KBAR))
+         ALLOCATE(MMW%GC_GAS(MAX(1,MC_N_GAS),1:IBAR,1:JBAR,1:KBAR))
+         ALLOCATE(MMW%Q_DEV_COMP(N_COMP,1:IBAR,1:JBAR,1:KBAR))
+         IF (RTE_SOURCE_CORRECTION) ALLOCATE(MMW%Q_REF_COMP(SLOT_SOOT,1:IBAR,1:JBAR,1:KBAR))
+         IF (MC_HAS_SOOT) ALLOCATE(MMW%FV_SOOT(1:IBAR,1:JBAR,1:KBAR))
+      ELSE
+         ALLOCATE(MMW%KAP_GRAY(1:IBAR,1:JBAR,1:KBAR))
+         ALLOCATE(MMW%Q_DEV_GRAY_GAS(1:IBAR,1:JBAR,1:KBAR),MMW%Q_DEV_GRAY_OTHER(1:IBAR,1:JBAR,1:KBAR))
+      ENDIF
+   ENDIF
+   IF (.NOT.ALLOCATED(MMW%Q_FULL_CELL)) ALLOCATE(MMW%Q_FULL_CELL(1:IBAR,1:JBAR,1:KBAR))
+   IF (.NOT.ALLOCATED(MMW%QR_ABS_LAST)) ALLOCATE(MMW%QR_ABS_LAST(1:IBAR,1:JBAR,1:KBAR))
+   IF (.NOT.ALLOCATED(MMW%KAP_PART))    ALLOCATE(MMW%KAP_PART(1:IBAR,1:JBAR,1:KBAR))
+   IF (.NOT.ALLOCATED(MMW%KFST4_PART))  ALLOCATE(MMW%KFST4_PART(1:IBAR,1:JBAR,1:KBAR))
+   IF ((LIQUID_DROPLETS .OR. ANY_FOG_SPEC) .AND. .NOT.ALLOCATED(MMW%SCA_EFF)) ALLOCATE(MMW%SCA_EFF(1:IBAR,1:JBAR,1:KBAR))
+   IF (ANY_FOG_SPEC .AND. .NOT.ALLOCATED(MMW%KAP_FOG)) ALLOCATE(MMW%KAP_FOG(1:IBAR,1:JBAR,1:KBAR))
+   IF (INIT_HRRPUV  .AND. .NOT.ALLOCATED(MMW%Q_INIT_VOL)) ALLOCATE(MMW%Q_INIT_VOL(1:IBAR,1:JBAR,1:KBAR))
+
+   MMW%QR_ABS       = 0._EB
+   MMW%UII_ACC      = 0._EB
+   MMW%QW_ACC       = 0._EB
+   MMW%Q_DEV_GAS    = 0._EB
+   MMW%Q_DEV_PART   = 0._EB
+   MMW%Q_FULL_CELL  = 0._EB
+   MMW%Q_REF_GAS    = 0._EB
+   MMW%IS_FLAME     = .FALSE.
+   MMW%Q_DEV_WALL   = 0._EB
+   MMW%KAP_PART     = 0._EB
+   MMW%KFST4_PART   = 0._EB
+   MMW%T_PART       = T_REF
+   MMW%HAS_PART     = .FALSE.
+   MMW%HAS_SCA      = .FALSE.
+   MMW%HAS_FOG      = .FALSE.
+   MMW%CHI_Q_STEP   = 0._EB
+   MMW%E_THIN_STEP  = 0._EB
+   IF (ALLOCATED(MMW%SCA_EFF))    MMW%SCA_EFF    = 0._EB
+   IF (ALLOCATED(MMW%KAP_FOG))    MMW%KAP_FOG    = 0._EB
+   IF (ALLOCATED(MMW%Q_INIT_VOL)) MMW%Q_INIT_VOL = 0._EB
+   IF (MC_USE_SNB_CK) THEN
+      MMW%Q_DEV_COMP = 0._EB
+      IF (ALLOCATED(MMW%Q_REF_COMP)) MMW%Q_REF_COMP = 0._EB
+   ELSE
+      MMW%Q_DEV_GRAY_GAS   = 0._EB
+      MMW%Q_DEV_GRAY_OTHER = 0._EB
+   ENDIF
+
+   ! Compute participating Lagrangian droplet absorption, emission, and transport-corrected Mie scattering coefficients
+   IF (LIQUID_DROPLETS .AND. PARTICLES_EXISTED .AND. N_LP_ARRAY_INDICES>0) THEN
+      DO N_CLASS=1,N_LAGRANGIAN_CLASSES
+         LPC => LAGRANGIAN_PARTICLE_CLASS(N_CLASS)
+         IF (.NOT.LPC%LIQUID_DROPLET .OR. LPC%ARRAY_INDEX==0) CYCLE
+         ARRAY_INDEX = LPC%ARRAY_INDEX
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (ABS(AVG_DROP_AREA(I,J,K,ARRAY_INDEX))<TWENTY_EPSILON_EB) CYCLE
+                  NCSDROP = AVG_DROP_AREA(I,J,K,ARRAY_INDEX)
+                  CALL INTERPOLATE1D(LPC%R50,LPC%WQABS(:,1),AVG_DROP_RAD(I,J,K,ARRAY_INDEX),QVAL)
+                  MMW%KAP_PART(I,J,K)   = MMW%KAP_PART(I,J,K)   + NCSDROP*QVAL
+                  MMW%KFST4_PART(I,J,K) = MMW%KFST4_PART(I,J,K) + NCSDROP*QVAL*FOUR_SIGMA*AVG_DROP_TMP(I,J,K,ARRAY_INDEX)**4
+                  MMW%HAS_PART          = .TRUE.
+                  CALL INTERPOLATE1D(LPC%R50,LPC%WQSCA(:,1),AVG_DROP_RAD(I,J,K,ARRAY_INDEX),QVAL)
+                  IF (NCSDROP*QVAL > TINY_EB) THEN
+                     MMW%SCA_EFF(I,J,K) = MMW%SCA_EFF(I,J,K) + NCSDROP*QVAL*RSA_RAT
+                     MMW%HAS_SCA        = .TRUE.
+                  ENDIF
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
+   IF (NLP>0 .AND. SOLID_PARTICLES) THEN
+      DO IP=1,NLP
+         LP => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF (.NOT.LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET) CYCLE
+         B1 => BOUNDARY_PROP1(LP%B1_INDEX)
+         BC => BOUNDARY_COORD(LP%BC_INDEX)
+         CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI_G,YJ_G,ZK_G,IID,JJD,KKD)
+         IID = MAX(1,MIN(IBAR,IID)) ; JJD = MAX(1,MIN(JBAR,JJD)) ; KKD = MAX(1,MIN(KBAR,KKD))
+         KAPPA_PART_SINGLE = 0.25_EB*LP%PWT*B1%AREA*LP%RVC*B1%EMISSIVITY
+         MMW%KAP_PART(IID,JJD,KKD)   = MMW%KAP_PART(IID,JJD,KKD)   + KAPPA_PART_SINGLE
+         MMW%KFST4_PART(IID,JJD,KKD) = MMW%KFST4_PART(IID,JJD,KKD) + KAPPA_PART_SINGLE*FOUR_SIGMA*B1%TMP_F**4
+         IF (KAPPA_PART_SINGLE > TWENTY_EPSILON_EB) MMW%HAS_PART = .TRUE.
+      ENDDO
+   ENDIF
+   IF (MMW%HAS_PART) THEN
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (MMW%KAP_PART(I,J,K) > TINY_EB) THEN
+                  MMW%T_PART(I,J,K) = SQRT(SQRT(MAX(0._EB,MMW%KFST4_PART(I,J,K)/(MMW%KAP_PART(I,J,K)*FOUR_SIGMA))))
+               ENDIF
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
+
+   ! Condensed-fog continuum absorption & Mie scattering (EVAPORATION_SMIX_INDEX > 0, matches RADIATION_FVM)
+   IF (ANY_FOG_SPEC) THEN
+      DO N=1,N_TRACKED_SPECIES
+         IF (SPECIES_MIXTURE(N)%EVAPORATION_SMIX_INDEX <= 0) CYCLE
+         IF (.NOT.ALLOCATED(SPECIES_MIXTURE(N)%R50)) CYCLE
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (ZZ(I,J,K,N) < TWENTY_EPSILON_EB) CYCLE
+                  NCSDROP = 1.5_EB*ZZ(I,J,K,N)*RHO(I,J,K)/ &
+                            (SPECIES(SPECIES_MIXTURE(N)%SINGLE_SPEC_INDEX)%DENSITY_LIQUID*SPECIES_MIXTURE(N)%MEAN_DIAMETER)
+                  CALL INTERPOLATE1D(SPECIES_MIXTURE(N)%R50,SPECIES_MIXTURE(N)%WQABS(:,1), &
+                                     0.5_EB*SPECIES_MIXTURE(N)%MEAN_DIAMETER,QVAL)
+                  IF (NCSDROP*QVAL > TINY_EB) THEN
+                     MMW%KAP_FOG(I,J,K) = MMW%KAP_FOG(I,J,K) + NCSDROP*QVAL
+                     MMW%HAS_FOG        = .TRUE.
+                  ENDIF
+                  CALL INTERPOLATE1D(SPECIES_MIXTURE(N)%R50,SPECIES_MIXTURE(N)%WQSCA(:,1), &
+                                     0.5_EB*SPECIES_MIXTURE(N)%MEAN_DIAMETER,QVAL)
+                  IF (NCSDROP*QVAL > TINY_EB) THEN
+                     MMW%SCA_EFF(I,J,K) = MMW%SCA_EFF(I,J,K) + NCSDROP*QVAL*RSA_RAT
+                     MMW%HAS_SCA        = .TRUE.
+                  ENDIF
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
+
+   ! Prescribed volumetric radiative heat source emission (INIT HRRPUV, matches ADD_VOLUMETRIC_HEAT_SOURCE(1))
+   IF (INIT_HRRPUV) THEN
+      DO N=1,N_INIT
+         IN => INITIALIZATION(N)
+         IF (IN%HRRPUV <= 0._EB .OR. IN%CHI_R <= 0._EB) CYCLE
+         TIME_RAMP_FACTOR = 1._EB
+         IF (IN%RAMP_Q_INDEX > 0) TIME_RAMP_FACTOR = EVALUATE_RAMP(T,IN%RAMP_Q_INDEX)
+         IF (TIME_RAMP_FACTOR <= 0._EB) CYCLE
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  SELECT CASE (IN%SHAPE)
+                     CASE DEFAULT
+                        IF (XC(I) < IN%X1 .OR. XC(I) > IN%X2 .OR. &
+                            YC(J) < IN%Y1 .OR. YC(J) > IN%Y2 .OR. &
+                            ZC(K) < IN%Z1 .OR. ZC(K) > IN%Z2) CYCLE
+                     CASE ('CONE')
+                        RR_CONE = MAX(0._EB,IN%RADIUS*(1._EB - (ZC(K) - IN%Z0)/IN%HEIGHT))
+                        IF ((XC(I) - IN%X0)**2 + (YC(J) - IN%Y0)**2 > RR_CONE**2) CYCLE
+                  END SELECT
+                  VOL = DX(I)*DY(J)*DZ(K)
+                  MMW%Q_INIT_VOL(I,J,K) = MMW%Q_INIT_VOL(I,J,K) + &
+                                          IN%CHI_R*TIME_RAMP_FACTOR*IN%HRRPUV*IN%VOLUME_ADJUST(NM)*VOL
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
+
+   ! Build compact per-cell linked list of oriented radiometers / solid targets (zero overhead when none exist)
+   MMW%HAS_ORIENTED_TGT = .FALSE.
+   MMW%N_OTGT           = 0
+   IF (SOLID_PARTICLES .AND. NLP>0) THEN
+      N_OTGT = 0
+      DO IP=1,NLP
+         LP  => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF ((LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET) .AND. LP%ORIENTATION_INDEX>0) N_OTGT = N_OTGT + 1
+      ENDDO
+      IF (N_OTGT > 0) THEN
+         MMW%HAS_ORIENTED_TGT = .TRUE.
+         MMW%N_OTGT           = N_OTGT
+         MMW%CELL_TGT_HEAD    = 0
+         IF (ALLOCATED(MMW%TGT_NEXT)) DEALLOCATE(MMW%TGT_NEXT,MMW%TGT_LP,MMW%TGT_IS_SOLID,MMW%TGT_ORIENT, &
+                                                 MMW%TGT_COS_HALF,MMW%TGT_INV_SIN2,MMW%TGT_KAP_SELF,MMW%TGT_F_OTHER,MMW%TGT_ACC)
+         ALLOCATE(MMW%TGT_NEXT(N_OTGT),MMW%TGT_LP(N_OTGT),MMW%TGT_IS_SOLID(N_OTGT),MMW%TGT_ORIENT(3,N_OTGT))
+         ALLOCATE(MMW%TGT_COS_HALF(N_OTGT),MMW%TGT_INV_SIN2(N_OTGT),MMW%TGT_KAP_SELF(N_OTGT),MMW%TGT_F_OTHER(N_OTGT))
+         ALLOCATE(MMW%TGT_ACC(N_OTGT))
+         MMW%TGT_ACC      = 0._EB
+         MMW%TGT_KAP_SELF = 0._EB
+         MMW%TGT_F_OTHER  = 0._EB
+         ITGT = 0
+         DO IP=1,NLP
+            LP  => LAGRANGIAN_PARTICLE(IP)
+            LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+            IF (.NOT.((LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET) .AND. LP%ORIENTATION_INDEX>0)) CYCLE
+            ITGT = ITGT + 1
+            IO   = LP%ORIENTATION_INDEX
+            BC   => BOUNDARY_COORD(LP%BC_INDEX)
+            I_G  = MAX(1,MIN(IBAR,BC%IIG))
+            J_G  = MAX(1,MIN(JBAR,BC%JJG))
+            K_G  = MAX(1,MIN(KBAR,BC%KKG))
+            TEMP_ORIENTATION(1:3) = ORIENTATION_VECTOR(1:3,IO)
+            IF (LP%INIT_INDEX > 0) THEN
+               IN => INITIALIZATION(LP%INIT_INDEX)
+               IF (ANY(IN%ORIENTATION_RAMP_INDEX > 0)) &
+                  CALL CALC_PARTICLE_TEMP_ORIENTATION(T,IN%ORIENTATION_RAMP_INDEX(1:3),TEMP_ORIENTATION)
+            ENDIF
+            MMW%TGT_LP(ITGT)         = IP
+            MMW%TGT_IS_SOLID(ITGT)   = (LPC%SOLID_PARTICLE .AND. .NOT.LPC%MASSLESS_TARGET)
+            MMW%TGT_ORIENT(1:3,ITGT) = TEMP_ORIENTATION(1:3)
+            MMW%TGT_COS_HALF(ITGT)   = COS_HALF_VIEW_ANGLE(IO)
+            SIN2_HALF                = MAX(1.E-12_EB,1._EB - COS_HALF_VIEW_ANGLE(IO)**2)
+            MMW%TGT_INV_SIN2(ITGT)   = 1._EB/SIN2_HALF
+            IF (MMW%TGT_IS_SOLID(ITGT)) THEN
+               B1 => BOUNDARY_PROP1(LP%B1_INDEX)
+               VOL        = DX(I_G)*DY(J_G)*DZ(K_G)
+               KAP_SELF_T = 0.25_EB*LP%PWT*B1%AREA*LP%RVC*B1%EMISSIVITY
+               E_SELF_T   = KAP_SELF_T*FOUR_SIGMA*(B1%TMP_F**4 - T_REF4)*VOL
+               Q_PART_C   = (MMW%KFST4_PART(I_G,J_G,K_G) - MMW%KAP_PART(I_G,J_G,K_G)*FOUR_SIGMA*T_REF4)*VOL
+               MMW%TGT_KAP_SELF(ITGT) = KAP_SELF_T
+               IF (MMW%KAP_PART(I_G,J_G,K_G) - KAP_SELF_T > 1.E-6_EB*MAX(KAP_SELF_T,1._EB) .AND. ABS(Q_PART_C) > TINY_EB) THEN
+                  MMW%TGT_F_OTHER(ITGT) = (Q_PART_C - E_SELF_T)/Q_PART_C
+               ELSE
+                  MMW%TGT_F_OTHER(ITGT) = 0._EB
+               ENDIF
+            ENDIF
+            MMW%TGT_NEXT(ITGT)       = MMW%CELL_TGT_HEAD(I_G,J_G,K_G)
+            MMW%CELL_TGT_HEAD(I_G,J_G,K_G) = ITGT
+         ENDDO
+      ENDIF
+   ENDIF
+
+   ! Compute gray absorption coefficient if needed
+   IF (.NOT.MC_USE_SNB_CK) THEN
+      IF (KAPPA0 >= 0._EB) THEN
+         KAPPA_GAS = KAPPA0
+         MMW%KAP_GRAY(1:IBAR,1:JBAR,1:KBAR) = KAPPA0
+      ELSEIF (N_RADCAL_ARRAY_SIZE > 0) THEN
+         !$OMP PARALLEL PRIVATE(ZZ_GET,I,J,K)
+         ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+         !$OMP DO SCHEDULE(STATIC)
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+                     KAPPA_GAS(I,J,K)    = 0._EB
+                     MMW%KAP_GRAY(I,J,K) = 0._EB
+                     CYCLE
+                  ENDIF
+                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                  KAPPA_GAS(I,J,K)    = GET_KAPPA(ZZ_GET,TMP(I,J,K),1)
+                  MMW%KAP_GRAY(I,J,K) = KAPPA_GAS(I,J,K)
+               ENDDO
+            ENDDO
+         ENDDO
+         !$OMP END DO
+         DEALLOCATE(ZZ_GET)
+         !$OMP END PARALLEL
+      ELSE
+         KAPPA_GAS    = 0._EB
+         MMW%KAP_GRAY = 0._EB
+      ENDIF
+   ELSE
+      KAPPA_GAS = 0._EB
+   ENDIF
+
+   ! Compute cell spectral state and deviational emission power
+
+   CHI_Q_M  = 0._EB
+   E_THIN_M = 0._EB
+
+   !$OMP PARALLEL PRIVATE(ZZ_GET,I,J,K,IC,VOL,TMP_C,TPOS,IT,TF,MWA,PTOT_ATM,NS,ISPEC,SCALED_X, &
+   !$OMP& P_CO2,P_H2O,P_CO,P_FUEL,P_AIR,P_O2,P_N2,AZOTEMP,SQ_AZO,T_SCALE,C0,C1, &
+   !$OMP& Q_SPEC_FULL,Q_SPEC_REF,Q_SPEC_DEV,Q_TOT_DEV,Q_TOT_FULL,Q_TOT_REF,Q_PART_DEV, &
+   !$OMP& Q_FOG_FULL,Q_FOG_REF,Q_FOG_DEV,Q_INIT_C,C_CELL,KAP_GAS_RAW,ALPHA_CC_MC,Q_GAS_MC) &
+   !$OMP& REDUCTION(+:CHI_Q_M,E_THIN_M,Q_DEV_FLAME_LOC)
+   ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+   !$OMP DO SCHEDULE(STATIC)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            ALPHA_CC_MC = 1._EB
+            IF (CC_IBM) THEN
+               IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+               IC = CCVAR(I,J,K,CC_IDCC)
+               IF (IC>0) ALPHA_CC_MC = MAX(TWO_EPSILON_EB,CUT_CELL(IC)%ALPHA_CC)
+            ENDIF
+            VOL   = DX(I)*DY(J)*DZ(K)
+            TMP_C = MAX(TMP(I,J,K),100._EB)
+
+            IF (MMW%HAS_PART .AND. MMW%KAP_PART(I,J,K) > TINY_EB) THEN
+               Q_PART_DEV = (MMW%KFST4_PART(I,J,K) - MMW%KAP_PART(I,J,K)*FOUR_SIGMA*T_REF4)*VOL
+            ELSE
+               Q_PART_DEV = 0._EB
+            ENDIF
+            MMW%Q_DEV_PART(I,J,K) = Q_PART_DEV
+
+            Q_FOG_FULL = 0._EB
+            Q_FOG_REF  = 0._EB
+            Q_FOG_DEV  = 0._EB
+            IF (MMW%HAS_FOG) THEN
+               IF (MMW%KAP_FOG(I,J,K) > TINY_EB) THEN
+                  Q_FOG_FULL = MMW%KAP_FOG(I,J,K)*FOUR_SIGMA*TMP_C**4*VOL
+                  Q_FOG_REF  = MMW%KAP_FOG(I,J,K)*FOUR_SIGMA*T_REF4*VOL
+                  Q_FOG_DEV  = Q_FOG_FULL - Q_FOG_REF
+               ENDIF
+            ENDIF
+
+            IF (INIT_HRRPUV) THEN
+               Q_INIT_C = MMW%Q_INIT_VOL(I,J,K)
+            ELSE
+               Q_INIT_C = 0._EB
+            ENDIF
+
+            IF (MC_USE_SNB_CK) THEN
+               TPOS = MAX(0._EB,MIN(REAL(MC_N_T,EB),(TMP_C - RTMPMIN)*TYY_FAC))
+               MMW%T_POS(I,J,K) = TPOS
+               IT = MIN(INT(TPOS),MC_N_T - 1)
+               TF = TPOS - REAL(IT,EB)
+
+               ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+               MWA      = 1._EB/DOT_PRODUCT(MWR_Z_COND,ZZ_GET)
+               PTOT_ATM = MAX(PBAR(K,PRESSURE_ZONE(I,J,K))/P_STP,1.E-4_EB)
+
+               P_CO2 = 0._EB ; P_H2O = 0._EB ; P_CO = 0._EB ; P_FUEL = 0._EB
+               DO NS=1,MC_N_GAS
+                  SCALED_X = DOT_PRODUCT(Z2RADCAL_SPECIES(:,MC_GAS_RADCAL_POS(NS)),ZZ_GET)
+                  MMW%P_GAS(NS,I,J,K) = MAX(0._EB,SCALED_X*MWA*PTOT_ATM)
+                  ISPEC = MC_GAS_SPEC_ID(NS)
+                  IF (ISPEC==I_CO2) THEN ; P_CO2 = MMW%P_GAS(NS,I,J,K)
+                  ELSEIF (ISPEC==I_H2O) THEN ; P_H2O = MMW%P_GAS(NS,I,J,K)
+                  ELSEIF (ISPEC==I_CO)  THEN ; P_CO  = MMW%P_GAS(NS,I,J,K)
+                  ELSE ; P_FUEL = P_FUEL + MMW%P_GAS(NS,I,J,K) ; ENDIF
+               ENDDO
+
+               P_AIR   = MAX(0._EB,PTOT_ATM - P_CO2 - P_H2O - P_CO - P_FUEL)
+               P_O2    = 0.21_EB*P_AIR
+               P_N2    = 0.79_EB*P_AIR
+               AZOTEMP = 273._EB/TMP_C
+               SQ_AZO  = SQRT(AZOTEMP)
+
+               DO NS=1,MC_N_GAS
+                  ISPEC = MC_GAS_SPEC_ID(NS)
+                  IF (ISPEC==I_CO2) THEN
+                     MMW%GC_GAS(NS,I,J,K) = MAX(1.E-4_EB,(MC_GAMMA(1,1)*P_CO2 + MC_GAMMA(1,2)*P_H2O + MC_GAMMA(1,3)*P_FUEL + &
+                        MC_GAMMA(1,4)*P_CO + MC_GAMMA(1,5)*P_O2 + MC_GAMMA(1,6)*P_N2)*SQ_AZO + MC_GAMMA(1,7)*P_CO2*AZOTEMP)
+                  ELSEIF (ISPEC==I_H2O) THEN
+                     MMW%GC_GAS(NS,I,J,K) = MAX(1.E-4_EB,(MC_GAMMA(2,1)*P_CO2 + MC_GAMMA(2,2)*P_H2O + MC_GAMMA(2,3)*P_FUEL + &
+                        MC_GAMMA(2,4)*P_CO + MC_GAMMA(2,5)*P_O2 + MC_GAMMA(2,6)*P_N2)*SQ_AZO + MC_GAMMA(2,7)*P_H2O*AZOTEMP)
+                  ELSEIF (ISPEC==I_CO) THEN
+                     MMW%GC_GAS(NS,I,J,K) = MAX(1.E-4_EB,(MC_GAMMA(4,1)*P_CO2 + MC_GAMMA(4,2)*P_H2O + MC_GAMMA(4,3)*P_FUEL + &
+                        MC_GAMMA(4,4)*P_CO + MC_GAMMA(4,5)*P_O2 + MC_GAMMA(4,6)*P_N2)*SQ_AZO + MC_GAMMA(4,7)*P_CO*AZOTEMP)
+                  ELSE
+                     MMW%GC_GAS(NS,I,J,K) = PTOT_ATM
+                  ENDIF
+               ENDDO
+
+               ! Exact Stefan-Boltzmann scaling for linearly interpolated Planck spectrum
+               T_SCALE = TMP_C**4/((1._EB - TF)*MC_TEMP(IT)**4 + TF*MC_TEMP(IT+1)**4)
+               C0 = (1._EB - TF)*T_SCALE
+               C1 = TF*T_SCALE
+
+               Q_TOT_DEV  = 0._EB
+               Q_TOT_FULL = 0._EB
+               Q_TOT_REF  = 0._EB
+               DO NS=1,MC_N_GAS
+                  IF (MMW%P_GAS(NS,I,J,K) <= TWENTY_EPSILON_EB) CYCLE
+                  Q_SPEC_FULL = 4._EB*PI*VOL*MMW%P_GAS(NS,I,J,K)*AZOTEMP* &
+                                ((1._EB - TF)*(C0*MC_KP00(NS,IT) + C1*MC_KP01(NS,IT)) + &
+                                 TF          *(C0*MC_KP10(NS,IT) + C1*MC_KP11(NS,IT)))
+                  Q_SPEC_REF  = 4._EB*PI*VOL*MMW%P_GAS(NS,I,J,K)*AZOTEMP* &
+                                ((1._EB - TF)*MC_KP_REF(NS,IT) + TF*MC_KP_REF(NS,IT+1))
+                  Q_SPEC_DEV  = Q_SPEC_FULL - Q_SPEC_REF
+                  MMW%Q_DEV_COMP(NS,I,J,K) = Q_SPEC_DEV
+                  IF (RTE_SOURCE_CORRECTION) MMW%Q_REF_COMP(NS,I,J,K) = Q_SPEC_REF
+                  Q_TOT_DEV  = Q_TOT_DEV  + Q_SPEC_DEV
+                  Q_TOT_FULL = Q_TOT_FULL + Q_SPEC_FULL
+                  Q_TOT_REF  = Q_TOT_REF  + Q_SPEC_REF
+               ENDDO
+
+               IF (MC_HAS_SOOT) THEN
+                  SCALED_X = DOT_PRODUCT(Z2RADCAL_SPECIES(:,MC_SOOT_RADCAL_POS),ZZ_GET)
+                  MMW%FV_SOOT(I,J,K) = MAX(0._EB,SCALED_X*RHO(I,J,K)/SPECIES(SOOT_INDEX)%DENSITY_SOLID)
+                  IF (MMW%FV_SOOT(I,J,K) > TINY_EB) THEN
+                     Q_SPEC_FULL = 4._EB*PI*VOL*MMW%FV_SOOT(I,J,K)* &
+                                   ((1._EB - TF)*(C0*MC_SKP00(IT) + C1*MC_SKP01(IT)) + &
+                                    TF          *(C0*MC_SKP10(IT) + C1*MC_SKP11(IT)))
+                     Q_SPEC_REF  = 4._EB*PI*VOL*MMW%FV_SOOT(I,J,K)* &
+                                   ((1._EB - TF)*MC_SKP_REF(IT) + TF*MC_SKP_REF(IT+1))
+                     Q_SPEC_DEV  = Q_SPEC_FULL - Q_SPEC_REF
+                     MMW%Q_DEV_COMP(SLOT_SOOT,I,J,K) = Q_SPEC_DEV
+                     IF (RTE_SOURCE_CORRECTION) MMW%Q_REF_COMP(SLOT_SOOT,I,J,K) = Q_SPEC_REF
+                     Q_TOT_DEV  = Q_TOT_DEV  + Q_SPEC_DEV
+                     Q_TOT_FULL = Q_TOT_FULL + Q_SPEC_FULL
+                     Q_TOT_REF  = Q_TOT_REF  + Q_SPEC_REF
+                  ENDIF
+               ENDIF
+
+               ! Populate physical Planck-mean absorption coefficient (+ fog) for ABSORPTION COEFFICIENT output
+               KAP_GAS_RAW = Q_TOT_FULL/(FOUR_SIGMA*TMP_C**4*VOL)
+               KAPPA_GAS(I,J,K) = KAP_GAS_RAW
+               IF (MMW%HAS_FOG) KAPPA_GAS(I,J,K) = KAPPA_GAS(I,J,K) + MMW%KAP_FOG(I,J,K)
+
+               ! Scale flame gas+soot emission (unscaled Q_DEV_COMP/Q_REF_COMP preserved for M3)
+               IF (RTE_SOURCE_CORRECTION .AND. CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
+                  MMW%IS_FLAME(I,J,K) = .TRUE.
+                  CHI_Q_M    = CHI_Q_M  + CHI_R(I,J,K)*Q(I,J,K)*VOL
+                  E_THIN_M   = E_THIN_M + Q_TOT_FULL
+                  Q_TOT_FULL = Q_TOT_FULL*C_PREV
+                  Q_TOT_DEV  = Q_TOT_FULL - Q_TOT_REF
+                  Q_DEV_FLAME_LOC = Q_DEV_FLAME_LOC + Q_TOT_DEV
+               ENDIF
+
+               MMW%Q_DEV_COMP(SLOT_PART,I,J,K) = Q_PART_DEV
+               MMW%Q_DEV_COMP(SLOT_FOG,I,J,K)  = Q_FOG_DEV
+               MMW%Q_DEV_COMP(SLOT_VOL,I,J,K)  = Q_INIT_C
+               MMW%Q_DEV_GAS(I,J,K)   = Q_TOT_DEV  + Q_FOG_DEV  + Q_INIT_C
+               MMW%Q_FULL_CELL(I,J,K) = Q_TOT_FULL + Q_FOG_FULL + Q_INIT_C
+               MMW%Q_REF_GAS(I,J,K)   = Q_TOT_REF  + Q_FOG_REF
+
+            ELSE
+               ! Gray-gas / Optically-thin Monte Carlo
+               IF (RTE_SOURCE_CORRECTION) THEN
+                  Q_TOT_FULL = MMW%KAP_GRAY(I,J,K)*FOUR_SIGMA*TMP_C**4*VOL
+                  Q_TOT_REF  = MMW%KAP_GRAY(I,J,K)*FOUR_SIGMA*T_REF4*VOL
+                  Q_TOT_DEV  = Q_TOT_FULL - Q_TOT_REF
+                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
+                     MMW%IS_FLAME(I,J,K) = .TRUE.
+                     CHI_Q_M    = CHI_Q_M  + CHI_R(I,J,K)*Q(I,J,K)*VOL
+                     E_THIN_M   = E_THIN_M + Q_TOT_FULL
+                     Q_TOT_FULL = Q_TOT_FULL*C_PREV
+                     Q_TOT_DEV  = Q_TOT_FULL - Q_TOT_REF
+                     Q_DEV_FLAME_LOC = Q_DEV_FLAME_LOC + Q_TOT_DEV
+                  ENDIF
+               ELSE
+                  ! Optically-thin / KAPPA0=0: emit CHI_R*Q directly (matches RADIATION_FVM)
+                  Q_TOT_FULL = CHI_R(I,J,K)*Q(I,J,K)*VOL
+                  Q_TOT_REF  = 0._EB
+                  Q_TOT_DEV  = Q_TOT_FULL
+               ENDIF
+               IF (MMW%HAS_FOG) KAPPA_GAS(I,J,K) = KAPPA_GAS(I,J,K) + MMW%KAP_FOG(I,J,K)
+               MMW%Q_DEV_GRAY_GAS(I,J,K)   = Q_TOT_DEV
+               MMW%Q_DEV_GRAY_OTHER(I,J,K) = Q_FOG_DEV + Q_INIT_C
+               MMW%Q_DEV_GAS(I,J,K)   = Q_TOT_DEV  + Q_FOG_DEV  + Q_INIT_C
+               MMW%Q_FULL_CELL(I,J,K) = Q_TOT_FULL + Q_FOG_FULL + Q_INIT_C
+               MMW%Q_REF_GAS(I,J,K)   = Q_TOT_REF  + Q_FOG_REF
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END DO
+   DEALLOCATE(ZZ_GET)
+   !$OMP END PARALLEL
+
+   MMW%CHI_Q_STEP  = CHI_Q_M
+   MMW%E_THIN_STEP = E_THIN_M
+   E_THIN_LOC      = E_THIN_LOC + E_THIN_M
+
+   ! Wall deviational emitted power
+
+   DO IW=1,N_WALL_TOT
+      WC => WALL(IW)
+      IF (WC%B1_INDEX==0 .OR. WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==MIRROR_BOUNDARY .OR. &
+          WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE
+      B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+      IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
+         VT => VENTS(WC%VENT_INDEX)
+         IF (VT%TMP_EXTERIOR>0._EB) THEN
+            BC => BOUNDARY_COORD(WC%BC_INDEX)
+            TSI = T - T_BEGIN
+            TMP_EXT = TMP_0(BC%KK) + EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR-TMP_0(BC%KK))
+            Q_WALL_DEV = B1%AREA*SIGMA*(TMP_EXT**4 - T_REF4)
+         ELSE
+            Q_WALL_DEV = B1%AREA*SIGMA*(TMPA4 - T_REF4)
+         ENDIF
+      ELSE
+         Q_WALL_DEV = B1%AREA*(B1%Q_RAD_OUT - B1%EMISSIVITY*SIGMA*T_REF4)
+      ENDIF
+      MMW%Q_DEV_WALL(IW) = Q_WALL_DEV
+   ENDDO
+
+   ! Build compact emitter list using exact L1 component power (including signed split when RTE_SOURCE_CORRECTION C /= 1)
+
+   NE_CNT = 0
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (MC_USE_SNB_CK) THEN
+               C_CELL = C_PREV
+               Q_COMP_ABS = 0._EB
+               DO NS=1,N_COMP
+                  IF (MMW%IS_FLAME(I,J,K) .AND. NS <= SLOT_SOOT) THEN
+                     Q_DEV0 = MMW%Q_DEV_COMP(NS,I,J,K)
+                     Q_REF0 = MMW%Q_REF_COMP(NS,I,J,K)
+                     IF (C_CELL >= 1._EB) THEN
+                        Q_NS = ABS(Q_DEV0) + ABS((C_CELL - 1._EB)*(Q_DEV0 + Q_REF0))
+                     ELSE
+                        Q_NS = ABS(C_CELL*Q_DEV0) + ABS((1._EB - C_CELL)*Q_REF0)
+                     ENDIF
+                  ELSE
+                     Q_NS = ABS(MMW%Q_DEV_COMP(NS,I,J,K))
+                  ENDIF
+                  Q_COMP_ABS = Q_COMP_ABS + Q_NS
+               ENDDO
+            ELSE
+               Q_COMP_ABS = ABS(MMW%Q_DEV_GRAY_GAS(I,J,K)) + ABS(MMW%Q_DEV_GRAY_OTHER(I,J,K)) + ABS(MMW%Q_DEV_PART(I,J,K))
+            ENDIF
+            IF (Q_COMP_ABS > TINY_EB) NE_CNT = NE_CNT + 1
+         ENDDO
+      ENDDO
+   ENDDO
+   DO IW=1,N_WALL_TOT
+      IF (ABS(MMW%Q_DEV_WALL(IW)) > TINY_EB) NE_CNT = NE_CNT + 1
+   ENDDO
+
+   MMW%N_EMIT = NE_CNT
+   IF (ALLOCATED(MMW%EMIT_TYPE)) DEALLOCATE(MMW%EMIT_TYPE,MMW%EMIT_I,MMW%EMIT_J,MMW%EMIT_K,MMW%EMIT_IW,MMW%EMIT_CDF,MMW%EMIT_QDEV)
+   IF (NE_CNT > 0) THEN
+      ALLOCATE(MMW%EMIT_TYPE(NE_CNT),MMW%EMIT_I(NE_CNT),MMW%EMIT_J(NE_CNT),MMW%EMIT_K(NE_CNT),MMW%EMIT_IW(NE_CNT))
+      ALLOCATE(MMW%EMIT_CDF(NE_CNT),MMW%EMIT_QDEV(NE_CNT))
+      IE = 0
+      MMW%TOT_ABS_POWER = 0._EB
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (MC_USE_SNB_CK) THEN
+                  C_CELL = C_PREV
+                  Q_COMP_ABS = 0._EB
+                  DO NS=1,N_COMP
+                     IF (MMW%IS_FLAME(I,J,K) .AND. NS <= SLOT_SOOT) THEN
+                        Q_DEV0 = MMW%Q_DEV_COMP(NS,I,J,K)
+                        Q_REF0 = MMW%Q_REF_COMP(NS,I,J,K)
+                        IF (C_CELL >= 1._EB) THEN
+                           Q_NS = ABS(Q_DEV0) + ABS((C_CELL - 1._EB)*(Q_DEV0 + Q_REF0))
+                        ELSE
+                           Q_NS = ABS(C_CELL*Q_DEV0) + ABS((1._EB - C_CELL)*Q_REF0)
+                        ENDIF
+                     ELSE
+                        Q_NS = ABS(MMW%Q_DEV_COMP(NS,I,J,K))
+                     ENDIF
+                     Q_COMP_ABS = Q_COMP_ABS + Q_NS
+                  ENDDO
+               ELSE
+                  Q_COMP_ABS = ABS(MMW%Q_DEV_GRAY_GAS(I,J,K)) + ABS(MMW%Q_DEV_GRAY_OTHER(I,J,K)) + ABS(MMW%Q_DEV_PART(I,J,K))
+               ENDIF
+               IF (Q_COMP_ABS <= TINY_EB) CYCLE
+               IE = IE + 1
+               MMW%EMIT_TYPE(IE) = 1
+               MMW%EMIT_I(IE) = I ; MMW%EMIT_J(IE) = J ; MMW%EMIT_K(IE) = K ; MMW%EMIT_IW(IE) = 0
+               MMW%EMIT_QDEV(IE) = Q_COMP_ABS
+               MMW%TOT_ABS_POWER = MMW%TOT_ABS_POWER + Q_COMP_ABS
+               MMW%EMIT_CDF(IE)  = MMW%TOT_ABS_POWER
+            ENDDO
+         ENDDO
+      ENDDO
+      DO IW=1,N_WALL_TOT
+         IF (ABS(MMW%Q_DEV_WALL(IW)) <= TINY_EB) CYCLE
+         IE = IE + 1
+         MMW%EMIT_TYPE(IE) = 2
+         MMW%EMIT_I(IE) = 0 ; MMW%EMIT_J(IE) = 0 ; MMW%EMIT_K(IE) = 0 ; MMW%EMIT_IW(IE) = IW
+         MMW%EMIT_QDEV(IE) = MMW%Q_DEV_WALL(IW)
+         MMW%TOT_ABS_POWER = MMW%TOT_ABS_POWER + ABS(MMW%Q_DEV_WALL(IW))
+         MMW%EMIT_CDF(IE)  = MMW%TOT_ABS_POWER
+      ENDDO
+      MMW%EMIT_CDF(1:NE_CNT) = MMW%EMIT_CDF(1:NE_CNT)/MMW%TOT_ABS_POWER
+      MMW%EMIT_CDF(NE_CNT)   = 1._EB
+   ELSE
+      MMW%TOT_ABS_POWER = 0._EB
+   ENDIF
+
+ENDDO SETUP_MESH_LOOP
+
+! Compute global deviational power to allocate bundles uniformly by energy across meshes
+
+TOT_POWER_LOC = 0._EB
+DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   TOT_POWER_LOC = TOT_POWER_LOC + MC_MESH_WORK(NM_LOOP)%TOT_ABS_POWER
+ENDDO
+CALL MPI_ALLREDUCE(TOT_POWER_LOC,TOT_POWER_GLOB,1,MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,IERR)
+
+! Allocate rank-coalesced send queues if NMESHES > 1
+
+IF (NMESHES > 1) THEN
+   ALLOCATE(SEND_Q(0:N_MPI_PROCESSES-1))
+   ALLOCATE(SEND_CNT_R(0:N_MPI_PROCESSES-1),RECV_CNT_R(0:N_MPI_PROCESSES-1))
+ENDIF
+
+! Phase 2: Trace primary deviational photon bundles on each local mesh (per-bundle deterministic, OpenMP statistically invariant)
+
+PRIMARY_MESH_LOOP: DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+
+   NM = NM_LOOP
+   CALL POINT_TO_MESH(NM)
+   MMW => MC_MESH_WORK(NM)
+   IF (MMW%N_EMIT == 0 .OR. MMW%TOT_ABS_POWER <= TINY_EB .OR. TOT_POWER_GLOB <= TINY_EB) CYCLE PRIMARY_MESH_LOOP
+
+   N_WALL_TOT = N_EXTERNAL_WALL_CELLS + N_INTERNAL_WALL_CELLS
+   IF (NMESHES > 1) THEN
+      NB_MESH = MAX(256,NINT(REAL(N_MC_BUNDLES,EB)*(MMW%TOT_ABS_POWER/TOT_POWER_GLOB)))
+   ELSE
+      NB_MESH = N_MC_BUNDLES
+   ENDIF
+   E_UNIT    = MMW%TOT_ABS_POWER/REAL(NB_MESH,EB)
+   CALL_SEED = MAX(RAD_CALL_COUNTER,1)
+
+   !$OMP PARALLEL PRIVATE(IB,RNG_STATE,U_EMIT,IE,W_INIT,I,J,K,IW,WC,BC,B1,VT,TSI,TMP_W_EMIT,TMP_P_EMIT,IOR_W, &
+   !$OMP& PX,PY,PZ,DX_R,DY_R,DZ_R,COS_T,SIN_T,PHI,U1,U2,I_WN,G_SPEC,NS,S_EMIT,LAST_NZ,U_SPEC,Q_RUN,Q_COMP_ABS, &
+   !$OMP& Q_NS,Q_DEV0,Q_REF0,Q_SUB1,Q_SUB2,MODE_SUB,TPOS,IT,TF,A_EMIT,A_REF,A_SELF,KBAR_S,IS_FLAME_RAY,FROM_PART_RAY, &
+   !$OMP& N_NOABS_IN,HIT_OMESH,NOM_HIT,DST_RANK,RAY_BUF,QR_ABS_T,UII_T,QW_T,TGT_T,Q_SELF_T,C_CELL)
+   ALLOCATE(QR_ABS_T(1:IBAR,1:JBAR,1:KBAR),UII_T(1:IBAR,1:JBAR,1:KBAR),QW_T(1:N_WALL_TOT))
+   ALLOCATE(TGT_T(1:MAX(1,MMW%N_OTGT)),G_SPEC(MAX(1,MC_N_GAS)),RAY_BUF(RAY_STRIDE))
+   QR_ABS_T = 0._EB ; UII_T = 0._EB ; QW_T = 0._EB ; TGT_T = 0._EB ; Q_SELF_T = 0._EB
+   G_SPEC   = 0.5_EB
+
+   !$OMP DO SCHEDULE(DYNAMIC,64)
+   BUNDLE_LOOP: DO IB=1,NB_MESH
+
+      ! Deterministic overflow-free per-bundle PRNG state (per-bundle trajectory is thread-count & -O0/-O3 invariant)
+      RNG_STATE = MC_INIT_RNG(IB,NM,CALL_SEED)
+
+      ! Stratified emitter selection across [0, 1) -> zero multinomial emitter variance
+      U_EMIT = (REAL(IB - 1,EB) + MC_RAND_U01(RNG_STATE))/REAL(NB_MESH,EB)
+      IE     = MC_BINARY_SEARCH(MMW%EMIT_CDF,MMW%N_EMIT,U_EMIT)
+      I_WN   = 1
+      IS_FLAME_RAY  = .FALSE.
+      FROM_PART_RAY = .FALSE.
+
+      IF (MMW%EMIT_TYPE(IE) == 1) THEN
+         ! Gas / soot / particle / fog / volumetric cell emission
+         I = MMW%EMIT_I(IE) ; J = MMW%EMIT_J(IE) ; K = MMW%EMIT_K(IE)
+         PX = X(I-1) + DX(I)*(1.E-6_EB + (1._EB - 2.E-6_EB)*MC_RAND_U01(RNG_STATE))
+         PY = Y(J-1) + DY(J)*(1.E-6_EB + (1._EB - 2.E-6_EB)*MC_RAND_U01(RNG_STATE))
+         PZ = Z(K-1) + DZ(K)*(1.E-6_EB + (1._EB - 2.E-6_EB)*MC_RAND_U01(RNG_STATE))
+
+         COS_T = 1._EB - 2._EB*MC_RAND_U01(RNG_STATE)
+         SIN_T = SQRT(MAX(0._EB,1._EB - COS_T*COS_T))
+         PHI   = TWOPI*MC_RAND_U01(RNG_STATE)
+         DX_R  = SIN_T*COS(PHI)
+         DY_R  = SIN_T*SIN(PHI)
+         DZ_R  = COS_T
+
+         IF (MC_USE_SNB_CK) THEN
+            ! Pick emitting component using exact L1 weights, tracking last non-zero component (never stale fallback)
+            C_CELL = C_PREV
+            Q_COMP_ABS = MMW%EMIT_QDEV(IE)
+            U_SPEC     = MC_RAND_U01(RNG_STATE)*Q_COMP_ABS
+            Q_RUN      = 0._EB
+            S_EMIT     = 0
+            LAST_NZ    = 1
+            DO NS=1,N_COMP
+               IF (MMW%IS_FLAME(I,J,K) .AND. NS <= SLOT_SOOT) THEN
+                  Q_DEV0 = MMW%Q_DEV_COMP(NS,I,J,K)
+                  Q_REF0 = MMW%Q_REF_COMP(NS,I,J,K)
+                  IF (C_CELL >= 1._EB) THEN
+                     Q_NS = ABS(Q_DEV0) + ABS((C_CELL - 1._EB)*(Q_DEV0 + Q_REF0))
+                  ELSE
+                     Q_NS = ABS(C_CELL*Q_DEV0) + ABS((1._EB - C_CELL)*Q_REF0)
+                  ENDIF
+               ELSE
+                  Q_NS = ABS(MMW%Q_DEV_COMP(NS,I,J,K))
+               ENDIF
+               IF (Q_NS <= 0._EB) CYCLE
+               LAST_NZ = NS
+               Q_RUN   = Q_RUN + Q_NS
+               IF (Q_RUN > U_SPEC) THEN ; S_EMIT = NS ; EXIT ; ENDIF
+            ENDDO
+            IF (S_EMIT == 0) S_EMIT = LAST_NZ
+
+            IF (S_EMIT == SLOT_PART) THEN
+               ! Gray particle/droplet deviational emission at effective temperature T_PART
+               W_INIT        = SIGN(E_UNIT,MMW%Q_DEV_COMP(SLOT_PART,I,J,K))
+               FROM_PART_RAY = .TRUE.
+               TMP_P_EMIT    = MMW%T_PART(I,J,K)
+               TPOS = MAX(0._EB,MIN(REAL(MC_N_T,EB),(TMP_P_EMIT - RTMPMIN)*TYY_FAC))
+               IT   = MIN(INT(TPOS),MC_N_T - 1)
+               TF   = TPOS - REAL(IT,EB)
+               CALL MC_SAMPLE_WN(TMP_P_EMIT,IT,TF,T_REF,T_REF4,1,1,RNG_STATE,I_WN)
+               DO NS=1,MC_N_GAS
+                  G_SPEC(NS) = MC_RAND_U01(RNG_STATE)
+               ENDDO
+            ELSEIF (S_EMIT == SLOT_FOG) THEN
+               ! Condensed-fog gray deviational emission at gas temperature TMP
+               W_INIT = SIGN(E_UNIT,MMW%Q_DEV_COMP(SLOT_FOG,I,J,K))
+               TPOS   = MMW%T_POS(I,J,K)
+               IT     = MIN(INT(TPOS),MC_N_T - 1)
+               TF     = TPOS - REAL(IT,EB)
+               CALL MC_SAMPLE_WN(TMP(I,J,K),IT,TF,T_REF,T_REF4,1,1,RNG_STATE,I_WN)
+               DO NS=1,MC_N_GAS
+                  G_SPEC(NS) = MC_RAND_U01(RNG_STATE)
+               ENDDO
+            ELSEIF (S_EMIT == SLOT_VOL) THEN
+               ! Prescribed INIT_HRRPUV volumetric radiative emission: full Planck spectrum at cell TMP
+               W_INIT = SIGN(E_UNIT,MMW%Q_DEV_COMP(SLOT_VOL,I,J,K))
+               TPOS   = MMW%T_POS(I,J,K)
+               IT     = MIN(INT(TPOS),MC_N_T - 1)
+               TF     = TPOS - REAL(IT,EB)
+               CALL MC_SAMPLE_WN(TMP(I,J,K),IT,TF,T_REF,T_REF4,4,1,RNG_STATE,I_WN)
+               DO NS=1,MC_N_GAS
+                  G_SPEC(NS) = MC_RAND_U01(RNG_STATE)
+               ENDDO
+            ELSE
+               ! Gas species (1..MC_N_GAS) or soot (SLOT_SOOT): exact spectral decomposition for all C_PREV >= 0
+               TPOS = MMW%T_POS(I,J,K)
+               IT   = MIN(INT(TPOS),MC_N_T - 1)
+               TF   = TPOS - REAL(IT,EB)
+               IS_FLAME_RAY = MMW%IS_FLAME(I,J,K)
+
+               IF (IS_FLAME_RAY) THEN
+                  Q_DEV0 = MMW%Q_DEV_COMP(S_EMIT,I,J,K)
+                  Q_REF0 = MMW%Q_REF_COMP(S_EMIT,I,J,K)
+                  IF (C_CELL >= 1._EB) THEN
+                     Q_SUB1 = Q_DEV0
+                     Q_SUB2 = (C_CELL - 1._EB)*(Q_DEV0 + Q_REF0)
+                     IF (MC_RAND_U01(RNG_STATE)*(ABS(Q_SUB1) + ABS(Q_SUB2)) < ABS(Q_SUB1)) THEN
+                        W_INIT = SIGN(E_UNIT,Q_SUB1)
+                        IF (S_EMIT <= MC_N_GAS) THEN ; MODE_SUB = 2 ; ELSE ; MODE_SUB = 3 ; ENDIF
+                     ELSE
+                        W_INIT = SIGN(E_UNIT,Q_SUB2)
+                        IF (S_EMIT <= MC_N_GAS) THEN ; MODE_SUB = 5 ; ELSE ; MODE_SUB = 6 ; ENDIF
+                     ENDIF
+                  ELSE
+                     Q_SUB1 = C_CELL*Q_DEV0
+                     Q_SUB2 = -(1._EB - C_CELL)*Q_REF0
+                     IF (MC_RAND_U01(RNG_STATE)*(ABS(Q_SUB1) + ABS(Q_SUB2)) < ABS(Q_SUB1)) THEN
+                        W_INIT = SIGN(E_UNIT,Q_SUB1)
+                        IF (S_EMIT <= MC_N_GAS) THEN ; MODE_SUB = 2 ; ELSE ; MODE_SUB = 3 ; ENDIF
+                     ELSE
+                        W_INIT = SIGN(E_UNIT,Q_SUB2)
+                        IF (S_EMIT <= MC_N_GAS) THEN ; MODE_SUB = 7 ; ELSE ; MODE_SUB = 8 ; ENDIF
+                     ENDIF
+                  ENDIF
+               ELSE
+                  W_INIT = SIGN(E_UNIT,MMW%Q_DEV_COMP(S_EMIT,I,J,K))
+                  IF (S_EMIT <= MC_N_GAS) THEN ; MODE_SUB = 2 ; ELSE ; MODE_SUB = 3 ; ENDIF
+               ENDIF
+
+               CALL MC_SAMPLE_WN(TMP(I,J,K),IT,TF,T_REF,T_REF4,MODE_SUB,MIN(S_EMIT,MAX(1,MC_N_GAS)),RNG_STATE,I_WN)
+
+               ! Independent uniform quantiles for all non-emitting gas species (exact multiplication property!)
+               DO NS=1,MC_N_GAS
+                  G_SPEC(NS) = MC_RAND_U01(RNG_STATE)
+               ENDDO
+
+               ! Exact O(1) Kirchhoff emission quantile for emitting gas species (Goody / Malkmus / Elsasser!)
+               IF (S_EMIT <= MC_N_GAS) THEN
+                  KBAR_S = MC_KBAR_STP(S_EMIT,IT,I_WN) + TF*(MC_KBAR_STP(S_EMIT,IT+1,I_WN) - MC_KBAR_STP(S_EMIT,IT,I_WN))
+                  IF (KBAR_S > TINY_EB) THEN
+                     IF (MC_IS_GC_LINEAR(S_EMIT)) THEN
+                        A_EMIT = MMW%GC_GAS(S_EMIT,I,J,K)*(MC_DINV(S_EMIT,IT,I_WN) + &
+                                 TF*(MC_DINV(S_EMIT,IT+1,I_WN) - MC_DINV(S_EMIT,IT,I_WN)))
+                     ELSE
+                        A_REF  = MC_ACOLL_REF(S_EMIT,IT,I_WN) + &
+                                 TF*(MC_ACOLL_REF(S_EMIT,IT+1,I_WN) - MC_ACOLL_REF(S_EMIT,IT,I_WN))
+                        A_SELF = MC_ACOLL_SELF(S_EMIT,IT,I_WN) + &
+                                 TF*(MC_ACOLL_SELF(S_EMIT,IT+1,I_WN) - MC_ACOLL_SELF(S_EMIT,IT,I_WN))
+                        A_EMIT = MMW%GC_GAS(S_EMIT,I,J,K)*A_REF + MMW%P_GAS(S_EMIT,I,J,K)*A_SELF
+                     ENDIF
+                     G_SPEC(S_EMIT) = MC_SAMPLE_EMIT_G(MC_RAND_U01(RNG_STATE),A_EMIT,MC_GAS_MODEL(S_EMIT))
+                  ENDIF
+               ENDIF
+            ENDIF
+         ELSE
+            ! Gray / optically-thin mode: keep gas flame emission separate from fog/volumetric and particle emitters
+            U_SPEC = MC_RAND_U01(RNG_STATE)*MMW%EMIT_QDEV(IE)
+            IF (ABS(MMW%Q_DEV_GRAY_GAS(I,J,K)) > TINY_EB .AND. U_SPEC < ABS(MMW%Q_DEV_GRAY_GAS(I,J,K))) THEN
+               W_INIT       = SIGN(E_UNIT,MMW%Q_DEV_GRAY_GAS(I,J,K))
+               IS_FLAME_RAY = MMW%IS_FLAME(I,J,K)
+            ELSEIF (ABS(MMW%Q_DEV_GRAY_OTHER(I,J,K)) > TINY_EB .AND. &
+                    (ABS(MMW%Q_DEV_PART(I,J,K)) <= TINY_EB .OR. &
+                     U_SPEC < ABS(MMW%Q_DEV_GRAY_GAS(I,J,K)) + ABS(MMW%Q_DEV_GRAY_OTHER(I,J,K)))) THEN
+               W_INIT = SIGN(E_UNIT,MMW%Q_DEV_GRAY_OTHER(I,J,K))
+            ELSEIF (ABS(MMW%Q_DEV_PART(I,J,K)) > TINY_EB) THEN
+               W_INIT        = SIGN(E_UNIT,MMW%Q_DEV_PART(I,J,K))
+               FROM_PART_RAY = .TRUE.
+            ELSE
+               W_INIT       = SIGN(E_UNIT,MMW%Q_DEV_GRAY_GAS(I,J,K))
+               IS_FLAME_RAY = MMW%IS_FLAME(I,J,K)
+            ENDIF
+         ENDIF
+      ELSE
+         ! Wall cell emission
+         W_INIT = SIGN(E_UNIT,MMW%EMIT_QDEV(IE))
+         IW = MMW%EMIT_IW(IE)
+         WC => WALL(IW)
+         BC => BOUNDARY_COORD(WC%BC_INDEX)
+         B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+         I  = BC%IIG ; J = BC%JJG ; K = BC%KKG
+         IOR_W = BC%IOR
+
+         U1 = 1.E-6_EB + (1._EB - 2.E-6_EB)*MC_RAND_U01(RNG_STATE)
+         U2 = 1.E-6_EB + (1._EB - 2.E-6_EB)*MC_RAND_U01(RNG_STATE)
+         SELECT CASE (IOR_W)
+            CASE ( 1) ; PX = X(I-1) + 1.E-7_EB*DX(I) ; PY = Y(J-1) + U1*DY(J) ; PZ = Z(K-1) + U2*DZ(K)
+            CASE (-1) ; PX = X(I)   - 1.E-7_EB*DX(I) ; PY = Y(J-1) + U1*DY(J) ; PZ = Z(K-1) + U2*DZ(K)
+            CASE ( 2) ; PX = X(I-1) + U1*DX(I) ; PY = Y(J-1) + 1.E-7_EB*DY(J) ; PZ = Z(K-1) + U2*DZ(K)
+            CASE (-2) ; PX = X(I-1) + U1*DX(I) ; PY = Y(J)   - 1.E-7_EB*DY(J) ; PZ = Z(K-1) + U2*DZ(K)
+            CASE ( 3) ; PX = X(I-1) + U1*DX(I) ; PY = Y(J-1) + U2*DY(J) ; PZ = Z(K-1) + 1.E-7_EB*DZ(K)
+            CASE (-3) ; PX = X(I-1) + U1*DX(I) ; PY = Y(J-1) + U2*DY(J) ; PZ = Z(K)   - 1.E-7_EB*DZ(K)
+            CASE DEFAULT ; PX = X(I-1) + 0.5_EB*DX(I) ; PY = Y(J-1) + 0.5_EB*DY(J) ; PZ = Z(K-1) + 0.5_EB*DZ(K)
+         END SELECT
+
+         U1 = MC_RAND_U01(RNG_STATE)
+         U2 = MC_RAND_U01(RNG_STATE)
+         CALL MC_SAMPLE_WALL_DIR(IOR_W,U1,U2,DX_R,DY_R,DZ_R)
+
+         IF (MC_USE_SNB_CK) THEN
+            IF (WC%BOUNDARY_TYPE == OPEN_BOUNDARY) THEN
+               VT => VENTS(WC%VENT_INDEX)
+               IF (VT%TMP_EXTERIOR > 0._EB) THEN
+                  TSI = T - T_BEGIN
+                  TMP_W_EMIT = TMP_0(BC%KK) + EVALUATE_RAMP(TSI,VT%TMP_EXTERIOR_RAMP_INDEX)*(VT%TMP_EXTERIOR - TMP_0(BC%KK))
+               ELSE
+                  TMP_W_EMIT = TMPA
+               ENDIF
+            ELSE
+               TMP_W_EMIT = B1%TMP_F
+            ENDIF
+            TPOS = MAX(0._EB,MIN(REAL(MC_N_T,EB),(TMP_W_EMIT - RTMPMIN)*TYY_FAC))
+            IT   = MIN(INT(TPOS),MC_N_T - 1)
+            TF   = TPOS - REAL(IT,EB)
+            CALL MC_SAMPLE_WN(TMP_W_EMIT,IT,TF,T_REF,T_REF4,1,1,RNG_STATE,I_WN)
+            DO NS=1,MC_N_GAS
+               G_SPEC(NS) = MC_RAND_U01(RNG_STATE)
+            ENDDO
+         ENDIF
+      ENDIF
+
+      N_NOABS_IN = 0
+      CALL TRACE_MC_RAY(NM,MMW,I,J,K,PX,PY,PZ,DX_R,DY_R,DZ_R,W_INIT,W_INIT,I_WN,G_SPEC,0,N_NOABS_IN,IS_FLAME_RAY, &
+                        FROM_PART_RAY,RNG_STATE,QR_ABS_T,UII_T,QW_T,TGT_T,Q_SELF_T,HIT_OMESH,NOM_HIT,RAY_BUF)
+
+      IF (HIT_OMESH .AND. NMESHES > 1) THEN
+         DST_RANK = PROCESS(NOM_HIT)
+         !$OMP CRITICAL(MC_SENDQ_CRIT)
+         CALL MC_PUSH_RAY(SEND_Q(DST_RANK),RAY_BUF,RAY_STRIDE)
+         !$OMP END CRITICAL(MC_SENDQ_CRIT)
+      ENDIF
+
+   ENDDO BUNDLE_LOOP
+   !$OMP END DO
+
+   !$OMP CRITICAL(MC_ACCUM_CRIT)
+   MMW%QR_ABS  = MMW%QR_ABS  + QR_ABS_T
+   MMW%UII_ACC = MMW%UII_ACC + UII_T
+   MMW%QW_ACC  = MMW%QW_ACC  + QW_T
+   IF (MMW%HAS_ORIENTED_TGT) MMW%TGT_ACC(1:MMW%N_OTGT) = MMW%TGT_ACC(1:MMW%N_OTGT) + TGT_T(1:MMW%N_OTGT)
+   Q_SELF_LOC  = Q_SELF_LOC  + Q_SELF_T
+   !$OMP END CRITICAL(MC_ACCUM_CRIT)
+
+   DEALLOCATE(QR_ABS_T,UII_T,QW_T,TGT_T,G_SPEC,RAY_BUF)
+   !$OMP END PARALLEL
+
+ENDDO PRIMARY_MESH_LOOP
+
+! Phase 3: Rank-coalesced multi-mesh MPI photon handoff loop (tag-overflow-free, per-bundle deterministic, periodic & OBST-safe)
+
+IF (NMESHES > 1) THEN
+   ALLOCATE(SREQ(MAX(1,N_MPI_PROCESSES)),RREQ(MAX(1,N_MPI_PROCESSES)))
+   ALLOCATE(MESH_RAY_CNT(LOWER_MESH_INDEX:UPPER_MESH_INDEX),MESH_RAY_OFF(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+#ifdef WITHOUT_MPIF08
+   ALLOCATE(STAT_ARR(MPI_STATUS_SIZE,MAX(1,N_MPI_PROCESSES)))
+#else
+   ALLOCATE(STAT_ARR(MAX(1,N_MPI_PROCESSES)))
+#endif
+
+   HOP_LOOP: DO HOP=1,MC_HOP_MAX
+
+      N_OUT_LOC = 0
+      DO R_IDX=0,N_MPI_PROCESSES - 1
+         SEND_CNT_R(R_IDX) = SEND_Q(R_IDX)%COUNT
+         N_OUT_LOC = N_OUT_LOC + SEND_CNT_R(R_IDX)
+      ENDDO
+
+      CALL MPI_ALLREDUCE(N_OUT_LOC,N_OUT_GLOB,1,MPI_INTEGER,MPI_SUM,MPI_COMM_WORLD,IERR)
+      IF (N_OUT_GLOB == 0) EXIT HOP_LOOP
+
+      IF (N_MPI_PROCESSES > 1) THEN
+         CALL MPI_ALLTOALL(SEND_CNT_R,1,MPI_INTEGER,RECV_CNT_R,1,MPI_INTEGER,MPI_COMM_WORLD,IERR)
+      ELSE
+         RECV_CNT_R(0) = SEND_CNT_R(0)
+      ENDIF
+
+      N_RECV_TOT = SUM(RECV_CNT_R)
+      IF (ALLOCATED(RECV_BUF)) DEALLOCATE(RECV_BUF)
+      IF (N_RECV_TOT > 0) ALLOCATE(RECV_BUF(RAY_STRIDE,N_RECV_TOT))
+
+      ! Exchange coalesced ray payloads using single fixed tag 401 (zero tag collisions for any NMESHES/N_MPI_PROCESSES!)
+      N_SEND_REQ = 0
+      N_RECV_REQ = 0
+      OFFSET     = 0
+      DO R_IDX=0,N_MPI_PROCESSES - 1
+         IF (RECV_CNT_R(R_IDX) > 0) THEN
+            IF (R_IDX == MY_RANK) THEN
+               RECV_BUF(1:RAY_STRIDE,OFFSET+1:OFFSET+RECV_CNT_R(R_IDX)) = &
+                  SEND_Q(MY_RANK)%DATA(1:RAY_STRIDE,1:RECV_CNT_R(R_IDX))
+            ELSE
+               N_RECV_REQ = N_RECV_REQ + 1
+               CALL MPI_IRECV(RECV_BUF(1,OFFSET+1),RAY_STRIDE*RECV_CNT_R(R_IDX),MPI_DOUBLE_PRECISION,R_IDX,401, &
+                              MPI_COMM_WORLD,RREQ(N_RECV_REQ),IERR)
+            ENDIF
+            OFFSET = OFFSET + RECV_CNT_R(R_IDX)
+         ENDIF
+         IF (SEND_CNT_R(R_IDX) > 0 .AND. R_IDX /= MY_RANK) THEN
+            N_SEND_REQ = N_SEND_REQ + 1
+            CALL MPI_ISEND(SEND_Q(R_IDX)%DATA(1,1),RAY_STRIDE*SEND_CNT_R(R_IDX),MPI_DOUBLE_PRECISION,R_IDX,401, &
+                           MPI_COMM_WORLD,SREQ(N_SEND_REQ),IERR)
+         ENDIF
+      ENDDO
+#ifdef WITHOUT_MPIF08
+      IF (N_RECV_REQ > 0) CALL MPI_WAITALL(N_RECV_REQ,RREQ(1:N_RECV_REQ),STAT_ARR(:,1:N_RECV_REQ),IERR)
+      IF (N_SEND_REQ > 0) CALL MPI_WAITALL(N_SEND_REQ,SREQ(1:N_SEND_REQ),STAT_ARR(:,1:N_SEND_REQ),IERR)
+#else
+      IF (N_RECV_REQ > 0) CALL MPI_WAITALL(N_RECV_REQ,RREQ(1:N_RECV_REQ),STAT_ARR(1:N_RECV_REQ),IERR)
+      IF (N_SEND_REQ > 0) CALL MPI_WAITALL(N_SEND_REQ,SREQ(1:N_SEND_REQ),STAT_ARR(1:N_SEND_REQ),IERR)
+#endif
+
+      DO R_IDX=0,N_MPI_PROCESSES - 1
+         SEND_Q(R_IDX)%COUNT = 0
+      ENDDO
+
+      IF (N_RECV_TOT == 0) CYCLE HOP_LOOP
+
+      ! Bucket received rays by destination local mesh index
+      MESH_RAY_CNT = 0
+      DO IR=1,N_RECV_TOT
+         NM_DST = NINT(RECV_BUF(13,IR))
+         IF (NM_DST >= LOWER_MESH_INDEX .AND. NM_DST <= UPPER_MESH_INDEX) MESH_RAY_CNT(NM_DST) = MESH_RAY_CNT(NM_DST) + 1
+      ENDDO
+      OFFSET = 0
+      DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+         MESH_RAY_OFF(NM) = OFFSET
+         OFFSET = OFFSET + MESH_RAY_CNT(NM)
+      ENDDO
+      IF (ALLOCATED(MESH_RAY_IDX)) DEALLOCATE(MESH_RAY_IDX)
+      ALLOCATE(MESH_RAY_IDX(N_RECV_TOT))
+      MESH_RAY_CNT = 0
+      DO IR=1,N_RECV_TOT
+         NM_DST = NINT(RECV_BUF(13,IR))
+         IF (NM_DST >= LOWER_MESH_INDEX .AND. NM_DST <= UPPER_MESH_INDEX) THEN
+            MESH_RAY_CNT(NM_DST) = MESH_RAY_CNT(NM_DST) + 1
+            MESH_RAY_IDX(MESH_RAY_OFF(NM_DST) + MESH_RAY_CNT(NM_DST)) = IR
+         ENDIF
+      ENDDO
+
+      ! Trace received rays on each local mesh (preserving per-ray RNG_STATE -> per-bundle deterministic, thread-count invariant)
+      DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+         NM = NM_LOOP
+         N_MESH_RAYS = MESH_RAY_CNT(NM)
+         IF (N_MESH_RAYS == 0) CYCLE
+         CALL POINT_TO_MESH(NM)
+         MMW => MC_MESH_WORK(NM)
+         N_WALL_TOT = N_EXTERNAL_WALL_CELLS + N_INTERNAL_WALL_CELLS
+         EPS_NUDGE  = 1.E-6_EB*MIN(MINVAL(DX(1:IBAR)),MINVAL(DY(1:JBAR)),MINVAL(DZ(1:KBAR)))
+
+         !$OMP PARALLEL PRIVATE(IE,IR,PX,PY,PZ,PX_R,PY_R,PZ_R,DX_R,DY_R,DZ_R,W_REM,W_INIT,I_WN,N_BOUNCE_IN,N_NOABS_IN, &
+         !$OMP& WALL_IOR_IN,IS_FLAME_RAY,NM_SRC,G_SPEC,XI_G,YJ_G,ZK_G,I_NEW,J_NEW,K_NEW,I_PREV,J_PREV,K_PREV,IC_PREV,IC, &
+         !$OMP& IW_HIT,WC,B1,EMIS_OB,U1,U2,NOM_BACK,M2,DST_RANK,RNG_STATE,HIT_OMESH,NOM_HIT,RAY_BUF,QR_ABS_T,UII_T,QW_T, &
+         !$OMP& TGT_T,Q_SELF_T,P_SURV,KEEP_RAY)
+         ALLOCATE(QR_ABS_T(1:IBAR,1:JBAR,1:KBAR),UII_T(1:IBAR,1:JBAR,1:KBAR),QW_T(1:N_WALL_TOT))
+         ALLOCATE(TGT_T(1:MAX(1,MMW%N_OTGT)),G_SPEC(MAX(1,MC_N_GAS)),RAY_BUF(RAY_STRIDE))
+         QR_ABS_T = 0._EB ; UII_T = 0._EB ; QW_T = 0._EB ; TGT_T = 0._EB ; Q_SELF_T = 0._EB
+         G_SPEC   = 0.5_EB
+
+         !$OMP DO SCHEDULE(DYNAMIC,64)
+         DO IE=1,N_MESH_RAYS
+            IR           = MESH_RAY_IDX(MESH_RAY_OFF(NM) + IE)
+            PX           = RECV_BUF(1,IR)
+            PY           = RECV_BUF(2,IR)
+            PZ           = RECV_BUF(3,IR)
+            DX_R         = RECV_BUF(4,IR)
+            DY_R         = RECV_BUF(5,IR)
+            DZ_R         = RECV_BUF(6,IR)
+            W_REM        = RECV_BUF(7,IR)
+            W_INIT       = RECV_BUF(8,IR)
+            I_WN         = NINT(RECV_BUF(9,IR))
+            N_BOUNCE_IN  = NINT(RECV_BUF(10,IR))
+            RNG_STATE    = MC_UNPACK_RNG(RECV_BUF(11,IR),RECV_BUF(12,IR))
+            WALL_IOR_IN  = NINT(RECV_BUF(14,IR))
+            IS_FLAME_RAY = (RECV_BUF(15,IR) > 0.5_EB)
+            NM_SRC       = NINT(RECV_BUF(16,IR))
+            N_NOABS_IN   = NINT(RECV_BUF(17,IR))
+            IF (MC_USE_SNB_CK .AND. MC_N_GAS > 0) G_SPEC(1:MC_N_GAS) = RECV_BUF(18:17+MC_N_GAS,IR)
+
+            ! Nudge strictly along the crossed face normal only (avoids lateral solid-cell clipping at mesh seams)
+            SELECT CASE (WALL_IOR_IN)
+               CASE ( 1) ; PX = MIN(XF - EPS_NUDGE,PX + EPS_NUDGE)
+               CASE (-1) ; PX = MAX(XS + EPS_NUDGE,PX - EPS_NUDGE)
+               CASE ( 2) ; PY = MIN(YF - EPS_NUDGE,PY + EPS_NUDGE)
+               CASE (-2) ; PY = MAX(YS + EPS_NUDGE,PY - EPS_NUDGE)
+               CASE ( 3) ; PZ = MIN(ZF - EPS_NUDGE,PZ + EPS_NUDGE)
+               CASE (-3) ; PZ = MAX(ZS + EPS_NUDGE,PZ - EPS_NUDGE)
+            END SELECT
+            PX = MAX(XS + EPS_NUDGE,MIN(XF - EPS_NUDGE,PX))
+            PY = MAX(YS + EPS_NUDGE,MIN(YF - EPS_NUDGE,PY))
+            PZ = MAX(ZS + EPS_NUDGE,MIN(ZF - EPS_NUDGE,PZ))
+
+            CALL GET_IJK(PX,PY,PZ,NM,XI_G,YJ_G,ZK_G,I_NEW,J_NEW,K_NEW)
+            I_NEW = MAX(1,MIN(IBAR,I_NEW))
+            J_NEW = MAX(1,MIN(JBAR,J_NEW))
+            K_NEW = MAX(1,MIN(KBAR,K_NEW))
+
+            ! Handle coarse-to-fine / embedded unaligned seam OBST:
+            ! On interior solid cells (overlapping/embedded meshes), FDS stores the real SOLID_BOUNDARY WALL_INDEX on the
+            ! adjacent incoming gas cell (I_PREV,J_PREV,K_PREV); on external NULL_BOUNDARY faces (no B1 slot, zero emission),
+            ! reflect losslessly (EMIS_OB=0) at the exact pre-nudge seam point so energy is conserved with no teleportation.
+            IC = CELL_INDEX(I_NEW,J_NEW,K_NEW)
+            IF (CELL(IC)%SOLID) THEN
+               EMIS_OB  = 0._EB
+               NOM_BACK = NM_SRC
+               I_PREV = I_NEW ; J_PREV = J_NEW ; K_PREV = K_NEW
+               SELECT CASE (WALL_IOR_IN)
+                  CASE ( 1) ; I_PREV = I_NEW - 1
+                  CASE (-1) ; I_PREV = I_NEW + 1
+                  CASE ( 2) ; J_PREV = J_NEW - 1
+                  CASE (-2) ; J_PREV = J_NEW + 1
+                  CASE ( 3) ; K_PREV = K_NEW - 1
+                  CASE (-3) ; K_PREV = K_NEW + 1
+               END SELECT
+               IW_HIT = 0
+               IF (I_PREV>=1 .AND. I_PREV<=IBAR .AND. J_PREV>=1 .AND. J_PREV<=JBAR .AND. K_PREV>=1 .AND. K_PREV<=KBAR) THEN
+                  IC_PREV = CELL_INDEX(I_PREV,J_PREV,K_PREV)
+                  IF (.NOT.CELL(IC_PREV)%SOLID) IW_HIT = CELL(IC_PREV)%WALL_INDEX(WALL_IOR_IN)
+               ENDIF
+               IF (IW_HIT == 0) IW_HIT = CELL(IC)%WALL_INDEX(-WALL_IOR_IN)
+               IF (IW_HIT > 0) THEN
+                  WC => WALL(IW_HIT)
+                  IF (WC%BOUNDARY_TYPE == SOLID_BOUNDARY .AND. WC%B1_INDEX > 0) THEN
+                     QW_T(IW_HIT) = QW_T(IW_HIT) + W_REM
+                     B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+                     EMIS_OB = B1%EMISSIVITY
+                     IF (IW_HIT <= N_EXTERNAL_WALL_CELLS) THEN
+                        IF (EXTERNAL_WALL(IW_HIT)%NOM > 0) NOM_BACK = EXTERNAL_WALL(IW_HIT)%NOM
+                     ENDIF
+                  ENDIF
+               ENDIF
+               KEEP_RAY = (EMIS_OB < 1._EB - TINY_EB .AND. NOM_BACK > 0)
+               IF (KEEP_RAY) THEN
+                  IF (EMIS_OB > 1.E-6_EB) THEN
+                     N_NOABS_IN = 0
+                     IF (ABS(W_REM) >= 0.05_EB*ABS(W_INIT) .AND. N_BOUNCE_IN < MC_BOUNCE_CONT) THEN
+                        W_REM = (1._EB - EMIS_OB)*W_REM
+                     ELSE
+                        IF (MC_RAND_U01(RNG_STATE) >= 1._EB - EMIS_OB) KEEP_RAY = .FALSE.
+                     ENDIF
+                     N_BOUNCE_IN = N_BOUNCE_IN + 1
+                     IF (N_BOUNCE_IN > MC_BOUNCE_MAX) KEEP_RAY = .FALSE.
+                  ELSE
+                     N_NOABS_IN = N_NOABS_IN + 1
+                     IF (N_NOABS_IN > 4000) THEN
+                        P_SURV = 0.95_EB
+                        IF (MC_RAND_U01(RNG_STATE) < P_SURV) THEN ; W_REM = W_REM/P_SURV ; ELSE ; KEEP_RAY = .FALSE. ; ENDIF
+                     ENDIF
+                     IF (N_NOABS_IN > 10000) KEEP_RAY = .FALSE.
+                  ENDIF
+                  IF (KEEP_RAY) THEN
+                     M2 => MESHES(NOM_BACK)
+                     U1 = MC_RAND_U01(RNG_STATE)
+                     U2 = MC_RAND_U01(RNG_STATE)
+                     CALL MC_SAMPLE_WALL_DIR(-WALL_IOR_IN,U1,U2,DX_R,DY_R,DZ_R)
+                     PX_R = RECV_BUF(1,IR) ; PY_R = RECV_BUF(2,IR) ; PZ_R = RECV_BUF(3,IR)
+                     ! Only wrap the normal coordinate if this was a periodic boundary jump (seam outside M2 bounds)
+                     SELECT CASE (-WALL_IOR_IN)
+                        CASE ( 1) ; IF (PX_R < M2%XS - EPS_NUDGE .OR. PX_R > M2%XF + EPS_NUDGE) PX_R = M2%XS
+                        CASE (-1) ; IF (PX_R < M2%XS - EPS_NUDGE .OR. PX_R > M2%XF + EPS_NUDGE) PX_R = M2%XF
+                        CASE ( 2) ; IF (PY_R < M2%YS - EPS_NUDGE .OR. PY_R > M2%YF + EPS_NUDGE) PY_R = M2%YS
+                        CASE (-2) ; IF (PY_R < M2%YS - EPS_NUDGE .OR. PY_R > M2%YF + EPS_NUDGE) PY_R = M2%YF
+                        CASE ( 3) ; IF (PZ_R < M2%ZS - EPS_NUDGE .OR. PZ_R > M2%ZF + EPS_NUDGE) PZ_R = M2%ZS
+                        CASE (-3) ; IF (PZ_R < M2%ZS - EPS_NUDGE .OR. PZ_R > M2%ZF + EPS_NUDGE) PZ_R = M2%ZF
+                     END SELECT
+                     RAY_BUF(1)  = PX_R ; RAY_BUF(2) = PY_R ; RAY_BUF(3) = PZ_R
+                     RAY_BUF(4)  = DX_R ; RAY_BUF(5) = DY_R ; RAY_BUF(6) = DZ_R
+                     RAY_BUF(7)  = W_REM ; RAY_BUF(8) = W_INIT
+                     RAY_BUF(9)  = REAL(I_WN,EB) ; RAY_BUF(10) = REAL(N_BOUNCE_IN,EB)
+                     CALL MC_PACK_RNG(RNG_STATE,RAY_BUF(11),RAY_BUF(12))
+                     RAY_BUF(13) = REAL(NOM_BACK,EB) ; RAY_BUF(14) = REAL(-WALL_IOR_IN,EB)
+                     IF (IS_FLAME_RAY) THEN ; RAY_BUF(15) = 1._EB ; ELSE ; RAY_BUF(15) = 0._EB ; ENDIF
+                     RAY_BUF(16) = REAL(NM,EB)
+                     RAY_BUF(17) = REAL(N_NOABS_IN,EB)
+                     IF (MC_USE_SNB_CK .AND. MC_N_GAS > 0) RAY_BUF(18:17+MC_N_GAS) = G_SPEC(1:MC_N_GAS)
+                     DST_RANK = PROCESS(NOM_BACK)
+                     !$OMP CRITICAL(MC_SENDQ_CRIT2)
+                     CALL MC_PUSH_RAY(SEND_Q(DST_RANK),RAY_BUF,RAY_STRIDE)
+                     !$OMP END CRITICAL(MC_SENDQ_CRIT2)
+                  ENDIF
+               ENDIF
+               CYCLE
+            ENDIF
+
+            CALL TRACE_MC_RAY(NM,MMW,I_NEW,J_NEW,K_NEW,PX,PY,PZ,DX_R,DY_R,DZ_R,W_REM,W_INIT, &
+                              I_WN,G_SPEC,N_BOUNCE_IN,N_NOABS_IN,IS_FLAME_RAY,.FALSE.,RNG_STATE,QR_ABS_T,UII_T,QW_T, &
+                              TGT_T,Q_SELF_T,HIT_OMESH,NOM_HIT,RAY_BUF)
+            IF (HIT_OMESH) THEN
+               DST_RANK = PROCESS(NOM_HIT)
+               !$OMP CRITICAL(MC_SENDQ_CRIT2)
+               CALL MC_PUSH_RAY(SEND_Q(DST_RANK),RAY_BUF,RAY_STRIDE)
+               !$OMP END CRITICAL(MC_SENDQ_CRIT2)
+            ENDIF
+         ENDDO
+         !$OMP END DO
+
+         !$OMP CRITICAL(MC_ACCUM_CRIT2)
+         MMW%QR_ABS  = MMW%QR_ABS  + QR_ABS_T
+         MMW%UII_ACC = MMW%UII_ACC + UII_T
+         MMW%QW_ACC  = MMW%QW_ACC  + QW_T
+         IF (MMW%HAS_ORIENTED_TGT) MMW%TGT_ACC(1:MMW%N_OTGT) = MMW%TGT_ACC(1:MMW%N_OTGT) + TGT_T(1:MMW%N_OTGT)
+         Q_SELF_LOC  = Q_SELF_LOC  + Q_SELF_T
+         !$OMP END CRITICAL(MC_ACCUM_CRIT2)
+
+         DEALLOCATE(QR_ABS_T,UII_T,QW_T,TGT_T,G_SPEC,RAY_BUF)
+         !$OMP END PARALLEL
+      ENDDO
+
+   ENDDO HOP_LOOP
+
+   DO R_IDX=0,N_MPI_PROCESSES - 1
+      IF (ALLOCATED(SEND_Q(R_IDX)%DATA)) DEALLOCATE(SEND_Q(R_IDX)%DATA)
+   ENDDO
+   IF (ALLOCATED(RECV_BUF)) DEALLOCATE(RECV_BUF)
+   IF (ALLOCATED(MESH_RAY_IDX)) DEALLOCATE(MESH_RAY_IDX)
+   DEALLOCATE(SEND_Q,SEND_CNT_R,RECV_CNT_R,MESH_RAY_CNT,MESH_RAY_OFF,SREQ,RREQ,STAT_ARR)
+ENDIF
+
+! Phase 4: Finalize FDS QR, QR_W, UII, wall Q_RAD_IN, directional radiometers, RTE correction, and RADIATION_AVERAGE
+
+FINALIZE_MESH_LOOP: DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+
+   NM = NM_LOOP
+   CALL POINT_TO_MESH(NM)
+   MMW => MC_MESH_WORK(NM)
+   N_WALL_TOT = N_EXTERNAL_WALL_CELLS + N_INTERNAL_WALL_CELLS
+
+   UII = 4._EB*SIGMA*T_REF4
+   QR  = 0._EB
+   IF (N_LP_ARRAY_INDICES > 0) QR_W = 0._EB
+   Q_ABS_FLAME_M = 0._EB
+
+   !$OMP PARALLEL DO PRIVATE(I,J,K,VOL) REDUCTION(+:Q_ABS_FLAME_M) SCHEDULE(STATIC)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+               MMW%QR_ABS_LAST(I,J,K) = 0._EB
+               CYCLE
+            ENDIF
+            VOL = DX(I)*DY(J)*DZ(K)
+            UII(I,J,K)             = MAX(0._EB,4._EB*SIGMA*T_REF4 + MMW%UII_ACC(I,J,K)/VOL)
+            QR(I,J,K)              = (MMW%QR_ABS(I,J,K) - MMW%Q_DEV_GAS(I,J,K))/VOL
+            MMW%QR_ABS_LAST(I,J,K) = MAX(0._EB,MMW%QR_ABS(I,J,K) + MMW%Q_REF_GAS(I,J,K))
+            IF (MMW%IS_FLAME(I,J,K)) Q_ABS_FLAME_M = Q_ABS_FLAME_M + MMW%QR_ABS_LAST(I,J,K)
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+   MMW%Q_ABS_FLAME_STEP = Q_ABS_FLAME_M
+
+   ! Keep UIID synchronized with UII for cross-solver MC -> FVDOM restart parity
+   IF (NUMBER_SPECTRAL_BANDS==1 .AND. ALLOCATED(MESHES(NM)%UIID)) THEN
+      !$OMP PARALLEL DO PRIVATE(I,J,K) SCHEDULE(STATIC)
+      DO K=0,KBP1
+         DO J=0,JBP1
+            DO I=0,IBP1
+               UIID(I,J,K,1:UIIDIM) = UII(I,J,K)/REAL(UIIDIM,EB)
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+   ENDIF
+
+   DO IW=1,N_WALL_TOT
+      WC => WALL(IW)
+      IF (WC%BOUNDARY_TYPE==MIRROR_BOUNDARY) THEN
+         IF (NUMBER_SPECTRAL_BANDS==1 .AND. WC%BR_INDEX>0) THEN
+            BC => BOUNDARY_COORD(WC%BC_INDEX)
+            BR => BOUNDARY_RADIA(WC%BR_INDEX)
+            IF (ALLOCATED(BR%BAND)) THEN
+               IF (ALLOCATED(BR%BAND(1)%ILW)) &
+                  BR%BAND(1)%ILW(1:NUMBER_RADIATION_ANGLES) = 0.25_EB*RPI*UII(BC%IIG,BC%JJG,BC%KKG)
+            ENDIF
+         ENDIF
+         CYCLE
+      ENDIF
+      IF (WC%B1_INDEX==0 .OR. WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE
+      B1 => BOUNDARY_PROP1(WC%B1_INDEX)
+      IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
+         B1%Q_RAD_IN = MAX(0._EB,SIGMA*T_REF4 + MMW%QW_ACC(IW)/MAX(B1%AREA,TINY_EB))
+         IF (NUMBER_SPECTRAL_BANDS==1 .AND. WC%BR_INDEX>0) THEN
+            BR => BOUNDARY_RADIA(WC%BR_INDEX)
+            IF (ALLOCATED(BR%BAND)) THEN
+               IF (ALLOCATED(BR%BAND(1)%ILW)) THEN
+                  BR%BAND(1)%ILW(1:NUMBER_RADIATION_ANGLES) = 0._EB
+                  BR%BAND(1)%ILW(1:ANGLE_INCREMENT) = B1%Q_RAD_IN/REAL(ANGLE_INCREMENT,EB)
+               ENDIF
+            ENDIF
+         ENDIF
+      ELSE
+         SF => SURFACE(WC%SURF_INDEX)
+         Q_INC = MAX(0._EB,SIGMA*T_REF4 + MMW%QW_ACC(IW)/MAX(B1%AREA,TINY_EB))
+         IF (SF%SKIP_INRAD) Q_INC = 0._EB
+         IF (NUMBER_SPECTRAL_BANDS==1 .AND. WC%BR_INDEX>0) THEN
+            BC => BOUNDARY_COORD(WC%BC_INDEX)
+            BR => BOUNDARY_RADIA(WC%BR_INDEX)
+            IF (ALLOCATED(BR%BAND)) THEN
+               IF (ALLOCATED(BR%BAND(1)%ILW)) THEN
+                  I_INC_W = RPI*Q_INC
+                  I_OUT_W = RPI*(B1%Q_RAD_OUT + (1._EB - B1%EMISSIVITY)*Q_INC)
+                  DO N=1,NUMBER_RADIATION_ANGLES
+                     IF (DLN(BC%IOR,N) < 0._EB) THEN
+                        BR%BAND(1)%ILW(N) = I_INC_W
+                     ELSE
+                        BR%BAND(1)%ILW(N) = I_OUT_W
+                     ENDIF
+                  ENDDO
+               ENDIF
+            ENDIF
+         ENDIF
+         IF (SF%TMP_GAS_FRONT>0._EB .AND. SF%EXTERNAL_FLUX<=TWENTY_EPSILON_EB) CYCLE
+         IF (SF%EXTERNAL_FLUX > TWENTY_EPSILON_EB) THEN
+            IF (ABS(T_BEGIN) <= SPACING(B1%T_IGN)) THEN
+               TSI = T
+            ELSE
+               TSI = T - B1%T_IGN
+            ENDIF
+            EFLUX = EVALUATE_RAMP(TSI,SF%RAMP(TIME_EFLUX)%INDEX,TAU=SF%RAMP(TIME_EFLUX)%TAU)*SF%EXTERNAL_FLUX
+         ELSE
+            EFLUX = 0._EB
+         ENDIF
+         B1%Q_RAD_IN = B1%EMISSIVITY*(Q_INC + EFLUX)
+      ENDIF
+   ENDDO
+
+   ! Optional temporal running average (RADIATION_AVERAGE=T): averages UII, gas absorption, walls, and static targets
+   DT_AVG = -1._EB
+   IF (USE_G_MEAN .AND. RAD_ITER==RADIATION_ITERATIONS) THEN
+      WGT_G = GAS_MEAN_WEIGHT(T,NM)
+      IF (.NOT.ALLOCATED(MMW%QR_ABS_MEAN)) THEN
+         ALLOCATE(MMW%QR_ABS_MEAN(1:IBAR,1:JBAR,1:KBAR))
+         MMW%QR_ABS_MEAN = MMW%QR_ABS_LAST
+      ELSE
+         MMW%QR_ABS_MEAN = (1._EB - WGT_G)*MMW%QR_ABS_MEAN + WGT_G*MMW%QR_ABS_LAST
+      ENDIF
+      CALL APPLY_RADIATION_AVERAGE(T,NM,DT_AVG)
+      !$OMP PARALLEL DO PRIVATE(I,J,K,VOL) SCHEDULE(STATIC)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               VOL = DX(I)*DY(J)*DZ(K)
+               QR(I,J,K) = (MMW%QR_ABS_MEAN(I,J,K) - MMW%Q_FULL_CELL(I,J,K))/VOL
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+   ENDIF
+
+   ! Finalize radiation source diagnostics and particle/droplet net radiation QR_W
+   !$OMP PARALLEL DO PRIVATE(I,J,K,VOL) SCHEDULE(STATIC)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            VOL = DX(I)*DY(J)*DZ(K)
+            IF (STORE_RADIATION_TERMS) THEN
+               RADIATION_EMISSION(I,J,K)   = MMW%Q_FULL_CELL(I,J,K)/VOL
+               RADIATION_ABSORPTION(I,J,K) = MAX(0._EB,RADIATION_EMISSION(I,J,K) + QR(I,J,K))
+            ENDIF
+            IF (N_LP_ARRAY_INDICES > 0 .AND. MMW%HAS_PART) THEN
+               IF (USE_G_MEAN .AND. ALLOCATED(MESHES(NM)%UII_MEAN)) THEN
+                  QR_W(I,J,K) = MMW%KAP_PART(I,J,K)*MESHES(NM)%UII_MEAN(I,J,K) - MMW%KFST4_PART(I,J,K)
+               ELSE
+                  QR_W(I,J,K) = MMW%KAP_PART(I,J,K)*UII(I,J,K) - MMW%KFST4_PART(I,J,K)
+               ENDIF
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   ! Finalize solid particles and directional radiometer / massless targets
+   IF (SOLID_PARTICLES) THEN
+      ! First update non-oriented solid particles/targets from isotropic cell fluence 0.25*G
+      DO IP=1,NLP
+         LP  => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF ((LPC%SOLID_PARTICLE .OR. LPC%MASSLESS_TARGET) .AND. LP%ORIENTATION_INDEX==0) THEN
+            SF => SURFACE(LPC%SURF_INDEX)
+            IF (SF%TMP_GAS_FRONT>0._EB .AND. SF%EXTERNAL_FLUX<=TWENTY_EPSILON_EB) CYCLE
+            B1 => BOUNDARY_PROP1(LP%B1_INDEX)
+            BC => BOUNDARY_COORD(LP%BC_INDEX)
+            I_G = MAX(1,MIN(IBAR,BC%IIG)) ; J_G = MAX(1,MIN(JBAR,BC%JJG)) ; K_G = MAX(1,MIN(KBAR,BC%KKG))
+            EFLUX = 0._EB
+            IF (SF%EXTERNAL_FLUX > TWENTY_EPSILON_EB) THEN
+               IF (ABS(T_BEGIN) <= SPACING(B1%T_IGN)) THEN ; TSI = T ; ELSE ; TSI = T - B1%T_IGN ; ENDIF
+               EFLUX = EVALUATE_RAMP(TSI,SF%RAMP(TIME_EFLUX)%INDEX,TAU=SF%RAMP(TIME_EFLUX)%TAU)*SF%EXTERNAL_FLUX
+            ENDIF
+            IF (USE_G_MEAN .AND. ALLOCATED(MESHES(NM)%UII_MEAN)) THEN
+               B1%Q_RAD_IN = B1%EMISSIVITY*(0.25_EB*MESHES(NM)%UII_MEAN(I_G,J_G,K_G) + EFLUX)
+            ELSE
+               B1%Q_RAD_IN = B1%EMISSIVITY*(0.25_EB*UII(I_G,J_G,K_G) + EFLUX)
+            ENDIF
+         ENDIF
+      ENDDO
+
+      ! Update oriented directional radiometers / solid targets from exact directional MC fluence
+      IF (MMW%HAS_ORIENTED_TGT) THEN
+         DO ITGT=1,MMW%N_OTGT
+            IP  = MMW%TGT_LP(ITGT)
+            LP  => LAGRANGIAN_PARTICLE(IP)
+            LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+            SF  => SURFACE(LPC%SURF_INDEX)
+            IF (SF%TMP_GAS_FRONT>0._EB .AND. SF%EXTERNAL_FLUX<=TWENTY_EPSILON_EB) CYCLE
+            B1 => BOUNDARY_PROP1(LP%B1_INDEX)
+            BC => BOUNDARY_COORD(LP%BC_INDEX)
+            I_G = MAX(1,MIN(IBAR,BC%IIG)) ; J_G = MAX(1,MIN(JBAR,BC%JJG)) ; K_G = MAX(1,MIN(KBAR,BC%KKG))
+            VOL = DX(I_G)*DY(J_G)*DZ(K_G)
+            EFLUX = 0._EB
+            IF (SF%EXTERNAL_FLUX > TWENTY_EPSILON_EB) THEN
+               IF (ABS(T_BEGIN) <= SPACING(B1%T_IGN)) THEN ; TSI = T ; ELSE ; TSI = T - B1%T_IGN ; ENDIF
+               EFLUX = EVALUATE_RAMP(TSI,SF%RAMP(TIME_EFLUX)%INDEX,TAU=SF%RAMP(TIME_EFLUX)%TAU)*SF%EXTERNAL_FLUX
+            ENDIF
+            Q_INC = MAX(0._EB,SIGMA*T_REF4 + MMW%TGT_ACC(ITGT)/VOL)
+            IF (NUMBER_SPECTRAL_BANDS==1 .AND. LP%BR_INDEX>0) THEN
+               BR => BOUNDARY_RADIA(LP%BR_INDEX)
+               IF (ALLOCATED(BR%BAND)) THEN
+                  IF (ALLOCATED(BR%BAND(1)%ILW)) THEN
+                     IO = LP%ORIENTATION_INDEX
+                     DLO_SUM = 0._EB
+                     DO N=1,NUMBER_RADIATION_ANGLES
+                        IF (-DOT_PRODUCT(MMW%TGT_ORIENT(1:3,ITGT),DLANG(1:3,N)) > COS_HALF_VIEW_ANGLE(IO)) THEN
+                           DLO_P   = -(MMW%TGT_ORIENT(1,ITGT)*DLX(N) + MMW%TGT_ORIENT(2,ITGT)*DLY(N) + &
+                                       MMW%TGT_ORIENT(3,ITGT)*DLZ(N))
+                           DLO_SUM = DLO_SUM + DLO_P
+                        ENDIF
+                     ENDDO
+                     BR%BAND(1)%ILW(1:NUMBER_RADIATION_ANGLES) = 0._EB
+                     IF (DLO_SUM > TWENTY_EPSILON_EB) THEN
+                        I_INC_W = Q_INC/DLO_SUM
+                        DO N=1,NUMBER_RADIATION_ANGLES
+                           IF (-DOT_PRODUCT(MMW%TGT_ORIENT(1:3,ITGT),DLANG(1:3,N)) > COS_HALF_VIEW_ANGLE(IO)) THEN
+                              DLO_P = -(MMW%TGT_ORIENT(1,ITGT)*DLX(N) + MMW%TGT_ORIENT(2,ITGT)*DLY(N) + &
+                                        MMW%TGT_ORIENT(3,ITGT)*DLZ(N))
+                              BR%BAND(1)%ILW(N) = DLO_P*I_INC_W
+                           ENDIF
+                        ENDDO
+                     ENDIF
+                  ENDIF
+               ENDIF
+            ENDIF
+            B1%Q_RAD_IN = B1%EMISSIVITY*(Q_INC + EFLUX)
+            IS_PARTICLE_ORIENTATION_RAMP = .FALSE.
+            IF (LP%INIT_INDEX > 0) THEN
+               IN => INITIALIZATION(LP%INIT_INDEX)
+               IF (ANY(IN%ORIENTATION_RAMP_INDEX > 0)) IS_PARTICLE_ORIENTATION_RAMP = .TRUE.
+            ENDIF
+            IF (DT_AVG >= 0._EB .AND. (LPC%STATIC .OR. LPC%MASSLESS_TARGET) .AND. .NOT.LP%EMBER .AND. &
+                .NOT.IS_PARTICLE_ORIENTATION_RAMP) CALL AVERAGE_INCIDENT_FLUX(B1,T,DT_AVG)
+            IF (LPC%MASSLESS_TARGET .AND. LP%BR_INDEX > 0) THEN
+               BR => BOUNDARY_RADIA(LP%BR_INDEX)
+               IF (ALLOCATED(BR%IL)) &
+                  BR%IL(1) = RPI*MAX(0._EB,B1%Q_RAD_IN/MAX(B1%EMISSIVITY,TINY_EB) - EFLUX)
+            ENDIF
+         ENDDO
+      ENDIF
+   ENDIF
+
+ENDDO FINALIZE_MESH_LOOP
+
+! Self-absorption-decoupled per-mesh RTE_SOURCE_CORRECTION update (exact fixed point, restart-consistent)
+IF (RTE_SOURCE_CORRECTION) THEN
+   FLAME_RED(1) = Q_SELF_LOC
+   FLAME_RED(2) = Q_DEV_FLAME_LOC
+   FLAME_RED(3) = E_THIN_LOC
+   IF (N_MPI_PROCESSES > 1) CALL MPI_ALLREDUCE(MPI_IN_PLACE,FLAME_RED,3,MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,IERR)
+   IF (FLAME_RED(2) > 0.1_EB*C_PREV*FLAME_RED(3) .AND. FLAME_RED(2) > TINY_EB) THEN
+      F_SELF = MAX(0._EB,MIN(0.98_EB,FLAME_RED(1)/FLAME_RED(2)))
+   ELSE
+      F_SELF = 0._EB
+   ENDIF
+   DO NM_LOOP=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+      MMW => MC_MESH_WORK(NM_LOOP)
+      MMW%CHI_Q_CACHE     = MMW%CHI_Q_STEP
+      MMW%E_ESC_CACHE     = (1._EB - F_SELF)*MMW%E_THIN_STEP
+      MMW%A_EXT_CACHE     = MMW%Q_ABS_FLAME_STEP - F_SELF*C_PREV*MMW%E_THIN_STEP
+      MMW%HAS_FLAME_CACHE = (MMW%E_THIN_STEP > TINY_EB)
+      IF (RAD_ITER==RADIATION_ITERATIONS) THEN
+         RAD_Q_SUM = RAD_Q_SUM + MMW%CHI_Q_CACHE + MMW%A_EXT_CACHE
+         KFST4_SUM = KFST4_SUM + MMW%E_ESC_CACHE
+      ENDIF
+   ENDDO
+ENDIF
+
+CONTAINS
+
+SUBROUTINE MC_PUSH_RAY(Q,RAY,STRIDE)
+TYPE(MC_RAY_QUEUE_TYPE), INTENT(INOUT) :: Q
+INTEGER, INTENT(IN) :: STRIDE
+REAL(EB), INTENT(IN) :: RAY(STRIDE)
+REAL(EB), ALLOCATABLE, DIMENSION(:,:) :: TMP_BUF
+INTEGER :: NEW_CAP
+
+IF (Q%COUNT >= Q%CAP) THEN
+   NEW_CAP = MAX(256,2*Q%CAP)
+   ALLOCATE(TMP_BUF(STRIDE,NEW_CAP))
+   IF (Q%COUNT > 0) TMP_BUF(:,1:Q%COUNT) = Q%DATA(:,1:Q%COUNT)
+   CALL MOVE_ALLOC(TMP_BUF,Q%DATA)
+   Q%CAP = NEW_CAP
+ENDIF
+Q%COUNT = Q%COUNT + 1
+Q%DATA(1:STRIDE,Q%COUNT) = RAY(1:STRIDE)
+END SUBROUTINE MC_PUSH_RAY
+
+END SUBROUTINE RADIATION_MC
+
+
+!> \brief Write per-mesh Monte Carlo radiation state (averaging & flame cache) to restart file
+
+SUBROUTINE DUMP_MC_RESTART(LU_UNIT,NM)
+
+INTEGER, INTENT(IN) :: LU_UNIT,NM
+LOGICAL :: HAS_MC_WORK,HAS_MEAN,HAS_LAST,HAS_PART_ARR
+TYPE(MC_MESH_WORK_TYPE), POINTER :: MMW
+
+HAS_MC_WORK = .FALSE.
+IF (ALLOCATED(MC_MESH_WORK)) THEN
+   IF (NM >= LBOUND(MC_MESH_WORK,1) .AND. NM <= UBOUND(MC_MESH_WORK,1)) HAS_MC_WORK = .TRUE.
+ENDIF
+WRITE(LU_UNIT) HAS_MC_WORK
+IF (.NOT.HAS_MC_WORK) RETURN
+
+MMW => MC_MESH_WORK(NM)
+WRITE(LU_UNIT) MMW%HAS_FLAME_CACHE,MMW%CHI_Q_CACHE,MMW%A_EXT_CACHE,MMW%E_ESC_CACHE
+HAS_MEAN = ALLOCATED(MMW%QR_ABS_MEAN)
+HAS_LAST = ALLOCATED(MMW%QR_ABS_LAST) .AND. ALLOCATED(MMW%Q_FULL_CELL)
+WRITE(LU_UNIT) HAS_MEAN,HAS_LAST
+IF (HAS_MEAN) WRITE(LU_UNIT) MMW%QR_ABS_MEAN
+IF (HAS_LAST) THEN
+   HAS_PART_ARR = MMW%HAS_PART .AND. ALLOCATED(MMW%KAP_PART) .AND. ALLOCATED(MMW%KFST4_PART)
+   WRITE(LU_UNIT) MMW%QR_ABS_LAST,MMW%Q_FULL_CELL,HAS_PART_ARR
+   IF (HAS_PART_ARR) WRITE(LU_UNIT) MMW%KAP_PART,MMW%KFST4_PART
+ENDIF
+
+END SUBROUTINE DUMP_MC_RESTART
+
+
+!> \brief Read per-mesh Monte Carlo radiation state (averaging & flame cache) from restart file
+
+SUBROUTINE READ_MC_RESTART(LU_UNIT,NM)
+
+INTEGER, INTENT(IN) :: LU_UNIT,NM
+INTEGER :: I,J,K,IOS
+REAL(EB) :: VOL,UII_EFF
+LOGICAL :: HAS_MC_WORK,HAS_MEAN,HAS_LAST,HAS_PART_ARR
+TYPE(MC_MESH_WORK_TYPE), POINTER :: MMW
+
+CALL POINT_TO_MESH(NM)
+READ(LU_UNIT,IOSTAT=IOS) HAS_MC_WORK
+IF (IOS /= 0 .OR. .NOT.HAS_MC_WORK) RETURN
+
+IF (.NOT.ALLOCATED(MC_MESH_WORK)) ALLOCATE(MC_MESH_WORK(LOWER_MESH_INDEX:UPPER_MESH_INDEX))
+MMW => MC_MESH_WORK(NM)
+READ(LU_UNIT) MMW%HAS_FLAME_CACHE,MMW%CHI_Q_CACHE,MMW%A_EXT_CACHE,MMW%E_ESC_CACHE
+READ(LU_UNIT) HAS_MEAN,HAS_LAST
+IF (HAS_MEAN) THEN
+   IF (RADIATION_AVERAGE) THEN
+      IF (.NOT.ALLOCATED(MMW%QR_ABS_MEAN)) ALLOCATE(MMW%QR_ABS_MEAN(1:IBAR,1:JBAR,1:KBAR))
+      READ(LU_UNIT) MMW%QR_ABS_MEAN
+   ELSE
+      READ(LU_UNIT)
+   ENDIF
+ENDIF
+IF (HAS_LAST) THEN
+   IF (.NOT.ALLOCATED(MMW%QR_ABS_LAST)) ALLOCATE(MMW%QR_ABS_LAST(1:IBAR,1:JBAR,1:KBAR))
+   IF (.NOT.ALLOCATED(MMW%Q_FULL_CELL)) ALLOCATE(MMW%Q_FULL_CELL(1:IBAR,1:JBAR,1:KBAR))
+   READ(LU_UNIT) MMW%QR_ABS_LAST,MMW%Q_FULL_CELL,HAS_PART_ARR
+   MMW%HAS_PART = HAS_PART_ARR
+   IF (HAS_PART_ARR) THEN
+      IF (.NOT.ALLOCATED(MMW%KAP_PART))   ALLOCATE(MMW%KAP_PART(1:IBAR,1:JBAR,1:KBAR))
+      IF (.NOT.ALLOCATED(MMW%KFST4_PART)) ALLOCATE(MMW%KFST4_PART(1:IBAR,1:JBAR,1:KBAR))
+      READ(LU_UNIT) MMW%KAP_PART,MMW%KFST4_PART
+      IF (N_LP_ARRAY_INDICES > 0) THEN
+         DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (RADIATION_AVERAGE .AND. ALLOCATED(MESHES(NM)%UII_MEAN)) THEN
+                     UII_EFF = MESHES(NM)%UII_MEAN(I,J,K)
+                  ELSE
+                     UII_EFF = UII(I,J,K)
+                  ENDIF
+                  QR_W(I,J,K) = MMW%KAP_PART(I,J,K)*UII_EFF - MMW%KFST4_PART(I,J,K)
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDIF
+   ENDIF
+   IF (STORE_RADIATION_TERMS) THEN
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+               VOL = DX(I)*DY(J)*DZ(K)
+               RADIATION_EMISSION(I,J,K)   = MMW%Q_FULL_CELL(I,J,K)/VOL
+               RADIATION_ABSORPTION(I,J,K) = MAX(0._EB,RADIATION_EMISSION(I,J,K) + QR(I,J,K))
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
+ENDIF
+
+END SUBROUTINE READ_MC_RESTART
+
 
 
 END MODULE RAD
