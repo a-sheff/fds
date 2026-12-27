@@ -6,6 +6,7 @@ MODULE PRES_POLY_PCG
 ! Enforces unconditional Gershgorin spectrum bound spec(D^{-1/2} A D^{-1/2}) <= 2 via l1-guarded
 ! diagonal scaling and strict continuous positivity p_m(lam) >= 1e-5 on [0, 2].
 
+USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
 USE PRECISION_PARAMETERS, ONLY: EB,TWO_EPSILON_EB,TWENTY_EPSILON_EB
 #ifdef WITHOUT_MPIF08
 USE MPI
@@ -793,6 +794,12 @@ RED2(1) = SUM_LOCAL
 RED2(2) = DOT1_LOCAL
 IF (PRESENT(ALLREDUCE_SUM)) CALL ALLREDUCE_SUM(2,RED2)
 
+IF (IS_BAD_NORM(RED2(1))) THEN
+   IERR_OUT = -3
+   REL_RES = HUGE(1._EB)
+   IF (.NOT.PRESENT(WS)) CALL POLY_PCG_WS_FREE(LOCAL_WS)
+   RETURN
+ENDIF
 B_NORM = SQRT(MAX(RED2(1),0._EB))
 IF (B_NORM < TWENTY_EPSILON_EB) THEN
    IF (N_LOCAL>0) X_SOL(1:N_LOCAL) = 0._EB
@@ -800,7 +807,7 @@ IF (B_NORM < TWENTY_EPSILON_EB) THEN
    RETURN
 ENDIF
 
-IF (RED2(2) > TWO_EPSILON_EB) THEN
+IF (IS_POS_FINITE(RED2(2),TWO_EPSILON_EB)) THEN
    CALL CSR_SPMV_HALO(N_LOCAL,N_EXT_EFF,ROW_PTR,COL_IND,VAL,X_SOL, &
                       W%W_EXT(1:N_EXT_EFF),W%AP_VEC(1:N_LOCAL),HALO_EXCHANGE,MATVEC_OP)
    N_SPMVS = N_SPMVS + 1
@@ -831,7 +838,11 @@ IF (RED2(2) > TWO_EPSILON_EB) THEN
    ENDIF
    RED1(1) = DOT2_LOCAL
    IF (PRESENT(ALLREDUCE_SUM)) CALL ALLREDUCE_SUM(1,RED1)
-   REL_RES = SQRT(MAX(RED1(1),0._EB))/B_NORM
+   IF (IS_BAD_NORM(RED1(1))) THEN
+      REL_RES = HUGE(1._EB)
+   ELSE
+      REL_RES = SQRT(MAX(RED1(1),0._EB))/B_NORM
+   ENDIF
    ! Stale warm-start reset guard (e.g., rapid transient or OBST change)
    IF (.NOT.(REL_RES <= 1.5_EB)) THEN
       IF (N_LOCAL>0) THEN
@@ -891,7 +902,7 @@ SOLVE_ACTIVE_IF: IF (REL_RES > TOL) THEN
          IF (PRESENT(ALLREDUCE_SUM)) CALL ALLREDUCE_SUM(1,RED1)
          RZ = RED1(1)
 
-         IF (.NOT.(RZ > 0._EB)) THEN
+         IF (.NOT.IS_POS_FINITE(RZ,0._EB)) THEN
             IERR_OUT = -1
             EXIT RESTART_LOOP
          ENDIF
@@ -924,7 +935,7 @@ SOLVE_ACTIVE_IF: IF (REL_RES > TOL) THEN
             IF (PRESENT(ALLREDUCE_SUM)) CALL ALLREDUCE_SUM(1,RED1)
             PAP = RED1(1)
 
-            IF (.NOT.(PAP > 0._EB)) THEN
+            IF (.NOT.IS_POS_FINITE(PAP,0._EB)) THEN
                IERR_OUT = -2
                N_ITERS = IT
                EXIT RESTART_LOOP
@@ -951,6 +962,12 @@ SOLVE_ACTIVE_IF: IF (REL_RES > TOL) THEN
             ENDIF
             RED1(1) = DOT2_LOCAL
             IF (PRESENT(ALLREDUCE_SUM)) CALL ALLREDUCE_SUM(1,RED1)
+            IF (IS_BAD_NORM(RED1(1))) THEN
+               IERR_OUT = -3
+               N_ITERS = IT
+               REL_RES = HUGE(1._EB)
+               EXIT RESTART_LOOP
+            ENDIF
             R_NORM = SQRT(MAX(RED1(1),0._EB))
             REL_RES = R_NORM/B_NORM
 
@@ -978,6 +995,12 @@ SOLVE_ACTIVE_IF: IF (REL_RES > TOL) THEN
                   ENDIF
                   RED1(1) = DOT2_LOCAL
                   IF (PRESENT(ALLREDUCE_SUM)) CALL ALLREDUCE_SUM(1,RED1)
+                  IF (IS_BAD_NORM(RED1(1))) THEN
+                     IERR_OUT = -3
+                     N_ITERS = IT
+                     REL_RES = HUGE(1._EB)
+                     EXIT RESTART_LOOP
+                  ENDIF
                   REL_RES = SQRT(MAX(RED1(1),0._EB))/B_NORM
                   IF (REL_RES > 2._EB*TOL) CYCLE RESTART_LOOP
                ENDIF
@@ -1026,7 +1049,7 @@ SOLVE_ACTIVE_IF: IF (REL_RES > TOL) THEN
             IF (PRESENT(ALLREDUCE_SUM)) CALL ALLREDUCE_SUM(1,RED1)
             RZ_NEW = RED1(1)
 
-            IF (.NOT.(RZ_NEW > 0._EB)) THEN
+            IF (.NOT.IS_POS_FINITE(RZ_NEW,0._EB)) THEN
                IERR_OUT = -3
                N_ITERS = IT
                EXIT RESTART_LOOP
@@ -1543,5 +1566,19 @@ CONTAINS
    END SUBROUTINE CTX_ALLREDUCE_SUM
 
 END SUBROUTINE POLY_DIST_CSR_SOLVE
+
+
+PURE LOGICAL FUNCTION IS_BAD_NORM(V) RESULT(BAD)
+REAL(EB), INTENT(IN) :: V
+BAD = .TRUE.
+IF (IEEE_IS_FINITE(V)) BAD = (V < 0._EB)
+END FUNCTION IS_BAD_NORM
+
+
+PURE LOGICAL FUNCTION IS_POS_FINITE(V,THRESH) RESULT(OK)
+REAL(EB), INTENT(IN) :: V,THRESH
+OK = .FALSE.
+IF (IEEE_IS_FINITE(V)) OK = (V > THRESH)
+END FUNCTION IS_POS_FINITE
 
 END MODULE PRES_POLY_PCG
