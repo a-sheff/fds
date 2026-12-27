@@ -5953,6 +5953,13 @@ To activate the WSGG model, set \ct{WSGG_MODEL=T} on the RADI line. The WSGG mod
 
 Note that the WSGG model is an experimental feature. It has very limited verification and validation that is focused mainly on simple fuels and geometric configurations.
 
+\subsection{Rank-Correlated Full-Spectrum \texorpdfstring{$k$}{k}-Distribution (RC-FSK) Model}
+\label{info:RADI_FSK}
+
+To activate the low-node Rank-Correlated Full-Spectrum $k$-distribution model, set \ct{FSK_MODEL=T} on the \ct{RADI} line. Set \ct{NUMBER_FSK_QUADS} to \ct{3} or \ct{4} (default \ct{4}) to select the 3-node or 4-node global $g$-space quadrature covering carbon dioxide, water vapor, carbon monoxide, hydrocarbon fuel vapor, and soot with ambient pressure scaling. Do not combine \ct{FSK_MODEL=T} with \ct{WIDE_BAND_MODEL}, \ct{WSGG_MODEL}, or \ct{BAND_LIMITS}.
+
+When \ct{FSK_STRETCHED=T} (default), blackbody weights $a_q(T)$ are evaluated on a single domain-wide reference wavenumber partition so that $a_q$ depends solely on local temperature, preserving exact isothermal equilibrium across composition gradients while resolving non-isothermal flame-to-smoke transmission. Setting \ct{FSK_STRETCHED=F} uses fixed un-stretched interval weights $\Delta g_q$.
+
 \section{Radiative Absorption and Scattering by Particles}
 
 \label{info:RADI_Two_Phase}
@@ -13334,6 +13341,8 @@ Keyword                            & Type         & Description                 
 \ct{C_MAX}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 100            \\ \hline
 \ct{C_MIN}                         & Real         & Section~\ref{info:RTE_Source_Correction} &                 & 0.1            \\ \hline
 \ct{DIFFERENCING_SCHEME}           & Character    & Section~\ref{info:RADI_Resolution}   &                 & \ct{'EXPONENTIAL'}\,(rotation),\ct{'STEP'} \\ \hline
+\ct{FSK_MODEL}                     & Logical      & Section~\ref{info:RADI_FSK}          &                 & \ct{F}         \\ \hline
+\ct{FSK_STRETCHED}                 & Logical      & Section~\ref{info:RADI_FSK}          &                 & \ct{T}         \\ \hline
 \ct{INITIAL_RADIATION_ITERATIONS}  & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3              \\ \hline
 \ct{KAPPA0}                        & Real         & Section~\ref{info:RADI_Gas_and_Soot} & 1/m             & 0              \\ \hline
 \ct{KBA_SWEEP}                     & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{T}\,(3D),\ct{F}\,(2D) \\ \hline
@@ -13341,6 +13350,7 @@ Keyword                            & Type         & Description                 
 \ct{MIE_MAXIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 1.5$\times D$  \\ \hline
 \ct{MIE_NDG}                       & Integer      & Section~\ref{info:RADI_Two_Phase}    &                 & 50             \\ \hline
 \ct{NMIEANG}                       & Integer      & Section~\ref{info:RADI_Two_Phase}    &                 & 15             \\ \hline
+\ct{NUMBER_FSK_QUADS}              & Integer      & Section~\ref{info:RADI_FSK}          &                 & 4              \\ \hline
 \ct{NUMBER_RADIATION_ANGLES}       & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 24\,(rotation),100\,(3D),60\,(2D) \\ \hline
 \ct{OPTICALLY_THIN}                & Logical      & Section~\ref{info:OPTICALLY_THIN}    &                 & \ct{F}  \\ \hline
 \ct{PATH_LENGTH}                   & Real         & Section~\ref{info:RadCal}            &   m             & 0.1            \\ \hline

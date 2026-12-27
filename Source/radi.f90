@@ -528,7 +528,7 @@ R50 = 0._EB
 
 BANDLOOP: DO IBND = 1,NSB
    !
-   IF (NSB==1 .OR. WSGG_MODEL) THEN  ! The gray gases of the WSGG model are not wavelength intervals
+   IF (NSB==1 .OR. WSGG_MODEL .OR. FSK_MODEL) THEN  ! WSGG and RC-FSK nodes are not wavelength intervals
       NLAMBDALOW = 1
       NLAMBDAHIGH = NLMBDMIE
    ELSE
@@ -2759,6 +2759,7 @@ USE OUTPUT_CLOCKS, ONLY: RADF_CLOCK,RADF_COUNTER
 USE MESH_POINTERS
 USE RADCONS
 USE RADCAL_VAR
+USE RADI_FSK_QUAD, ONLY: INIT_FSK_KAPPA,GET_BBFRAC_FSK,GET_WALL_BBFRAC_FSK,GET_KAPPA_FSK
 
 IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
@@ -2850,6 +2851,9 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: MWR_Z_COND   !< Reciprocal molecular weig
 REAL(EB), ALLOCATABLE, DIMENSION(:,:,:,:) :: RADCAL_SPECIES2KAPPA ! Absorption coefficient look-up table
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: KAPPA_COND  !< Array to remove condensed species from absorption coefficient look-up
 INTEGER :: N_RADCAL_ARRAY_SIZE                     !< Number of radcal species present
+INTEGER :: CO_SPEC_INDEX_FSK=-1                    !< Primitive species index for CO in RC-FSK
+INTEGER :: N_FUEL_SPECS_FSK=0                      !< Number of hydrocarbon fuel species in RC-FSK
+INTEGER :: FUEL_SPEC_INDICES_FSK(12)=0             !< Primitive species indices for fuel vapors in RC-FSK
 INTEGER :: RADCAL_SPECIES_INDEX(16)                !< Mapping of radcal species present to radcal calling function
 CHARACTER(LABEL_LENGTH) :: RADCAL_SPECIES_ID(16)='NULL'!< Name of radcal species
 INTEGER, PARAMETER :: N_EXP_WEIGHT=40000                    !< Number of intervals of the EXPONENTIAL weight table
@@ -2884,8 +2888,8 @@ USE COMP_FUNCTIONS, ONLY: SHUTDOWN
 USE MIEV
 USE RADCAL_CALC
 USE WSGG_ARRAYS
-REAL(EB) :: PLANCK_C2,KSI,LT,RCRHO,YY,BBF,AP0,AMEAN,RADIANCE,TRANSMISSIVITY,XX
-INTEGER  :: N,I,J,K,IPC,IZERO,IBND,NS,NRA,NSB,RADCAL_TEMP(16)=0,RCT_SKIP=-1,NM
+REAL(EB) :: PLANCK_C2,KSI,LT,RCRHO,YY,BBF,AP0,AMEAN,RADIANCE,TRANSMISSIVITY,XX,BBFRAC_FSK_TMP(4)
+INTEGER  :: N,I,J,K,IPC,IZERO,IBND,NS,NRA,NSB,RADCAL_TEMP(16)=0,RCT_SKIP=-1,NM,NSB_FSK_TMP,IERR_FSK
 TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE (RAD_FILE_TYPE), POINTER :: RF
 TYPE (SPECIES_TYPE), POINTER :: SS
@@ -3059,7 +3063,8 @@ ENDIF INIT_WIDE_BAND
 !
 !-------------------------------------------------------------------------
 
-MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null') .AND. .NOT.WSGG_MODEL) THEN
+MAKE_KAPPA_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. ANY(SPECIES%RADCAL_ID/='null') .AND. &
+                      .NOT.WSGG_MODEL .AND. .NOT.FSK_MODEL) THEN
 
    ! Check for valid RADCAL species and setup arrays from ZZ to RADCAL_YY
 
@@ -3366,6 +3371,31 @@ MAKE_WSGG_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. WSGG_MODEL) THEN
    WSGG_D_ARRAY(3,0:4) = (/ 4.5707400_EB,  2.1680670_EB, -1.4989010_EB,  0.4917165_EB, -0.0542999_EB /)
    WSGG_D_ARRAY(4,0:4) = (/ 109.81690_EB, -50.923590_EB,  23.432360_EB, -5.1638920_EB,  0.4393889_EB /)
 ENDIF MAKE_WSGG_ARRAYS
+
+MAKE_FSK_ARRAYS: IF (.NOT.SOLID_PHASE_ONLY .AND. FSK_MODEL) THEN
+   DO NS=1,N_TRACKED_SPECIES
+      IF (SPECIES_MIXTURE(NS)%EVAPORATION_SMIX_INDEX>0) CALL MEAN_CROSS_SECTIONS(SMIX_INDEX=NS)
+   ENDDO
+   CO_SPEC_INDEX_FSK     = -1
+   N_FUEL_SPECS_FSK      = 0
+   FUEL_SPEC_INDICES_FSK = 0
+   DO NS=1,N_SPECIES
+      SELECT CASE(TRIM(SPECIES(NS)%RADCAL_ID))
+         CASE('CARBON MONOXIDE')
+            CO_SPEC_INDEX_FSK = NS
+         CASE('METHANE','ETHYLENE','ETHANE','PROPYLENE','PROPANE','TOLUENE','N-HEPTANE','METHANOL','MMA')
+            IF (N_FUEL_SPECS_FSK < 12) THEN
+               N_FUEL_SPECS_FSK = N_FUEL_SPECS_FSK + 1
+               FUEL_SPEC_INDICES_FSK(N_FUEL_SPECS_FSK) = NS
+            ENDIF
+      END SELECT
+   ENDDO
+   CALL INIT_FSK_KAPPA(NUMBER_FSK_QUADS,NSB_FSK_TMP,BBFRAC_FSK_TMP,IERR_FSK,STRETCHED_IN=FSK_STRETCHED)
+   IF (IERR_FSK /= 0 .OR. NSB_FSK_TMP /= NSB) THEN
+      CALL SHUTDOWN('ERROR: INIT_FSK_KAPPA failed for NUMBER_FSK_QUADS.')
+      RETURN
+   ENDIF
+ENDIF MAKE_FSK_ARRAYS
 
 TYY_FAC=N_KAPPA_T / (RTMPMAX-RTMPMIN)
 
@@ -4281,7 +4311,7 @@ IF (RADIATION) THEN
       CALL POINT_TO_MESH(NM)
       RADIATION_COMPLETED(NM) = .FALSE.
       IF (USE_G_MEAN .AND. .NOT.ALLOCATED(MESHES(NM)%UII_MEAN)) ALLOCATE(MESHES(NM)%UII_MEAN, SOURCE=UII)
-      IF (USE_G_MEAN .AND. (WIDE_BAND_MODEL .OR. WSGG_MODEL) .AND. .NOT.ALLOCATED(MESHES(NM)%UIID_MEAN)) &
+      IF (USE_G_MEAN .AND. (WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL) .AND. .NOT.ALLOCATED(MESHES(NM)%UIID_MEAN)) &
          ALLOCATE(MESHES(NM)%UIID_MEAN, SOURCE=UIID)
       ! The RTE update starts from the instantaneous incident fluxes, not the means applied after the last update.
       IF (RADIATION_AVERAGE) THEN
@@ -4388,8 +4418,9 @@ TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(INITIALIZATION_TYPE), POINTER :: IN
 CHARACTER(20) :: FORMT
 
-! Variables added for the WSGG model
-REAL(EB) :: X_H2O, X_CO2, MOL_RAT,PARTIAL_P,R_MIXTURE,TOTAL_P
+! Variables added for the WSGG and RC-FSK models
+REAL(EB) :: X_H2O, X_CO2, X_CO_LOC, X_FUEL_LOC, FV_SOOT_LOC, MOL_RAT,PARTIAL_P,R_MIXTURE,TOTAL_P,TOTAL_P_ATM
+INTEGER :: NF_FSK
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: Z_ARRAY
 
 ALLOCATE(Z_ARRAY(N_TRACKED_SPECIES))
@@ -4432,7 +4463,7 @@ START_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
 
    ! Initialize the radiative loss to zero for special case models that loop over wavelength bands
 
-   IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
+   IF (WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL) THEN
       QR = 0._EB
       IF (STORE_RADIATION_TERMS) THEN
          RADIATION_EMISSION   = 0._EB
@@ -4486,6 +4517,8 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
          (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB) ! Molar ratio
       BBFA = A_WSGG(TMPA,MOL_RAT,IBND)
+   ELSEIF (FSK_MODEL) THEN
+      BBFA = GET_WALL_BBFRAC_FSK(TMPA,IBND,NUMBER_SPECTRAL_BANDS,FSK_STRETCHED)
    ELSE
       BBFA = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TMPA)
    ENDIF
@@ -4514,6 +4547,8 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
                (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB) ! Molar ratio
             BBF = A_WSGG(RADTMP,MOL_RAT,IBND)
+         ELSEIF (FSK_MODEL) THEN
+            BBF = GET_BBFRAC_FSK(RADTMP,IBND,NUMBER_SPECTRAL_BANDS,FSK_STRETCHED)
          ELSE
             BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),RADTMP)
          ENDIF
@@ -4649,6 +4684,67 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             ENDDO
          ENDDO
 
+      ELSEIF (FSK_MODEL) THEN WIDE_BAND_MODEL_IF
+
+         !$OMP PARALLEL PRIVATE(I,J,K,RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,ZZ_GET,R_MIXTURE,X_H2O,X_CO2, &
+         !$OMP& X_CO_LOC,X_FUEL_LOC,FV_SOOT_LOC,TOTAL_P,TOTAL_P_ATM,BBF,SOOT_MASS_FRACTION,VOL,IC,NF_FSK) &
+         !$OMP& SHARED(RAD_Q_SUM,KFST4_SUM)
+         ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+         RAD_Q_SUM_PARTIAL = 0._EB
+         KFST4_SUM_PARTIAL = 0._EB
+         ALPHA_CC = 1._EB
+         !$OMP DO SCHEDULE(STATIC)
+         FSK_CELL_K_LOOP: DO K=1,KBAR
+            DO J=1,JBAR
+               DO I=1,IBAR
+                  IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+                  IF (CC_IBM) THEN
+                     ALPHA_CC = 1._EB
+                     IF (CCVAR(I,J,K,CC_CGSC)==CC_SOLID) CYCLE
+                     IC = CCVAR(I,J,K,CC_IDCC)
+                     IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
+                  ENDIF
+                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)
+                  R_MIXTURE = RSUM(I,J,K)
+                  X_H2O = 0._EB
+                  IF (H2O_INDEX>0) X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,ZZ_GET,R_MIXTURE)
+                  X_CO2 = 0._EB
+                  IF (CO2_INDEX>0) X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,ZZ_GET,R_MIXTURE)
+                  X_CO_LOC = 0._EB
+                  IF (CO_SPEC_INDEX_FSK>0) X_CO_LOC = GET_VOLUME_FRACTION(CO_SPEC_INDEX_FSK,ZZ_GET,R_MIXTURE)
+                  X_FUEL_LOC = 0._EB
+                  DO NF_FSK=1,N_FUEL_SPECS_FSK
+                     X_FUEL_LOC = X_FUEL_LOC + GET_VOLUME_FRACTION(FUEL_SPEC_INDICES_FSK(NF_FSK),ZZ_GET,R_MIXTURE)
+                  ENDDO
+                  FV_SOOT_LOC = 0._EB
+                  IF (SOOT_INDEX>0) THEN
+                     CALL GET_MASS_FRACTION(ZZ_GET,SOOT_INDEX,SOOT_MASS_FRACTION)
+                     FV_SOOT_LOC = RHO(I,J,K)*SOOT_MASS_FRACTION / MAX(SPECIES(SOOT_INDEX)%DENSITY_SOLID,TWO_EPSILON_EB)
+                  ENDIF
+                  TOTAL_P = PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K))
+                  TOTAL_P_ATM = MAX(0._EB, TOTAL_P / P_STP)
+                  BBF = GET_BBFRAC_FSK(TMP(I,J,K),IBND,NUMBER_SPECTRAL_BANDS,FSK_STRETCHED)
+                  KAPPA_GAS(I,J,K) = GET_KAPPA_FSK(TMP(I,J,K),X_CO2,X_H2O,FV_SOOT_LOC,IBND, &
+                                                   NUMBER_SPECTRAL_BANDS,FSK_STRETCHED,TOTAL_P_ATM, &
+                                                   X_CO_LOC,X_FUEL_LOC)
+                  KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                  IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
+                     VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                     RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + &
+                                         (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                     KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_GAS(I,J,K)*VOL
+                  ENDIF
+               ENDDO
+            ENDDO
+         ENDDO FSK_CELL_K_LOOP
+         !$OMP END DO
+         DEALLOCATE(ZZ_GET)
+         !$OMP CRITICAL
+         RAD_Q_SUM = RAD_Q_SUM + RAD_Q_SUM_PARTIAL
+         KFST4_SUM = KFST4_SUM + KFST4_SUM_PARTIAL
+         !$OMP END CRITICAL
+         !$OMP END PARALLEL
+
       ELSE WIDE_BAND_MODEL_IF
 
          ! Gray gas model
@@ -4746,6 +4842,8 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)/&
                (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)+TWENTY_EPSILON_EB)
             BBF = A_WSGG(RADTMP,MOL_RAT,IBND)
+         ELSEIF (FSK_MODEL) THEN
+            BBF = GET_BBFRAC_FSK(RADTMP,IBND,NUMBER_SPECTRAL_BANDS,FSK_STRETCHED)
          ELSE
             BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),RADTMP)
          ENDIF
@@ -4779,7 +4877,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       IF (UPDATE_INTENSITY) THEN
 
-         IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
+         IF (WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL) THEN
             UIIOLD = UIID(:,:,:,IBND)
          ELSE
             UIIOLD = UII
@@ -4817,6 +4915,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE) + TWENTY_EPSILON_EB)
                   BBF = A_WSGG(B1%TMP_F,MOL_RAT,IBND) ! Temperature coefficient for the jth gray gas in the boundary
                ENDIF                                     ! (use information of the cell adjacent to the boundary)
+               IF (FSK_MODEL) BBF = GET_WALL_BBFRAC_FSK(B1%TMP_F,IBND,NUMBER_SPECTRAL_BANDS,FSK_STRETCHED)
                SF  => SURFACE(WC%SURF_INDEX)
                OUTRAD_W(IW) = BBF*RPI*B1%Q_RAD_OUT
             ENDIF
@@ -4835,6 +4934,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE) + TWENTY_EPSILON_EB)
                BBF = A_WSGG(B1%TMP_F,MOL_RAT,IBND)
             ENDIF
+            IF (FSK_MODEL) BBF = GET_WALL_BBFRAC_FSK(B1%TMP_F,IBND,NUMBER_SPECTRAL_BANDS,FSK_STRETCHED)
             SF => SURFACE(CFA%SURF_INDEX)
             OUTRAD_F(ICF) = BBF*RPI*B1%Q_RAD_OUT
          ENDDO
@@ -4891,7 +4991,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
             ! Zero out UIID, the integrated intensity
 
-            IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
+            IF (WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL) THEN
                UIID(:,:,:,IBND) = 0._EB
             ELSE
                UIID(:,:,:,ANGLE_INC_COUNTER) = 0._EB
@@ -4986,7 +5086,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
             ENDDO
             N = NLIST(1)
             M_UIID = ANGLE_INC_COUNTER
-            IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) M_UIID = IBND
+            IF (WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL) M_UIID = IBND
 
             ! KBA: wait for the intensities of these angles from the upwind meshes
 
@@ -5426,7 +5526,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
       CALL SET_RADIATION_MESH(NM_LOOP)
       ! Save source term for the energy equation (QR = -DIV Q)
 
-      IF (WIDE_BAND_MODEL .OR. WSGG_MODEL) THEN
+      IF (WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL) THEN
          ! With the running average, the band absorbs its mean G, updated here after the band's final solve
          G_BAND => UIID(:,:,:,IBND)
          IF (USE_G_MEAN) THEN
@@ -5492,7 +5592,7 @@ FINISH_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
    ! Save source term for the energy equation (QR = -DIV Q) for the one-band (gray gas) case: the current emission and
    ! the absorption of G_ABS (UII, or its running average). QR for wide-band model is saved in the band loop.
 
-   IF (.NOT. (WIDE_BAND_MODEL .OR. WSGG_MODEL)) THEN
+   IF (.NOT. (WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL)) THEN
       !$OMP PARALLEL DO SCHEDULE(STATIC)
       DO K=0,KBP1
          DO J=0,JBP1
@@ -5667,6 +5767,8 @@ DO N=1,N_INIT
                   MOL_RAT = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,RSUM(I,J,K))/&
                      (GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,RSUM(I,J,K)) + TWENTY_EPSILON_EB)
                   BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)
+               ELSEIF (FSK_MODEL) THEN
+                  BBF = GET_BBFRAC_FSK(TMP(I,J,K),IBND,NUMBER_SPECTRAL_BANDS,FSK_STRETCHED)
                ELSEIF (NUMBER_SPECTRAL_BANDS>1) THEN
                   BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TMP(I,J,K))
                ENDIF

@@ -345,6 +345,21 @@ The radiative fraction, $\chi_{\rm r}$, is a useful quantity in fire science. It
 
 To account for the possibility that different fuels may have different values of radiative fraction, $\chi_{\rm r}$ is defined on a per-reaction basis, similar to the approach discussed by Gupta et al.~\cite{Gupta:2015}. If multiple $\chi_{\rm r}$ values are given, FDS will generate a local $\chi_{\rm r}$ by weighting the reaction specific $\chi_{\rm r}$ values by the local reaction rates.
 
+\subsection{Rank-Correlated Full-Spectrum \texorpdfstring{$k$}{k}-Distribution (RC-FSK) Model}
+\label{sec:RADI_FSK}
+
+As an alternative to the gray-gas and six-band wide-band models, FDS supports an optional low-node Rank-Correlated Full-Spectrum $k$-distribution (RC-FSK) spectral quadrature activated via \ct{FSK_MODEL=T} on the \ct{RADI} line with \ct{NUMBER_FSK_QUADS} set to $N_g = 3$ or $N_g = 4$ (default $4$).
+In the RC-FSK formulation, the reordered cumulative absorption coefficient $k(g)$ over normalized spectral coordinate $g \in [0, 1]$ is discretized into $N_g$ positive-weight quadrature groups spanning $g$-intervals $\Delta g_q$ ($\sum_{q=1}^{N_g} \Delta g_q = 1$).
+Band absorption coefficients $\kappa_q(T, x_{\rm g}, \phi, f_{\rm v}, P)$ are interpolated from pre-tabulated 4-D mixture lookup tables generated from HITEMP/\ct{RADCAL} spectra over temperature ($270$--$2470$~K), combined $\mathrm{CO_2}+\mathrm{H_2O}$ mole fraction ($0$--$0.5$), $\mathrm{H_2O}/(\mathrm{CO_2}+\mathrm{H_2O})$ ratio ($0$--$1$), and soot volume fraction ($0$--$2\times 10^{-5}$), supplemented by tabulated CO and hydrocarbon fuel cross-sections and ambient pressure scaling.
+
+The radiative transfer equation for each spectral quadrature point $q = 1, \dots, N_g$ retains the multi-band form in Eq.~(\ref{net_emission_Nbands}), with gas-phase emission weight $a_q(T)$ replacing the band blackbody fraction:
+\be
+  B_q(\bx) = a_q(T)\, \frac{\sigma T(\bx)^4}{\pi} \quad ; \quad \sum_{q=1}^{N_g} a_q(T) = 1
+\ee
+When \ct{FSK_STRETCHED=T} (default), the weights $a_q(T)$ are evaluated on a single domain-wide reference wavenumber ordering (at $T_{\rm ref} = 950$~K), ensuring that $a_q$ depends strictly on local temperature.
+This guarantees exact radiative equilibrium in isothermal enclosures with arbitrary species and soot composition gradients while preserving accurate non-isothermal transmission between hot flame gases and cooler smoke layers.
+When \ct{FSK_STRETCHED=F}, fixed un-stretched interval weights $a_q \equiv \Delta g_q$ are used.
+
 
 \section{Numerical Method}
 \label{radnumericalmethodsection}

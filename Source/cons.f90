@@ -914,6 +914,9 @@ INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
+LOGICAL :: FSK_MODEL              !< Rank-correlated full-spectrum k-distribution (3/4-node RC-FSK) model
+LOGICAL :: FSK_STRETCHED          !< Single-reference 1D temperature-stretched Planck weights for RC-FSK
+INTEGER :: NUMBER_FSK_QUADS       !< Number of RC-FSK quadrature nodes (3 or 4)
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
 

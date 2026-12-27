@@ -3482,6 +3482,27 @@ In an enclosure whose gas and surfaces are all at the same temperature, $T$, the
 
 
 
+\section{Rank-Correlated Full-Spectrum \texorpdfstring{$k$}{k}-Distribution Verification}
+\label{rcfsk_isothermal_enclosure_4node}
+\label{rcfsk_flame_to_ambient_slab}
+
+Two verification cases test the low-node Rank-Correlated Full-Spectrum $k$-distribution (\ct{FSK_MODEL=.TRUE.}, \ct{NUMBER_FSK_QUADS=4}) spectral quadrature with single-reference-order 1D temperature stretching (\ct{FSK_STRETCHED=.TRUE.}).
+
+In \ct{rcfsk_isothermal_enclosure_4node}, an isothermal enclosure at 800~\unit{\degreeCelsius} (1073.15~K) containing both an \ct{OBST} and a cut-cell \ct{GEOM} box is filled with a spatially inhomogeneous mixture of carbon dioxide, water vapor, carbon monoxide, and soot: $X_{\mathrm{CO_2}}=0.12$ and $X_{\mathrm{H_2O}}=0.06$ for $x < 1$~m, and $X_{\mathrm{CO_2}}=0.04$, $X_{\mathrm{H_2O}}=0.20$, $X_{\mathrm{CO}}=0.02$, and soot volume fraction $10^{-6}$ for $x > 1$~m. Because the temperature-stretched blackbody weights depend solely on temperature and sum to unity, every surface must receive the exact blackbody flux $\sigma T^4 = 75.21$~\unit{kW/m^2} regardless of the composition jump.
+
+In \ct{rcfsk_flame_to_ambient_slab}, a 1~m one-dimensional slab bounded laterally by mirror planes and terminated by cold black walls at 300~K contains a 0.3~m sooty flame layer at 1950~K ($X_{\mathrm{CO_2}}=0.11$, $X_{\mathrm{H_2O}}=0.14$, soot volume fraction $3\times 10^{-6}$) adjacent to a 0.7~m cooled smoke layer at 450~K ($X_{\mathrm{CO_2}}=0.02$, $X_{\mathrm{H_2O}}=0.04$, soot volume fraction $1.5\times 10^{-7}$). Figure~\ref{rcfsk_verification_fig} compares the predicted integrated radiative intensity profile with the exact multi-band exponential-integral ($E_2$) analytical solution and confirms isothermal equilibrium across the inhomogeneous enclosure.
+
+\begin{figure}[!ht]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/rcfsk_isothermal_enclosure_4node} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/rcfsk_flame_to_ambient_slab}
+\end{tabular*}
+\caption[The RC-FSK verification test cases]{(Left) Lowest and highest incident radiative flux in the inhomogeneous isothermal enclosure \ct{rcfsk_isothermal_enclosure_4node}. (Right) Integrated radiative intensity profile in the two-layer flame-to-smoke slab \ct{rcfsk_flame_to_ambient_slab} compared with the exact multi-band $E_2$ solution.}
+\label{rcfsk_verification_fig}
+\end{figure}
+
+
+
 \section{Radiation from a Volumetric Heat Source}
 \label{volumetric_heat_source_wide_band}
 \label{geom_volumetric_heat_source_wsgg}

@@ -683,6 +683,8 @@ $QFDS -d Radiation volumetric_heat_source_wide_band.fds
 $QFDS -d Radiation wall_internal_radiation.fds
 $QFDS -d Radiation net_rad_1000_cgeom.fds
 $QFDS -d Radiation net_rad_1000_obst.fds
+$QFDS -d Radiation rcfsk_flame_to_ambient_slab.fds
+$QFDS -d Radiation rcfsk_isothermal_enclosure_4node.fds
 
 $QFDS -p 4 -d Restart device_restart_a.fds
 $QFDS -p 4 -d Restart device_restart_base_case.fds

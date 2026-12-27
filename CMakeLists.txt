@@ -43,6 +43,7 @@ add_executable(fds
     Source/pois.f90
     Source/geom.f90
     Source/ccib.f90
+    Source/radi_fsk_quad.f90
     Source/radi.f90
     Source/part.f90
     Source/vege.f90
