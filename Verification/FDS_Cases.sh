@@ -203,6 +203,7 @@ $QFDS -d Complex_Geometry geom_tmp_gas_front.fds
 $QFDS -p 3 -d Complex_Geometry geom_wall_refinement_interface.fds
 $QFDS -p 3 -d Complex_Geometry geom_sealed_space_hot_plate.fds
 $QFDS -p 3 -d Complex_Geometry geom_refinement_edge_isothermal.fds
+$QFDS -p 2 -d Complex_Geometry geom_transform_snap_test.fds
 
 $QFDS -d Controls activate_vents.fds
 $QFDS -d Controls bi_dir.fds

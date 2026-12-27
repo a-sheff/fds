@@ -8579,6 +8579,18 @@ Two gases of different molecular weight that start at the same temperature must 
    \label{fig:geom_helium_air_isothermal}
 \end{figure}
 
+\subsection{Reflected Geometry Transform and Mesh Seam Alignment}
+\label{geom_transform_snap_test}
+
+The case \ct{geom_transform_snap_test} verifies that a negative-determinant \ct{MOVE} transformation (\ct{SCALEX=-1.}, \ct{DX=1.0}) correctly flips triangle winding so the outward surface normal remains valid across a two-mesh boundary, and that total gas mass is conserved. A closed 1.0~m by 0.4~m by 0.4~m enclosure (0.16~\unit{m^3}) is divided at $x=0.5$~m into two meshes with 0.05~m grid spacing. A solid \ct{GEOM} box spanning $[0.3502,0.6498] \times [0.1002,0.2998] \times [0.1002,0.2998]$~m (volume 0.01194~\unit{m^3}) is reflected across $x=0$ and shifted by $+1.0$~m so that it straddles the mesh interface. Figure~\ref{fig:geom_transform_snap_test} compares the volume-integrated gas mass against the exact enclosed mass $0.17694$~kg (ambient gas volume $0.14806$~\unit{m^3} at $\rho_0 = 1.195$~\unit{kg/m^3}); the relative error remains below 0.5~\% throughout the run.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_transform_snap_test}
+\caption[The \ct{geom_transform_snap_test} test case]{Volume-integrated gas mass around a reflected \ct{GEOM} box straddling a two-mesh interface.}
+\label{fig:geom_transform_snap_test}
+\end{figure}
+
 \subsection{Heat Conduction Across a Tilted Cavity}
 \label{geom_tilted_cavity_conduction}
 
