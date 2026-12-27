@@ -1027,6 +1027,11 @@ For cases involving many meshes, you might want to assign them colors using eith
 
 
 
+\subsubsection{Conformal 5-Smooth Mesh Partitioning Utility}
+\label{info:mesh_partitioner_util}
+
+A Python pre-processing utility is provided in \ct{Utilities/Python/scripts/fds_mesh_partitioner/} to automate multi-resolution, conformal mesh generation and MPI load balancing for existing FDS input files. Given an input file, \ct{fds_deck_mesher.py} estimates the characteristic fire diameter $D^*$ from burning surfaces (\ct{HRRPUA}, \ct{MLRPUA}) and volumetric heat sources (\ct{HRRPUV}), carves out exterior dead-space obstructions, enforces 1:1 and 2:1 transition buffers around the fire core and major openings, subdivides the active volume into axis-aligned meshes with 5-smooth FFT cell counts ($2^a 3^b 5^c \ge 4$), and assigns contiguous \ct{MPI_PROCESS} indices minimizing estimated per-rank cell and halo cost. The utility emits updated \ct{MESH} lines with \ct{CHECK_MESH_ALIGNMENT=.TRUE.}, tightens pressure solver defaults when sealed \ct{ZONE} and 2:1 mesh interfaces coexist, and optionally executes a live MPI setup check via \ct{--verify-fds}.
+
 \subsection{Mesh Alignment}
 \label{info:mesh_alignment}
 
