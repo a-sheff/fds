@@ -3386,6 +3386,7 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    DO N=1,M%N_RADF
       RF => M%RAD_FILE(N)
       ALLOCATE(RF%IL_SAVE(RF%I1:RF%I2,RF%J1:RF%J2,RF%K1:RF%K2,NUMBER_RADIATION_ANGLES))
+      RF%IL_SAVE = 0._EB
    ENDDO
 ENDDO
 
@@ -3524,6 +3525,10 @@ DO I=1,NRT
    ENDDO
 ENDDO
 
+! Initialize unrotated direction cosines so T=0 outputs (e.g. RADF) are always defined
+DLX(1:NRA) = MERI_COMP(1:NRA)
+DLY(1:NRA) = AZIM_COMP(1:NRA)
+DLZ(1:NRA) = AXIS_COMP(1:NRA)
 
 END SUBROUTINE CALCULATE_FVM_ANGLES
 
@@ -4590,7 +4595,11 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       WIDE_BAND_MODEL_IF: IF (WIDE_BAND_MODEL) THEN
 
+         !$OMP PARALLEL PRIVATE(I,J,K,RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,BBF,VOL,IC) SHARED(RAD_Q_SUM,KFST4_SUM)
+         RAD_Q_SUM_PARTIAL = 0._EB
+         KFST4_SUM_PARTIAL = 0._EB
          ALPHA_CC = 1._EB
+         !$OMP DO SCHEDULE(STATIC)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
@@ -4605,16 +4614,29 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                   IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
                      VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                     RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                     KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + &
+                        (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                     KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_GAS(I,J,K)*VOL
                   ENDIF
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END DO
+         !$OMP CRITICAL
+         RAD_Q_SUM = RAD_Q_SUM + RAD_Q_SUM_PARTIAL
+         KFST4_SUM = KFST4_SUM + KFST4_SUM_PARTIAL
+         !$OMP END CRITICAL
+         !$OMP END PARALLEL
 
       ELSEIF (WSGG_MODEL) THEN WIDE_BAND_MODEL_IF
 
+         !$OMP PARALLEL PRIVATE(I,J,K,RAD_Q_SUM_PARTIAL,KFST4_SUM_PARTIAL,ALPHA_CC,ZZ_GET,R_MIXTURE,X_H2O,X_CO2,MOL_RAT, &
+         !$OMP& TOTAL_P,PARTIAL_P,BBF,SOOT_MASS_FRACTION,VOL,IC) SHARED(RAD_Q_SUM,KFST4_SUM)
+         ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+         RAD_Q_SUM_PARTIAL = 0._EB
+         KFST4_SUM_PARTIAL = 0._EB
          ALPHA_CC = 1._EB
+         !$OMP DO SCHEDULE(STATIC)
          DO K=1,KBAR
             DO J=1,JBAR
                DO I=1,IBAR
@@ -4625,16 +4647,16 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      IC = CCVAR(I,J,K,CC_IDCC)
                      IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
                   ENDIF
-                  Z_ARRAY(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)                  ! Mass frac of the tracked species
+                  ZZ_GET(1:N_TRACKED_SPECIES) = ZZ(I,J,K,1:N_TRACKED_SPECIES)                  ! Mass frac of the tracked species
                   R_MIXTURE = RSUM(I,J,K)                                                       ! Specific gas constant of the mixture
-                  X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,Z_ARRAY,R_MIXTURE)
-                  X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,Z_ARRAY,R_MIXTURE)
-                  MOL_RAT = X_H2O/(X_CO2 + TWENTY_EPSILON_EB)                                      ! Molar ratio
-                  TOTAL_P = PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K))    ! Total pressure
+                  X_H2O = GET_VOLUME_FRACTION(H2O_INDEX,ZZ_GET,R_MIXTURE)
+                  X_CO2 = GET_VOLUME_FRACTION(CO2_INDEX,ZZ_GET,R_MIXTURE)
+                  MOL_RAT = X_H2O/(X_CO2 + TWENTY_EPSILON_EB)                                   ! Molar ratio
+                  TOTAL_P = PBAR(K,PRESSURE_ZONE(I,J,K)) + RHO(I,J,K)*(H(I,J,K)-KRES(I,J,K))   ! Total pressure
                   PARTIAL_P = TOTAL_P*(X_H2O + X_CO2)/P_STP                                     ! Partial press of the CO2-H2O mixture
                   BBF = A_WSGG(TMP(I,J,K),MOL_RAT,IBND)                                         ! Temp coefficient for the jth gas
                   SOOT_MASS_FRACTION = 0._EB
-                  IF (SOOT_INDEX>0) CALL GET_MASS_FRACTION(Z_ARRAY,SOOT_INDEX,SOOT_MASS_FRACTION)
+                  IF (SOOT_INDEX>0) CALL GET_MASS_FRACTION(ZZ_GET,SOOT_INDEX,SOOT_MASS_FRACTION)
 
                   KAPPA_GAS(I,J,K) = KAPPA_WSGG(X_H2O, X_CO2,MOL_RAT,PARTIAL_P,IBND) + &
                                      KAPPA_SOOT(RHO(I,J,K)*SOOT_MASS_FRACTION,TMP(I,J,K))       ! Absorp coeff for the jth gas
@@ -4642,12 +4664,20 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                   KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
                   IF (CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN ! Precomputation of quantities for the RTE source term correction
                      VOL = R(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                     RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                     KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     RAD_Q_SUM_PARTIAL = RAD_Q_SUM_PARTIAL + &
+                        (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                     KFST4_SUM_PARTIAL = KFST4_SUM_PARTIAL + KFST4_GAS(I,J,K)*VOL
                   ENDIF
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END DO
+         DEALLOCATE(ZZ_GET)
+         !$OMP CRITICAL
+         RAD_Q_SUM = RAD_Q_SUM + RAD_Q_SUM_PARTIAL
+         KFST4_SUM = KFST4_SUM + KFST4_SUM_PARTIAL
+         !$OMP END CRITICAL
+         !$OMP END PARALLEL
 
       ELSE WIDE_BAND_MODEL_IF
 
@@ -6699,71 +6729,72 @@ ELSEIF (MOL_RATIO > 4._EB) THEN               !Only H2O
 ELSE                                          !CO2-H2O mixture
    IF (JWSGG==5) THEN
       SUM_KAPPA = 0._EB
-   !Pressure-based absorption coefficient of the gray gases
+   !Pressure-based absorption coefficient of the gray gases (Horner evaluation)
    ELSE
-      SUM_KAPPA = 0._EB
-      DO NN = 0,4
-         SUM_KAPPA = SUM_KAPPA + WSGG_D_ARRAY(JWSGG,NN)*(MOL_RATIO**REAL(NN,EB))
+      SUM_KAPPA = WSGG_D_ARRAY(JWSGG,4)
+      DO NN = 3,0,-1
+         SUM_KAPPA = SUM_KAPPA*MOL_RATIO + WSGG_D_ARRAY(JWSGG,NN)
       ENDDO
    ENDIF
 ENDIF
 
-KAPPA_WSGG = SUM_KAPPA*PARTIAL_PRESSURE
+KAPPA_WSGG = MAX(0._EB,SUM_KAPPA*PARTIAL_PRESSURE)
 
 END FUNCTION KAPPA_WSGG
 
 
 !> \brief Function to compute the temperature coefficient according to Bordbar et al. (2014)
 
-REAL(EB) RECURSIVE FUNCTION A_WSGG(TTMP,MOL_RATIO,JWSGG) RESULT(A_FUNC_RES)
+REAL(EB) FUNCTION A_WSGG(TTMP,MOL_RATIO,JWSGG) RESULT(A_FUNC_RES)
 
 USE WSGG_ARRAYS
 INTEGER,INTENT(IN) :: JWSGG
-INTEGER :: MM,NN
+INTEGER :: JJ,MM,NN
 REAL(EB),INTENT(IN) :: MOL_RATIO,TTMP
-REAL(EB) :: TREF,SUM_A,SUM_B,SUM_C
+REAL(EB) :: TR,SUM_A,SUM_B,SUM_C,A_VEC(4)
+REAL(EB), PARAMETER :: RTREF = 1._EB/1200._EB ! Inverse reference temperature (1/K)
 
-TREF = 1200._EB ! Reference temperature
+! Clamp to polynomial physical positivity range and normalize if sum(a_1..4) > 1 so sum(a_1..5) == 1 identically
+TR = MIN(MAX(TTMP,250._EB),3000._EB)*RTREF
 
-! Computing the temperature coefficient for the transparent windows
-
-IF (JWSGG==5) THEN
-   SUM_A = 0._EB
-   DO MM=1,4
-      SUM_A = SUM_A + A_WSGG(TTMP,MOL_RATIO,MM)
-   ENDDO
-   A_FUNC_RES = 1._EB - SUM_A
-
-ELSE
-   ! Computing the temperature coefficient for the gray gases (within three intervals of molar ratio)
-
+SUM_A = 0._EB
+DO JJ=1,4
    IF (MOL_RATIO < 0.01_EB) THEN               !Only CO2
-      ! Computing the polynomial
-      SUM_B = 0._EB
-      DO MM=0,4
-         SUM_B = SUM_B + WSGG_B1_ARRAY(JWSGG,MM)*(TTMP/TREF)**(REAL(MM,EB))
+      SUM_B = WSGG_B1_ARRAY(JJ,4)
+      DO MM=3,0,-1
+         SUM_B = SUM_B*TR + WSGG_B1_ARRAY(JJ,MM)
       ENDDO
-
-   ELSEIF (MOL_RATIO > 4._EB) THEN               !Only H2O
-      ! Computing the polynomial
-      SUM_B = 0._EB
-      DO MM=0,4
-         SUM_B = SUM_B + WSGG_B2_ARRAY(JWSGG,MM)*(TTMP/TREF)**(REAL(MM,EB))
+   ELSEIF (MOL_RATIO > 4._EB) THEN             !Only H2O
+      SUM_B = WSGG_B2_ARRAY(JJ,4)
+      DO MM=3,0,-1
+         SUM_B = SUM_B*TR + WSGG_B2_ARRAY(JJ,MM)
       ENDDO
-
    ELSE
-      !Computing the polynomials
       SUM_B = 0._EB
-      DO MM=0,4
-         SUM_C = 0._EB
-         DO NN=0,4
-            SUM_C = SUM_C + WSGG_C_ARRAY(JWSGG,MM,NN)*MOL_RATIO**(REAL(NN,EB))
+      DO MM=4,0,-1
+         SUM_C = WSGG_C_ARRAY(JJ,MM,4)
+         DO NN=3,0,-1
+            SUM_C = SUM_C*MOL_RATIO + WSGG_C_ARRAY(JJ,MM,NN)
          ENDDO
-         SUM_B = SUM_B + SUM_C*(TTMP/TREF)**(REAL(MM,EB))
+         SUM_B = SUM_B*TR + SUM_C
       ENDDO
    ENDIF
-   A_FUNC_RES = SUM_B
+   A_VEC(JJ) = MAX(0._EB,SUM_B)
+   SUM_A     = SUM_A + A_VEC(JJ)
+ENDDO
 
+IF (SUM_A > 1._EB) THEN
+   IF (JWSGG==5) THEN
+      A_FUNC_RES = 0._EB
+   ELSE
+      A_FUNC_RES = A_VEC(JWSGG)/SUM_A
+   ENDIF
+ELSE
+   IF (JWSGG==5) THEN
+      A_FUNC_RES = 1._EB - SUM_A
+   ELSE
+      A_FUNC_RES = A_VEC(JWSGG)
+   ENDIF
 ENDIF
 
 END FUNCTION A_WSGG
