@@ -931,6 +931,19 @@ where $m_{\rm p}$ is the mass of the droplet and $\rho_{\rm p}(\bx)$ is the tota
 
 FDS uses Lagrangian particles to represent objects that are not resolvable on the numerical grid, but are still relatively large compared to liquid droplets. For example, vegetation is modeled as a collection of large, opaque, non-scattering particles. For more discussion of the radiation absorption by large particles, see Sec.~\ref{rad_part_absorb}.
 
+\section{Deviational Spectral Correlated-$k$ Monte Carlo Solver}
+\label{sec:monte_carlo_rad}
+
+When \ct{MONTE_CARLO=.TRUE.} is specified on the \ct{RADI} namelist, FDS solves the radiative transport equation (RTE) using a deviational photon Monte Carlo (PMC) method rather than the default finite-volume discrete-ordinates solver. Photon bundles carry the signed net emission relative to a global reference temperature $T_{\mathrm{ref}}$,
+\begin{equation}
+  \Delta E = \int \left[ \kappa_\nu \, 4\pi I_{b\nu}(T) - \kappa_\nu \, 4\pi I_{b\nu}(T_{\mathrm{ref}}) \right] \d\nu \, \d V ,
+\end{equation}
+so that energy exchange cancels identically in isothermal enclosures and statistical variance is concentrated in regions with temperature gradients or active heat release.
+
+In the default spectral mode (\ct{MC_SPECTRAL_MODE='SNB_CK'}), gas absorption is evaluated using statistical narrow-band correlated-$k$ (\ct{SNB\_CK}) inversion built from RadCal narrow-band parameters for the Goody, Malkmus, and Elsasser band models with linear foreign- and self-broadening and short-wavelength continuum bins spanning $10\,000~\mathrm{cm}^{-1}$ to $25\,000~\mathrm{cm}^{-1}$. The \ct{SNB\_CK} path activates when \ct{KAPPA0<0} with active RadCal gas or soot species (otherwise falling back to the gray \ct{GET\_KAPPA} or \ct{KAPPA0} coefficient). Setting \ct{MC_SPECTRAL_MODE='GRAY'} selects a gray-gas or optically thin Monte Carlo mode using \ct{KAPPA0} and \ct{CHI_R}, and \ct{RTE_SOURCE_CORRECTION} couples flame emission with self-absorption decoupling.
+
+Each of the \ct{N_MC_BUNDLES} bundles advances along a continuous 3-D ray path (with \ct{TWO_D} domains unfolded as infinite slabs in $y$) using a deterministic 64-bit xorshift generator with a split 31-bit LCG output mixer, crossing mesh boundaries via coalesced MPI ray-handoff messages that preserve both the RNG state and \ct{N_MC_QUADRATURE}-node correlated-$k$ quantile indices. At solid boundaries with emissivity $\varepsilon > 0$, bundles undergo continuous absorption down to a weight threshold followed by constant-weight analog survival with probability $1-\varepsilon$, avoiding weight-amplifying Russian roulette on low-emissivity cavities.
+
 
 
 

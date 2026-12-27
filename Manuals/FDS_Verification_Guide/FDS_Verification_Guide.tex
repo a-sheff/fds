@@ -3821,6 +3821,22 @@ The comparison of FDS and the exact solution is shown in Fig.~\ref{radiation_gas
 \label{radiation_gas_panel_plot}
 \end{figure}
 
+\section{Deviational Monte Carlo Radiation in a Parallel-Plate Cavity}
+\label{monte_carlo_radiation_slab}
+
+The case \ct{monte_carlo_radiation_slab} verifies the deviational Monte Carlo radiation solver (\ct{MONTE_CARLO=.TRUE.}) across a two-mesh MPI interface ($10\times 10\times 10$ cells per mesh on a $1~\mathrm{m}\times 1~\mathrm{m}\times 1~\mathrm{m}$ domain) with optically thin space (\ct{KAPPA0=0}) and specular (\ct{MIRROR}) lateral boundaries. The opposing gray walls are held at $T_h = 1000~\mathrm{K}$ ($726.85~\unit{\degreeCelsius}$) and $T_c = 300~\mathrm{K}$ ($26.85~\unit{\degreeCelsius}$) with $\varepsilon_h = \varepsilon_c = 0.8$. The exact net radiative heat flux between infinite parallel gray plates is
+\begin{equation}
+  q''_{\mathrm{net}} = \frac{\sigma \left(T_h^4 - T_c^4\right)}{\frac{1}{\varepsilon_h} + \frac{1}{\varepsilon_c} - 1} = 37.496~\mathrm{kW/m^2} .
+\end{equation}
+Figure~\ref{monte_carlo_radiation_slab_plot} compares the face-averaged net radiative heat flux on the hot ($-q''_{\mathrm{net}}$) and cold ($+q''_{\mathrm{net}}$) walls computed with 20\,000 deviational photon bundles against the analytical solution.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/monte_carlo_radiation_slab}
+\caption[The \ct{monte_carlo_radiation_slab} case]{Comparison of predicted and analytical net radiative heat flux for the two-mesh MPI Monte Carlo parallel-plate cavity.}
+\label{monte_carlo_radiation_slab_plot}
+\end{figure}
+
 \section{Radiation in Angled Geometry}
 \label{net_rad_1000}
 
