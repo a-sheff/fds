@@ -162,7 +162,7 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
    LFLAGS_HYPRE_WIN = "$(HYPRE_HOME)\lib\HYPRE.lib"
 endif
 
-obj_mpi = vers.o prec.o cons.o chem.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o smvv.o rcal.o turb.o soot.o \
+obj_mpi = vers.o prec.o pres_poly_pcg.o cons.o chem.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o smvv.o rcal.o turb.o soot.o \
           pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o geom_fea.o \
           wall.o fire.o velo.o pres.o init.o dump.o read.o divg.o main.o
 
@@ -190,6 +190,7 @@ setup_win:
 # Files which have OpenMP compiler directives are compiled using the FOPENMPFLAG and can be enabled/disabled on a per-file basis.
 
 ccib.o: FFLAGS += $(FOPENMPFLAGS)
+pres_poly_pcg.o: FFLAGS += $(FOPENMPFLAGS)
 geom_fea.o: FFLAGS += $(FOPENMPFLAGS)
 divg.o: FFLAGS += $(FOPENMPFLAGS)
 fire.o: FFLAGS += $(FOPENMPFLAGS)
@@ -205,6 +206,7 @@ wall.o: FFLAGS += $(FOPENMPFLAGS)
 main.o: FFLAGS += $(FOPENMPFLAGS)
 
 ccib.obj: FFLAGS += $(FOPENMPFLAGS)
+pres_poly_pcg.obj: FFLAGS += $(FOPENMPFLAGS)
 geom_fea.obj: FFLAGS += $(FOPENMPFLAGS)
 divg.obj: FFLAGS += $(FOPENMPFLAGS)
 fire.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -459,6 +461,7 @@ ompi_gnu_osx_dv : setup $(obj_mpi)
 
 vers.o : .git_hash_stamp
 prec.o :
+pres_poly_pcg.o : prec.o
 imkl.o :
 cons.o : prec.o
 chem.o : cons.o func.o
@@ -482,7 +485,7 @@ vege.o : func.o prec.o cons.o type.o mesh.o geom.o
 ctrl.o : prec.o cons.o type.o mesh.o func.o
 hvac.o : func.o prec.o cons.o type.o mesh.o ctrl.o data.o geom.o
 mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o
-geom_fea.o : prec.o cons.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o geom.o ccib.o imkl.o
+geom_fea.o : prec.o cons.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o geom.o ccib.o imkl.o pres_poly_pcg.o
 wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o geom_fea.o
 fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o
 velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o
@@ -495,6 +498,7 @@ main.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o mass.o divg.o v
 
 vers.obj : .git_hash_stamp
 prec.obj :
+pres_poly_pcg.obj : prec.obj
 imkl.obj :
 cons.obj : prec.obj
 chem.obj : cons.obj func.obj
@@ -518,7 +522,7 @@ vege.obj : func.obj prec.obj cons.obj type.obj mesh.obj geom.obj
 ctrl.obj : prec.obj cons.obj type.obj mesh.obj func.obj
 hvac.obj : func.obj prec.obj cons.obj type.obj mesh.obj ctrl.obj data.obj geom.obj
 mass.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj soot.obj geom.obj ccib.obj
-geom_fea.obj : prec.obj cons.obj prop.obj devc.obj type.obj data.obj mesh.obj func.obj gsmv.obj geom.obj ccib.obj imkl.obj
+geom_fea.obj : prec.obj cons.obj prop.obj devc.obj type.obj data.obj mesh.obj func.obj gsmv.obj geom.obj ccib.obj imkl.obj pres_poly_pcg.obj
 wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj geom_fea.obj
 fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj
 velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj

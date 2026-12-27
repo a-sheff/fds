@@ -293,6 +293,11 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_IJMATRIXGETOBJECT
 
+      SUBROUTINE HYPRE_IJMATRIXDESTROY(A,IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: A
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_IJMATRIXDESTROY
+
       SUBROUTINE HYPRE_IJVECTORCREATE(COMM, ILOWER, IUPPER, X, IERR)
          USE MPI_F08
          TYPE(MPI_COMM),  INTENT(IN)  :: COMM
@@ -338,6 +343,11 @@ MODULE HYPRE_INTERFACE
          INTEGER(KIND=8), INTENT(OUT) :: PAR_X
          INTEGER,         INTENT(OUT) :: IERR
       END SUBROUTINE HYPRE_IJVECTORGETOBJECT
+
+      SUBROUTINE HYPRE_IJVECTORDESTROY(X, IERR)
+         INTEGER(KIND=8), INTENT(IN)  :: X
+         INTEGER,         INTENT(OUT) :: IERR
+      END SUBROUTINE HYPRE_IJVECTORDESTROY
 
       SUBROUTINE HYPRE_PARCSRPCGCREATE(COMM, SOLVER, IERR)
          USE MPI_F08
@@ -463,6 +473,16 @@ MODULE HYPRE_INTERFACE
          INTEGER,         INTENT(OUT)    :: IERR
       END SUBROUTINE HYPRE_PARCSRPCGGETFINALRELATIVE
 
+      SUBROUTINE HYPRE_PARCSRPCGDESTROY(SOLVER, IERR)
+         INTEGER(KIND=8), INTENT(IN)     :: SOLVER
+         INTEGER,         INTENT(OUT)    :: IERR
+      END SUBROUTINE HYPRE_PARCSRPCGDESTROY
+
+      SUBROUTINE HYPRE_BOOMERAMGDESTROY(PRECOND, IERR)
+         INTEGER(KIND=8), INTENT(IN)     :: PRECOND
+         INTEGER,         INTENT(OUT)    :: IERR
+      END SUBROUTINE HYPRE_BOOMERAMGDESTROY
+
       SUBROUTINE HYPRE_PARCSRMATRIXPRINT(PARCSR_A, FILE_NAME, FILE_NAME_SIZE, IERR)
          INTEGER(KIND=8), INTENT(IN)     :: PARCSR_A
          CHARACTER(*),    INTENT(IN)     :: FILE_NAME
@@ -511,6 +531,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_IJMATRIXSETVALUES,             &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXASSEMBLE,              &  ! subroutine in HYPRE library
              HYPRE_IJMATRIXGETOBJECT,             &  ! subroutine in HYPRE library
+             HYPRE_IJMATRIXDESTROY,               &  ! subroutine in HYPRE library
              HYPRE_IJVECTORCREATE,                &  ! subroutine in HYPRE library
              HYPRE_IJVECTORSETOBJECTTYPE,         &  ! subroutine in HYPRE library
              HYPRE_IJVECTORINITIALIZE,            &  ! subroutine in HYPRE library
@@ -518,6 +539,7 @@ MODULE HYPRE_INTERFACE
              HYPRE_IJVECTORGETVALUES,             &  ! subroutine in HYPRE library
              HYPRE_IJVECTORASSEMBLE,              &  ! subroutine in HYPRE library
              HYPRE_IJVECTORGETOBJECT,             &  ! subroutine in HYPRE library
+             HYPRE_IJVECTORDESTROY,               &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGCREATE,               &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETMAXITER,           &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGSETTOL,               &  ! subroutine in HYPRE library
@@ -538,6 +560,8 @@ MODULE HYPRE_INTERFACE
              HYPRE_PARCSRPCGSOLVE,                &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGGETNUMITERATIONS,     &  ! subroutine in HYPRE library
              HYPRE_PARCSRPCGGETFINALRELATIVE,     &  ! subroutine in HYPRE library
+             HYPRE_PARCSRPCGDESTROY,              &  ! subroutine in HYPRE library
+             HYPRE_BOOMERAMGDESTROY,              &  ! subroutine in HYPRE library
              HYPRE_PARCSRMATRIXPRINT                 ! subroutine in HYPRE library
 
 END MODULE HYPRE_INTERFACE
