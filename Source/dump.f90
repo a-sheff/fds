@@ -3560,7 +3560,7 @@ WRITE_RADIATION: IF (RADIATION .AND. ALLOCATED(RSA)) THEN
       WRITE(LU_OUTPUT,'(3A)')  '   KBA sweep                  off (',TRIM(KBA_SWEEP_OFF_REASON),')'
    ENDIF
    IF (S3_RADIATION_TABLE_ID>0) THEN
-      WRITE(LU_OUTPUT,'(A,I0,A,I0,A,F7.4,A,F7.4,A)') '   S3 conical Laguerre        on (M_oct=', &
+      WRITE(LU_OUTPUT,'(A,I0,A,I0,A,F6.4,A,F6.4,A)') '   S3 conical Laguerre        on (M_oct=', &
          NUMBER_RADIATION_ANGLES/8,', K=',ANGLE_INCREMENT,', solid angle=',MINVAL(RSA),'..',MAXVAL(RSA),')'
    ELSE
       IF (CYLINDRICAL .OR. .NOT.TWO_D) THEN
