@@ -1528,3 +1528,312 @@ int fds_gpu_metal_fvdom_sweep(
     fesetenv(&saved_fenv);
     return ok;
 }
+
+// =========================================================================
+// Single-Command-Buffer Metal CSR Chebyshev Polynomial Preconditioner (FP32)
+// =========================================================================
+typedef struct {
+    uint32_t n;
+    uint32_t _pad;
+    float c0;
+    float c1;
+} FdsPolyChebParams;
+
+typedef struct {
+    int slot_id;
+    int n;
+    int nnz;
+    id<MTLBuffer> buf_rp;
+    id<MTLBuffer> buf_ci;
+    id<MTLBuffer> buf_val;
+    id<MTLBuffer> buf_dsqrt;
+    id<MTLBuffer> buf_r;
+    id<MTLBuffer> buf_t0;
+    id<MTLBuffer> buf_t1;
+    id<MTLBuffer> buf_t2;
+    id<MTLBuffer> buf_z;
+} FdsPolySlot;
+
+#define FDS_POLY_MAX_SLOTS 64
+static FdsPolySlot g_poly_slots[FDS_POLY_MAX_SLOTS];
+static int g_poly_init_done = 0;
+static id<MTLDevice> g_poly_dev = nil;
+static id<MTLCommandQueue> g_poly_queue = nil;
+static id<MTLComputePipelineState> g_poly_pso_scale = nil;
+static id<MTLComputePipelineState> g_poly_pso_step1 = nil;
+static id<MTLComputePipelineState> g_poly_pso_stepk = nil;
+static id<MTLComputePipelineState> g_poly_pso_finish = nil;
+
+static NSString *const kFdsPolyChebMSL = @
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct PolyChebParams { uint n; uint _pad; float c0; float c1; };\n"
+"kernel void fds_poly_cheb_scale(constant PolyChebParams& p [[buffer(0)]],\n"
+"    device const float* dsqrt [[buffer(1)]], device const float* r_in [[buffer(2)]],\n"
+"    device float* t0 [[buffer(3)]], uint i [[thread_position_in_grid]]) {\n"
+"    if (i >= p.n) return; t0[i] = dsqrt[i] * r_in[i]; }\n"
+"kernel void fds_poly_cheb_step1(constant PolyChebParams& p [[buffer(0)]],\n"
+"    device const int* rp [[buffer(1)]], device const int* ci [[buffer(2)]],\n"
+"    device const float* val [[buffer(3)]], device const float* dsqrt [[buffer(4)]],\n"
+"    device const float* t0 [[buffer(5)]], device float* t1 [[buffer(6)]],\n"
+"    device float* z_acc [[buffer(7)]], uint i [[thread_position_in_grid]]) {\n"
+"    if (i >= p.n) return; int s = rp[i], e = rp[i+1]; float ax = 0.0f;\n"
+"    for (int k = s; k < e; ++k) { int j = ci[k]; ax += val[k] * (dsqrt[j] * t0[j]); }\n"
+"    float v0 = t0[i]; float v1 = v0 - dsqrt[i] * ax; t1[i] = v1;\n"
+"    z_acc[i] = p.c0 * v0 + p.c1 * v1; }\n"
+"kernel void fds_poly_cheb_stepk(constant PolyChebParams& p [[buffer(0)]],\n"
+"    device const int* rp [[buffer(1)]], device const int* ci [[buffer(2)]],\n"
+"    device const float* val [[buffer(3)]], device const float* dsqrt [[buffer(4)]],\n"
+"    device const float* tp [[buffer(5)]], device const float* tc [[buffer(6)]],\n"
+"    device float* tn [[buffer(7)]], device float* z_acc [[buffer(8)]],\n"
+"    uint i [[thread_position_in_grid]]) {\n"
+"    if (i >= p.n) return; int s = rp[i], e = rp[i+1]; float ax = 0.0f;\n"
+"    for (int k = s; k < e; ++k) { int j = ci[k]; ax += val[k] * (dsqrt[j] * tc[j]); }\n"
+"    float res = 2.0f * (tc[i] - dsqrt[i] * ax) - tp[i]; tn[i] = res;\n"
+"    z_acc[i] += p.c0 * res; }\n"
+"kernel void fds_poly_cheb_finish(constant PolyChebParams& p [[buffer(0)]],\n"
+"    device const float* dsqrt [[buffer(1)]], device float* z_acc [[buffer(2)]],\n"
+"    uint i [[thread_position_in_grid]]) {\n"
+"    if (i >= p.n) return; z_acc[i] *= dsqrt[i]; }\n";
+
+static int fds_poly_ensure_metal(void) {
+    if (g_poly_init_done) return (g_poly_pso_stepk != nil) ? 1 : 0;
+    g_poly_init_done = 1;
+    memset(g_poly_slots, 0, sizeof(g_poly_slots));
+    for (int i = 0; i < FDS_POLY_MAX_SLOTS; ++i) g_poly_slots[i].slot_id = -1;
+
+    @autoreleasepool {
+        g_poly_dev = (g_device != nil) ? g_device : MTLCreateSystemDefaultDevice();
+        if (!g_poly_dev || ![g_poly_dev hasUnifiedMemory]) return 0;
+        g_poly_queue = (g_queue != nil) ? g_queue : [g_poly_dev newCommandQueue];
+        if (!g_poly_queue) return 0;
+
+        NSError *err = nil;
+        MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+        id<MTLLibrary> lib = [g_poly_dev newLibraryWithSource:kFdsPolyChebMSL options:opts error:&err];
+        if (!lib) return 0;
+
+        id<MTLFunction> fn_scale  = [lib newFunctionWithName:@"fds_poly_cheb_scale"];
+        id<MTLFunction> fn_step1  = [lib newFunctionWithName:@"fds_poly_cheb_step1"];
+        id<MTLFunction> fn_stepk  = [lib newFunctionWithName:@"fds_poly_cheb_stepk"];
+        id<MTLFunction> fn_finish = [lib newFunctionWithName:@"fds_poly_cheb_finish"];
+        if (!fn_scale || !fn_step1 || !fn_stepk || !fn_finish) return 0;
+
+        g_poly_pso_scale  = [g_poly_dev newComputePipelineStateWithFunction:fn_scale  error:&err];
+        g_poly_pso_step1  = [g_poly_dev newComputePipelineStateWithFunction:fn_step1  error:&err];
+        g_poly_pso_stepk  = [g_poly_dev newComputePipelineStateWithFunction:fn_stepk  error:&err];
+        g_poly_pso_finish = [g_poly_dev newComputePipelineStateWithFunction:fn_finish error:&err];
+        return (g_poly_pso_scale && g_poly_pso_step1 && g_poly_pso_stepk && g_poly_pso_finish) ? 1 : 0;
+    }
+}
+
+static FdsPolySlot *fds_poly_find_slot(int slot_id, int create) {
+    int free_idx = -1;
+    for (int i = 0; i < FDS_POLY_MAX_SLOTS; ++i) {
+        if (g_poly_slots[i].slot_id == slot_id) return &g_poly_slots[i];
+        if (free_idx < 0 && g_poly_slots[i].slot_id < 0) free_idx = i;
+    }
+    if (create && free_idx >= 0) {
+        g_poly_slots[free_idx].slot_id = slot_id;
+        return &g_poly_slots[free_idx];
+    }
+    return NULL;
+}
+
+static void fds_poly_clear_slot(FdsPolySlot *s) {
+    if (!s) return;
+    s->buf_rp = nil; s->buf_ci = nil; s->buf_val = nil; s->buf_dsqrt = nil;
+    s->buf_r = nil; s->buf_t0 = nil; s->buf_t1 = nil; s->buf_t2 = nil; s->buf_z = nil;
+    s->n = 0; s->nnz = 0; s->slot_id = -1;
+}
+
+void fds_gpu_metal_poly_free_c(int slot_id) {
+    if (!g_poly_init_done) return;
+    @autoreleasepool {
+        fds_poly_clear_slot(fds_poly_find_slot(slot_id, 0));
+    }
+}
+
+int fds_gpu_metal_poly_setup_c(
+    int slot_id, int n, int nnz,
+    const int *rp1, const int *ci1, const double *val64, double omega_l1)
+{
+    fenv_t saved_fenv;
+    fegetenv(&saved_fenv);
+    fesetenv(FE_DFL_ENV);
+    int ok = 0;
+    @autoreleasepool {
+        do {
+            if (n <= 0 || nnz <= 0 || !rp1 || !ci1 || !val64) break;
+            if (!fds_poly_ensure_metal()) break;
+            FdsPolySlot *s = fds_poly_find_slot(slot_id, 1);
+            if (!s) break;
+            fds_poly_clear_slot(s);
+            s->slot_id = slot_id;
+            s->n = n;
+            s->nnz = nnz;
+
+            MTLResourceOptions opt = MTLResourceStorageModeShared;
+            s->buf_rp    = [g_poly_dev newBufferWithLength:(size_t)(n + 1) * sizeof(int)   options:opt];
+            s->buf_ci    = [g_poly_dev newBufferWithLength:(size_t)nnz     * sizeof(int)   options:opt];
+            s->buf_val   = [g_poly_dev newBufferWithLength:(size_t)nnz     * sizeof(float) options:opt];
+            s->buf_dsqrt = [g_poly_dev newBufferWithLength:(size_t)n       * sizeof(float) options:opt];
+            s->buf_r     = [g_poly_dev newBufferWithLength:(size_t)n       * sizeof(float) options:opt];
+            s->buf_t0    = [g_poly_dev newBufferWithLength:(size_t)n       * sizeof(float) options:opt];
+            s->buf_t1    = [g_poly_dev newBufferWithLength:(size_t)n       * sizeof(float) options:opt];
+            s->buf_t2    = [g_poly_dev newBufferWithLength:(size_t)n       * sizeof(float) options:opt];
+            s->buf_z     = [g_poly_dev newBufferWithLength:(size_t)n       * sizeof(float) options:opt];
+            if (!s->buf_rp || !s->buf_ci || !s->buf_val || !s->buf_dsqrt ||
+                !s->buf_r || !s->buf_t0 || !s->buf_t1 || !s->buf_t2 || !s->buf_z) {
+                fds_poly_clear_slot(s);
+                break;
+            }
+
+            int *rp0 = (int *)[s->buf_rp contents];
+            int *ci0 = (int *)[s->buf_ci contents];
+            float *vf = (float *)[s->buf_val contents];
+            float *ds = (float *)[s->buf_dsqrt contents];
+
+            for (int i = 0; i <= n; ++i) rp0[i] = rp1[i] - 1;
+            int valid = 1;
+            for (int i = 0; i < n && valid; ++i) {
+                double a_ii = 0.0, off_abs = 0.0;
+                int rs = rp0[i], re = rp0[i + 1];
+                if (rs < 0 || re < rs || re > nnz) { valid = 0; break; }
+                for (int k = rs; k < re; ++k) {
+                    int j = ci1[k] - 1;
+                    if (j < 0 || j >= n) { valid = 0; break; }
+                    ci0[k] = j;
+                    double v = val64[k];
+                    vf[k] = (float)v;
+                    if (j == i) a_ii += v;
+                    else off_abs += fabs(v);
+                }
+                double d1 = a_ii + omega_l1 * off_abs;
+                double d2 = 0.5 * (a_ii + off_abs);
+                double d_guard = (d1 > d2) ? d1 : d2;
+                ds[i] = (d_guard > 1.0e-30) ? (float)(1.0 / sqrt(d_guard)) : 1.0f;
+            }
+            if (!valid) {
+                fds_poly_clear_slot(s);
+                break;
+            }
+            ok = 1;
+        } while (0);
+    }
+    fesetenv(&saved_fenv);
+    return ok;
+}
+
+int fds_gpu_metal_poly_apply_c(
+    int slot_id, int n, int m_deg,
+    const double *coeffs, const double *r64, double *z64)
+{
+    fenv_t saved_fenv;
+    fegetenv(&saved_fenv);
+    fesetenv(FE_DFL_ENV);
+    int ok = 0;
+    @autoreleasepool {
+        do {
+            if (!g_poly_init_done || m_deg < 0 || !coeffs || !r64 || !z64) break;
+            FdsPolySlot *s = fds_poly_find_slot(slot_id, 0);
+            if (!s || s->n != n) break;
+
+            double r_max = 0.0;
+            for (int i = 0; i < n; ++i) {
+                double av = fabs(r64[i]);
+                if (av > r_max) r_max = av;
+            }
+            if (r_max < 1.0e-30) {
+                for (int i = 0; i < n; ++i) z64[i] = 0.0;
+                ok = 1;
+                break;
+            }
+            const double inv_r = 1.0 / r_max;
+            float *rf = (float *)[s->buf_r contents];
+            for (int i = 0; i < n; ++i) rf[i] = (float)(r64[i] * inv_r);
+
+            if (m_deg == 0) {
+                const float *ds = (const float *)[s->buf_dsqrt contents];
+                const double c0 = coeffs[0];
+                for (int i = 0; i < n; ++i) {
+                    double d = (double)ds[i];
+                    z64[i] = c0 * d * d * r64[i];
+                }
+                ok = 1;
+                break;
+            }
+
+            id<MTLCommandBuffer> cmd = [g_poly_queue commandBuffer];
+            if (!cmd) break;
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (!enc) break;
+
+            NSUInteger tgw = [g_poly_pso_stepk threadExecutionWidth];
+            if (tgw == 0u || tgw > 256u) tgw = 64u;
+            MTLSize grid = MTLSizeMake((NSUInteger)n, 1u, 1u);
+            MTLSize tgs  = MTLSizeMake(tgw, 1u, 1u);
+
+            FdsPolyChebParams p;
+            p.n = (uint32_t)n; p._pad = 0u;
+            p.c0 = (float)coeffs[0]; p.c1 = (float)coeffs[1];
+
+            [enc setComputePipelineState:g_poly_pso_scale];
+            [enc setBytes:&p length:sizeof(p) atIndex:0];
+            [enc setBuffer:s->buf_dsqrt offset:0 atIndex:1];
+            [enc setBuffer:s->buf_r     offset:0 atIndex:2];
+            [enc setBuffer:s->buf_t0    offset:0 atIndex:3];
+            [enc dispatchThreads:grid threadsPerThreadgroup:tgs];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            [enc setComputePipelineState:g_poly_pso_step1];
+            [enc setBytes:&p length:sizeof(p) atIndex:0];
+            [enc setBuffer:s->buf_rp    offset:0 atIndex:1];
+            [enc setBuffer:s->buf_ci    offset:0 atIndex:2];
+            [enc setBuffer:s->buf_val   offset:0 atIndex:3];
+            [enc setBuffer:s->buf_dsqrt offset:0 atIndex:4];
+            [enc setBuffer:s->buf_t0    offset:0 atIndex:5];
+            [enc setBuffer:s->buf_t1    offset:0 atIndex:6];
+            [enc setBuffer:s->buf_z     offset:0 atIndex:7];
+            [enc dispatchThreads:grid threadsPerThreadgroup:tgs];
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            id<MTLBuffer> b_prev = s->buf_t0;
+            id<MTLBuffer> b_curr = s->buf_t1;
+            id<MTLBuffer> b_next = s->buf_t2;
+            for (int k = 2; k <= m_deg; ++k) {
+                p.c0 = (float)coeffs[k]; p.c1 = 0.0f;
+                [enc setComputePipelineState:g_poly_pso_stepk];
+                [enc setBytes:&p length:sizeof(p) atIndex:0];
+                [enc setBuffer:s->buf_rp    offset:0 atIndex:1];
+                [enc setBuffer:s->buf_ci    offset:0 atIndex:2];
+                [enc setBuffer:s->buf_val   offset:0 atIndex:3];
+                [enc setBuffer:s->buf_dsqrt offset:0 atIndex:4];
+                [enc setBuffer:b_prev       offset:0 atIndex:5];
+                [enc setBuffer:b_curr       offset:0 atIndex:6];
+                [enc setBuffer:b_next       offset:0 atIndex:7];
+                [enc setBuffer:s->buf_z     offset:0 atIndex:8];
+                [enc dispatchThreads:grid threadsPerThreadgroup:tgs];
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                id<MTLBuffer> tmp = b_prev; b_prev = b_curr; b_curr = b_next; b_next = tmp;
+            }
+
+            [enc setComputePipelineState:g_poly_pso_finish];
+            [enc setBytes:&p length:sizeof(p) atIndex:0];
+            [enc setBuffer:s->buf_dsqrt offset:0 atIndex:1];
+            [enc setBuffer:s->buf_z     offset:0 atIndex:2];
+            [enc dispatchThreads:grid threadsPerThreadgroup:tgs];
+            [enc endEncoding];
+
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if ([cmd status] == MTLCommandBufferStatusError) break;
+
+            const float *zf = (const float *)[s->buf_z contents];
+            for (int i = 0; i < n; ++i) z64[i] = (double)zf[i] * r_max;
+            ok = 1;
+        } while (0);
+    }
+    fesetenv(&saved_fenv);
+    return ok;
+}

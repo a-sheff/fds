@@ -949,3 +949,86 @@ kernel void fvdom_reduce_uiid_df64(
     }
     uiid_out[c] = sum;
 }
+
+// =========================================================================
+// Communication-Avoiding SoS Chebyshev Polynomial PCG Preconditioner (FP32)
+// Applies z = D^{-1/2} p_m(D^{-1/2} A D^{-1/2}) D^{-1/2} r via 3-term recurrence
+// =========================================================================
+struct PolyChebParams {
+    uint n;
+    uint _pad;
+    float c0;
+    float c1;
+};
+
+kernel void fds_poly_cheb_scale(
+    constant PolyChebParams& p [[buffer(0)]],
+    device const float* dsqrt [[buffer(1)]],
+    device const float* r_in  [[buffer(2)]],
+    device float* t0          [[buffer(3)]],
+    uint i [[thread_position_in_grid]])
+{
+    if (i >= p.n) return;
+    t0[i] = dsqrt[i] * r_in[i];
+}
+
+kernel void fds_poly_cheb_step1(
+    constant PolyChebParams& p [[buffer(0)]],
+    device const int* rp       [[buffer(1)]],
+    device const int* ci       [[buffer(2)]],
+    device const float* val    [[buffer(3)]],
+    device const float* dsqrt  [[buffer(4)]],
+    device const float* t0     [[buffer(5)]],
+    device float* t1           [[buffer(6)]],
+    device float* z_acc        [[buffer(7)]],
+    uint i [[thread_position_in_grid]])
+{
+    if (i >= p.n) return;
+    const int s = rp[i];
+    const int e = rp[i + 1];
+    float ax = 0.0f;
+    for (int k = s; k < e; ++k) {
+        const int j = ci[k];
+        ax += val[k] * (dsqrt[j] * t0[j]);
+    }
+    const float v0 = t0[i];
+    const float v1 = v0 - dsqrt[i] * ax;
+    t1[i] = v1;
+    z_acc[i] = p.c0 * v0 + p.c1 * v1;
+}
+
+kernel void fds_poly_cheb_stepk(
+    constant PolyChebParams& p [[buffer(0)]],
+    device const int* rp       [[buffer(1)]],
+    device const int* ci       [[buffer(2)]],
+    device const float* val    [[buffer(3)]],
+    device const float* dsqrt  [[buffer(4)]],
+    device const float* t_prev [[buffer(5)]],
+    device const float* t_curr [[buffer(6)]],
+    device float* t_next       [[buffer(7)]],
+    device float* z_acc        [[buffer(8)]],
+    uint i [[thread_position_in_grid]])
+{
+    if (i >= p.n) return;
+    const int s = rp[i];
+    const int e = rp[i + 1];
+    float ax = 0.0f;
+    for (int k = s; k < e; ++k) {
+        const int j = ci[k];
+        ax += val[k] * (dsqrt[j] * t_curr[j]);
+    }
+    const float x_tc = t_curr[i] - dsqrt[i] * ax;
+    const float tn = 2.0f * x_tc - t_prev[i];
+    t_next[i] = tn;
+    z_acc[i] += p.c0 * tn;
+}
+
+kernel void fds_poly_cheb_finish(
+    constant PolyChebParams& p [[buffer(0)]],
+    device const float* dsqrt  [[buffer(1)]],
+    device float* z_acc        [[buffer(2)]],
+    uint i [[thread_position_in_grid]])
+{
+    if (i >= p.n) return;
+    z_acc[i] *= dsqrt[i];
+}
