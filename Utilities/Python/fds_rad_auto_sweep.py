@@ -370,28 +370,32 @@ def analyze_fds_deck(
         nsb = 1
         auto_path_length = kappa0 < 0.0
     elif eps_tol > 0.025 and has_fire:
-        spectral_model = "WSGG-5"
-        nsb = 5
-        band_inc = 2 if eps_tol >= 0.045 else 1
+        spectral_model = "FSK-3"
+        nsb = 3
+        band_inc = 1
     elif has_fire:
-        nsb = 5 if eps_tol > 0.015 else 10
-        spectral_model = f"SWG-{nsb}"
-        if d_star_dx >= 18.0 and eps_tol <= 0.015:
-            predictive_chi_r = True
+        if eps_tol > 0.010:
+            spectral_model = "FSK-4"
+            nsb = 4
+            band_inc = 1
+        else:
+            nsb = 10
+            spectral_model = f"SWG-{nsb}"
+            if d_star_dx >= 18.0 and eps_tol <= 0.015:
+                predictive_chi_r = True
     else:
         spectral_model = "GRAY"
         nsb = 1
         auto_path_length = kappa0 < 0.0
 
     if n_crit <= 32.0:
-        t_ord = 2
-    elif n_crit <= 72.0:
-        t_ord = 3
+        nra = 32
+    elif n_crit <= 96.0:
+        nra = 96
     elif n_crit <= 128.0:
-        t_ord = 4
+        nra = 128
     else:
-        t_ord = 3 if eps_tol >= 0.04 else 4
-    nra = 8 * t_ord * t_ord
+        nra = 96 if eps_tol >= 0.04 else 128
     hybrid_qmc = n_crit > float(nra)
 
     if eps_tol <= 0.025:
@@ -426,7 +430,7 @@ def analyze_fds_deck(
         spectral_model=spectral_model,
         number_spectral_bands=nsb,
         number_radiation_angles=nra,
-        thurgood_order=t_ord,
+        thurgood_order=0,
         time_step_increment=tsi,
         band_increment=band_inc,
         radiation_fp32=rad_fp32,
@@ -451,7 +455,7 @@ def format_fds_radi_block(rec: AutoRadiationRecommendation, stock_fds: bool = Fa
             f"TIME_STEP_INCREMENT={rec.time_step_increment}",
             "ANGLE_INCREMENT=1",
         ]
-        if rec.spectral_model.startswith("WSGG"):
+        if rec.spectral_model.startswith("WSGG") or rec.spectral_model.startswith("FSK"):
             parts.append("WSGG_MODEL=.TRUE.")
         elif rec.spectral_model.startswith("SWG"):
             parts.append("WIDE_BAND_MODEL=.TRUE.")
@@ -593,7 +597,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"  Accuracy Tier / Tol    : {rec.accuracy_mode} (eps_tol={rec.tolerance:.4f})")
     print(f"  Spectral Closure       : {rec.spectral_model} (NSB={rec.number_spectral_bands}, "
           f"AUTO_PATH_LENGTH={rec.auto_path_length}, PREDICTIVE_CHI_R={rec.predictive_chi_r})")
-    print(f"  Angular & QMC Hybrid   : Thurgood T{rec.thurgood_order} (NRA={rec.number_radiation_angles}), "
+    print(f"  Angular & QMC Hybrid   : S3 conical Laguerre (NRA={rec.number_radiation_angles}), "
           f"QMC hybrid={rec.hybrid_qmc_recommended} (RAY_TRACE_RAYS={rec.ray_trace_rays})")
     print(f"  KBA-Safe Reductions    : KBA={rec.kba_compatible}, FP32={rec.radiation_fp32}, "
           f"COARSEN={rec.farfield_radiation_coarsen}, ADAPT={rec.adaptive_radiation_stepping}, "

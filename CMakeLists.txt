@@ -53,6 +53,7 @@ add_executable(fds
     Source/cons.f90
     Source/aio_mod.f90
     Source/aio.c
+    Source/pres_poly_pcg.f90
     Source/fds_io_uring.c
     Source/chem.f90
     Source/prop.f90
@@ -77,6 +78,7 @@ add_executable(fds
     Source/pois.f90
     Source/geom.f90
     Source/ccib.f90
+    Source/radi_fsk_quad.f90
     Source/radi.f90
     Source/part.f90
     Source/vege.f90

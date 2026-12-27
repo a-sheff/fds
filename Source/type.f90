@@ -9,6 +9,7 @@ MODULE TYPES
 
 USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS, ONLY : IAXIS,JAXIS,KAXIS,MAX_DIM,LOW_IND,HIGH_IND
+USE PRES_POLY_PCG, ONLY : POLY_DIST_CSR_TYPE
 
 #ifdef WITH_MKL
 USE MKL_PARDISO
@@ -840,6 +841,7 @@ TYPE REACTION_TYPE
    REAL(EB) :: FUEL_N_TO_HCN_FRACTION       !< For 2-step simple chemistry fuel N that goes to HCN instead of N2
    REAL(EB) :: RHO_EXPONENT                 !< Exponent of density in reaction expression
    REAL(EB) :: CRITICAL_FLAME_TEMPERATURE   !< Effective flame extinction temperature (K)
+   REAL(EB) :: T_AD=2200._EB                !< Stoichiometric adiabatic flame temperature ceiling (K)
    REAL(EB) :: AUTO_IGNITION_TEMPERATURE    !< Minimum ignition temperature (K)
    REAL(EB) :: NU_O2=0._EB                  !< Oxygen coefficient in SIMPLE_CHEMISTRY model
    REAL(EB) :: NU_N2=0._EB                  !< Nitrogen coefficient in SIMPLE_CHEMISTRY model
@@ -2130,6 +2132,9 @@ TYPE ZONE_MESH_TYPE
    REAL(EB),ALLOCATABLE, DIMENSION(:)   :: A_H        !< Matrix coefficients for ZONE_MESH, up triang part, CSR format.
    INTEGER ,ALLOCATABLE, DIMENSION(:)   :: IA_H,JA_H  !< Matrix indexes for ZONE_MESH, up triang part, CSR format.
    REAL(EB),ALLOCATABLE, DIMENSION(:)   :: F_H,X_H    !< RHS and Solution containers for the ZONE_MESH.
+   TYPE(POLY_DIST_CSR_TYPE) :: POLY_CSR               !< Polynomial PCG solver context (CSR + persistent workspace)
+   LOGICAL, ALLOCATABLE, DIMENSION(:)   :: POLY_ACTIVE_ROW !< Active row mask for singular indefinite zones
+   INTEGER :: POLY_N_ACTIVE=0                         !< Count of active rows in ZONE_MESH
 END TYPE ZONE_MESH_TYPE
 
 
@@ -2167,6 +2172,7 @@ TYPE ZONE_SOLVE_TYPE
    REAL(EB),ALLOCATABLE, DIMENSION(:)   :: F_H,X_H    !< RHS and Solution containers for pressure zone.
    REAL(FB),ALLOCATABLE, DIMENSION(:)   :: A_H_FB,F_H_FB,X_H_FB!< Arrays in case of single precision solve.
    TYPE(H_ROW_TYPE), ALLOCATABLE, DIMENSION(:) :: ROW_H !< Variable-nnz per-row storage for assembly.
+   TYPE(POLY_DIST_CSR_TYPE) :: POLY_CSR                 !< Distributed polynomial PCG solver context
 END TYPE ZONE_SOLVE_TYPE
 
 TYPE (ZONE_SOLVE_TYPE), DIMENSION(:), ALLOCATABLE, TARGET :: ZONE_SOLVE

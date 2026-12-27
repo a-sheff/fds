@@ -317,6 +317,7 @@ LOGICAL :: TMP_RESTART=.FALSE.              !< Initialize temperature field with
 LOGICAL :: SPEC_RESTART=.FALSE.             !< Initialize tracked species field with values from a file
 LOGICAL :: PARTICLE_CFL=.FALSE.             !< Include particle velocity as a constraint on time step
 LOGICAL :: RTE_SOURCE_CORRECTION=.TRUE.     !< Apply a correction to the radiation source term to achieve desired rad fraction
+LOGICAL :: LOCAL_RTE_SOURCE_CORRECTION=.FALSE. !< Use cell-local subgrid kappa*T^4 closure without global MPI reduction
 LOGICAL :: OBST_CREATED_OR_REMOVED=.FALSE.  !< An obstruction has just been created or removed and wall cells must be reassigned
 LOGICAL :: ANY_REMOVABLE_OBST=.TRUE.        !< Indicator that at least one obstruction in the domain is removable
 LOGICAL :: CHECK_REALIZABILITY=.FALSE.
@@ -602,6 +603,7 @@ REAL(EB) :: KFST4_SUM=0._EB   !< \f$ \sum_{ijk} 4 \kappa_{ijk} \sigma T_{ijk}^4 
 REAL(EB) :: QR_CLIP=1._EB     !< Lower bound of \f$ \chi_{\rm r} \dot{q}_{ijk}''' \f$ below which no source correction is made
 REAL(EB) :: C_MAX=100._EB     !< Maximum value of RAD_Q_SUM/KFST4_SUM
 REAL(EB) :: C_MIN=0.1_EB      !< Minimum value of RAD_Q_SUM/KFST4_SUM
+REAL(EB) :: T_AD_DEFAULT=2200._EB !< Default stoichiometric adiabatic flame temperature ceiling (K)
 
 ! Ramping parameters
 
@@ -654,8 +656,12 @@ INTEGER, PARAMETER :: PFFT_FLAG=4                                !< Integer pres
 INTEGER, PARAMETER :: MKL_PARDISO_FLAG=1                         !< Integer matrix solver library flag for MKL PARDISO
 INTEGER, PARAMETER :: MKL_CPARDISO_FLAG=1                        !< Integer matrix solver library flag for MKL CLUSTER PARDISO
 INTEGER, PARAMETER :: HYPRE_FLAG=2                               !< Integer matrix solver library flag for HYPRE
+INTEGER, PARAMETER :: POLY_PCG_FLAG=3                            !< Integer matrix solver library flag for Chebyshev polynomial PCG
 INTEGER :: ULMAT_SOLVER_LIBRARY=MKL_PARDISO_FLAG                 !< Integer ULMAT library flag (defaults to MKL PARDISO)
 INTEGER :: UGLMAT_SOLVER_LIBRARY=MKL_CPARDISO_FLAG               !< Integer UGLMAT library flag (defaults to MKL CPARDISO)
+INTEGER :: POLY_DEGREE=10                                        !< Polynomial preconditioner degree (0 or 2..10)
+INTEGER :: POLY_MAXIT=600                                        !< Maximum outer iterations for polynomial PCG solver
+REAL(EB) :: POLY_TOL=1.0E-10_EB                                  !< Relative residual tolerance for polynomial PCG solver
 INTEGER :: PRES_FLAG = FFT_FLAG                                  !< Pressure solver
 LOGICAL :: TUNNEL_PRECONDITIONER=.FALSE.                         !< Use special pressure preconditioner for tunnels
 INTEGER :: TUNNEL_NXP                                            !< Number of x points in the entire tunnel
@@ -1214,6 +1220,8 @@ INTEGER :: RTE_DEFERRED_CORRECTION_ITERATIONS = 1    !< Deferred-correction swee
 CHARACTER(LABEL_LENGTH) :: RADIATION_SCHEME = 'UPWIND' !< Namelist selector: UPWIND, CLAM (or SECOND_ORDER/TVD), MINMOD
 LOGICAL :: THURGOOD_QUADRATURE = .FALSE. !< Opt-in equal-solid-angle Thurgood T_N octahedral quadrature (3D)
 INTEGER :: THURGOOD_ORDER = 0            !< Derived T_N order when THURGOOD_QUADRATURE=.TRUE. (NRA = 8*N_T^2)
+LOGICAL :: S3_QUADRATURE = .TRUE.        !< Use S3 conical Laguerre spherical quadratures and MILP sub-cycle K-colorings
+INTEGER :: S3_RADIATION_TABLE_ID = 0     !< Active S3 conical Laguerre quadrature table ID (0 = fallback)
 LOGICAL :: WSGG_SOOT_COUPLED = .FALSE.   !< Opt-in spectral-weighted non-gray soot coupling in 5-band WSGG
 LOGICAL :: RADIATION_FP32 = .FALSE.      !< Opt-in FP32 (REAL(FB)) octant-batched radiation transport and MPI halo exchange
 INTEGER :: NRA_CRIT_N_DEVC=0      !< Number of heat-flux DEVC targets used in N_crit check
@@ -1229,11 +1237,12 @@ LOGICAL :: RANDOM_ROTATION_DISABLED_WEIGHT=.FALSE. !< True if RANDOM_ROTATION wa
 
 ! FPE-P1 non-gray spectral models, unified target backward QMC ray-tracing, and automatic accuracy controller
 LOGICAL :: SWG_MODEL=.FALSE.              !< Step-Wise Gray (Paul et al. 5- or 10-band) spectral model
-LOGICAL :: FSK_MODEL=.FALSE.              !< Full-Spectrum Correlated-k (8- or 16-quadrature) spectral model
+LOGICAL :: FSK_MODEL=.FALSE.              !< Full-Spectrum Correlated-k (3/4-node RC-FSK or 8/16-quad FSCK) model
+LOGICAL :: FSK_STRETCHED=.TRUE.           !< Single-reference 1D temperature-stretched Planck weights for 3/4-node RC-FSK
 LOGICAL :: PREDICTIVE_CHI_R=.FALSE.       !< First-principles 4*sigma*kappa*T^4 emission without fixed CHI_R clamping
 LOGICAL :: WRITE_RAD_BUDGET=.FALSE.       !< Write domain-integrated radiation budget CSV (CHID_rad_budget.csv)
 INTEGER :: NUMBER_SWG_BANDS=5             !< Number of Step-Wise Gray bands (5 or 10)
-INTEGER :: NUMBER_FSK_QUADS=8             !< Number of FSK Gauss-Legendre quadrature points (8 or 16)
+INTEGER :: NUMBER_FSK_QUADS=4             !< Number of FSK quadrature points (3, 4, 8, or 16)
 
 LOGICAL :: AUTO_TARGET_PMC=.FALSE.        !< Enable unified backward QMC ray-tracing on all eligible solid target walls
 INTEGER :: TARGET_PMC_RAYS=-1             !< Target wall ray count override (-1 = inherit RAY_TRACE_RAYS)

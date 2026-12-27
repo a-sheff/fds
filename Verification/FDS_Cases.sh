@@ -718,6 +718,7 @@ $QFDS -d Radiation rad_ccibm_nongray_sphere.fds
 $QFDS -p 2 -d Radiation rad_enclosure_optthin_autosweep.fds
 $QFDS -d Radiation rad_nongray_enclosure_autopath.fds
 $QFDS -d Radiation rad_nongray_enclosure_fsk.fds
+$QFDS -d Radiation rad_nongray_enclosure_fsk4.fds
 $QFDS -d Radiation rad_nongray_enclosure_swg.fds
 $QFDS -d Radiation rad_nongray_enclosure_wsgg.fds
 $QFDS -d Radiation rad_qmc_rot_1mesh.fds

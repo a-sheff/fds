@@ -3895,7 +3895,7 @@ Figure~\ref{net_rad_1000_cface} shows the model performance with the cut-cell ge
 
 Four verification benchmarks evaluate the non-gray spectral closures (5-band Step-Wise Gray \ct{SWG_MODEL}, 8-point Full-Spectrum Correlated-$k$ \ct{FSK_MODEL}, \ct{AUTO_PATH_LENGTH}, and \ct{WSGG_MODEL}) together with \ct{RADIATION_ACCURACY='AUTO'} and \ct{AUTO_RADIATION_SWEEP}. In \ct{Radiation/rad_enclosure_optthin_autosweep.fds}, a two-mesh transparent enclosure bounded by \SI{600}{\degreeCelsius} blackbody walls executes the one-time frozen-snapshot Pareto calibration sweep and reproduces the exact Stefan--Boltzmann incident flux $q_{\mathrm{inc}} = \sigma T_w^4 = \SI{32.958}{kW/m^2}$ and integrated intensity $U = 4\sigma T_w^4 = \SI{131.834}{kW/m^2}$. In \ct{Radiation/rad_beer_lambert_autosweep.fds}, a \SI{1}{m} participating slab ($\kappa = \SI{0.5}{m^{-1}}$) between \SI{800}{\degreeCelsius} and \SI{20}{\degreeCelsius} blackbody walls with mirror side boundaries is compared against the exact exponential-integral solution $q_{\mathrm{inc}}(L) = \sigma T_h^4\,2E_3(\tau) + \sigma T_g^4\,[1 - 2E_3(\tau)] = \SI{33.565}{kW/m^2}$ (Fig.~\ref{fig:rad_autosweep_benchmarks}).
 
-In \ct{Radiation/rad_nongray_enclosure_swg.fds}, \ct{rad_nongray_enclosure_fsk.fds}, \ct{rad_nongray_enclosure_autopath.fds}, and \ct{rad_nongray_enclosure_wsgg.fds}, an isothermal \SI{1}{m} participating enclosure at \SI{800}{\degreeCelsius} containing \SI{10}{\percent} CO$_2$ and \SI{20}{\percent} H$_2$O by volume verifies exact Kirchhoff equilibrium ($q_{\mathrm{inc}} = \SI{75.206}{kW/m^2}$) and radiative budget conservation across all four spectral closures (Fig.~\ref{fig:rad_nongray_enclosure}).
+In \ct{Radiation/rad_nongray_enclosure_swg.fds}, \ct{rad_nongray_enclosure_fsk.fds}, \ct{rad_nongray_enclosure_fsk4.fds}, \ct{rad_nongray_enclosure_autopath.fds}, and \ct{rad_nongray_enclosure_wsgg.fds}, an isothermal \SI{1}{m} participating enclosure at \SI{800}{\degreeCelsius} containing spatially varying CO$_2$, H$_2$O, CO, and soot verifies exact Kirchhoff equilibrium ($q_{\mathrm{inc}} = \SI{75.206}{kW/m^2}$) and radiative budget conservation across all five spectral configurations, including 4-node 1D temperature-stretched RC-FSK (\ct{FSK_STRETCHED=.TRUE.}) (Fig.~\ref{fig:rad_nongray_enclosure}).
 
 \begin{figure}[ht]
 \noindent
@@ -3910,7 +3910,7 @@ In \ct{Radiation/rad_nongray_enclosure_swg.fds}, \ct{rad_nongray_enclosure_fsk.f
 \begin{figure}[ht]
 \centering
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/rad_nongray_enclosure}
-\caption[Non-gray participating enclosure equilibrium (\ct{rad_nongray_enclosure})]{Comparison of 5-band SWG, 8-quadrature FSCK, \ct{AUTO_PATH_LENGTH}, and WSGG incident heat flux with exact radiative equilibrium in an isothermal \SI{800}{\degreeCelsius} H$_2$O/CO$_2$ enclosure.}
+\caption[Non-gray participating enclosure equilibrium (\ct{rad_nongray_enclosure})]{Comparison of 5-band SWG, 8-quadrature FSCK, 4-node stretched RC-FSK, \ct{AUTO_PATH_LENGTH}, and WSGG incident heat flux with exact radiative equilibrium in an isothermal \SI{800}{\degreeCelsius} participating enclosure.}
 \label{fig:rad_nongray_enclosure}
 \end{figure}
 

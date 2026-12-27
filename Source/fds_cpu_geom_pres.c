@@ -67,6 +67,15 @@ extern int fds_fft_backend_kind(void);
 #define CPU_GEOM_SOLVER_OFF      0
 #define CPU_GEOM_SOLVER_FP32_AMG 1
 #define CPU_GEOM_SOLVER_FFT_PCG  2
+#define CPU_GEOM_SOLVER_POLY_PCG 3
+
+/* Verified Fejer-Riesz SoS degree-10 Chebyshev PCG constants (normalized max(|c_k|)==1, min p_10 >= 6.4e-4 on [0, 2]) */
+static const double k_sos_m10_omega = 0.31206173036872459;
+static const double k_sos_m10_c[11] = {
+     5.34190880594031747e-01, -1.00000000000000000e+00,  9.09705359673277036e-01, -7.25839713565304190e-01,
+     5.57841443480198151e-01, -3.69129452363039789e-01,  2.34372844643131018e-01, -1.20579169453032722e-01,
+     6.00760602631167026e-02, -1.96830135164013757e-02,  6.87677429724760890e-03
+};
 
 #define CSR_FLAG_UPPER_TRI       1
 #define CSR_FLAG_ONE_BASED       2
@@ -169,6 +178,9 @@ static void resolve_env_locked(void) {
                    ascii_strcasecmp(s, "fft_schwarz") == 0 || ascii_strcasecmp(s, "auto") == 0 ||
                    strcmp(s, "2") == 0) {
             g_solver_mode = CPU_GEOM_SOLVER_FFT_PCG;
+        } else if (ascii_strcasecmp(s, "poly_pcg") == 0 || ascii_strcasecmp(s, "poly") == 0 ||
+                   strcmp(s, "3") == 0) {
+            g_solver_mode = CPU_GEOM_SOLVER_POLY_PCG;
         }
     } else {
         g_solver_mode = CPU_GEOM_SOLVER_FFT_PCG;
@@ -1225,6 +1237,10 @@ typedef struct {
     double *val64;
     int    *diag_pos64;
     double *dinv64;
+    double *dinv_sqrt_l1;  /* l1-guarded Gershgorin D_ii^{-1/2} for SoS Chebyshev PCG */
+    double *poly_t0;
+    double *poly_t1;
+    double *poly_ax;
 
     /* Active rows for singular zero-mean projection */
     int    *active_rows;
@@ -1333,6 +1349,8 @@ static void print_slot_stats(const CpuGeomSlot *s) {
     if (!g_stats || !s || s->solve_calls <= 0) return;
     const char *mname = (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG)
                         ? "fft_pcg"
+                        : (s->active_mode == CPU_GEOM_SOLVER_POLY_PCG)
+                        ? "poly_pcg"
                         : (s->fft_fell_back ? "fp32_amg(fft_fallback)" : "fp32_amg");
     fprintf(stderr,
             " [CPU_GEOM_PRES slot=%d %s%s %s n=%d] setup=%.1fms calls=%ld avg_it=%.2f solve=%.3fs (precond=%.3fs spmv=%.3fs, %.3fms/call) max_res=%.2e\n",
@@ -1347,6 +1365,7 @@ static void free_cpu_geom_slot(CpuGeomSlot *s) {
     if (!s) return;
     print_slot_stats(s);
     free(s->rp64); free(s->ci64); free(s->val64); free(s->diag_pos64); free(s->dinv64);
+    free(s->dinv_sqrt_l1); free(s->poly_t0); free(s->poly_t1); free(s->poly_ax);
     free(s->active_rows);
     free(s->x_prev); free(s->rhs64); free(s->r64); free(s->z64); free(s->Ap64);
     for (int k = 0; k < FPCG_TRUNC_M; ++k) {
@@ -2147,6 +2166,10 @@ int fds_cpu_geom_pres_setup(
     s->val64 = A0.val;
     s->diag_pos64 = diag_pos0;
     s->dinv64 = (double *)malloc((size_t)n * sizeof(double));
+    s->dinv_sqrt_l1 = (double *)malloc((size_t)n * sizeof(double));
+    s->poly_t0 = (double *)malloc((size_t)n * sizeof(double));
+    s->poly_t1 = (double *)malloc((size_t)n * sizeof(double));
+    s->poly_ax = (double *)malloc((size_t)n * sizeof(double));
     s->active_rows = act_tmp;
     s->n_active = n_act;
 
@@ -2156,7 +2179,8 @@ int fds_cpu_geom_pres_setup(
     s->r64    = (double *)calloc((size_t)n, sizeof(double));
     s->z64    = (double *)calloc((size_t)n, sizeof(double));
     s->Ap64   = (double *)calloc((size_t)n, sizeof(double));
-    int alloc_ok = (s->dinv64 && s->x_prev && s->rhs64 && s->r64 && s->z64 && s->Ap64);
+    int alloc_ok = (s->dinv64 && s->dinv_sqrt_l1 && s->poly_t0 && s->poly_t1 && s->poly_ax &&
+                    s->x_prev && s->rhs64 && s->r64 && s->z64 && s->Ap64);
     for (int k = 0; k < FPCG_TRUNC_M; ++k) {
         s->p_hist[k]  = (double *)calloc((size_t)n, sizeof(double));
         s->Ap_hist[k] = (double *)calloc((size_t)n, sizeof(double));
@@ -2167,7 +2191,14 @@ int fds_cpu_geom_pres_setup(
         return 0;
     }
     for (int i = 0; i < n; ++i) {
-        s->dinv64[i] = 1.0 / s->val64[s->diag_pos64[i]];
+        double d_ii = s->val64[s->diag_pos64[i]];
+        s->dinv64[i] = 1.0 / d_ii;
+        double off_abs = 0.0;
+        for (int k = s->rp64[i]; k < s->rp64[i + 1]; ++k) {
+            if (s->ci64[k] != i) off_abs += fabs(s->val64[k]);
+        }
+        double d_guard = fmax(d_ii + k_sos_m10_omega * off_abs, 0.5 * (d_ii + off_abs));
+        s->dinv_sqrt_l1[i] = (d_guard > 1.0e-30) ? (1.0 / sqrt(d_guard)) : 1.0;
     }
 
     /* Non-owning view of level-0 CSR for builders */
@@ -2176,7 +2207,10 @@ int fds_cpu_geom_pres_setup(
     A0_view.row_ptr = s->rp64; A0_view.col_idx = s->ci64; A0_view.val = s->val64;
 
     int built = 0;
-    if (req_mode == CPU_GEOM_SOLVER_FFT_PCG) {
+    if (req_mode == CPU_GEOM_SOLVER_POLY_PCG) {
+        s->active_mode = CPU_GEOM_SOLVER_POLY_PCG;
+        built = 1;
+    } else if (req_mode == CPU_GEOM_SOLVER_FFT_PCG) {
         if (setup_fft_schwarz(s, &A0_view, fft_slot, ibar, jbar, kbar,
                               dxi, dyi, dzi, lbc, mbc, nbc,
                               hx_in, hy_in, hz_in, row_ijk_in)) {
@@ -2199,7 +2233,11 @@ int fds_cpu_geom_pres_setup(
     s->ready = 1;
 
     if (g_stats) {
-        if (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG) {
+        if (s->active_mode == CPU_GEOM_SOLVER_POLY_PCG) {
+            fprintf(stderr,
+                    " [CPU_GEOM_PRES SETUP slot=%d %s poly_pcg(m=10,w=%.4f) n=%d nnz=%d] %.1f ms\n",
+                    slot_id, is_ulmat ? "ULMAT" : "UGLMAT", k_sos_m10_omega, n, s->nnz, s->setup_sec * 1e3);
+        } else if (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG) {
             fprintf(stderr,
                     " [CPU_GEOM_PRES SETUP slot=%d %s fft_pcg n=%d nnz=%d grid=%dx%dx%d bc=%d,%d,%d patch=%d (%.1f%%) pinned_N=%d] %.1f ms\n",
                     slot_id, is_ulmat ? "ULMAT" : "UGLMAT", n, s->nnz,
@@ -2535,6 +2573,15 @@ static void amg_vcycle_rec(CpuGeomSlot *s, int l, int from_zero) {
 
 static void apply_amg_precond_cpu(CpuGeomSlot *s, const double *r64, double *z64, double r_norm) {
     MGLevelCPU *L0 = &s->lvl[0];
+    if (s->n_levels <= 0 || L0->n <= 0 || L0->scale_a <= 0.0f || !L0->b || !L0->x ||
+        !isfinite(r_norm) || r_norm <= 0.0) {
+        const int n_fb = s->n;
+        const double * __restrict__ dinv = s->dinv64;
+        for (int i = 0; i < n_fb; ++i) {
+            z64[i] = dinv ? (dinv[i] * r64[i]) : r64[i];
+        }
+        return;
+    }
     const int n = L0->n;
     const double scale_b = (1.0 / r_norm) / (double)L0->scale_a;
     float * __restrict__ b0 = L0->b;
@@ -2984,6 +3031,119 @@ static void project_zero_mean(const CpuGeomSlot *s, double *v) {
  * Public Exact FP64 Flexible PCG Solve Entry Point
  * ============================================================================ */
 
+/* Apply l1-guarded SoS degree-10 Chebyshev preconditioner locally (0 reductions, OpenMP SIMD) */
+static void apply_poly_m10_cpu(CpuGeomSlot *s, const double *r_in, double *z_out) {
+    const int n = s->n;
+    const double * __restrict__ ds = s->dinv_sqrt_l1;
+    double * __restrict__ t0 = s->poly_t0;
+    double * __restrict__ t1 = s->poly_t1;
+    double * __restrict__ ax = s->poly_ax;
+    const double c0 = k_sos_m10_c[0];
+    const double c1 = k_sos_m10_c[1];
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+    for (int i = 0; i < n; ++i) {
+        double v0 = ds[i] * r_in[i];
+        t0[i] = v0;
+        t1[i] = ds[i] * v0;
+    }
+    spmv_fp64(n, s->rp64, s->ci64, s->val64, t1, ax);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+    for (int i = 0; i < n; ++i) {
+        double x1 = t0[i] - ds[i] * ax[i];
+        t1[i] = x1;
+        z_out[i] = c0 * t0[i] + c1 * x1;
+    }
+    for (int k = 2; k <= 10; ++k) {
+        const double ck = k_sos_m10_c[k];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+        for (int i = 0; i < n; ++i) ax[i] = ds[i] * t1[i];
+        spmv_fp64(n, s->rp64, s->ci64, s->val64, ax, s->Ap64);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+        for (int i = 0; i < n; ++i) {
+            double opx = t1[i] - ds[i] * s->Ap64[i];
+            double tn = 2.0 * opx - t0[i];
+            z_out[i] += ck * tn;
+            t0[i] = t1[i];
+            t1[i] = tn;
+        }
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+    for (int i = 0; i < n; ++i) z_out[i] *= ds[i];
+}
+
+/* Forward declaration for distributed SpMV defined later in this file */
+static void spmv_dist_fp64(
+    CpuGeomSlot *s,
+    const double * __restrict__ x_loc,
+    double * __restrict__ y_loc,
+    fds_geom_halo_start_fn halo_start,
+    fds_geom_halo_wait_fn halo_wait);
+
+/* Apply l1-guarded SoS degree-10 Chebyshev preconditioner distributedly (halo-only, 0 Allreduces) */
+static void apply_poly_m10_dist(
+    CpuGeomSlot *s, const double *r_in, double *z_out,
+    fds_geom_halo_start_fn halo_start, fds_geom_halo_wait_fn halo_wait)
+{
+    const int n = s->n;
+    const double * __restrict__ ds = s->dinv_sqrt_l1;
+    double * __restrict__ t0 = s->poly_t0;
+    double * __restrict__ t1 = s->poly_t1;
+    double * __restrict__ ax = s->poly_ax;
+    const double c0 = k_sos_m10_c[0];
+    const double c1 = k_sos_m10_c[1];
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+    for (int i = 0; i < n; ++i) {
+        double v0 = ds[i] * r_in[i];
+        t0[i] = v0;
+        ax[i] = ds[i] * v0;
+    }
+    spmv_dist_fp64(s, ax, s->Ap64, halo_start, halo_wait);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+    for (int i = 0; i < n; ++i) {
+        double x1 = t0[i] - ds[i] * s->Ap64[i];
+        t1[i] = x1;
+        z_out[i] = c0 * t0[i] + c1 * x1;
+    }
+    for (int k = 2; k <= 10; ++k) {
+        const double ck = k_sos_m10_c[k];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+        for (int i = 0; i < n; ++i) ax[i] = ds[i] * t1[i];
+        spmv_dist_fp64(s, ax, s->Ap64, halo_start, halo_wait);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+        for (int i = 0; i < n; ++i) {
+            double opx = t1[i] - ds[i] * s->Ap64[i];
+            double tn = 2.0 * opx - t0[i];
+            z_out[i] += ck * tn;
+            t0[i] = t1[i];
+            t1[i] = tn;
+        }
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (n >= OMP_MIN_N_VEC)
+#endif
+    for (int i = 0; i < n; ++i) z_out[i] *= ds[i];
+}
+
 int fds_cpu_geom_pres_solve(int slot_id, int n, const double *rhs_in, double *x_out) {
     if (fds_cpu_geom_get_solver_mode() == CPU_GEOM_SOLVER_OFF) return 0;
 
@@ -3055,7 +3215,9 @@ int fds_cpu_geom_pres_solve(int slot_id, int n, const double *rhs_in, double *x_
     while (r_norm > target && it < max_it) {
         /* 1. Preconditioner: z = M^{-1} r */
         double tp0 = now_sec();
-        if (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG && s->has_fft_pc) {
+        if (s->active_mode == CPU_GEOM_SOLVER_POLY_PCG) {
+            apply_poly_m10_cpu(s, s->r64, s->z64);
+        } else if (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG && s->has_fft_pc) {
             apply_fft_schwarz_cpu(s, s->r64, s->z64);
         } else {
             apply_amg_precond_cpu(s, s->r64, s->z64, r_norm);
@@ -3209,11 +3371,11 @@ int fds_cpu_geom_pres_solve(int slot_id, int n, const double *rhs_in, double *x_
         double *p_cg = s->p_hist[0];
         double *z_cg = s->z64;
         double *Ap_cg = s->Ap64;
-        for (int i = 0; i < n; ++i) z_cg[i] = s->r64[i] * s->dinv64[i];
+        apply_poly_m10_cpu(s, s->r64, z_cg);
         if (s->is_singular) project_zero_mean(s, z_cg);
         memcpy(p_cg, z_cg, (size_t)n * sizeof(double));
         double rz = dot_fp64(n, s->r64, z_cg);
-        int rescue_max = (2 * n < 2000) ? (2 * n) : 2000;
+        int rescue_max = (2 * n < 600) ? (2 * n) : 600;
         if (rescue_max < 200) rescue_max = 200;
 
         for (int rit = 0; rit < rescue_max && r_norm > target && isfinite(rz) && rz > 1.0e-300; ++rit) {
@@ -3226,7 +3388,7 @@ int fds_cpu_geom_pres_solve(int slot_id, int n, const double *rhs_in, double *x_
             r_norm = nrm2_fp64(n, s->r64);
             it++;
             if (r_norm <= target) break;
-            for (int i = 0; i < n; ++i) z_cg[i] = s->r64[i] * s->dinv64[i];
+            apply_poly_m10_cpu(s, s->r64, z_cg);
             if (s->is_singular) project_zero_mean(s, z_cg);
             double rz_new = dot_fp64(n, s->r64, z_cg);
             if (!isfinite(rz_new) || rz_new <= 1.0e-300) break;
@@ -3731,6 +3893,10 @@ int fds_cpu_geom_pres_dist_setup(
     s->val64 = A0.val;
     s->diag_pos64 = diag_pos0;
     s->dinv64 = (double *)malloc((size_t)n_loc * sizeof(double));
+    s->dinv_sqrt_l1 = (double *)malloc((size_t)n_loc * sizeof(double));
+    s->poly_t0 = (double *)malloc((size_t)n_loc * sizeof(double));
+    s->poly_t1 = (double *)malloc((size_t)n_loc * sizeof(double));
+    s->poly_ax = (double *)malloc((size_t)n_loc * sizeof(double));
     s->active_rows = act_tmp;
     s->n_active = n_act;
 
@@ -3741,7 +3907,8 @@ int fds_cpu_geom_pres_dist_setup(
     s->Ap64    = (double *)calloc((size_t)n_loc, sizeof(double));
     s->dist_r1 = (double *)calloc((size_t)n_loc, sizeof(double));
     s->dist_w  = (double *)calloc((size_t)n_loc, sizeof(double));
-    int alloc_ok = (s->dinv64 && s->x_prev && s->rhs64 && s->r64 && s->z64 && s->Ap64 && s->dist_r1 && s->dist_w);
+    int alloc_ok = (s->dinv64 && s->dinv_sqrt_l1 && s->poly_t0 && s->poly_t1 && s->poly_ax &&
+                    s->x_prev && s->rhs64 && s->r64 && s->z64 && s->Ap64 && s->dist_r1 && s->dist_w);
     for (int k = 0; k < FPCG_TRUNC_M; ++k) {
         s->p_hist[k]  = (double *)calloc((size_t)n_loc, sizeof(double));
         s->Ap_hist[k] = (double *)calloc((size_t)n_loc, sizeof(double));
@@ -3752,7 +3919,17 @@ int fds_cpu_geom_pres_dist_setup(
         return 0;
     }
     for (int i = 0; i < n_loc; ++i) {
-        s->dinv64[i] = 1.0 / s->val64[s->diag_pos64[i]];
+        double d_ii = s->val64[s->diag_pos64[i]];
+        s->dinv64[i] = 1.0 / d_ii;
+        double off_abs = 0.0;
+        for (int k = s->rp64[i]; k < s->rp64[i + 1]; ++k) {
+            if (s->ci64[k] != i) off_abs += fabs(s->val64[k]);
+        }
+        for (int k = s->offd_rp[i]; k < s->offd_rp[i + 1]; ++k) {
+            off_abs += fabs(s->offd_val[k]);
+        }
+        double d_guard = fmax(d_ii + k_sos_m10_omega * off_abs, 0.5 * (d_ii + off_abs));
+        s->dinv_sqrt_l1[i] = (d_guard > 1.0e-30) ? (1.0 / sqrt(d_guard)) : 1.0;
     }
 
     HostCSR A0_view;
@@ -3788,7 +3965,10 @@ int fds_cpu_geom_pres_dist_setup(
     s->dist_all_fft = 0;
     s->dist_flags_synced = 0;
 
-    if (req_mode == CPU_GEOM_SOLVER_FFT_PCG) {
+    if (req_mode == CPU_GEOM_SOLVER_POLY_PCG) {
+        s->active_mode = CPU_GEOM_SOLVER_POLY_PCG;
+        built = 1;
+    } else if (req_mode == CPU_GEOM_SOLVER_FFT_PCG) {
         if (setup_fft_schwarz(s, &A0_view, fft_slot, ibar, jbar, kbar,
                               dxi, dyi, dzi, lbc_use, mbc_use, nbc_use,
                               hx_in, hy_in, hz_in, row_ijk_in)) {
@@ -3944,8 +4124,15 @@ static void spmv_dist_fp64(
 static void apply_local_diag_precond(CpuGeomSlot *s, const double *r_in, double *z_out, double r_norm) {
     if (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG && s->has_fft_pc) {
         apply_fft_schwarz_cpu(s, r_in, z_out);
-    } else {
+    } else if (s->n_levels > 0 && s->lvl[0].n > 0 && s->lvl[0].scale_a > 0.0f &&
+               s->lvl[0].b && s->lvl[0].x) {
         apply_amg_precond_cpu(s, r_in, z_out, r_norm);
+    } else {
+        const int n_fb = s->n;
+        const double * __restrict__ dinv = s->dinv64;
+        for (int i = 0; i < n_fb; ++i) {
+            z_out[i] = dinv ? (dinv[i] * r_in[i]) : r_in[i];
+        }
     }
 }
 
@@ -4147,7 +4334,8 @@ int fds_cpu_geom_pres_dist_solve(
     if (!s->dist_flags_synced) {
         double sync_f[2] = {
             (double)s->dist_any_floating,
-            (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG && s->has_fft_pc) ? 0.0 : 1.0
+            (s->active_mode == CPU_GEOM_SOLVER_FFT_PCG && s->has_fft_pc) ? 0.0 :
+            ((s->active_mode == CPU_GEOM_SOLVER_POLY_PCG) ? 0.0 : 1.0)
         };
         allreduce_sum(slot_id, 2, sync_f);
         s->dist_any_floating = (sync_f[0] > 0.5) ? 1 : 0;
@@ -4215,7 +4403,11 @@ int fds_cpu_geom_pres_dist_solve(
         double * __restrict__ r64   = s->r64;
 
         double tp0 = now_sec();
-        apply_dist_precond_cpu(s, r64, z_cg, r_norm, halo_start, halo_wait, allreduce_sum);
+        if (s->active_mode == CPU_GEOM_SOLVER_POLY_PCG) {
+            apply_poly_m10_dist(s, r64, z_cg, halo_start, halo_wait);
+        } else {
+            apply_dist_precond_cpu(s, r64, z_cg, r_norm, halo_start, halo_wait, allreduce_sum);
+        }
         if (s->is_singular) project_zero_mean_dist(s, z_cg, allreduce_sum);
         t_pre_acc += (now_sec() - tp0);
 
@@ -4264,7 +4456,11 @@ int fds_cpu_geom_pres_dist_solve(
                 }
 
                 double tp1 = now_sec();
-                apply_dist_precond_cpu(s, r64, z_cg, r_norm, halo_start, halo_wait, allreduce_sum);
+                if (s->active_mode == CPU_GEOM_SOLVER_POLY_PCG) {
+                    apply_poly_m10_dist(s, r64, z_cg, halo_start, halo_wait);
+                } else {
+                    apply_dist_precond_cpu(s, r64, z_cg, r_norm, halo_start, halo_wait, allreduce_sum);
+                }
                 if (s->is_singular) project_zero_mean_dist(s, z_cg, allreduce_sum);
                 t_pre_acc += (now_sec() - tp1);
 
@@ -4303,7 +4499,11 @@ int fds_cpu_geom_pres_dist_solve(
     while (r_norm > target && it < max_it) {
         /* 1. Preconditioner: z = M^{-1} r */
         double tp0 = now_sec();
-        apply_dist_precond_cpu(s, s->r64, s->z64, r_norm, halo_start, halo_wait, allreduce_sum);
+        if (s->active_mode == CPU_GEOM_SOLVER_POLY_PCG) {
+            apply_poly_m10_dist(s, s->r64, s->z64, halo_start, halo_wait);
+        } else {
+            apply_dist_precond_cpu(s, s->r64, s->z64, r_norm, halo_start, halo_wait, allreduce_sum);
+        }
         if (s->is_singular) project_zero_mean_dist(s, s->z64, allreduce_sum);
         t_pre_acc += (now_sec() - tp0);
 
@@ -4431,12 +4631,12 @@ int fds_cpu_geom_pres_dist_solve(
         double *p_cg = s->p_hist[0];
         double *z_cg = s->z64;
         double *Ap_cg = s->Ap64;
-        for (int i = 0; i < n; ++i) z_cg[i] = s->r64[i] * s->dinv64[i];
+        apply_poly_m10_dist(s, s->r64, z_cg, halo_start, halo_wait);
         if (s->is_singular) project_zero_mean_dist(s, z_cg, allreduce_sum);
         memcpy(p_cg, z_cg, (size_t)n * sizeof(double));
         double rz = dot_fp64(n, s->r64, z_cg);
         allreduce_sum(slot_id, 1, &rz);
-        int rescue_max = (2 * s->dist_n_glob < 2000) ? (2 * s->dist_n_glob) : 2000;
+        int rescue_max = (2 * s->dist_n_glob < 600) ? (2 * s->dist_n_glob) : 600;
         if (rescue_max < 200) rescue_max = 200;
 
         for (int rit = 0; rit < rescue_max && r_norm > target && isfinite(rz) && rz > 1.0e-300; ++rit) {
@@ -4456,7 +4656,7 @@ int fds_cpu_geom_pres_dist_solve(
             r_norm = sqrt(rn2);
             it++;
             if (r_norm <= target) break;
-            for (int i = 0; i < n; ++i) z_cg[i] = s->r64[i] * s->dinv64[i];
+            apply_poly_m10_dist(s, s->r64, z_cg, halo_start, halo_wait);
             if (s->is_singular) project_zero_mean_dist(s, z_cg, allreduce_sum);
             double rz_new = dot_fp64(n, s->r64, z_cg);
             allreduce_sum(slot_id, 1, &rz_new);

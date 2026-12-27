@@ -29,6 +29,16 @@
 #define GEOM_SOLVER_METAL_AMG   1
 #define GEOM_SOLVER_METAL_GMG   2
 #define GEOM_SOLVER_METAL_FFT   3
+#define GEOM_SOLVER_METAL_POLY  4
+
+// Verified Fejer-Riesz SoS Chebyshev constants (normalized max(|c_k|)==1)
+static const double k_metal_sos_m2_omega = 0.33172088319351223;
+static const double k_metal_sos_m10_omega = 0.31206173036872459;
+static const double k_metal_sos_m10_c[11] = {
+     5.34190880594031747e-01, -1.00000000000000000e+00,  9.09705359673277036e-01, -7.25839713565304190e-01,
+     5.57841443480198151e-01, -3.69129452363039789e-01,  2.34372844643131018e-01, -1.20579169453032722e-01,
+     6.00760602631167026e-02, -1.96830135164013757e-02,  6.87677429724760890e-03
+};
 
 #define MAX_MG_LEVELS           12
 #define COARSE_MAX_N            256
@@ -68,6 +78,9 @@ static void resolve_geom_env_once(void) {
             } else if (strcasecmp(s, "metal_fft_pcg") == 0 || strcasecmp(s, "fft_pcg") == 0 ||
                        strcasecmp(s, "fft") == 0 || strcmp(s, "3") == 0) {
                 g_geom_solver_mode = GEOM_SOLVER_METAL_FFT;
+            } else if (strcasecmp(s, "metal_poly_pcg") == 0 || strcasecmp(s, "poly_pcg") == 0 ||
+                       strcasecmp(s, "poly") == 0 || strcmp(s, "4") == 0) {
+                g_geom_solver_mode = GEOM_SOLVER_METAL_POLY;
             }
         }
         const char *hf = getenv("FDS_METAL_HYBRID_FFT");
@@ -329,6 +342,77 @@ static NSString *const kGeomPresShaderSrc = @
 "    if (i < p.n) v[i] = 0.0f;\n"
 "}\n"
 "\n"
+"// ========================================================================\n"
+"// Strategy 4 (metal_poly_pcg): l1-guarded SoS 3-term Chebyshev kernels\n"
+"// ========================================================================\n"
+"\n"
+"kernel void poly_cheb_init(\n"
+"    device const float *ds   [[buffer(0)]],\n"
+"    device const float *r_in [[buffer(1)]],\n"
+"    device float       *t0   [[buffer(2)]],\n"
+"    device float       *w    [[buffer(3)]],\n"
+"    constant CsrParams &p    [[buffer(4)]],\n"
+"    uint i [[thread_position_in_grid]])\n"
+"{\n"
+"    if (i >= p.n) return;\n"
+"    float v0 = ds[i] * r_in[i];\n"
+"    t0[i] = v0;\n"
+"    w[i]  = ds[i] * v0;\n"
+"}\n"
+"\n"
+"kernel void poly_cheb_step1(\n"
+"    device const int   *rp   [[buffer(0)]],\n"
+"    device const int   *ci   [[buffer(1)]],\n"
+"    device const float *val  [[buffer(2)]],\n"
+"    device const float *ds   [[buffer(3)]],\n"
+"    device const float *t0   [[buffer(4)]],\n"
+"    device const float *w    [[buffer(5)]],\n"
+"    device float       *t1   [[buffer(6)]],\n"
+"    device float       *acc  [[buffer(7)]],\n"
+"    constant CsrParams &p    [[buffer(8)]],\n"
+"    uint i [[thread_position_in_grid]])\n"
+"{\n"
+"    if (i >= p.n) return;\n"
+"    float ax = 0.0f;\n"
+"    for (int k = rp[i]; k < rp[i + 1]; ++k) ax = fma(val[k], w[ci[k]], ax);\n"
+"    float v1 = t0[i] - ds[i] * ax;\n"
+"    t1[i] = v1;\n"
+"    acc[i] = fma(p.c1, t0[i], p.c2 * v1);\n"
+"}\n"
+"\n"
+"kernel void poly_cheb_scale(\n"
+"    device const float *ds   [[buffer(0)]],\n"
+"    device const float *vin  [[buffer(1)]],\n"
+"    device float       *vout [[buffer(2)]],\n"
+"    constant CsrParams &p    [[buffer(3)]],\n"
+"    uint i [[thread_position_in_grid]])\n"
+"{\n"
+"    if (i >= p.n) return;\n"
+"    vout[i] = ds[i] * vin[i];\n"
+"}\n"
+"\n"
+"kernel void poly_cheb_stepk(\n"
+"    device const int   *rp    [[buffer(0)]],\n"
+"    device const int   *ci    [[buffer(1)]],\n"
+"    device const float *val   [[buffer(2)]],\n"
+"    device const float *ds    [[buffer(3)]],\n"
+"    device const float *tprev [[buffer(4)]],\n"
+"    device const float *tcurr [[buffer(5)]],\n"
+"    device const float *w     [[buffer(6)]],\n"
+"    device float       *tnext [[buffer(7)]],\n"
+"    device float       *acc   [[buffer(8)]],\n"
+"    constant CsrParams &p     [[buffer(9)]],\n"
+"    uint i [[thread_position_in_grid]])\n"
+"{\n"
+"    if (i >= p.n) return;\n"
+"    float ax = 0.0f;\n"
+"    for (int k = rp[i]; k < rp[i + 1]; ++k) ax = fma(val[k], w[ci[k]], ax);\n"
+"    float opx = tcurr[i] - ds[i] * ax;\n"
+"    float vn  = fma(2.0f, opx, -tprev[i]);\n"
+"    tnext[i] = vn;\n"
+"    acc[i] = fma(p.c1, vn, acc[i]);\n"
+"}\n"
+"\n"
 "// Matrix-free 3D Red-Black Gauss-Seidel on regular structured cells (0 irregular reads!)\n"
 "// Stencil layout: 7 planes of size gtot = (nx+2)*(ny+2)*(nz+2): dinv, axm, axp, aym, ayp, azm, azp\n"
 "kernel void gmg_rb_smooth_3d(\n"
@@ -399,6 +483,10 @@ static id<MTLComputePipelineState> g_pso_csr_res = nil;
 static id<MTLComputePipelineState> g_pso_cheb0_zero = nil;
 static id<MTLComputePipelineState> g_pso_cheb0_nz = nil;
 static id<MTLComputePipelineState> g_pso_cheb_k = nil;
+static id<MTLComputePipelineState> g_pso_poly_init = nil;
+static id<MTLComputePipelineState> g_pso_poly_step1 = nil;
+static id<MTLComputePipelineState> g_pso_poly_scale = nil;
+static id<MTLComputePipelineState> g_pso_poly_stepk = nil;
 static id<MTLComputePipelineState> g_pso_prolong_add = nil;
 static id<MTLComputePipelineState> g_pso_coarse_chol = nil;
 static id<MTLComputePipelineState> g_pso_row_to_grid = nil;
@@ -439,6 +527,10 @@ static int ensure_gp_metal_ready(void) {
             MK_PSO(g_pso_cheb0_zero,  "cheb_step0_zero");
             MK_PSO(g_pso_cheb0_nz,    "cheb_step0_nz");
             MK_PSO(g_pso_cheb_k,      "cheb_step_k");
+            MK_PSO(g_pso_poly_init,   "poly_cheb_init");
+            MK_PSO(g_pso_poly_step1,  "poly_cheb_step1");
+            MK_PSO(g_pso_poly_scale,  "poly_cheb_scale");
+            MK_PSO(g_pso_poly_stepk,  "poly_cheb_stepk");
             MK_PSO(g_pso_prolong_add, "csr_prolong_add");
             MK_PSO(g_pso_coarse_chol, "coarse_chol_solve");
             MK_PSO(g_pso_row_to_grid, "gmg_row_to_grid");
@@ -958,6 +1050,7 @@ typedef struct {
     int *ci;    id<MTLBuffer> buf_ci;
     float *val; id<MTLBuffer> buf_val;
     float *dinv; id<MTLBuffer> buf_dinv;
+    float *dinv_sqrt_l1; id<MTLBuffer> buf_dinv_sqrt_l1;
 
     // Prolongator P_l (n x n_c) and Restrictor R_l = P_l^T (n_c x n)
     int n_c;
@@ -1063,6 +1156,7 @@ static void free_mg_level(MGLevelGPU *L) {
     free_shared_buf(L->ci, &L->buf_ci);
     free_shared_buf(L->val, &L->buf_val);
     free_shared_buf(L->dinv, &L->buf_dinv);
+    free_shared_buf(L->dinv_sqrt_l1, &L->buf_dinv_sqrt_l1);
     free_shared_buf(L->p_rp, &L->buf_p_rp);
     free_shared_buf(L->p_ci, &L->buf_p_ci);
     free_shared_buf(L->p_v, &L->buf_p_v);
@@ -1085,6 +1179,7 @@ static void free_geom_slot(GeomPresSlot *s) {
     if (g_geom_stats && s->solve_calls > 0) {
         const char *mname = (s->solver_mode == GEOM_SOLVER_METAL_AMG) ? "metal_amg"
                           : (s->solver_mode == GEOM_SOLVER_METAL_GMG) ? "metal_gmg"
+                          : (s->solver_mode == GEOM_SOLVER_METAL_POLY) ? "metal_poly_pcg"
                           : "metal_fft_pcg";
         fprintf(stderr,
                 " [METAL_GEOM_PRES slot=%d %s %s n=%d] setup=%.1fms calls=%ld avg_it=%.2f solve=%.3fs (precond=%.3fs spmv=%.3fs, %.3fms/call) max_res=%.2e\n",
@@ -1158,6 +1253,7 @@ static int upload_mg_level(id<MTLDevice> dev, MGLevelGPU *G, const HostCSR *A,
     G->ci   = (int *)alloc_metal_buf(dev, (size_t)(A->nnz > 0 ? A->nnz : 1) * sizeof(int), &G->buf_ci);
     G->val  = (float *)alloc_metal_buf(dev, (size_t)(A->nnz > 0 ? A->nnz : 1) * sizeof(float), &G->buf_val);
     G->dinv = (float *)alloc_metal_buf(dev, (size_t)n * sizeof(float), &G->buf_dinv);
+    G->dinv_sqrt_l1 = (float *)alloc_metal_buf(dev, (size_t)n * sizeof(float), &G->buf_dinv_sqrt_l1);
 
     G->b  = (float *)alloc_metal_buf(dev, (size_t)n * sizeof(float), &G->buf_b);
     G->x  = (float *)alloc_metal_buf(dev, (size_t)n * sizeof(float), &G->buf_x);
@@ -1170,7 +1266,17 @@ static int upload_mg_level(id<MTLDevice> dev, MGLevelGPU *G, const HostCSR *A,
         memcpy(G->ci, A->col_idx, (size_t)A->nnz * sizeof(int));
         for (int k = 0; k < A->nnz; ++k) G->val[k] = (float)(A->val[k] * inv_scale);
     }
-    for (int i = 0; i < n; ++i) G->dinv[i] = (float)(dinv[i] * avg_d);
+    for (int i = 0; i < n; ++i) {
+        G->dinv[i] = (float)(dinv[i] * avg_d);
+        double d_ii = 0.0, off_abs = 0.0;
+        for (int k = A->row_ptr[i]; k < A->row_ptr[i + 1]; ++k) {
+            if (A->col_idx[k] == i) d_ii += A->val[k];
+            else off_abs += fabs(A->val[k]);
+        }
+        double om = (lam_max < 0.0) ? k_metal_sos_m10_omega : k_metal_sos_m2_omega;
+        double d_guard = fmax((d_ii + om * off_abs) * inv_scale, 0.5 * (d_ii + off_abs) * inv_scale);
+        G->dinv_sqrt_l1[i] = (d_guard > 1.0e-30) ? (float)(1.0 / sqrt(d_guard)) : 1.0f;
+    }
 
     if (P && R) {
         G->n_c = P->m;
@@ -1462,7 +1568,12 @@ int fds_apple_geom_pres_setup(
         memcpy(A_cur.col_idx, s->ci64, (size_t)nnz * sizeof(int));
         memcpy(A_cur.val,     s->val64, (size_t)nnz * sizeof(double));
 
-        if (eff_mode == GEOM_SOLVER_METAL_FFT) {
+        if (eff_mode == GEOM_SOLVER_METAL_POLY) {
+            // Parameter-free SoS degree-10 Chebyshev PCG (0 power iters, 1 single command buffer per outer step!)
+            upload_mg_level(dev, &s->lvl[0], &A_cur, s->dinv64, -1.0, shared_scale, NULL, NULL, 0);
+            s->n_levels = 1;
+            host_csr_free(&A_cur);
+        } else if (eff_mode == GEOM_SOLVER_METAL_FFT) {
             // Strategy 4: Level-0 Chebyshev smoother on Metal + Fishpak spectral preconditioner
             double lam0 = estimate_lambda_max(&A_cur, s->dinv64);
             upload_mg_level(dev, &s->lvl[0], &A_cur, s->dinv64, lam0, shared_scale, NULL, NULL, 0);
@@ -1597,6 +1708,7 @@ int fds_apple_geom_pres_setup(
             for (int l = 0; l < s->n_levels; ++l) {
                 MGLevelGPU *L = &s->lvl[l];
                 ADD_RB(L->buf_rp);   ADD_RB(L->buf_ci);   ADD_RB(L->buf_val);  ADD_RB(L->buf_dinv);
+                ADD_RB(L->buf_dinv_sqrt_l1);
                 ADD_RB(L->buf_p_rp); ADD_RB(L->buf_p_ci); ADD_RB(L->buf_p_v);
                 ADD_RB(L->buf_r_rp); ADD_RB(L->buf_r_ci); ADD_RB(L->buf_r_v);
                 ADD_RB(L->buf_b);    ADD_RB(L->buf_x);    ADD_RB(L->buf_x2);   ADD_RB(L->buf_d);
@@ -1618,6 +1730,7 @@ int fds_apple_geom_pres_setup(
     if (g_geom_stats) {
         const char *mname = (s->solver_mode == GEOM_SOLVER_METAL_AMG) ? "metal_amg"
                           : (s->solver_mode == GEOM_SOLVER_METAL_GMG) ? "metal_gmg"
+                          : (s->solver_mode == GEOM_SOLVER_METAL_POLY) ? "metal_poly_pcg"
                           : "metal_fft_pcg";
         long tot_nnz_mg = 0;
         for (int l = 0; l < s->n_levels; ++l) tot_nnz_mg += s->lvl[l].nnz;
@@ -2642,6 +2755,118 @@ static void spmv_fp64_parallel(int n, const int *rp, const int *ci, const double
 // Outer Mixed-Precision FP64 Flexible PCG Solve (1e-12 Exact vs HYPRE!)
 // ============================================================================
 
+// Single-command-buffer Metal FP32 l1-guarded SoS degree-10 Chebyshev preconditioner
+static void apply_poly_m10_metal(GeomPresSlot *s, const double *r64, double *z64, double r_norm) {
+    MGLevelGPU *L0 = &s->lvl[0];
+    const int n = s->n;
+    if (n <= 0 || !L0->buf_dinv_sqrt_l1 || !isfinite(r_norm) || !(L0->scale_a > 0.0f) || !isfinite(L0->scale_a)) {
+        for (int i = 0; i < n; ++i) z64[i] = r64[i] * s->dinv64[i];
+        return;
+    }
+    const double inv_rn = (r_norm > 1.0e-300) ? (1.0 / r_norm) : 1.0;
+    for (int i = 0; i < n; ++i) L0->b[i] = (float)(r64[i] * inv_rn);
+
+    id<MTLCommandQueue> q = fds_metal_get_queue();
+    int cb_ok = 0;
+    fenv_t saved;
+    feholdexcept(&saved);
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = cb ? [cb computeCommandEncoder] : nil;
+        if (cb && enc) {
+            CsrParamsC p;
+            p.n = (uint32_t)n;
+            p.extra = 0;
+            // b = normalized r32; d = T_prev (T_0); x = T_curr (T_1); x2 = T_next; r = w (scaled); d_acc in b?
+            // Use L0->r as w, L0->x2 as T_0/T_prev, L0->x as T_1/T_curr, L0->d as acc!
+            // Ping-pong T buffers cleanly using buf_b? No, save v0 in buf_b (overwritten after init):
+            // Wait: 5 buffers available: buf_b, buf_x, buf_x2, buf_d, buf_r!
+            //   buf_x2 = t_prev, buf_x = t_curr, buf_d = acc, buf_r = w (and t_next written into buf_b, then swapped!)
+            [enc setComputePipelineState:g_pso_poly_init];
+            [enc setBuffer:L0->buf_dinv_sqrt_l1 offset:0 atIndex:0];
+            [enc setBuffer:L0->buf_b            offset:0 atIndex:1];
+            [enc setBuffer:L0->buf_x2           offset:0 atIndex:2];
+            [enc setBuffer:L0->buf_r            offset:0 atIndex:3];
+            [enc setBytes:&p length:sizeof(p) atIndex:4];
+            dispatch_1d_pso(enc, g_pso_poly_init, p.n);
+
+            p.c1 = (float)k_metal_sos_m10_c[0];
+            p.c2 = (float)k_metal_sos_m10_c[1];
+            [enc setComputePipelineState:g_pso_poly_step1];
+            [enc setBuffer:L0->buf_rp           offset:0 atIndex:0];
+            [enc setBuffer:L0->buf_ci           offset:0 atIndex:1];
+            [enc setBuffer:L0->buf_val          offset:0 atIndex:2];
+            [enc setBuffer:L0->buf_dinv_sqrt_l1 offset:0 atIndex:3];
+            [enc setBuffer:L0->buf_x2           offset:0 atIndex:4];
+            [enc setBuffer:L0->buf_r            offset:0 atIndex:5];
+            [enc setBuffer:L0->buf_x            offset:0 atIndex:6];
+            [enc setBuffer:L0->buf_d            offset:0 atIndex:7];
+            [enc setBytes:&p length:sizeof(p) atIndex:8];
+            dispatch_1d_pso(enc, g_pso_poly_step1, p.n);
+
+            id<MTLBuffer> tprev = L0->buf_x2;
+            id<MTLBuffer> tcurr = L0->buf_x;
+            id<MTLBuffer> tnext = L0->buf_b;
+            for (int k = 2; k <= 10; ++k) {
+                [enc setComputePipelineState:g_pso_poly_scale];
+                [enc setBuffer:L0->buf_dinv_sqrt_l1 offset:0 atIndex:0];
+                [enc setBuffer:tcurr                offset:0 atIndex:1];
+                [enc setBuffer:L0->buf_r            offset:0 atIndex:2];
+                [enc setBytes:&p length:sizeof(p) atIndex:3];
+                dispatch_1d_pso(enc, g_pso_poly_scale, p.n);
+
+                p.c1 = (float)k_metal_sos_m10_c[k];
+                p.c2 = 0.0f;
+                [enc setComputePipelineState:g_pso_poly_stepk];
+                [enc setBuffer:L0->buf_rp           offset:0 atIndex:0];
+                [enc setBuffer:L0->buf_ci           offset:0 atIndex:1];
+                [enc setBuffer:L0->buf_val          offset:0 atIndex:2];
+                [enc setBuffer:L0->buf_dinv_sqrt_l1 offset:0 atIndex:3];
+                [enc setBuffer:tprev                offset:0 atIndex:4];
+                [enc setBuffer:tcurr                offset:0 atIndex:5];
+                [enc setBuffer:L0->buf_r            offset:0 atIndex:6];
+                [enc setBuffer:tnext                offset:0 atIndex:7];
+                [enc setBuffer:L0->buf_d            offset:0 atIndex:8];
+                [enc setBytes:&p length:sizeof(p) atIndex:9];
+                dispatch_1d_pso(enc, g_pso_poly_stepk, p.n);
+
+                id<MTLBuffer> tmp = tprev;
+                tprev = tcurr;
+                tcurr = tnext;
+                tnext = tmp;
+            }
+            [enc setComputePipelineState:g_pso_poly_scale];
+            [enc setBuffer:L0->buf_dinv_sqrt_l1 offset:0 atIndex:0];
+            [enc setBuffer:L0->buf_d            offset:0 atIndex:1];
+            [enc setBuffer:L0->buf_x            offset:0 atIndex:2];
+            [enc setBytes:&p length:sizeof(p) atIndex:3];
+            dispatch_1d_pso(enc, g_pso_poly_scale, p.n);
+
+            [enc endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            cb_ok = fds_metal_check_cb(cb, "geom_poly_m10");
+        }
+    }
+    fesetenv(&saved);
+    if (!cb_ok) {
+        for (int i = 0; i < n; ++i) z64[i] = r64[i] * s->dinv64[i];
+        return;
+    }
+    const double out_scale = (r_norm > 1.0e-300 ? r_norm : 1.0) / (double)L0->scale_a;
+    int all_finite = isfinite(out_scale);
+    if (all_finite) {
+        for (int i = 0; i < n; ++i) {
+            double v = (double)L0->x[i] * out_scale;
+            if (!isfinite(v)) { all_finite = 0; break; }
+            z64[i] = v;
+        }
+    }
+    if (!all_finite) {
+        for (int i = 0; i < n; ++i) z64[i] = r64[i] * s->dinv64[i];
+    }
+}
+
 int fds_apple_geom_pres_solve(int slot_id, int n, const double *rhs_in, double *x_out) {
     // GPU-C15: protect g_slots lookup with g_slot_lock
     pthread_mutex_lock(&g_slot_lock);
@@ -2703,7 +2928,9 @@ int fds_apple_geom_pres_solve(int slot_id, int n, const double *rhs_in, double *
     while (r_norm > target && it < max_it) {
         // 1. Apply Metal FP32 preconditioner: z = M^{-1} r
         double tp0 = now_sec();
-        if (s->solver_mode == GEOM_SOLVER_METAL_FFT && s->has_fft_pc) {
+        if (s->solver_mode == GEOM_SOLVER_METAL_POLY) {
+            apply_poly_m10_metal(s, s->r64, s->z64, r_norm);
+        } else if (s->solver_mode == GEOM_SOLVER_METAL_FFT && s->has_fft_pc) {
             apply_fft_precond_metal(s, s->r64, s->z64, r_norm);
         } else {
             apply_mg_vcycle_metal(s, s->r64, s->z64, r_norm);
@@ -2823,6 +3050,35 @@ int fds_apple_geom_pres_solve(int slot_id, int n, const double *rhs_in, double *
     s->precond_sec += t_pre_acc;
     s->spmv_sec += t_spmv_acc;
     if (rel_res > s->max_rel_res) s->max_rel_res = rel_res;
+    return 1;
+}
+
+int fds_apple_geom_pres_get_csr_info(int slot_id, int *out_n, int *out_nnz) {
+    pthread_mutex_lock(&g_slot_lock);
+    GeomPresSlot *s = (slot_id >= 0 && slot_id < g_slot_cap) ? g_slots[slot_id] : NULL;
+    if (!s || !s->ready) {
+        pthread_mutex_unlock(&g_slot_lock);
+        if (out_n) *out_n = 0;
+        if (out_nnz) *out_nnz = 0;
+        return 0;
+    }
+    if (out_n) *out_n = s->n;
+    if (out_nnz) *out_nnz = s->nnz;
+    pthread_mutex_unlock(&g_slot_lock);
+    return 1;
+}
+
+int fds_apple_geom_pres_get_csr(int slot_id, int *rp_out, int *ci_out, double *val_out) {
+    pthread_mutex_lock(&g_slot_lock);
+    GeomPresSlot *s = (slot_id >= 0 && slot_id < g_slot_cap) ? g_slots[slot_id] : NULL;
+    if (!s || !s->ready || !rp_out || !ci_out || !val_out) {
+        pthread_mutex_unlock(&g_slot_lock);
+        return 0;
+    }
+    memcpy(rp_out, s->rp64, ((size_t)s->n + 1u) * sizeof(int));
+    memcpy(ci_out, s->ci64, (size_t)s->nnz * sizeof(int));
+    memcpy(val_out, s->val64, (size_t)s->nnz * sizeof(double));
+    pthread_mutex_unlock(&g_slot_lock);
     return 1;
 }
 
