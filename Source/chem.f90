@@ -147,12 +147,17 @@ REACTION_LOOP: DO I=1,N_REACTIONS
       IF (CVEC(YP2ZZ(RN%N_S_INDEX(NS))) < MIN_SPEC(YP2ZZ(RN%N_S_INDEX(NS)))) CYCLE REACTION_LOOP
       EXPONENT = RN%N_S(NS)
       CONC = CVEC(YP2ZZ(RN%N_S_INDEX(NS)))
-      IF (EXPONENT < 1._EB) THEN
-         R_F = R_F * CONC**(EXPONENT - 1._EB)
-         R_F = R_F * CONC
-      ELSE
-          R_F = R_F * CONC**EXPONENT
-      END IF
+      IF (EXPONENT > 0._EB) THEN
+         CONC = MAX(CONC,0._EB)
+         IF (CONC > 0._EB) THEN
+            R_F = R_F * CONC**EXPONENT
+         ELSE
+            R_F = 0._EB
+         ENDIF
+      ELSEIF (EXPONENT < 0._EB) THEN
+         CONC = MAX(CONC,0._EB) + TWO_EPSILON_EB
+         R_F = R_F * CONC**EXPONENT
+      ENDIF
    ENDDO
 
    ! CALCULATE B_I BASED ON TYPE OF REACTION
@@ -451,13 +456,17 @@ REACTION_LOOP: DO I=1,N_REACTIONS
          EXPONENT = RN%N_S(NS2)
          CONC = CVEC(YP2ZZ(RN%N_S_INDEX(NS2)))
          IF (NS2 == NS1) THEN
-            CONC_EXP = CONC_EXP * MERGE((CONC+TWO_EPSILON_EB)**(EXPONENT - 1._EB), CONC**(EXPONENT - 1._EB), EXPONENT < 1._EB)
-         ELSE
             IF (EXPONENT < 1._EB) THEN
-               CONC_EXP = CONC_EXP * CONC * (CONC+TWO_EPSILON_EB)**(EXPONENT - 1._EB)
-            ELSE
-               CONC_EXP = CONC_EXP * CONC**EXPONENT
-            END IF
+               CONC_EXP = CONC_EXP * (MAX(CONC,0._EB)+TWO_EPSILON_EB)**(EXPONENT - 1._EB)
+            ELSEIF (EXPONENT > 1._EB) THEN
+               CONC_EXP = CONC_EXP * MAX(CONC,0._EB)**(EXPONENT - 1._EB)
+            ENDIF
+         ELSE
+            IF (EXPONENT > 0._EB) THEN
+               CONC_EXP = CONC_EXP * MAX(CONC,0._EB)**EXPONENT
+            ELSEIF (EXPONENT < 0._EB) THEN
+               CONC_EXP = CONC_EXP * (MAX(CONC,0._EB)+TWO_EPSILON_EB)**EXPONENT
+            ENDIF
          ENDIF
       ENDDO
 
@@ -472,12 +481,17 @@ REACTION_LOOP: DO I=1,N_REACTIONS
    DO NS=1,RN%N_SPEC
       EXPONENT = RN%N_S(NS)
       CONC = CVEC(YP2ZZ(RN%N_S_INDEX(NS)))
-      IF (EXPONENT < 1._EB) THEN
-         R_F = R_F * CONC**(EXPONENT - 1._EB)
-         R_F = R_F * CONC
-      ELSE
-          R_F = R_F * CONC**EXPONENT
-      END IF
+      IF (EXPONENT > 0._EB) THEN
+         CONC = MAX(CONC,0._EB)
+         IF (CONC > 0._EB) THEN
+            R_F = R_F * CONC**EXPONENT
+         ELSE
+            R_F = 0._EB
+         ENDIF
+      ELSEIF (EXPONENT < 0._EB) THEN
+         CONC = MAX(CONC,0._EB) + TWO_EPSILON_EB
+         R_F = R_F * CONC**EXPONENT
+      ENDIF
    ENDDO
 
    ! Add contribution of C_I
