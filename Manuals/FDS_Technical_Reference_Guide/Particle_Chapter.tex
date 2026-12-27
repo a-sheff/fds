@@ -133,6 +133,10 @@ The droplet diameters are randomly chosen from the given size distribution. The 
      \, \d D' \right. \quad ; \quad F_{\rm v}' \equiv \frac{\d F_{\rm v}}{\d D}
 \ee
 Figure~\ref{rosin} displays the Rosin-Rammler/log-normal function and the resulting cumulative number fraction.
+
+As an opt-in alternative to random stratified CDF sampling for liquid droplets following the slope-matched Chan/Sheppard hybrid distribution over the calibrated interval $\gamma \in [1.70, 3.35]$ ($\sigma\gamma \approx 1.1511$), FDS provides deterministic $K$-node Chebyshev-parametric spray quadratures (\ct{SPRAY_QUADRATURE=T} on \ct{PART}, with $K \in \{6, 8\}$ selected by \ct{N_STRATA}, default $8$).
+Log-diameters and softmax volume weights are evaluated from degree-4 Chebyshev polynomials in $\xi = (\gamma - 2.6)$ via Clenshaw recurrence, preserving positive weights summing to unity and unbiased quadrature-weighted parcel masses $\dot{m}_{\rm p}\Delta t_{\rm insert}\,(K/N_{\rm insert})\,w_k$ (exact per-step mass conservation when $N_{\rm insert}$ is a multiple of $K$, and exact per-$K$-parcel cycle conservation otherwise).
+For uniform axisymmetric cones, parcel angles are paired with a coprime base-5 Halton elevation sequence in $\cos\theta$ and a Golden-angle Kronecker azimuthal progression to eliminate discrete ring aliasing.
 \begin{figure}[t]
 \begin{center}
 \includegraphics[width=4.5in]{SCRIPT_FIGURES/particle_size_distribution}

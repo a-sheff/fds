@@ -147,6 +147,8 @@ TYPE LAGRANGIAN_PARTICLE_CLASS_TYPE
    LOGICAL :: MASSLESS_TRACER=.FALSE.                !< Flag indicating if particles are just tracers for visualization
    LOGICAL :: MASSLESS_TARGET=.FALSE.                !< Flag indicating if particles are just targets for an output quantity
    LOGICAL :: LIQUID_DROPLET=.FALSE.                 !< Flag indicating if particles are liquid droplets
+   LOGICAL :: SPRAY_QUADRATURE=.FALSE.               !< Opt-in Chebyshev parametric spray quadrature
+   LOGICAL :: SPRAY_QUADRATURE_ACTIVE=.FALSE.        !< Resolved spray quadrature eligibility flag
    LOGICAL :: SOLID_PARTICLE=.FALSE.                 !< Flag indicating if particles are solid, not liquid
    LOGICAL :: MONODISPERSE=.FALSE.                   !< Flag indicating if particle size is monodisperse
    LOGICAL :: TURBULENT_DISPERSION=.FALSE.           !< Flag indicating if subgrid-scale turbulence is applied

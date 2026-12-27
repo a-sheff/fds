@@ -351,7 +351,10 @@ CONTAINS
 SUBROUTINE INSERT_SPRAY_PARTICLES
 
 USE MEMORY_FUNCTIONS, ONLY: ALLOCATE_STORAGE
-INTEGER :: I,OI,COUNTER
+USE PART_SPRAY_QUAD, ONLY: INSERT_PARTICLES_SPRAY_QUAD
+INTEGER :: I,OI,COUNTER,QUAD_ERR,SEQ_NEXT
+LOGICAL :: USE_QUAD
+REAL(EB), ALLOCATABLE, DIMENSION(:) :: RADIUS_Q,MASS_Q,PWT_Q,THETA_Q,PHI_Q
 
 ! Loop over all devices, but look for sprinklers or nozzles. Count actuated sprinklers for output purposes.
 
@@ -429,6 +432,21 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
    ALLOCATE(LP_INDEX_LOOKUP(N_INSERT))
    LP_INDEX_LOOKUP = 0
 
+   USE_QUAD = LPC%SPRAY_QUADRATURE_ACTIVE
+   IF (USE_QUAD) THEN
+      ALLOCATE(RADIUS_Q(N_INSERT),MASS_Q(N_INSERT),PWT_Q(N_INSERT),THETA_Q(N_INSERT),PHI_Q(N_INSERT))
+      CALL INSERT_PARTICLES_SPRAY_QUAD(LPC%GAMMA,LPC%DIAMETER,D_PRES_FACTOR,LPC%DENSITY, &
+         FLOW_RATE,T-DV%T,LPC%N_STRATA,N_INSERT,DV%SPRAY_QUAD_SEQ, &
+         PY%SPRAY_ANGLE(1,1),PY%SPRAY_ANGLE(2,1),0._EB,TWOPI,DV%ROTATION, &
+         LPC%MINIMUM_DIAMETER,LPC%MAXIMUM_DIAMETER, &
+         RADIUS_Q,MASS_Q,PWT_Q,THETA_Q,PHI_Q,SEQ_NEXT,QUAD_ERR)
+      IF (QUAD_ERR==0) THEN
+         DV%SPRAY_QUAD_SEQ = SEQ_NEXT
+      ELSE
+         USE_QUAD = .FALSE.
+      ENDIF
+   ENDIF
+
    PARTICLE_INSERT_LOOP: DO I=1,N_INSERT
 
       ! Insert a single particle
@@ -480,6 +498,14 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
             ELSE
                PARTICLE_SPEED = TA%TABLE_DATA(II,5)
             ENDIF
+         ELSEIF (USE_QUAD .AND. PY%UNIFORM_AXISYMMETRIC_CONE .AND. COUNTER==0) THEN PICK_PATTERN
+            THETA_RN = THETA_Q(I)
+            PHI_RN   = PHI_Q(I)
+            IF (PY%PRESSURE_RAMP_INDEX>0) THEN
+               PARTICLE_SPEED = PY%V_FACTOR(1)*SQRT(PIPE_PRESSURE)
+            ELSE
+               PARTICLE_SPEED = PY%PARTICLE_VELOCITY
+            ENDIF
          ELSE PICK_PATTERN ! Use conical spray
             CALL RANDOM_CHOICE(PY%SPRAY_LON_CDF(:),PY%SPRAY_LON,NDC2,PHI_RN)
             ILAT=MINLOC(ABS(PY%SPRAY_LON-PHI_RN),1)-1
@@ -491,7 +517,9 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
             ENDIF
          ENDIF PICK_PATTERN
 
-         PHI_RN = PHI_RN + DV%ROTATION  ! Adjust for rotation of head by rotating about z-axis
+         IF (.NOT.(USE_QUAD .AND. PY%UNIFORM_AXISYMMETRIC_CONE .AND. COUNTER==0)) THEN
+            PHI_RN = PHI_RN + DV%ROTATION  ! Adjust for rotation of head by rotating about z-axis
+         ENDIF
 
          !  Adjust for tilt of sprinkler pipe
 
@@ -596,9 +624,13 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
 
       CALL INITIALIZE_SINGLE_PARTICLE
 
-      ! Adjust particle size to account for pressure dependence of nozzle
+      ! Apply parametric Chebyshev spray quadrature or adjust particle size for nozzle pressure
 
-      IF (LPC%LIQUID_DROPLET) THEN
+      IF (USE_QUAD) THEN
+         LP%RADIUS = RADIUS_Q(I)
+         LP%MASS   = MASS_Q(I)
+         LP%PWT    = PWT_Q(I)
+      ELSEIF (LPC%LIQUID_DROPLET) THEN
          LP%RADIUS = LP%RADIUS*D_PRES_FACTOR
          LP%MASS   = LP%MASS*D_PRES_FACTOR**3
       ENDIF
@@ -612,7 +644,7 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
 
    ! Compute weighting factor for the PARTICLEs just inserted
 
-   IF (DROP_SUM > 0) THEN
+   IF (DROP_SUM > 0 .AND. .NOT.USE_QUAD) THEN
       IF (LPC%LIQUID_DROPLET) THEN
          PWT0 = LPC%N_STRATA*FLOW_RATE/(LPC%DENSITY*LPC%MEAN_DROPLET_VOLUME*REAL(PY%PARTICLES_PER_SECOND,EB))/D_PRES_FACTOR**3
       ELSE
@@ -624,6 +656,7 @@ SPRINKLER_INSERT_LOOP: DO KS=1,N_DEVC
       ENDDO
    ENDIF
 
+   IF (ALLOCATED(RADIUS_Q)) DEALLOCATE(RADIUS_Q,MASS_Q,PWT_Q,THETA_Q,PHI_Q)
    DEALLOCATE(LP_INDEX_LOOKUP)
 
    ! Indicate that PARTICLEs from this device have been inserted at this time T

@@ -27,6 +27,7 @@ add_executable(fds
     Source/vers.f90
     Source/main.f90
     Source/prec.f90
+    Source/part_spray_quad.f90
     Source/cons.f90
     Source/chem.f90
     Source/prop.f90

@@ -6990,6 +6990,23 @@ The final temperature, $T_{\rm f}=931.4$~K or 658.3~\unit{\degreeCelsius}, as sh
 
 \clearpage
 
+\section{Parametric Chebyshev Spray Quadrature}
+\label{spray_quadrature_smd}
+
+This case verifies opt-in deterministic 8-node Chebyshev-parametric spray quadrature (\ct{SPRAY_QUADRATURE=T}, \ct{N_STRATA=8}) for liquid water droplets following the Chan/Sheppard hybrid log-normal/Rosin-Rammler distribution ($D_{\rm v,0.5} = 500$~\unit{\micro m}, $\gamma = 2.4$).
+With a constant nozzle mass flow rate of $\dot{m} = 0.5$~kg/s (320 parcels/s, yielding 16 parcels $= 2 \times 8$ per 0.05~s step) activated at $t = 0.05$~s in saturated ambient air (100\,\% relative humidity, zero evaporation), exact mass conservation requires $M(t) = 0.5\,(t - 0.05)$~kg for $t \ge 0.05$~s, and the analytical Sauter mean diameter is $D_{32} = D_{\rm v,0.5}/\mu_{-1}(2.4) = 438.6$~\unit{\micro m}.
+Figure~\ref{fig:spray_quadrature_smd} compares the predicted total airborne droplet mass and PDPA Sauter mean diameter against their exact analytical values.
+
+\begin{figure}[ht]
+\centering
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/spray_quadrature_smd} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/spray_quadrature_d32}
+\end{tabular*}
+\caption[Mass conservation and SMD for \ct{spray_quadrature_smd}]{Volume-integrated liquid water mass (left) and PDPA Sauter mean diameter $D_{32}$ (right) using \ct{SPRAY_QUADRATURE=T} (\ct{N_STRATA=8}) compared with exact analytical values.}
+\label{fig:spray_quadrature_smd}
+\end{figure}
+
 \section{Water Droplet Evaporation}
 \label{water_evaporation}
 
