@@ -228,7 +228,7 @@ SPEC_LOOP: DO N = 1, N_AGGLOMERATION_SPECIES
          PHI_B_FAC(N,I,II)= 4._EB*PI*K_BOLTZMANN*(PARTICLE_RADIUS(N,I)+PARTICLE_RADIUS(N,II))
          !Check what Re and r are for PHI_I and _S
          PHI_S_FAC(N,I,II) = E_PK*(PARTICLE_RADIUS(N,I)+PARTICLE_RADIUS(N,II))**3*SQRT(8._EB*PI/15._EB)
-         PHI_I_FAC(N,I,II) = E_PK*(PARTICLE_RADIUS(N,I)+PARTICLE_RADIUS(N,II))**2*(512._EB*PI**3/15._EB)**0.25_EB
+         PHI_I_FAC(N,I,II) = E_PK*(PARTICLE_RADIUS(N,I)+PARTICLE_RADIUS(N,II))**2*SQRT(SQRT(512._EB*PI**3/15._EB))
          !Check Fu1 formula*******
          FU1_FAC(N,I,II) = (PARTICLE_RADIUS(N,I)+PARTICLE_RADIUS(N,II))/K_BOLTZMANN*&
                          SQRT(8._EB*K_BOLTZMANN/PI*(1._EB/BIN_X(N,I)+1._EB/BIN_X(N,II)))
@@ -271,7 +271,8 @@ REAL(EB) :: KN,KN_FAC,N_I(MAXVAL(N_PARTICLE_BINS)),N0(MAXVAL(N_PARTICLE_BINS)),N
             N2(MAXVAL(N_PARTICLE_BINS)),N3(MAXVAL(N_PARTICLE_BINS)),DN,&
             RHO_G,TMP_G,MUG,TERMINAL(MAXVAL(N_PARTICLE_BINS)),&
             FU,MOBILITY(MAXVAL(N_PARTICLE_BINS)),ZZ_GET(1:N_TRACKED_SPECIES),AM,AMT(MAXVAL(N_PARTICLE_BINS)),&
-            PHI_B,PHI_S,PHI_G,PHI_I,PHI(MAXVAL(N_PARTICLE_BINS),MAXVAL(N_PARTICLE_BINS)),VREL,FU1,FU2,DT_SUBSTEP,DT_SUM,TOL
+            PHI_B,PHI_S,PHI_G,PHI_I,PHI(MAXVAL(N_PARTICLE_BINS),MAXVAL(N_PARTICLE_BINS)),VREL,FU1,FU2,DT_SUBSTEP,DT_SUM,TOL,&
+            X_AM,X2_AM,S_AM,SR_VISC,SR_INER
 
 CALL POINT_TO_MESH(NM)
 ZZ_GET = 0._EB
@@ -283,6 +284,7 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
       DO J=1,JBAR
          DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            N0 = 0._EB
             N0(1:NBINS)=ZZ(I,J,K,AGGLOMERATION_SMIX_INDEX(NS):AGGLOMERATION_SMIX_INDEX(NS)+NBINS-1)
             RHO_G = RHO(I,J,K)
             N0(1:NBINS) = N0(1:NBINS)*RHO_G/BIN_X(NS,1:NBINS)
@@ -326,10 +328,21 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
                MOBILITY(N) = CUNNINGHAM(KN)*MOBILITY_FAC(NS,N)/MUG
                TERMINAL(N) = MOBILITY(N)*GRAV*BIN_X(NS,N)
                AM = A_FAC(NS,N)*SQRT(TMP_G)*MOBILITY(N)
-               AMT(N) = ((PARTICLE_RADIUS(NS,N)+AM)**3-(PARTICLE_RADIUS(NS,N)**2+AM**2)**1.5_EB)/&
-                        (3._EB*PARTICLE_RADIUS(NS,N)*AM)-PARTICLE_RADIUS(NS,N)
+               X_AM = AM/PARTICLE_RADIUS(NS,N)
+               IF (X_AM <= 1._EB) THEN
+                  X2_AM  = X_AM*X_AM
+                  S_AM   = (1._EB + X2_AM)*SQRT(1._EB + X2_AM)
+                  AMT(N) = PARTICLE_RADIUS(NS,N)*(X_AM + ONTH*X2_AM - X_AM*(1._EB + X2_AM + ONTH*X2_AM*X2_AM)/(1._EB + S_AM))
+               ELSE
+                  X2_AM  = (PARTICLE_RADIUS(NS,N)/AM)**2
+                  S_AM   = (1._EB + X2_AM)*SQRT(1._EB + X2_AM)
+                  AMT(N) = PARTICLE_RADIUS(NS,N)*(X_AM + ONTH*(PARTICLE_RADIUS(NS,N)/AM) - &
+                           (1._EB + X2_AM + ONTH*X2_AM*X2_AM)/(1._EB + S_AM))
+               ENDIF
             ENDDO
             PHI = 0._EB
+            SR_VISC = SQRT(MAX(0._EB,RHO_G/MUG*DISSIPATION_RATE))
+            SR_INER = SQRT(MAX(0._EB,SR_VISC*DISSIPATION_RATE))
 
             DO N=1,N_PARTICLE_BINS(NS)
                DO NN=1,N_PARTICLE_BINS(NS)
@@ -341,11 +354,11 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
                   PHI_B = PHI_B_FAC(NS,N,NN)*(MOBILITY(N)+MOBILITY(NN))*FU*TMP_G
                   VREL = ABS(TERMINAL(N)-TERMINAL(NN))
                   PHI_G = PHI_G_FAC(NS,N,NN)*VREL
-                  PHI_S = PHI_S_FAC(NS,N,NN)*SQRT(RHO_G/MUG*DISSIPATION_RATE)
+                  PHI_S = PHI_S_FAC(NS,N,NN)*SR_VISC
                   IF (GRAV <= TWENTY_EPSILON_EB) THEN
-                     PHI_I = 0
+                     PHI_I = 0._EB
                   ELSE
-                     PHI_I = PHI_I_FAC(NS,N,NN)*(RHO_G/MUG*DISSIPATION_RATE**3)**0.25_EB*VREL/GRAV
+                     PHI_I = PHI_I_FAC(NS,N,NN)*SR_INER*VREL/GRAV
                   ENDIF
                   PHI(N,NN) = PHI_B+PHI_G+SQRT(PHI_S**2+PHI_I**2)
                   PHI(NN,N) = PHI(N,NN)
@@ -353,34 +366,37 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
             ENDDO
             DT_SUBSTEP=DT
             DT_SUM = 0._EB
-            STEPLOOP: DO WHILE (DT_SUM <DT)
-               N1 = 0._EB
-               N2 = 0._EB
-               N3 = 0._EB
-               AGGLOMERATE_LOOP:DO N=1,N_PARTICLE_BINS(NS)
-                  DO NN=N,N_PARTICLE_BINS(NS)
-                     IF (N0(N)<MIN_AGGLOMERATION .OR. N0(NN)<MIN_AGGLOMERATION) CYCLE
-                     !Remove particles that agglomerate
-                     DN = PHI(NN,N)*N0(N)*N0(NN)*DT_SUBSTEP
-                     N1(N) = N1(N) - DN
-                     N1(NN) = N1(NN) - DN
-                     ! Create new particles from agglomeration
-                     N2(BIN_ETA_INDEX(NS,N,NN,1)) = N2(BIN_ETA_INDEX(NS,N,NN,1)) + BIN_ETA(NS,N,NN,1) * DN
-                     N2(BIN_ETA_INDEX(NS,N,NN,2)) = N2(BIN_ETA_INDEX(NS,N,NN,2)) + BIN_ETA(NS,N,NN,2) * DN
-                  ENDDO
-               ENDDO AGGLOMERATE_LOOP
+            N3(1:NBINS) = N_I(1:NBINS)
+            IF (DT > TWENTY_EPSILON_EB) THEN
+               STEPLOOP: DO WHILE (DT_SUM <DT)
+                  N1 = 0._EB
+                  N2 = 0._EB
+                  N3 = 0._EB
+                  AGGLOMERATE_LOOP:DO N=1,N_PARTICLE_BINS(NS)
+                     DO NN=N,N_PARTICLE_BINS(NS)
+                        IF (N0(N)<MIN_AGGLOMERATION .OR. N0(NN)<MIN_AGGLOMERATION) CYCLE
+                        !Remove particles that agglomerate
+                        DN = PHI(NN,N)*N0(N)*N0(NN)*DT_SUBSTEP
+                        N1(N) = N1(N) - DN
+                        N1(NN) = N1(NN) - DN
+                        ! Create new particles from agglomeration
+                        N2(BIN_ETA_INDEX(NS,N,NN,1)) = N2(BIN_ETA_INDEX(NS,N,NN,1)) + BIN_ETA(NS,N,NN,1) * DN
+                        N2(BIN_ETA_INDEX(NS,N,NN,2)) = N2(BIN_ETA_INDEX(NS,N,NN,2)) + BIN_ETA(NS,N,NN,2) * DN
+                     ENDDO
+                  ENDDO AGGLOMERATE_LOOP
 
-               N3(1:NBINS) = N1(1:NBINS) + N2(1:NBINS)
-               N3(1:NBINS) = N3(1:NBINS) + N0(1:NBINS)
-               TOL = MAXVAL((N0(1:NBINS)-N3(1:NBINS))/(N0(1:NBINS)+TINY_EB))
-               IF (TOL > 0.3_EB) THEN
-                  DT_SUBSTEP = DT_SUBSTEP * 0.3_EB/ TOL
-               ELSE
-                  DT_SUM = DT_SUM + DT_SUBSTEP
-                  DT_SUBSTEP = MIN(DT-DT_SUM,1.5_EB*DT_SUBSTEP)
-                  N0(1:NBINS) = N3(1:NBINS)
+                  N3(1:NBINS) = N1(1:NBINS) + N2(1:NBINS)
+                  N3(1:NBINS) = N3(1:NBINS) + N0(1:NBINS)
+                  TOL = MAXVAL(MAX(0._EB,N0(1:NBINS)-N3(1:NBINS))/MAX(N0(1:NBINS),MIN_AGGLOMERATION))
+                  IF (TOL > 0.3_EB) THEN
+                     DT_SUBSTEP = DT_SUBSTEP * 0.3_EB/ TOL
+                  ELSE
+                     DT_SUM = DT_SUM + DT_SUBSTEP
+                     DT_SUBSTEP = MIN(DT-DT_SUM,1.5_EB*DT_SUBSTEP)
+                     N0(1:NBINS) = N3(1:NBINS)
                ENDIF
-            END DO STEPLOOP
+            ENDDO STEPLOOP
+            ENDIF
             N3(1:NBINS) = N3(1:NBINS)*SUM(N_I(1:NBINS)*BIN_X(NS,1:NBINS))/MAX(SUM(N3(1:NBINS)*BIN_X(NS,1:NBINS)),TINY_EB)
             ZZ(I,J,K,AGGLOMERATION_SMIX_INDEX(NS):AGGLOMERATION_SMIX_INDEX(NS)+NBINS-1) = N3(1:NBINS) * BIN_X(NS,1:NBINS) / RHO_G
          ENDDO
