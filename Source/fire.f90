@@ -1865,8 +1865,8 @@ LOGICAL, INTENT(OUT) :: NO_REACTIONS
 INTEGER, INTENT(IN) :: KINETICS
 INTEGER, INTENT(IN), OPTIONAL :: PRIORITY
 REAL(EB) :: DZ_F,YY_PRIMITIVE(1:N_SPECIES),MW,DT_TMP(1:N_TRACKED_SPECIES),DT_MIN,DT_LOC,&
-            ZZ_TMP(1:N_TRACKED_SPECIES),ZZ_NEW(1:N_TRACKED_SPECIES),Q_REAC_TMP(1:N_REACTIONS),AA,X_Y(1:N_SPECIES),X_Y_SUM,&
-            K_INF,K_INF_SI,K_0,P_RI,FCENT,C_I,M_EFF_CGS,RRTMP0
+            ZZ_TMP(1:N_TRACKED_SPECIES),ZZ_NEW(1:N_TRACKED_SPECIES),Q_REAC_TMP(1:N_REACTIONS),AA,X_Y(1:N_SPECIES),&
+            K_INF,K_INF_SI,K_0,K_0_M,P_RI,FCENT,C_I,M_CONC_SI,RRTMP0
 INTEGER :: I,NS,OUTER_IT
 LOGICAL :: REACTANTS_PRESENT
 INTEGER, PARAMETER :: INFINITELY_FAST=1,FINITE_RATE=2
@@ -1947,17 +1947,9 @@ KINETICS_SELECT: SELECT CASE(KINETICS)
                   CALL GET_MOLECULAR_WEIGHT(ZZ_TMP,MW)
                   MOLPCM3 = RHO_0/MW*0.001_EB ! mol/cm^3
                ENDIF
-               IF (RN%THIRD_BODY .AND. RN%N_THIRD <= 0) THEN
-                  IF (RN%REACTYPE==THREE_BODY_ARRHENIUS_TYPE) THEN
-                     DZ_F0(I) = DZ_F0(I)*MOLPCM3
-                  ELSEIF (RN%REACTYPE==FALLOFF_LINDEMANN_TYPE .OR. RN%REACTYPE==FALLOFF_TROE_TYPE) THEN
-                     K_INF_SI = RN%A_SI*TMP_0**RN%N_T*EXP(-RN%E*RRTMP0)
-                     K_0 = RN%A_LOW_PR*TMP_0**(RN%N_T_LOW_PR)*EXP(-RN%E_LOW_PR*RRTMP0)
-                     P_RI = K_0*(1000._EB*MOLPCM3)/MAX(K_INF_SI,TINY_EB)
-                     FCENT = CALC_FCENT(TMP_0,P_RI,I)
-                     C_I = P_RI/(1._EB+P_RI)*FCENT
-                     DZ_F0(I) = DZ_F0(I)*C_I
-                  ENDIF
+               IF (RN%THIRD_BODY .AND. RN%N_THIRD <= 0 .AND. &
+                   RN%REACTYPE/=FALLOFF_LINDEMANN_TYPE .AND. RN%REACTYPE/=FALLOFF_TROE_TYPE) THEN
+                  DZ_F0(I) = DZ_F0(I)*MOLPCM3
                ENDIF
                IF (RN%REVERSE) THEN ! compute equilibrium constant
                   DZ_F0(I) = DZ_F0(I)*EXP(RN%DELTA_G(MIN(I_MAX_TEMP,NINT(TMP_0)))/TMP_0)*MOLPCM3**RN%C0_EXP
@@ -1966,23 +1958,31 @@ KINETICS_SELECT: SELECT CASE(KINETICS)
             DZ_F = DZ_F0(I)
             IF (RN%THIRD_BODY) THEN
                IF (RN%N_THIRD > 0) THEN
-                  X_Y_SUM = 0._EB
                   DO NS=1,N_SPECIES
-                     X_Y(NS) = YY_PRIMITIVE(NS)/SPECIES(NS)%MW
-                     X_Y_SUM = X_Y_SUM + X_Y(NS)
-                     X_Y(NS) = X_Y(NS)*RN%THIRD_EFF(NS)
+                     X_Y(NS) = YY_PRIMITIVE(NS)/SPECIES(NS)%MW*RN%THIRD_EFF(NS)
                   ENDDO
-                  M_EFF_CGS = MOLPCM3 * SUM(X_Y)/MAX(X_Y_SUM,TINY_EB)
-                  IF (RN%REACTYPE==THREE_BODY_ARRHENIUS_TYPE) THEN
-                     DZ_F = DZ_F * M_EFF_CGS
-                  ELSEIF (RN%REACTYPE==FALLOFF_LINDEMANN_TYPE .OR. RN%REACTYPE==FALLOFF_TROE_TYPE) THEN
-                     K_INF_SI = RN%A_SI*TMP_0**RN%N_T*EXP(-RN%E*RRTMP0)
-                     K_0 = RN%A_LOW_PR*TMP_0**(RN%N_T_LOW_PR)*EXP(-RN%E_LOW_PR*RRTMP0)
-                     P_RI = K_0*(1000._EB*M_EFF_CGS)/MAX(K_INF_SI,TINY_EB)
+                  M_CONC_SI = RHO_0 * SUM(X_Y) ! kmol/m^3
+               ELSE
+                  M_CONC_SI = 1000._EB * MOLPCM3 ! kmol/m^3
+               ENDIF
+               IF (RN%REACTYPE==FALLOFF_LINDEMANN_TYPE .OR. RN%REACTYPE==FALLOFF_TROE_TYPE) THEN
+                  K_INF_SI = RN%A_SI*TMP_0**RN%N_T*EXP(-RN%E*RRTMP0)
+                  K_0      = RN%A_LOW_PR*TMP_0**(RN%N_T_LOW_PR)*EXP(-RN%E_LOW_PR*RRTMP0)
+                  K_0_M    = K_0*M_CONC_SI
+                  IF (K_0_M<=TINY_EB) THEN
+                     C_I = 0._EB
+                  ELSEIF (K_INF_SI<=TINY_EB .OR. K_0_M>=1.E30_EB*K_INF_SI) THEN
+                     P_RI  = 1.E30_EB
                      FCENT = CALC_FCENT(TMP_0,P_RI,I)
-                     C_I = P_RI/(1._EB+P_RI)*FCENT
-                     DZ_F = DZ_F * C_I
+                     C_I   = FCENT
+                  ELSE
+                     P_RI  = K_0_M/K_INF_SI
+                     FCENT = CALC_FCENT(TMP_0,P_RI,I)
+                     C_I   = (K_0_M/(K_INF_SI + K_0_M))*FCENT
                   ENDIF
+                  DZ_F     = DZ_F*C_I
+               ELSEIF (RN%N_THIRD > 0) THEN
+                  DZ_F = DZ_F * 0.001_EB * M_CONC_SI
                ENDIF
             ENDIF
             DO NS=1,RN%N_SPEC
@@ -2247,7 +2247,7 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
             IF (ZZ_GET(NS) < ZZ_MIN_GLOBAL .AND. ZZ_GET(Z_COND_INDEX) < ZZ_MIN_GLOBAL) CYCLE ILOOP
             DHOR = H_V_B_STP*SS%MW/R0
 
-            P_RATIO = PBAR(0,PRESSURE_ZONE(I,J,K))/P_STP
+            P_RATIO = PBAR(K,PRESSURE_ZONE(I,J,K))/P_STP
 
             TMP_G = TMP(I,J,K)
             RHO_G = RHO(I,J,K)
@@ -2357,7 +2357,7 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
       IF (B1%AWM_AEROSOL(SS%AWM_INDEX) < TWENTY_EPSILON_EB .AND. ZZ_INTERIM(I,J,K,NS) < ZZ_MIN_GLOBAL) CYCLE WALL_LOOP
 
       DHOR = H_V_B_STP*SS%MW/R0
-      P_RATIO = PBAR(0,PRESSURE_ZONE(I,J,K))/P_STP
+      P_RATIO = PBAR(K,PRESSURE_ZONE(I,J,K))/P_STP
 
       ! Boiling temperature at current background pressure
       T_BOIL_EFF = MAX(1._EB,DHOR*SS%TMP_V/MAX(DHOR-SS%TMP_V*LOG(MAX(P_RATIO,TINY_EB)),TWENTY_EPSILON_EB))
