@@ -257,11 +257,11 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
    LFLAGS_HYPRE_WIN = "$(HYPRE_HOME)\lib\HYPRE.lib"
 endif
 
-obj_mpi = vers.o prec.o cons.o $(GPU_ACCEL_OBJ) $(METAL_OBJ) chem.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o smvv.o rcal.o turb.o soot.o \
+obj_mpi = vers.o prec.o pres_poly_pcg.o cons.o $(GPU_ACCEL_OBJ) $(METAL_OBJ) chem.o prop.o devc.o type.o data.o mesh.o func.o gsmv.o smvv.o rcal.o turb.o soot.o \
           pois.o geom.o ccib.o radi.o part.o vege.o ctrl.o hvac.o mass.o imkl.o \
           wall.o fire.o velo.o pres.o init.o dump.o read.o divg.o main.o
 
-objwin_mpi = vers.obj prec.obj cons.obj $(GPU_ACCEL_OBJ_WIN) chem.obj prop.obj devc.obj type.obj data.obj mesh.obj func.obj gsmv.obj smvv.obj rcal.obj turb.obj soot.obj \
+objwin_mpi = vers.obj prec.obj pres_poly_pcg.obj cons.obj $(GPU_ACCEL_OBJ_WIN) chem.obj prop.obj devc.obj type.obj data.obj mesh.obj func.obj gsmv.obj smvv.obj rcal.obj turb.obj soot.obj \
              pois.obj geom.obj ccib.obj radi.obj part.obj vege.obj ctrl.obj hvac.obj mass.obj imkl.obj \
              wall.obj fire.obj velo.obj pres.obj init.obj dump.obj read.obj divg.obj main.obj
 
@@ -313,6 +313,7 @@ radi.o: FFLAGS += $(FOPENMPFLAGS)
 wall.o: FFLAGS += $(FOPENMPFLAGS)
 main.o: FFLAGS += $(FOPENMPFLAGS)
 gpu_accel.o: FFLAGS += $(FOPENMPFLAGS)
+pres_poly_pcg.o: FFLAGS += $(FOPENMPFLAGS)
 
 ccib.obj: FFLAGS += $(FOPENMPFLAGS)
 divg.obj: FFLAGS += $(FOPENMPFLAGS)
@@ -335,6 +336,7 @@ radi.obj: FFLAGS += $(FOPENMPFLAGS)
 wall.obj: FFLAGS += $(FOPENMPFLAGS)
 main.obj: FFLAGS += $(FOPENMPFLAGS)
 gpu_accel.obj: FFLAGS += $(FOPENMPFLAGS)
+pres_poly_pcg.obj: FFLAGS += $(FOPENMPFLAGS)
 
 # Windows Intel Fortran Compiler and Intel MPI
 #*** Note: the script, Build\Scripts\setup_intel_compilers.bat, must be run before running make with this target
@@ -572,6 +574,7 @@ ompi_gnu_osx_dv : setup $(obj_mpi) $(METAL_LIB_TARGET)
 
 vers.o : .git_hash_stamp
 prec.o :
+pres_poly_pcg.o : prec.o
 imkl.o :
 cons.o : prec.o
 gpu_accel.o : prec.o cons.o $(METAL_OBJ)
@@ -579,7 +582,7 @@ gpu_metal.o : $(VPATH)/gpu_metal.m
 chem.o : cons.o func.o
 prop.o : prec.o
 devc.o : prec.o
-type.o : prec.o cons.o imkl.o
+type.o : prec.o cons.o imkl.o pres_poly_pcg.o
 data.o : prec.o func.o cons.o prop.o
 rcal.o : func.o prec.o cons.o
 mesh.o : prec.o type.o
@@ -600,7 +603,7 @@ mass.o : func.o prec.o cons.o type.o mesh.o turb.o soot.o geom.o ccib.o
 wall.o : func.o prec.o cons.o type.o mesh.o hvac.o mass.o soot.o geom.o ccib.o
 fire.o : func.o prec.o cons.o type.o mesh.o mass.o soot.o radi.o chem.o
 velo.o : func.o prec.o cons.o type.o mesh.o turb.o geom.o ccib.o
-pres.o : func.o prec.o cons.o $(GPU_ACCEL_OBJ) type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o
+pres.o : func.o prec.o pres_poly_pcg.o cons.o $(GPU_ACCEL_OBJ) type.o mesh.o pois.o velo.o geom.o ccib.o imkl.o
 init.o : func.o prec.o cons.o type.o mesh.o devc.o radi.o pois.o data.o pres.o geom.o
 dump.o : vers.o func.o prec.o cons.o type.o mesh.o devc.o smvv.o turb.o data.o radi.o soot.o geom.o ccib.o fire.o vege.o hvac.o
 read.o : func.o prec.o cons.o type.o mesh.o devc.o ctrl.o radi.o hvac.o data.o geom.o mass.o soot.o prop.o turb.o
@@ -609,13 +612,14 @@ main.o : vers.o func.o prec.o cons.o $(GPU_ACCEL_OBJ) type.o mesh.o devc.o smvv.
 
 vers.obj : .git_hash_stamp
 prec.obj :
+pres_poly_pcg.obj : prec.obj
 imkl.obj :
 cons.obj : prec.obj
 gpu_accel.obj : prec.obj cons.obj
 chem.obj : cons.obj func.obj
 prop.obj : prec.obj
 devc.obj : prec.obj
-type.obj : prec.obj cons.obj imkl.obj
+type.obj : prec.obj cons.obj imkl.obj pres_poly_pcg.obj
 data.obj : prec.obj func.obj cons.obj prop.obj
 rcal.obj : func.obj prec.obj cons.obj
 mesh.obj : prec.obj type.obj
@@ -636,7 +640,7 @@ mass.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj soot.obj geom.o
 wall.obj : func.obj prec.obj cons.obj type.obj mesh.obj hvac.obj mass.obj soot.obj geom.obj ccib.obj
 fire.obj : func.obj prec.obj cons.obj type.obj mesh.obj mass.obj soot.obj radi.obj chem.obj
 velo.obj : func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj ccib.obj
-pres.obj : func.obj prec.obj cons.obj $(GPU_ACCEL_OBJ_WIN) type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj
+pres.obj : func.obj prec.obj pres_poly_pcg.obj cons.obj $(GPU_ACCEL_OBJ_WIN) type.obj mesh.obj pois.obj velo.obj geom.obj ccib.obj imkl.obj
 init.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj radi.obj pois.obj data.obj pres.obj geom.obj
 dump.obj : vers.obj func.obj prec.obj cons.obj type.obj mesh.obj devc.obj smvv.obj turb.obj data.obj radi.obj soot.obj geom.obj ccib.obj fire.obj vege.obj hvac.obj
 read.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj ctrl.obj radi.obj hvac.obj data.obj geom.obj mass.obj soot.obj prop.obj turb.obj

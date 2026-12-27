@@ -18,6 +18,7 @@ USE MKL_CLUSTER_SPARSE_SOLVER
 USE HYPRE_INTERFACE, ONLY : HYPRE_ZM_TYPE
 ! USE HYPRE_INTERFACE, ONLY : HYPRE_ZS_TYPE
 #endif
+USE PRES_POLY_PCG, ONLY : POLY_DIST_CSR_TYPE
 
 IMPLICIT NONE (TYPE,EXTERNAL)
 
@@ -1855,7 +1856,10 @@ TYPE ZONE_MESH_TYPE
    TYPE(HYPRE_ZM_TYPE) HYPRE_ZM
 #else
    INTEGER :: HYPRE_ZM
-#endif /* WITH_HYPRE */
+#endif
+   TYPE(POLY_DIST_CSR_TYPE) :: POLY_CSR
+   LOGICAL, ALLOCATABLE :: POLY_ACTIVE_ROW(:)
+   INTEGER :: POLY_N_ACTIVE=0
    INTEGER :: NUNKH=0                                 !< Number of unknowns in pressure solution for a given ZONE_MESH
    INTEGER :: NCVLH=0                                 !< Number of pressure control volumes for a given ZONE_MESH
    INTEGER :: ICVL=0                                  !< Control volume counter for parent ZONE
@@ -1891,7 +1895,8 @@ TYPE ZONE_SOLVE_TYPE
    TYPE(HYPRE_ZM_TYPE) HYPRE_ZSL
 #else
    INTEGER :: HYPRE_ZSL
-#endif /* WITH_HYPRE */
+#endif
+   TYPE(POLY_DIST_CSR_TYPE) :: POLY_CSR
    INTEGER :: NUNKH_LOCAL=0                           !< SUM(NUNKH_LOC(LOWER_MESH_INDEX:UPPER_MESH_INDEX)).
    INTEGER :: NUNKH_TOTAL=0                           !< SUM(NUNKH_TOT(LOWER_MESH_INDEX:UPPER_MESH_INDEX)).
    INTEGER :: TOT_NNZ_H=0                             !< Total number of non-zeros owned by this process for a pres zone.
