@@ -8703,14 +8703,20 @@ MATVEC_MATL: DO N=1,N_MATL
                ENDDO
                RHO_TOT = SUM(RHO)
                IF (RHO_TOT > TWENTY_EPSILON_EB) THEN
+                  DO NN=1,SF%N_MATL
+                     IF (RHO(NN) > TWENTY_EPSILON_EB) THEN
+                        RHO_H(NN) = RHO_H(NN)/RHO(NN)
+                     ELSE
+                        RHO_H(NN) = 0._EB
+                     ENDIF
+                  ENDDO
                   RHO = RHO/RHO_TOT
                   DO NN=1,SF%N_MATL
-                     IF (RHO(NN) <= TWENTY_EPSILON_EB) CYCLE
                      ML2  => MATERIAL(SF%MATL_INDEX(NN))
                      IF (ML2%ADJUST_H .AND. MATL_MATRIX_POINTER(SF%MATL_INDEX(NN))>TEMP_COUNTER) &
                         MATL_COEF_MATRIX(REAC_COUNTER,MATL_MATRIX_POINTER(SF%MATL_INDEX(NN))) = &
                            MATL_COEF_MATRIX(REAC_COUNTER,MATL_MATRIX_POINTER(SF%MATL_INDEX(NN))) - ML%NU_LPC(NLPC,NR)*RHO(NN)
-                     MATL_COEF_VECTOR(REAC_COUNTER) = MATL_COEF_VECTOR(REAC_COUNTER) + ML%NU_LPC(NLPC,NR)*(RHO_H(NN)/RHO_TOT)
+                     MATL_COEF_VECTOR(REAC_COUNTER) = MATL_COEF_VECTOR(REAC_COUNTER) + ML%NU_LPC(NLPC,NR)*RHO(NN)*RHO_H(NN)
                   ENDDO
                ENDIF
                DEALLOCATE(RHO_H)
@@ -14776,7 +14782,7 @@ REAL(EB) :: SPREAD_RATE,TRANSPARENCY,XYZ(3),TMP_EXTERIOR,DYNAMIC_PRESSURE,XB_USE
 CHARACTER(LABEL_LENGTH) :: ID,DEVC_ID,CTRL_ID,SURF_ID,PRESSURE_RAMP,TMP_EXTERIOR_RAMP,MULT_ID,OBST_ID
 CHARACTER(25) :: COLOR
 TYPE(MULTIPLIER_TYPE), POINTER :: MR
-LOGICAL :: REJECT_VENT,OUTLINE,GEOM,AREA_ADJUST,BLOCKED
+LOGICAL :: REJECT_VENT,OUTLINE,GEOM,AREA_ADJUST,BLOCKED,PERIODIC_VENT
 TYPE IMPLICIT_VENT_TYPE
    REAL(EB) :: XB(6)
    INTEGER, DIMENSION(3) :: RGB=-1
@@ -14820,6 +14826,8 @@ MESH_LOOP_1: DO NM=1,NMESHES
    N_TOTAL          = 0  ! Counter of all VENTs, both explicit and implicit
    N_EXPLICIT       = 0  ! Counter of explicitly declared VENTs
    N_VENT_TOTAL     = 0  ! Total number of all vents throughout the whole domain
+   ! A mesh off the axis has one implicit VENT less, but the VENTs of the input file have the same index in all meshes
+   IF (CYLINDRICAL) N_VENT_TOTAL = 3 - N_IMPLICIT_VENTS
    N_ORIGINAL_VENTS = 0  ! Number of specified vents for use with Smokeview and HVAC drawing
 
    REWIND(LU_INPUT) ; INPUT_FILE_LINE_NUMBER = 0
@@ -14863,7 +14871,7 @@ MESH_LOOP_1: DO NM=1,NMESHES
       ! Simple error flagging
 
       IF (SURF_ID=='HVAC' .AND. MULT_ID/='null') THEN
-         WRITE(MESSAGE,'(2A)') 'ERROR(801): VENT ',TRIM(ID),' cannot use MULT_ID because it involves HVAC.'
+         WRITE(MESSAGE,'(3A)') 'ERROR(801): VENT ',TRIM(ID),' cannot use MULT_ID because it involves HVAC.'
          CALL SHUTDOWN(MESSAGE,PROCESS_0_ONLY=.FALSE.) ; RETURN
       ENDIF
       IF (SURF_ID=='HVAC' .AND. ID=='null') THEN
@@ -15044,10 +15052,13 @@ MESH_LOOP_1: DO NM=1,NMESHES
                   IF (K1>KBAR .OR. K2<0)   REJECT_VENT=.TRUE.
                ENDIF
 
-               ! Look for vents that are completely blocked by non-removable obstructions
+               ! Look for vents that are completely blocked by non-removable obstructions. A PERIODIC vent stays, because the
+               ! mesh on the other side of the domain exchanges data with this one.
+
+               PERIODIC_VENT = SURF_ID=='PERIODIC' .OR. SURF_ID=='PERIODIC FLOW ONLY'
 
                IF (I1==I2 .AND. (I1==0 .OR. I2==IBAR)) THEN
-                  BLOCKED = .TRUE.
+                  BLOCKED = .NOT.PERIODIC_VENT
                   DO K=K1+1,K2
                      DO J=J1+1,J2
                         IC = CELL_INDEX(I1+1,J,K)
@@ -15059,7 +15070,7 @@ MESH_LOOP_1: DO NM=1,NMESHES
                   IF (BLOCKED) REJECT_VENT = .TRUE.
                ENDIF
                IF (J1==J2 .AND. (J1==0 .OR. J2==JBAR)) THEN
-                  BLOCKED = .TRUE.
+                  BLOCKED = .NOT.PERIODIC_VENT
                   DO K=K1+1,K2
                      DO I=I1+1,I2
                         IC = CELL_INDEX(I,J1+1,K)
@@ -15071,7 +15082,7 @@ MESH_LOOP_1: DO NM=1,NMESHES
                   IF (BLOCKED) REJECT_VENT = .TRUE.
                ENDIF
                IF (K1==K2 .AND. (K1==0 .OR. K2==KBAR)) THEN
-                  BLOCKED = .TRUE.
+                  BLOCKED = .NOT.PERIODIC_VENT
                   DO J=J1+1,J2
                      DO I=I1+1,I2
                         IC = CELL_INDEX(I,J,K1+1)
@@ -16589,7 +16600,8 @@ READ_DEVC_LOOP: DO NN=1,N_DEVC_READ
       CAM_XYZ_SAVED = XYZ
    ENDIF
 
-   IF (POINTS==1 .AND. SPATIAL_STATISTIC=='null' .AND. ALL(ABS(XB)>1E5_EB) .AND. ALL(XYZ>-1E6_EB) .AND. .NOT.XB_XYZ) THEN
+   IF (POINTS==1 .AND. SPATIAL_STATISTIC=='null' .AND. ALL(ABS(XB)>1E5_EB) .AND. ALL(XYZ>-1E6_EB) .AND. .NOT.XB_XYZ .AND. &
+       CTRL_ID=='null' .AND. DUCT_ID=='null' .AND. NODE_ID(1)=='null') THEN
       XB(1) = XYZ(1) - 0.01_EB
       XB(2) = XYZ(1) + 0.01_EB
       XB(3) = XYZ(2) - 0.01_EB
@@ -18067,12 +18079,20 @@ PROC_DEVC_LOOP: DO N=1,N_DEVC
          ENDIF
       ENDIF
 
-       IF (DV%MESH /= 1 .AND. (OUTPUT_QUANTITY(DV%QUANTITY_INDEX(1))%HVAC &
-           .OR. DV%QUANTITY(1)=='CONTROL' .OR. DV%QUANTITY(1)=='CONTROL VALUE')) THEN
-           WRITE(MESSAGE,'(3A)') 'ERROR(898): DEVC ',TRIM(DV%ID), &
-           ' do not use XYZ or XB for QUANTITY of HVAC, CONTROL, or CONTROL VALUE.'
-           CALL SHUTDOWN(MESSAGE) ; RETURN
-       ENDIF
+      IF (OUTPUT_QUANTITY(DV%QUANTITY_INDEX(1))%HVAC .AND. &
+          (DV%MESH /= 1 .OR. DV%X1 > -1.E5_EB .OR. DV%SPATIAL_STATISTIC /= 'null' .OR. &
+           DV%INIT_ID /= 'null' .OR. DV%LP_TAG > 0)) THEN
+         WRITE(MESSAGE,'(3A)') 'ERROR(898): DEVC ',TRIM(DV%ID), &
+            ' do not use XYZ, XB, SPATIAL_STATISTIC, INIT_ID, or LP_TAG for an HVAC QUANTITY.'
+         CALL SHUTDOWN(MESSAGE) ; RETURN
+      ENDIF
+
+      IF ((DV%QUANTITY(1)=='CONTROL' .OR. DV%QUANTITY(1)=='CONTROL VALUE') .AND. &
+          (DV%X1 > -1.E5_EB .OR. DV%SPATIAL_STATISTIC /= 'null' .OR. DV%INIT_ID /= 'null' .OR. DV%LP_TAG > 0)) THEN
+         WRITE(MESSAGE,'(3A)') 'ERROR(898): DEVC ',TRIM(DV%ID), &
+            ' do not use XB, SPATIAL_STATISTIC, INIT_ID, or LP_TAG for QUANTITY of CONTROL or CONTROL VALUE.'
+         CALL SHUTDOWN(MESSAGE) ; RETURN
+      ENDIF
 
       IF (OUTPUT_QUANTITY(DV%QUANTITY_INDEX(1))%INTEGRATED_PARTICLES) DEVC_PARTICLE_FLUX = .TRUE.
 

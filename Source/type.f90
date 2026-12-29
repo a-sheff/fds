@@ -1285,7 +1285,6 @@ TYPE OMESH_TYPE
          REAL_SEND_PKG1,REAL_SEND_PKG2,REAL_SEND_PKG3,REAL_SEND_PKG4,REAL_SEND_PKG5,REAL_SEND_PKG6,REAL_SEND_PKG7,REAL_SEND_PKG8,&
          REAL_RECV_PKG1,REAL_RECV_PKG2,REAL_RECV_PKG3,REAL_RECV_PKG4,REAL_RECV_PKG5,REAL_RECV_PKG6,REAL_RECV_PKG7,REAL_RECV_PKG8
    REAL(FB), ALLOCATABLE, DIMENSION(:) :: REAL_SEND_PKG5_FB,REAL_RECV_PKG5_FB
-   INTEGER :: N_EXTERNAL_OBST=0,N_INTERNAL_OBST=0
    TYPE (STORAGE_TYPE) :: PARTICLE_SEND_BUFFER,PARTICLE_RECV_BUFFER
    TYPE (STORAGE_TYPE) :: WALL_SEND_BUFFER,WALL_RECV_BUFFER
    TYPE (STORAGE_TYPE) :: THIN_WALL_SEND_BUFFER,THIN_WALL_RECV_BUFFER
@@ -1396,6 +1395,7 @@ TYPE OBSTRUCTION_TYPE
    LOGICAL :: OVERLAY=.TRUE.                    !< The obstruction can have another obstruction overlap a surface
    LOGICAL :: SCHEDULED_FOR_REMOVAL=.FALSE.     !< The obstruction is scheduled for removal during the current time step
    LOGICAL :: SCHEDULED_FOR_CREATION=.FALSE.    !< The obstruction is scheduled for creation during the current time step
+   LOGICAL :: FACE_OF_OTHER_MESH=.FALSE.        !< Thin obstruction whose mass is kept by a neighboring mesh
 
 END TYPE OBSTRUCTION_TYPE
 
@@ -1733,8 +1733,6 @@ END TYPE CC_CV_TYPE
 TYPE CC_FACE_TYPE
    INTEGER :: N = 0
    INTEGER :: N_INT = 0 !< Last interior row. The tail is guard and orphan cut faces, then seam RC faces, then regular faces.
-   INTEGER :: SEAM_RC_LO = 0 !< First seam RC tail row, else 0.
-   INTEGER :: SEAM_RC_HI = 0 !< Last seam RC tail row, else 0.
    ! --- CV topology ---
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: OWNER_CV_NM !< (1:N) mesh owning OWNER_CV.
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: OWNER_CV    !< (1:N) owner CV index; normal points owner->neighbor.
