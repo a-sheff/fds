@@ -604,6 +604,9 @@ $QFDS -d Pyrolysis matl_e_cons_7.fds
 $QFDS -d Pyrolysis matl_e_cons_8.fds
 $QFDS -d Pyrolysis matl_e_cons_9.fds
 $QFDS -d Pyrolysis spyro_burn_away_slab.fds
+$QFDS -d Pyrolysis spyro_conversion_conservation.fds
+$QFDS -d Pyrolysis spyro_multistage_moisture_o2.fds
+$QFDS -d Pyrolysis spyro_net_flux_backing.fds
 $QFDS -d Pyrolysis carton_breach_surf_interior.fds
 
 $QFDS -d Radiation adiabatic_surface_temperature.fds
