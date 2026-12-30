@@ -247,6 +247,8 @@ TYPE BOUNDARY_ONE_D_TYPE
    REAL(EB) :: TMP_G_ACCUM=0._EB        !< Time-integrated HTC*TMP_G over skipped steps (J/m2)
    REAL(EB) :: DT_ACCUM=0._EB           !< Accumulated skipped time interval since last solve (s)
    REAL(EB) :: Q_NET_LAST=0._EB         !< Net surface heat flux at last solid conduction solve (W/m2)
+   REAL(EB) :: SPYRO_XI_SELF=0._EB      !< Normalized SPyro fuel conversion contributed by this face [0,1]
+   REAL(EB) :: SPYRO_XI_NEXT=0._EB      !< Staged step-(n+1) per-face SPyro conversion for OpenMP-safe EXPOSED commit
 
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: M_DOT_S_PP          !< (1:N_MATL) Mass production rate of solid species
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: X                   !< (0:NWP) Depth (m), \f$ x_{{\rm s},i} \f$
@@ -346,8 +348,16 @@ TYPE BOUNDARY_PROP1_TYPE
    REAL(EB) :: Q_DOT_O2_PP=0._EB     !< Heat release rate per unit area (W/m2) due to oxygen consumption
    REAL(EB) :: Q_CONDENSE=0._EB      !< Heat release rate per unit area (W/m2) due to gas condensation
    REAL(EB) :: BURN_DURATION=0._EB   !< Duration of a specified fire (s)
-   REAL(EB) :: Q_IN_SMOOTH=0._EB     !< Smoothed incident flux for the S_Pyro method (kJ)
+   REAL(EB) :: Q_IN_SMOOTH=0._EB     !< Smoothed incident flux for the S_Pyro method (W/m2)
    REAL(EB) :: SPYRO_HOC_FAC=1._EB   !< Effective heat of combustion scaling factor for S-Pyro
+   REAL(EB) :: SPYRO_XI=0._EB        !< Total normalized SPyro fuel conversion [0,1]
+   REAL(EB) :: SPYRO_T_SCALE=0._EB   !< Effective SPyro equivalent cone time (s)
+   REAL(EB) :: SPYRO_F_BURN=1._EB    !< Sub-cell flame-spread active area fraction [0,1]
+   REAL(EB) :: SPYRO_DRY_REM=0._EB   !< Remaining pre-ignition moisture latent enthalpy (J/m2)
+   REAL(EB) :: SPYRO_FUEL_USED=0._EB !< Cumulative dry solid fuel mass loss per unit area (kg/m2)
+   INTEGER :: SPYRO_STAGE=1          !< Active sequential multi-layer SPyro stage
+   INTEGER :: SPYRO_STATE=0          !< SPyro state: 0=pre-ign, 1=active, -1=paused, 2=char-tail, 9=exhausted
+   LOGICAL :: SPYRO_Q_INIT=.FALSE.   !< True once Q_IN_SMOOTH has been seeded after ignition
    REAL(EB) :: B_NUMBER=0._EB        !< B number for droplet or wall
    REAL(EB) :: M_DOT_PART_ACTUAL     !< Mass flux of all particles (kg/m2/s)
    REAL(EB) :: Q_LEAK=0._EB          !< Heat production of leaking gas (W/m3)
@@ -1092,6 +1102,10 @@ TYPE SURFACE_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: HRRPUA_INT_INDEX   !< Index for Spyro integrated TIME_HEAT arrays
    INTEGER, ALLOCATABLE, DIMENSION(:) :: QREF_INDEX         !< Index for Spyro reference heat flux arrays
    INTEGER, ALLOCATABLE, DIMENSION(:) :: E2T_INDEX          !< Index for Spyro integrated TIME_HEAT to time arrays
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: XI2ETA_INDEX       !< Index for SPyro conversion-to-efficiency ramps
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: XI2T_INDEX         !< Index for SPyro conversion-to-time ramps
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: SPYRO_STAGE_OF_REF !< Stage index (1..SPYRO_LAYER_STAGES) of each cone curve
+   INTEGER, ALLOCATABLE, DIMENSION(:,:) :: STAGE_THICK_RANGE !< First/last thickness group index per SPyro stage
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: THICK2QREF       !< Map of refernce flux and thicknesses
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: LAYER_CHILD_INDEX !< Indices of the unique materials for each layer
    INTEGER, ALLOCATABLE, DIMENSION(:) :: RAMP_IHS_INDEX     !< Index to internal heat source ramp
@@ -1099,6 +1113,31 @@ TYPE SURFACE_TYPE
    INTEGER, DIMENSION(MAX_LAYERS) :: N_LAYER_MATL
    INTEGER :: N_QDOTPP_REF=0                           !< Number of reference heat fluxes provided for S_Pyro method
    INTEGER :: N_THICK_REF=0                            !< Number of thicknesses provided for S_Pyro method
+   INTEGER :: SPYRO_ORIENTATION=1                      !< Reference apparatus/orientation mode for Q_REF_FIT
+   INTEGER :: SPYRO_LAYER_STAGES=1                     !< Number of sequential multi-layer SPyro stages
+   LOGICAL :: SPYRO_CONVERSION_MODE=.FALSE.            !< Use normalized conversion-space xi in [0,1] interpolation
+   LOGICAL :: SPYRO_FINITE_FUEL=.FALSE.                !< Enforce finite combustible mass tail closure
+   LOGICAL :: SPYRO_NET_FLUX_SCALING=.FALSE.           !< Scale by net absorbed flux minus reradiation loss
+   LOGICAL :: SPYRO_IMPLIED_GASIFICATION_SINK=.FALSE.  !< Extract implied gasification sink from solid node 1
+   LOGICAL :: SPYRO_BIOT_SCALING=.FALSE.               !< Apply Biot and backing-effusivity reflection scaling
+   LOGICAL :: SPYRO_SUBCELL_SPREAD=.FALSE.             !< Track sub-cell flame-spread front fraction
+   LOGICAL :: SPYRO_O2_COUPLING=.FALSE.                !< Couple volatile/char tail to near-wall oxygen fraction
+   REAL(EB) :: REFERENCE_BACKING_EFFUSIVITY=92._EB     !< Cone backing thermal effusivity (W*s^0.5/m2/K)
+   REAL(EB) :: SPYRO_CHAR_FRACTION=0._EB               !< Late-stage char oxidation fraction of THR [0,1]
+   REAL(EB) :: SPYRO_ANAEROBIC_FACTOR=0.65_EB          !< Minimum volatile-pyrolysis scaling in vitiated air
+   REAL(EB) :: SPYRO_DRIP_FRACTION=0._EB               !< Melt-drip mass shedding fraction for non-upward faces
+   REAL(EB) :: SPYRO_DRIP_TMP=473.15_EB                !< Minimum surface temperature for melt-drip shedding (K)
+   REAL(EB) :: REFERENCE_MOISTURE_FRACTION=0._EB       !< Moisture fraction of reference cone samples
+   REAL(EB) :: SPYRO_MOISTURE_FRACTION=-1._EB          !< Modeled surface moisture fraction (<0 disables)
+   REAL(EB) :: SPYRO_COMB_MPUA=0._EB                   !< Total combustible dry solid MPUA (kg/m2)
+   REAL(EB) :: SPYRO_DRY_INIT_JPUA=0._EB               !< Initial surface moisture latent enthalpy (J/m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: SPYRO_THR_REF !< Total reference heat release per unit area (J/m2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: REFERENCE_T_IGN !< Cone time-to-ignition array for auto-FTP calibration (s)
+   REAL(EB), DIMENSION(MAX_LAYERS) :: SPYRO_STAGE_DELAM_TMP=50000._EB !< Interface delamination temp per stage (K)
+   REAL(EB), DIMENSION(MAX_LAYERS) :: SPYRO_STAGE_HOC=-1._EB          !< Stage heat of combustion override (J/kg)
+   REAL(EB), DIMENSION(MAX_LAYERS) :: SPYRO_STAGE_CHI_R=-1._EB        !< Stage radiative fraction override
+   REAL(EB), DIMENSION(MAX_LAYERS) :: SPYRO_STAGE_Y_S=-1._EB          !< Stage soot yield override
+   REAL(EB), DIMENSION(MAX_LAYERS) :: SPYRO_STAGE_MPUA=0._EB          !< Combustible MPUA per stage (kg/m2)
    INTEGER, ALLOCATABLE, DIMENSION(:) :: N_LAYER_CELLS_MAX
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: MIN_DIFFUSIVITY
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: HEAT_SOURCE
