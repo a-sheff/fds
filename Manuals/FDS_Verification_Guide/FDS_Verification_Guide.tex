@@ -5918,6 +5918,48 @@ The case \ct{Heat_Transfer/geom_ht3d_cyl_rot_p2.fds} models a solid cylinder of 
 \label{fig:geom_ht3d_cyl_rot_p2}
 \end{figure}
 
+\FloatBarrier
+
+\subsection{Multi-Component Mass-Fraction Weighting with \ct{TIME_SHRINK_FACTOR}}
+\label{geom_ht3d_multimat_tsf}
+
+An adiabatic $0.08~\text{m} \times 0.08~\text{m} \times 0.02~\text{m}$ \ct{GEOM} slab composed of two materials with mass fractions $Y_A=0.80$ ($\rho_A=400$~\unit{kg/m^3}, $c_A=1.0$~\unit{kJ/(kg.K)}) and $Y_B=0.20$ ($\rho_B=2000$~\unit{kg/m^3}, $c_B=2.0$~\unit{kJ/(kg.K)}) is heated uniformly by \ct{INTERNAL_HEAT_SOURCE=1000.0}~\unit{kW/m^3} over a physical duration of $100$~s using \ct{TIME_SHRINK_FACTOR=10.0}. Using harmonic mixture density $\rho_{\mathrm{mix}} = (Y_A/\rho_A + Y_B/\rho_B)^{-1} = 476.19$~\unit{kg/m^3} and mass-weighted specific heat $c_{\mathrm{mix}} = 1.2$~\unit{kJ/(kg.K)}, the exact uniform temperature is $T(t) = 20 + 1.75\,t$~\unit{\degreeCelsius}. Model predictions are compared against this analytical solution in Fig.~\ref{fig:geom_ht3d_multimat_tsf}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_multimat_tsf}
+\caption[The \ct{geom_ht3d_multimat_tsf} test case]{Temperature history of an adiabatically heated multi-component \ct{GEOM} finite-element slab with \ct{TIME_SHRINK_FACTOR=10}.}
+\label{fig:geom_ht3d_multimat_tsf}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Curved Quadratic P2 Cylinder with Cylindrical 1-D Lining}
+\label{geom_ht3d_cyl_lining}
+
+A steel cylinder ($R=0.02$~m, length $0.06$~m, $\rho=7850$~\unit{kg/m^3}, $k=45$~\unit{W/(m.K)}, $c=0.50$~\unit{kJ/(kg.K)}) meshed with curved quadratic tetrahedral elements (\ct{FEA_ORDER=2}, \ct{CYLINDER_NSEG_THETA=16}) is wrapped with a $10$~mm cylindrical one-dimensional insulation lining (\ct{GEOMETRY='CYLINDRICAL'}, \ct{INNER_RADIUS=0.02}, \ct{CELL_SIZE=0.0005}, $\rho=250$~\unit{kg/m^3}, $k=0.10$~\unit{W/(m.K)}, $c=0.90$~\unit{kJ/(kg.K)}) exposed to $520$~\unit{\degreeCelsius} convection ($h=200$~\unit{W/(m^2.K)}) over $600$~s. Figure~\ref{fig:geom_ht3d_cyl_lining} compares model predictions at $r=0$ and $r=1.5$~cm against a fine radial 1-D finite-volume reference solution.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_cyl_lining}
+\caption[The \ct{geom_ht3d_cyl_lining} test case]{Radial temperature histories inside a curved P2 steel cylinder coated with a 10~mm cylindrical 1-D insulation lining.}
+\label{fig:geom_ht3d_cyl_lining}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Water Spray Quenching of a Sub-Grid \ct{GEOM} Finite-Element Plate}
+\label{geom_ht3d_spray_quench}
+
+Two identical $0.08~\text{m} \times 0.08~\text{m}$, $8$~mm thick steel plates initialized at $400$~\unit{\degreeCelsius} are cooled from above by matching downward water sprays ($200~\mu\text{m}$ droplets, $6.0~\text{L/min}$) for $4$~s. One plate is modeled with a Cartesian \ct{OBST} using one-dimensional heat conduction, and the second is modeled as a sub-grid \ct{GEOM} solid using linear tetrahedral finite elements. Figure~\ref{fig:geom_ht3d_spray_quench} compares the mid-thickness temperature histories from both representations.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_spray_quench}
+\caption[The \ct{geom_ht3d_spray_quench} test case]{Mid-thickness temperature histories of 8~mm steel plates cooled by water spray using 1-D \ct{OBST} and 3-D \ct{GEOM} finite-element conduction.}
+\label{fig:geom_ht3d_spray_quench}
+\end{figure}
+
 \clearpage
 
 \section{SFPE Verification Cases}
