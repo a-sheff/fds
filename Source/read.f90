@@ -10752,190 +10752,30 @@ PROCESS_SURF_LOOP: DO N=0,N_SURF
          IF (SF%HOC_BASE <= TWENTY_EPSILON_EB) SF%HOC_BASE = SF%HOC_EFF
          SCALE_Q_REF = SF%MLRPUA * SF%HOC_EFF
       ENDIF
-      EMISS_REF = MERGE(SF%EMISSIVITY, 0.9_EB, SF%EMISSIVITY > 0.05_EB)
-      IF (SF%TMP_IGN < 1500._EB) THEN
-         TMP_P_REF = MIN(873.15_EB, MAX(TMPA, SF%TMP_IGN))
+      IF (SF%EMISSIVITY_SPECIFIED .AND. SF%EMISSIVITY > 0.05_EB) THEN
+         EMISS_REF = SF%EMISSIVITY
       ELSE
-         TMP_P_REF = 573.15_EB
-      ENDIF
-      Q_RR_REF = EMISS_REF * SIGMA * MAX(0._EB, TMP_P_REF**4 - TMPA**4)
-      NPTS_XI = 2000
-      N_QDOTPP_DO: DO NN=1,SF%N_QDOTPP_REF
-         L_STG = SF%SPYRO_STAGE_OF_REF(NN)
-         Y_S_LOC   = MERGE(SF%SPYRO_STAGE_Y_S(L_STG), SF%Y_S_EFF, SF%SPYRO_STAGE_Y_S(L_STG) >= 0._EB)
-         CHI_R_LOC = MERGE(SF%SPYRO_STAGE_CHI_R(L_STG), SF%CHI_R_EFF, SF%SPYRO_STAGE_CHI_R(L_STG) >= 0._EB)
-         RP => RAMPS(SF%RAMP(TIME_HEAT-NN+1)%INDEX)
-         IF (ABS(RP%T_MIN) > 0._EB) THEN
-            WRITE(MESSAGE,'(3A)') 'ERROR(447): RAMP ',TRIM(RP%ID),' used with REFERENCE_HEAT_FLUX must start at T = 0.'
-            CALL SHUTDOWN(MESSAGE) ; RETURN
-         ENDIF
-         I_CONE_RAMP = I_CONE_RAMP + 1
-         RP_INT => RAMPS(I_CONE_RAMP)
-         RP_INT = RP
-         RP_INT%INTERPOLATED_DATA(0) = 0._EB
-         SF%HRRPUA_INT_INDEX(NN) = I_CONE_RAMP
-
-         I_CONE_RAMP = I_CONE_RAMP + 1
-         RP_QREF => RAMPS(I_CONE_RAMP)
-         RP_QREF = RP
-         SF%QREF_INDEX(NN) = I_CONE_RAMP
-
-         ALLOCATE(Q_REF_INT(0:RP%NUMBER_INTERPOLATION_POINTS))
-         ALLOCATE(Q_CUM_INT(0:RP%NUMBER_INTERPOLATION_POINTS))
-         Q_REF_INT(0) = 0._EB
-         Q_CUM_INT(0) = 0._EB
-         EPS_F_XI = 1.E-6_EB * MAX(TWENTY_EPSILON_EB, MAXVAL(RP%INTERPOLATED_DATA(0:RP%NUMBER_INTERPOLATION_POINTS)))
-         DO NNN=0,RP%NUMBER_INTERPOLATION_POINTS
-            IF (.NOT. SF%INERT_Q_REF) THEN
-               HRRPUA = SCALE_Q_REF*RP%INTERPOLATED_DATA(NNN)
-               IF (SF%SPYRO_STAGE_HOC(L_STG) > 0._EB) THEN
-                  HOC_REF_T = SF%SPYRO_STAGE_HOC(L_STG)
-               ELSEIF (SF%RAMP_HOC_INDEX > 0) THEN
-                  RP_HOC => RAMPS(SF%RAMP_HOC_INDEX)
-                  IF (RP_HOC%DEVC_INDEX <= 0 .AND. RP_HOC%CTRL_INDEX <= 0 .AND. RP_HOC%DEVC_DEP_INDEX <= 0 .AND. &
-                      RP_HOC%CTRL_DEP_INDEX <= 0 .AND. .NOT. RP_HOC%EXTERNAL_FILE .AND. ALLOCATED(RP_HOC%INTERPOLATED_DATA)) THEN
-                     T_NNN = RP%T_MIN + REAL(NNN,EB) / RP%RDT
-                     IF (RP_HOC%CYCLING) THEN
-                        HOC_REF_T = EVALUATE_RAMP(T_NNN,SF%RAMP_HOC_INDEX)
-                     ELSE
-                        CALL INTERPOLATE1D_UNIFORM(0,RP_HOC%INTERPOLATED_DATA(:),(T_NNN-RP_HOC%T_MIN)*RP_HOC%RDT,HOC_REF_T)
-                     ENDIF
-                     IF (SF%HOC_BASE > TWENTY_EPSILON_EB) THEN
-                        HOC_REF_T = (SF%HOC_EFF / SF%HOC_BASE) * MAX(HOC_REF_T,1._EB) * 1000._EB
-                     ELSE
-                        HOC_REF_T = MAX(HOC_REF_T,1._EB) * 1000._EB
-                     ENDIF
-                  ELSE
-                     HOC_REF_T = SF%HOC_EFF
-                  ENDIF
-               ELSE
-                  HOC_REF_T = SF%HOC_EFF
-               ENDIF
-               RP_QREF%INTERPOLATED_DATA(NNN) = Q_REF_FIT(HRRPUA,HOC_REF_T,Y_S_LOC,CHI_R_LOC, &
-                                                          SF%REFERENCE_HEAT_FLUX(NN),ORIENT_OPT=SF%SPYRO_ORIENTATION)
-            ELSE
-               RP_QREF%INTERPOLATED_DATA(NNN) = SF%REFERENCE_HEAT_FLUX(NN)
-            ENDIF
-            IF (SF%SPYRO_NET_FLUX_SCALING) THEN
-               RP_QREF%INTERPOLATED_DATA(NNN) = MAX(500._EB, EMISS_REF*RP_QREF%INTERPOLATED_DATA(NNN) - Q_RR_REF)
-            ENDIF
-
-            IF (NNN>0) THEN
-               RP_INT%INTERPOLATED_DATA(NNN) = RP_INT%INTERPOLATED_DATA(NNN-1) + 0.5_EB / RP%RDT * &
-                                               (RP%INTERPOLATED_DATA(NNN)+RP%INTERPOLATED_DATA(NNN-1))
-               F_REG_CUR  = MAX(EPS_F_XI, MAX(0._EB, RP%INTERPOLATED_DATA(NNN)))
-               F_REG_PREV = MAX(EPS_F_XI, MAX(0._EB, RP%INTERPOLATED_DATA(NNN-1)))
-               Q_CUM_INT(NNN) = Q_CUM_INT(NNN-1) + 0.5_EB / RP%RDT * (F_REG_CUR + F_REG_PREV)
-               Q_REF_INT(NNN) = Q_REF_INT(NNN-1) + 0.5_EB / RP%RDT * &
-                                (RP_QREF%INTERPOLATED_DATA(NNN)+RP_QREF%INTERPOLATED_DATA(NNN-1))
-            ENDIF
-         ENDDO
-
-         I_CONE_RAMP = I_CONE_RAMP + 1
-         RP_E2T  => RAMPS(I_CONE_RAMP)
-         SF%E2T_INDEX(NN) = I_CONE_RAMP
-         RP_E2T%NUMBER_INTERPOLATION_POINTS = 2 * RP_INT%NUMBER_INTERPOLATION_POINTS
-         RP_E2T%T_MIN = 0._EB
-         RP_E2T%T_MAX = MAX(Q_REF_INT(RP_INT%NUMBER_INTERPOLATION_POINTS), TWENTY_EPSILON_EB)
-         RP_E2T%SPAN = RP_E2T%T_MAX
-         RP_E2T%RDT = REAL(RP_E2T%NUMBER_INTERPOLATION_POINTS,EB) / RP_E2T%T_MAX
-         ALLOCATE(RP_E2T%INTERPOLATED_DATA(0:RP_E2T%NUMBER_INTERPOLATION_POINTS+1))
-         RP_E2T%INTERPOLATED_DATA(0) = 0._EB
-         E_PTR = 1
-         DO NNN=1,RP_E2T%NUMBER_INTERPOLATION_POINTS
-            E = REAL(NNN,EB) / RP_E2T%RDT
-            IF (E > Q_REF_INT(E_PTR) .AND. E_PTR < RP%NUMBER_INTERPOLATION_POINTS) THEN
-               DO
-                  E_PTR = E_PTR + 1
-                  IF (E <= Q_REF_INT(E_PTR) .OR. E_PTR >= RP%NUMBER_INTERPOLATION_POINTS) EXIT
+         EMISS_REF = 0.9_EB
+         IF (.NOT.SF%EMISSIVITY_SPECIFIED .AND. SF%N_LAYERS >= 1 .AND. SF%N_LAYER_MATL(1) >= 1) THEN
+            EMISS_REF_BLK: BLOCK
+               INTEGER :: IM_EM
+               REAL(EB) :: W_EM,V_EM,VOL_EM,EM_ACC
+               VOL_EM = 0._EB ; EM_ACC = 0._EB
+               DO IM_EM=1,SF%N_LAYER_MATL(1)
+                  ML => MATERIAL(SF%LAYER_MATL_INDEX(1,IM_EM))
+                  W_EM = MERGE(1._EB, MAX(0._EB, SF%MATL_MASS_FRACTION(1,IM_EM)), SF%N_LAYER_MATL(1) == 1)
+                  V_EM = W_EM / MAX(1._EB, ML%RHO_S)
+                  VOL_EM = VOL_EM + V_EM
+                  EM_ACC = EM_ACC + V_EM * ML%EMISSIVITY
                ENDDO
-            ENDIF
-            DEN_Q = Q_REF_INT(E_PTR) - Q_REF_INT(E_PTR-1)
-            IF (DEN_Q > TWENTY_EPSILON_EB) THEN
-               RP_E2T%INTERPOLATED_DATA(NNN) = (REAL(E_PTR-1,EB) + (E - Q_REF_INT(E_PTR-1)) / DEN_Q) / RP_INT%RDT
-            ELSE
-               RP_E2T%INTERPOLATED_DATA(NNN) = REAL(E_PTR-1,EB) / RP_INT%RDT
-            ENDIF
-         ENDDO
-         RP_E2T%INTERPOLATED_DATA(RP_E2T%NUMBER_INTERPOLATION_POINTS+1) = &
-            RP_E2T%INTERPOLATED_DATA(RP_E2T%NUMBER_INTERPOLATION_POINTS)
-
-         ! Build normalized conversion-space ramps zeta = sqrt(xi) in [0,1] -> t(zeta), eta(zeta) = Qdot''(t)/qref''(t)
-         THR_CUR = SCALE_Q_REF * MAX(0._EB, RP_INT%INTERPOLATED_DATA(RP%NUMBER_INTERPOLATION_POINTS))
-         SF%SPYRO_THR_REF(NN) = THR_CUR
-
-         I_CONE_RAMP = I_CONE_RAMP + 1
-         RP_XI2ETA => RAMPS(I_CONE_RAMP)
-         SF%XI2ETA_INDEX(NN) = I_CONE_RAMP
-         RP_XI2ETA%NUMBER_INTERPOLATION_POINTS = NPTS_XI
-         RP_XI2ETA%T_MIN = 0._EB
-         RP_XI2ETA%T_MAX = 1._EB
-         RP_XI2ETA%SPAN  = 1._EB
-         RP_XI2ETA%RDT   = REAL(NPTS_XI,EB)
-         ALLOCATE(RP_XI2ETA%INTERPOLATED_DATA(0:NPTS_XI+1))
-
-         I_CONE_RAMP = I_CONE_RAMP + 1
-         RP_XI2T => RAMPS(I_CONE_RAMP)
-         SF%XI2T_INDEX(NN) = I_CONE_RAMP
-         RP_XI2T%NUMBER_INTERPOLATION_POINTS = NPTS_XI
-         RP_XI2T%T_MIN = 0._EB
-         RP_XI2T%T_MAX = 1._EB
-         RP_XI2T%SPAN  = 1._EB
-         RP_XI2T%RDT   = REAL(NPTS_XI,EB)
-         ALLOCATE(RP_XI2T%INTERPOLATED_DATA(0:NPTS_XI+1))
-
-         RP_XI2T%INTERPOLATED_DATA(0)   = 0._EB
-         RP_XI2ETA%INTERPOLATED_DATA(0) = MAX(0._EB,SCALE_Q_REF*RP%INTERPOLATED_DATA(0)) / &
-                                          MAX(100._EB,RP_QREF%INTERPOLATED_DATA(0))
-         IF (Q_CUM_INT(RP%NUMBER_INTERPOLATION_POINTS) > TWENTY_EPSILON_EB) THEN
-            XI_PTR = 1
-            DO NNN=1,NPTS_XI
-               ZETA_VAL = REAL(NNN,EB) / REAL(NPTS_XI,EB)
-               XI_VAL   = ZETA_VAL**2
-               E = XI_VAL * Q_CUM_INT(RP%NUMBER_INTERPOLATION_POINTS)
-               IF (E > Q_CUM_INT(XI_PTR) .AND. XI_PTR < RP%NUMBER_INTERPOLATION_POINTS) THEN
-                  DO
-                     XI_PTR = XI_PTR + 1
-                     IF (E <= Q_CUM_INT(XI_PTR) .OR. XI_PTR >= RP%NUMBER_INTERPOLATION_POINTS) EXIT
-                  ENDDO
+               IF (VOL_EM > TWENTY_EPSILON_EB) THEN
+                  IF (EM_ACC/VOL_EM > 0.05_EB) EMISS_REF = EM_ACC / VOL_EM
                ENDIF
-               DEN_Q = Q_CUM_INT(XI_PTR) - Q_CUM_INT(XI_PTR-1)
-               IF (DEN_Q > TWENTY_EPSILON_EB) THEN
-                  T_XI = (REAL(XI_PTR-1,EB) + (E - Q_CUM_INT(XI_PTR-1)) / DEN_Q) / RP%RDT
-               ELSE
-                  T_XI = REAL(XI_PTR-1,EB) / RP%RDT
-               ENDIF
-               RP_XI2T%INTERPOLATED_DATA(NNN) = T_XI
-               CALL INTERPOLATE1D_UNIFORM(0,RP%INTERPOLATED_DATA(:),(T_XI-RP%T_MIN)*RP%RDT,F_XI)
-               CALL INTERPOLATE1D_UNIFORM(0,RP_QREF%INTERPOLATED_DATA(:),(T_XI-RP_QREF%T_MIN)*RP_QREF%RDT,QREF_XI)
-               RP_XI2ETA%INTERPOLATED_DATA(NNN) = MAX(0._EB,SCALE_Q_REF*F_XI) / MAX(100._EB,QREF_XI)
-            ENDDO
-         ELSE
-            RP_XI2T%INTERPOLATED_DATA(1:NPTS_XI)   = 0._EB
-            RP_XI2ETA%INTERPOLATED_DATA(1:NPTS_XI) = 0._EB
+            END BLOCK EMISS_REF_BLK
          ENDIF
-         RP_XI2T%INTERPOLATED_DATA(NPTS_XI+1)   = RP_XI2T%INTERPOLATED_DATA(NPTS_XI)
-         RP_XI2ETA%INTERPOLATED_DATA(NPTS_XI+1) = RP_XI2ETA%INTERPOLATED_DATA(NPTS_XI)
-         DEALLOCATE(Q_REF_INT,Q_CUM_INT)
-
-      ENDDO N_QDOTPP_DO
-
-      ! Compute per-stage combustible mass per unit area and pre-ignition moisture drying budget
-      SF%SPYRO_STAGE_MPUA = 0._EB
-      DO L_STG=1,MIN(SF%SPYRO_LAYER_STAGES,SF%N_LAYERS)
-         SF%SPYRO_STAGE_MPUA(L_STG) = SF%LAYER_DENSITY(L_STG) * SF%LAYER_THICKNESS(L_STG) * &
-                                      MAX(0.01_EB, 1._EB - SF%SPYRO_CHAR_FRACTION)
-      ENDDO
-      SF%SPYRO_COMB_MPUA = SUM(SF%SPYRO_STAGE_MPUA(1:SF%SPYRO_LAYER_STAGES))
-      IF (SF%SPYRO_MOISTURE_FRACTION > SF%REFERENCE_MOISTURE_FRACTION .AND. SF%N_LAYERS >= 1) THEN
-         SF%SPYRO_DRY_INIT_JPUA = (SF%SPYRO_MOISTURE_FRACTION - SF%REFERENCE_MOISTURE_FRACTION) * &
-            SF%LAYER_DENSITY(1) * MIN(SF%LAYER_THICKNESS(1), 2.E-3_EB) * &
-            (4184._EB*MAX(0._EB, 373.15_EB - TMPA) + 2.257E6_EB)
-      ELSE
-         SF%SPYRO_DRY_INIT_JPUA = 0._EB
       ENDIF
 
-      ! Auto-calibrate TMP_IGN or FTP parameters from REFERENCE_T_IGN if provided
+      ! Auto-calibrate TMP_IGN or FTP parameters from REFERENCE_T_IGN if provided (before TMP_P_REF / Q_RR_REF)
       IF (ANY(SF%REFERENCE_T_IGN(1:SF%N_QDOTPP_REF) > 0._EB)) THEN
          N_IGN_PTS = 0
          DO NN=1,SF%N_QDOTPP_REF
@@ -11180,6 +11020,188 @@ PROCESS_SURF_LOOP: DO N=0,N_SURF
             SF%FTP_FAC  = 0.001_EB**(N_BEST - 1._EB)
             SF%FTP_CR   = EXP(LN_FTP_BEST) * SF%FTP_FAC
          ENDIF
+      ENDIF
+
+      IF (SF%TMP_IGN > TMPA + 20._EB .AND. SF%TMP_IGN < 1500._EB) THEN
+         TMP_P_REF = MIN(873.15_EB, SF%TMP_IGN)
+      ELSE
+         TMP_P_REF = 573.15_EB
+      ENDIF
+      Q_RR_REF = EMISS_REF * SIGMA * MAX(0._EB, TMP_P_REF**4 - TMPA**4)
+      NPTS_XI = 2000
+      N_QDOTPP_DO: DO NN=1,SF%N_QDOTPP_REF
+         L_STG = SF%SPYRO_STAGE_OF_REF(NN)
+         Y_S_LOC   = MERGE(SF%SPYRO_STAGE_Y_S(L_STG), SF%Y_S_EFF, SF%SPYRO_STAGE_Y_S(L_STG) >= 0._EB)
+         CHI_R_LOC = MERGE(SF%SPYRO_STAGE_CHI_R(L_STG), SF%CHI_R_EFF, SF%SPYRO_STAGE_CHI_R(L_STG) >= 0._EB)
+         RP => RAMPS(SF%RAMP(TIME_HEAT-NN+1)%INDEX)
+         IF (ABS(RP%T_MIN) > 0._EB) THEN
+            WRITE(MESSAGE,'(3A)') 'ERROR(447): RAMP ',TRIM(RP%ID),' used with REFERENCE_HEAT_FLUX must start at T = 0.'
+            CALL SHUTDOWN(MESSAGE) ; RETURN
+         ENDIF
+         I_CONE_RAMP = I_CONE_RAMP + 1
+         RP_INT => RAMPS(I_CONE_RAMP)
+         RP_INT = RP
+         RP_INT%INTERPOLATED_DATA(0) = 0._EB
+         SF%HRRPUA_INT_INDEX(NN) = I_CONE_RAMP
+
+         I_CONE_RAMP = I_CONE_RAMP + 1
+         RP_QREF => RAMPS(I_CONE_RAMP)
+         RP_QREF = RP
+         SF%QREF_INDEX(NN) = I_CONE_RAMP
+
+         ALLOCATE(Q_REF_INT(0:RP%NUMBER_INTERPOLATION_POINTS))
+         ALLOCATE(Q_CUM_INT(0:RP%NUMBER_INTERPOLATION_POINTS))
+         Q_REF_INT(0) = 0._EB
+         Q_CUM_INT(0) = 0._EB
+         EPS_F_XI = 1.E-6_EB * MAX(TWENTY_EPSILON_EB, MAXVAL(RP%INTERPOLATED_DATA(0:RP%NUMBER_INTERPOLATION_POINTS)))
+         DO NNN=0,RP%NUMBER_INTERPOLATION_POINTS
+            IF (.NOT. SF%INERT_Q_REF) THEN
+               HRRPUA = SCALE_Q_REF*RP%INTERPOLATED_DATA(NNN)
+               IF (SF%SPYRO_STAGE_HOC(L_STG) > 0._EB) THEN
+                  HOC_REF_T = SF%SPYRO_STAGE_HOC(L_STG)
+               ELSEIF (SF%RAMP_HOC_INDEX > 0) THEN
+                  RP_HOC => RAMPS(SF%RAMP_HOC_INDEX)
+                  IF (RP_HOC%DEVC_INDEX <= 0 .AND. RP_HOC%CTRL_INDEX <= 0 .AND. RP_HOC%DEVC_DEP_INDEX <= 0 .AND. &
+                      RP_HOC%CTRL_DEP_INDEX <= 0 .AND. .NOT. RP_HOC%EXTERNAL_FILE .AND. ALLOCATED(RP_HOC%INTERPOLATED_DATA)) THEN
+                     T_NNN = RP%T_MIN + REAL(NNN,EB) / RP%RDT
+                     IF (RP_HOC%CYCLING) THEN
+                        HOC_REF_T = EVALUATE_RAMP(T_NNN,SF%RAMP_HOC_INDEX)
+                     ELSE
+                        CALL INTERPOLATE1D_UNIFORM(0,RP_HOC%INTERPOLATED_DATA(:),(T_NNN-RP_HOC%T_MIN)*RP_HOC%RDT,HOC_REF_T)
+                     ENDIF
+                     IF (SF%HOC_BASE > TWENTY_EPSILON_EB) THEN
+                        HOC_REF_T = (SF%HOC_EFF / SF%HOC_BASE) * MAX(HOC_REF_T,1._EB) * 1000._EB
+                     ELSE
+                        HOC_REF_T = MAX(HOC_REF_T,1._EB) * 1000._EB
+                     ENDIF
+                  ELSE
+                     HOC_REF_T = SF%HOC_EFF
+                  ENDIF
+               ELSE
+                  HOC_REF_T = SF%HOC_EFF
+               ENDIF
+               RP_QREF%INTERPOLATED_DATA(NNN) = Q_REF_FIT(HRRPUA,HOC_REF_T,Y_S_LOC,CHI_R_LOC, &
+                                                          SF%REFERENCE_HEAT_FLUX(NN),ORIENT_OPT=SF%SPYRO_ORIENTATION)
+            ELSE
+               RP_QREF%INTERPOLATED_DATA(NNN) = SF%REFERENCE_HEAT_FLUX(NN)
+            ENDIF
+            IF (SF%SPYRO_NET_FLUX_SCALING) THEN
+               RP_QREF%INTERPOLATED_DATA(NNN) = MAX(500._EB, EMISS_REF*RP_QREF%INTERPOLATED_DATA(NNN) - Q_RR_REF)
+            ENDIF
+
+            IF (NNN>0) THEN
+               RP_INT%INTERPOLATED_DATA(NNN) = RP_INT%INTERPOLATED_DATA(NNN-1) + 0.5_EB / RP%RDT * &
+                                               (RP%INTERPOLATED_DATA(NNN)+RP%INTERPOLATED_DATA(NNN-1))
+               F_REG_CUR  = MAX(EPS_F_XI, MAX(0._EB, RP%INTERPOLATED_DATA(NNN)))
+               F_REG_PREV = MAX(EPS_F_XI, MAX(0._EB, RP%INTERPOLATED_DATA(NNN-1)))
+               Q_CUM_INT(NNN) = Q_CUM_INT(NNN-1) + 0.5_EB / RP%RDT * (F_REG_CUR + F_REG_PREV)
+               Q_REF_INT(NNN) = Q_REF_INT(NNN-1) + 0.5_EB / RP%RDT * &
+                                (RP_QREF%INTERPOLATED_DATA(NNN)+RP_QREF%INTERPOLATED_DATA(NNN-1))
+            ENDIF
+         ENDDO
+
+         I_CONE_RAMP = I_CONE_RAMP + 1
+         RP_E2T  => RAMPS(I_CONE_RAMP)
+         SF%E2T_INDEX(NN) = I_CONE_RAMP
+         RP_E2T%NUMBER_INTERPOLATION_POINTS = 2 * RP_INT%NUMBER_INTERPOLATION_POINTS
+         RP_E2T%T_MIN = 0._EB
+         RP_E2T%T_MAX = MAX(Q_REF_INT(RP_INT%NUMBER_INTERPOLATION_POINTS), TWENTY_EPSILON_EB)
+         RP_E2T%SPAN = RP_E2T%T_MAX
+         RP_E2T%RDT = REAL(RP_E2T%NUMBER_INTERPOLATION_POINTS,EB) / RP_E2T%T_MAX
+         ALLOCATE(RP_E2T%INTERPOLATED_DATA(0:RP_E2T%NUMBER_INTERPOLATION_POINTS+1))
+         RP_E2T%INTERPOLATED_DATA(0) = 0._EB
+         E_PTR = 1
+         DO NNN=1,RP_E2T%NUMBER_INTERPOLATION_POINTS
+            E = REAL(NNN,EB) / RP_E2T%RDT
+            IF (E > Q_REF_INT(E_PTR) .AND. E_PTR < RP%NUMBER_INTERPOLATION_POINTS) THEN
+               DO
+                  E_PTR = E_PTR + 1
+                  IF (E <= Q_REF_INT(E_PTR) .OR. E_PTR >= RP%NUMBER_INTERPOLATION_POINTS) EXIT
+               ENDDO
+            ENDIF
+            DEN_Q = Q_REF_INT(E_PTR) - Q_REF_INT(E_PTR-1)
+            IF (DEN_Q > TWENTY_EPSILON_EB) THEN
+               RP_E2T%INTERPOLATED_DATA(NNN) = (REAL(E_PTR-1,EB) + (E - Q_REF_INT(E_PTR-1)) / DEN_Q) / RP_INT%RDT
+            ELSE
+               RP_E2T%INTERPOLATED_DATA(NNN) = REAL(E_PTR-1,EB) / RP_INT%RDT
+            ENDIF
+         ENDDO
+         RP_E2T%INTERPOLATED_DATA(RP_E2T%NUMBER_INTERPOLATION_POINTS+1) = &
+            RP_E2T%INTERPOLATED_DATA(RP_E2T%NUMBER_INTERPOLATION_POINTS)
+
+         ! Build normalized conversion-space ramps zeta = sqrt(xi) in [0,1] -> t(zeta), eta(zeta) = Qdot''(t)/qref''(t)
+         THR_CUR = SCALE_Q_REF * MAX(0._EB, RP_INT%INTERPOLATED_DATA(RP%NUMBER_INTERPOLATION_POINTS))
+         SF%SPYRO_THR_REF(NN) = THR_CUR
+
+         I_CONE_RAMP = I_CONE_RAMP + 1
+         RP_XI2ETA => RAMPS(I_CONE_RAMP)
+         SF%XI2ETA_INDEX(NN) = I_CONE_RAMP
+         RP_XI2ETA%NUMBER_INTERPOLATION_POINTS = NPTS_XI
+         RP_XI2ETA%T_MIN = 0._EB
+         RP_XI2ETA%T_MAX = 1._EB
+         RP_XI2ETA%SPAN  = 1._EB
+         RP_XI2ETA%RDT   = REAL(NPTS_XI,EB)
+         ALLOCATE(RP_XI2ETA%INTERPOLATED_DATA(0:NPTS_XI+1))
+
+         I_CONE_RAMP = I_CONE_RAMP + 1
+         RP_XI2T => RAMPS(I_CONE_RAMP)
+         SF%XI2T_INDEX(NN) = I_CONE_RAMP
+         RP_XI2T%NUMBER_INTERPOLATION_POINTS = NPTS_XI
+         RP_XI2T%T_MIN = 0._EB
+         RP_XI2T%T_MAX = 1._EB
+         RP_XI2T%SPAN  = 1._EB
+         RP_XI2T%RDT   = REAL(NPTS_XI,EB)
+         ALLOCATE(RP_XI2T%INTERPOLATED_DATA(0:NPTS_XI+1))
+
+         RP_XI2T%INTERPOLATED_DATA(0)   = 0._EB
+         RP_XI2ETA%INTERPOLATED_DATA(0) = MAX(0._EB,SCALE_Q_REF*RP%INTERPOLATED_DATA(0)) / &
+                                          MAX(100._EB,RP_QREF%INTERPOLATED_DATA(0))
+         IF (Q_CUM_INT(RP%NUMBER_INTERPOLATION_POINTS) > TWENTY_EPSILON_EB) THEN
+            XI_PTR = 1
+            DO NNN=1,NPTS_XI
+               ZETA_VAL = REAL(NNN,EB) / REAL(NPTS_XI,EB)
+               XI_VAL   = ZETA_VAL**2
+               E = XI_VAL * Q_CUM_INT(RP%NUMBER_INTERPOLATION_POINTS)
+               IF (E > Q_CUM_INT(XI_PTR) .AND. XI_PTR < RP%NUMBER_INTERPOLATION_POINTS) THEN
+                  DO
+                     XI_PTR = XI_PTR + 1
+                     IF (E <= Q_CUM_INT(XI_PTR) .OR. XI_PTR >= RP%NUMBER_INTERPOLATION_POINTS) EXIT
+                  ENDDO
+               ENDIF
+               DEN_Q = Q_CUM_INT(XI_PTR) - Q_CUM_INT(XI_PTR-1)
+               IF (DEN_Q > TWENTY_EPSILON_EB) THEN
+                  T_XI = (REAL(XI_PTR-1,EB) + (E - Q_CUM_INT(XI_PTR-1)) / DEN_Q) / RP%RDT
+               ELSE
+                  T_XI = REAL(XI_PTR-1,EB) / RP%RDT
+               ENDIF
+               RP_XI2T%INTERPOLATED_DATA(NNN) = T_XI
+               CALL INTERPOLATE1D_UNIFORM(0,RP%INTERPOLATED_DATA(:),(T_XI-RP%T_MIN)*RP%RDT,F_XI)
+               CALL INTERPOLATE1D_UNIFORM(0,RP_QREF%INTERPOLATED_DATA(:),(T_XI-RP_QREF%T_MIN)*RP_QREF%RDT,QREF_XI)
+               RP_XI2ETA%INTERPOLATED_DATA(NNN) = MAX(0._EB,SCALE_Q_REF*F_XI) / MAX(100._EB,QREF_XI)
+            ENDDO
+         ELSE
+            RP_XI2T%INTERPOLATED_DATA(1:NPTS_XI)   = 0._EB
+            RP_XI2ETA%INTERPOLATED_DATA(1:NPTS_XI) = 0._EB
+         ENDIF
+         RP_XI2T%INTERPOLATED_DATA(NPTS_XI+1)   = RP_XI2T%INTERPOLATED_DATA(NPTS_XI)
+         RP_XI2ETA%INTERPOLATED_DATA(NPTS_XI+1) = RP_XI2ETA%INTERPOLATED_DATA(NPTS_XI)
+         DEALLOCATE(Q_REF_INT,Q_CUM_INT)
+
+      ENDDO N_QDOTPP_DO
+
+      ! Compute per-stage combustible mass per unit area and pre-ignition moisture drying budget
+      SF%SPYRO_STAGE_MPUA = 0._EB
+      DO L_STG=1,MIN(SF%SPYRO_LAYER_STAGES,SF%N_LAYERS)
+         SF%SPYRO_STAGE_MPUA(L_STG) = SF%LAYER_DENSITY(L_STG) * SF%LAYER_THICKNESS(L_STG) * &
+                                      MAX(0.01_EB, 1._EB - SF%SPYRO_CHAR_FRACTION)
+      ENDDO
+      SF%SPYRO_COMB_MPUA = SUM(SF%SPYRO_STAGE_MPUA(1:SF%SPYRO_LAYER_STAGES))
+      IF (SF%SPYRO_MOISTURE_FRACTION > SF%REFERENCE_MOISTURE_FRACTION .AND. SF%N_LAYERS >= 1) THEN
+         SF%SPYRO_DRY_INIT_JPUA = (SF%SPYRO_MOISTURE_FRACTION - SF%REFERENCE_MOISTURE_FRACTION) * &
+            SF%LAYER_DENSITY(1) * MIN(SF%LAYER_THICKNESS(1), 2.E-3_EB) * &
+            (4184._EB*MAX(0._EB, 373.15_EB - TMPA) + 2.257E6_EB)
+      ELSE
+         SF%SPYRO_DRY_INIT_JPUA = 0._EB
       ENDIF
    ENDIF IF_QDOTPP_REF
 
