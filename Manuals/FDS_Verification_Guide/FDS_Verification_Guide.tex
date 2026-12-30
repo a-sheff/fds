@@ -6658,6 +6658,36 @@ The paired case \ct{Pyrolysis/carton_breach_surf_interior.fds} verifies \ct{BURN
     \label{fig:carton_breach_surf_interior}
 \end{figure}
 
+\subsection{Scaling Pyrolysis Conversion Conservation, Backing, and Multi-Stage Extensions}
+\label{spyro_conversion_conservation}
+
+The case \ct{Pyrolysis/spyro_conversion_conservation.fds} verifies normalized conversion-space total heat release conservation (\ct{SPYRO_CONVERSION_MODE=.TRUE.}) under non-monotonic transient heat flux exposure, shared fuel conversion across both faces of a \ct{BACKING='EXPOSED'} slab, and independent \ct{SURF}-specific ramp precomputation when multiple surfaces reuse the same \ct{RAMP_Q} identifier (Fig.~\ref{fig:spyro_conversion_conservation}).
+
+\label{spyro_net_flux_backing}
+
+The case \ct{Pyrolysis/spyro_net_flux_backing.fds} verifies total heat release invariance when \ct{SPYRO_NET_FLUX_SCALING=.TRUE.}, \ct{SPYRO_IMPLIED_GASIFICATION_SINK=.TRUE.}, and \ct{SPYRO_BIOT_SCALING=.TRUE.} are applied to identical combustible layers backed by insulated and steel substrates (Fig.~\ref{fig:spyro_net_flux_backing}).
+
+\label{spyro_multistage_moisture_o2}
+
+The case \ct{Pyrolysis/spyro_multistage_moisture_o2.fds} verifies sequential two-stage burning (\ct{SPYRO_LAYER_STAGES=2}), \ct{MLRPUA}-based \ct{SPyro} scaling, and automatic \ct{FTP} ignition calibration from \ct{REFERENCE_T_IGN} alongside the diagnostic outputs \ct{SCALING PROGRESS}, \ct{SCALING EQUIVALENT TIME}, and \ct{SCALING PYROLYSIS STATE} (Fig.~\ref{fig:spyro_multistage_moisture_o2}).
+
+\begin{figure}[!ht]
+    \begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+        \includegraphics[height=2.15in]{SCRIPT_FIGURES/spyro_conversion_conservation} &
+        \includegraphics[height=2.15in]{SCRIPT_FIGURES/spyro_net_flux_backing}
+    \end{tabular*}
+    \caption[Results of \ct{spyro_conversion_conservation} and \ct{spyro_net_flux_backing}]{Total heat release model predictions compared with analytical values for \ct{spyro_conversion_conservation} (left) and \ct{spyro_net_flux_backing} (right).}
+    \label{fig:spyro_conversion_conservation}
+    \label{fig:spyro_net_flux_backing}
+\end{figure}
+
+\begin{figure}[!ht]
+    \centering
+    \includegraphics[height=2.2in]{SCRIPT_FIGURES/spyro_multistage_moisture_o2}
+    \caption[Results of \ct{spyro_multistage_moisture_o2}]{Total heat release model predictions for two-stage \ct{MLRPUA} scaling and \ct{REFERENCE_T_IGN} auto-calibrated ignition in \ct{spyro_multistage_moisture_o2}.}
+    \label{fig:spyro_multistage_moisture_o2}
+\end{figure}
+
 \section{Sub-Grid Rack-Flue Flame Spread Grid Convergence}
 \label{subgrid_flue_spread_quartet}
 
