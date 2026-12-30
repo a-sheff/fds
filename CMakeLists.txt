@@ -78,6 +78,8 @@ add_executable(fds
     Source/pois.f90
     Source/geom.f90
     Source/ccib.f90
+    Source/imkl.f90
+    Source/geom_fea.f90
     Source/radi_fsk_quad.f90
     Source/radi.f90
     Source/part.f90
@@ -85,8 +87,6 @@ add_executable(fds
     Source/ctrl.f90
     Source/hvac.f90
     Source/mass.f90
-    Source/imkl.f90
-    Source/geom_fea.f90
     Source/wall.f90
     Source/fire.f90
     Source/velo.f90
