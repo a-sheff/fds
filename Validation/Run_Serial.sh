@@ -16,6 +16,7 @@ cd FAA_Polymers; ./Run_All.sh $OPTIONS; cd ..
 cd Fleury_Heat_Flux; ./Run_All.sh $OPTIONS; cd ..
 cd FM_Parallel_Panels; ./Run_All.sh $OPTIONS; cd ..
 cd Frankman_Vegetation; ./Run_All.sh $OPTIONS; cd ..
+cd Frayssinhes_Wood; ./Run_All.sh $OPTIONS; cd ..
 cd Hamins_Gas_Burners; ./Run_All.sh $OPTIONS; cd ..
 cd Heskestad_Flame_Height; ./Run_All.sh $OPTIONS; cd ..
 cd Insulation_Materials; ./Run_All.sh $OPTIONS; cd ..
@@ -27,6 +28,7 @@ cd NIST_Polymers; ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Smoke_Alarms; ./Run_All.sh $OPTIONS; cd ..
 cd NRCC_Facade; ./Run_All.sh $OPTIONS; cd ..
 cd NRL_HAI; ./Run_All.sh $OPTIONS; cd ..
+cd Park_Wood_Spheres; ./Run_All.sh $OPTIONS; cd ..
 cd PRISME; ./Run_All.sh $OPTIONS; cd ..
 cd Ranz_Marshall; ./Run_All.sh $OPTIONS; cd ..
 cd Restivo_Experiment; ./Run_All.sh $OPTIONS; cd ..
@@ -43,4 +45,5 @@ cd Utiskul_Compartment; ./Run_All.sh $OPTIONS; cd ..
 cd Vettori_Flat_Ceiling; ./Run_All.sh $OPTIONS; cd ..
 cd Vettori_Sloped_Ceiling; ./Run_All.sh $OPTIONS; cd ..
 cd VTT_Sprays; ./Run_All.sh $OPTIONS; cd ..
+cd Wainman_Kirby; ./Run_All.sh $OPTIONS; cd ..
 cd WTC; ./Run_All.sh $OPTIONS; cd ..

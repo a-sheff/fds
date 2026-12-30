@@ -119,6 +119,7 @@ PROCESS FM_Parallel_Panels
 PROCESS FM_SNL
 PROCESS FM_Vertical_Wall_Flames
 PROCESS Frankman_Vegetation
+PROCESS Frayssinhes_Wood
 PROCESS Hamins_Gas_Burners
 PROCESS Harrison_Spill_Plumes
 PROCESS Heated_Channel_Flow
@@ -162,6 +163,7 @@ PROCESS NRCC_Facade
 PROCESS NRCC_Smoke_Tower
 PROCESS NRL_HAI
 PROCESS OMP_Scaling_Tests
+PROCESS Park_Wood_Spheres
 PROCESS Phoenix_LNG_Fires
 PROCESS Pool_Fires
 PROCESS PRISME
@@ -204,6 +206,7 @@ PROCESS Vettori_Flat_Ceiling
 PROCESS Vettori_Sloped_Ceiling
 PROCESS VTT
 PROCESS VTT_Sprays
+PROCESS Wainman_Kirby
 PROCESS Wasson_Impinging_Plumes
 PROCESS Waterloo_Methanol
 PROCESS WTC

@@ -53,6 +53,7 @@ print("LNG_wind_profiles...");            safe_run("./scripts/LNG_wind_profiles.
 print("NIST_deposition_gauge...");        safe_run("./scripts/NIST_deposition_gauge.py")
 print("NIST_RSE...");                     safe_run("./scripts/NIST_RSE.py")
 print("NIST_NRC_Corner_Effects...");      safe_run("./scripts/NIST_NRC_Corner_Effects.py")
+print("Park_Wood_Spheres...");            safe_run("./scripts/Park_Wood_Spheres.py")
 print("Phoenix_LNG_Fires...");            safe_run("./scripts/Phoenix_LNG_Fires.py")
 print("Ranz_Marshall...");                safe_run("./scripts/Ranz_Marshall.py")
 print("Sandia_Fireballs...");             safe_run("./scripts/Sandia_Fireballs.py")
