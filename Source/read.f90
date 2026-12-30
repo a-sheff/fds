@@ -10463,7 +10463,7 @@ REAL(EB) :: R_L(0:MAX_LAYERS), FUEL_MF,HRRPUA,E,MF_SUM,HR_SUM,R_GAS_NOZ,CP_GAS_N
             CHAR_YIELD_LOC,RHO_TOP_LOC,K_TOP_LOC,CP_TOP_LOC,TH_TOP_LOC,LG_MATL_LOC,T_IGN_EFF,RAMP_Q_PEAK,&
             SCALE_Q_REF,Y_S_LOC,CHI_R_LOC,EMISS_REF,TMP_P_REF,Q_RR_REF,THR_CUR,XI_VAL,T_XI,QREF_XI,F_XI,&
             Q_IGN_PTS(MAX_QDOTPP_REF),T_IGN_PTS(MAX_QDOTPP_REF),Q_MIN_IGN,N_SWP,N_BEST,QCR_A,QCR_B,QCR_C,QCR_D,&
-            ERR_C,ERR_D,ERR_BEST,QCR_BEST,LN_FTP_BEST,LN_FTP_TMP,PHI_GOLD,E_EFF_IGN,ALPHA_IGN,Q_ABS_IGN,&
+            ERR_C,ERR_D,ERR_BEST,QCR_BEST,LN_FTP_BEST,LN_FTP_TMP,PHI_GOLD,ALPHA_IGN,Q_ABS_IGN,&
             K_TOP_IGN,CP_TOP_IGN,RHO_TOP_IGN,DEN_Q,TMP_IGN_K,EPS_F_XI,ZETA_VAL,F_REG_CUR,F_REG_PREV
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: Q_REF_INT,Q_CUM_INT
 INTEGER  :: I_CONE_RAMP,E_PTR,ITMP_LOC
@@ -10955,25 +10955,162 @@ PROCESS_SURF_LOOP: DO N=0,N_SURF
             ENDIF
          ENDDO
          IF (N_IGN_PTS == 1 .AND. SF%TMP_IGN >= 49999._EB .AND. SF%N_LAYERS >= 1) THEN
-            ITMP_LOC = MIN(I_MAX_TEMP,MAX(0,NINT(TMPA)))
-            RHO_TOP_IGN = SF%LAYER_DENSITY(1)
-            K_TOP_IGN   = 0.2_EB
-            CP_TOP_IGN  = 1500._EB
-            IF (SF%N_LAYER_MATL(1) >= 1) THEN
-               ML => MATERIAL(SF%LAYER_MATL_INDEX(1,1))
-               K_TOP_IGN  = MAX(0.01_EB, ML%K_S(ITMP_LOC))
-               CP_TOP_IGN = MAX(100._EB, ML%C_S(ITMP_LOC))
-            ENDIF
-            E_EFF_IGN = SQRT(MAX(1._EB, K_TOP_IGN*RHO_TOP_IGN*CP_TOP_IGN))
-            ALPHA_IGN = K_TOP_IGN / MAX(1._EB, RHO_TOP_IGN*CP_TOP_IGN)
-            Q_ABS_IGN = EMISS_REF * Q_IGN_PTS(1)
-            IF (ALPHA_IGN * T_IGN_PTS(1) > SF%LAYER_THICKNESS(1)**2) THEN
-               TMP_IGN_K = TMPA + Q_ABS_IGN * T_IGN_PTS(1) / &
-                           MAX(1._EB, RHO_TOP_IGN*CP_TOP_IGN*SF%LAYER_THICKNESS(1))
-            ELSE
-               TMP_IGN_K = TMPA + 2._EB*Q_ABS_IGN/E_EFF_IGN * SQRT(T_IGN_PTS(1)/PI)
-            ENDIF
-            SF%TMP_IGN = MIN(1273.15_EB, MAX(TMPA + 20._EB, TMP_IGN_K))
+            SINGLE_IGN_BLK: BLOCK
+               INTEGER, PARAMETER :: N_SLAB_IGN = 20, NT_SLAB_IGN = 48
+               INTEGER  :: I_SL,M_SL,IT_SL,NN_SL,ITH_SL,JJ_SL,L_STG_SL,IM_SL,ITMP_SL,ITMP_HI
+               REAL(EB) :: H_C_IGN,L_REF_IGN,L_PEN_IGN,L_EFF_IGN,DT_SL,TH_SL,Q_S_OLD,Q_S_NEW,DQ_S_SL,&
+                           Q_S_EFF,FL_NEW,FL_OLD,W_SL,W_M_SL,V_M_SL,VOL_SUM_SL,MAS_SUM_SL,K_ACC_SL,CP_ACC_SL,&
+                           K_HI_SL,CP_HI_SL,ALPHA_HI,K_FACE_SL,&
+                           X_SL(0:N_SLAB_IGN),CV_SL(0:N_SLAB_IGN),&
+                           K_NODE_SL(0:N_SLAB_IGN),CP_NODE_SL(0:N_SLAB_IGN),&
+                           K_INT_SL(N_SLAB_IGN),T_SL(0:N_SLAB_IGN),T_OLD_SL(0:N_SLAB_IGN),&
+                           A_SL(0:N_SLAB_IGN),B_SL(0:N_SLAB_IGN),C_SL(0:N_SLAB_IGN),&
+                           D_SL(0:N_SLAB_IGN),SOL_SL(0:N_SLAB_IGN)
+               ITMP_LOC    = MIN(I_MAX_TEMP,MAX(0,NINT(TMPA)))
+               ITMP_HI     = MIN(I_MAX_TEMP,MAX(0,NINT(700._EB)))
+               RHO_TOP_IGN = MAX(1._EB, SF%LAYER_DENSITY(1))
+               K_TOP_IGN   = 0.2_EB
+               CP_TOP_IGN  = 1500._EB
+               K_HI_SL     = K_TOP_IGN
+               CP_HI_SL    = CP_TOP_IGN
+               IF (SF%N_LAYER_MATL(1) >= 1) THEN
+                  VOL_SUM_SL = 0._EB ; MAS_SUM_SL = 0._EB
+                  K_ACC_SL   = 0._EB ; CP_ACC_SL  = 0._EB
+                  K_HI_SL    = 0._EB ; CP_HI_SL   = 0._EB
+                  DO IM_SL=1,SF%N_LAYER_MATL(1)
+                     ML => MATERIAL(SF%LAYER_MATL_INDEX(1,IM_SL))
+                     W_M_SL     = MERGE(1._EB, MAX(0._EB, SF%MATL_MASS_FRACTION(1,IM_SL)), SF%N_LAYER_MATL(1) == 1)
+                     V_M_SL     = W_M_SL / MAX(1._EB, ML%RHO_S)
+                     VOL_SUM_SL = VOL_SUM_SL + V_M_SL
+                     MAS_SUM_SL = MAS_SUM_SL + W_M_SL
+                     K_ACC_SL   = K_ACC_SL   + V_M_SL * MAX(0.01_EB, ML%K_S(ITMP_LOC))
+                     CP_ACC_SL  = CP_ACC_SL  + W_M_SL * MAX(100._EB, ML%C_S(ITMP_LOC))
+                     K_HI_SL    = K_HI_SL    + V_M_SL * MAX(0.01_EB, ML%K_S(ITMP_HI))
+                     CP_HI_SL   = CP_HI_SL   + W_M_SL * MAX(100._EB, ML%C_S(ITMP_HI))
+                  ENDDO
+                  IF (VOL_SUM_SL > TWENTY_EPSILON_EB) THEN
+                     K_TOP_IGN = MAX(0.01_EB, K_ACC_SL / VOL_SUM_SL)
+                     K_HI_SL   = MAX(0.01_EB, K_HI_SL  / VOL_SUM_SL)
+                  ENDIF
+                  IF (MAS_SUM_SL > TWENTY_EPSILON_EB) THEN
+                     CP_TOP_IGN = MAX(100._EB, CP_ACC_SL / MAS_SUM_SL)
+                     CP_HI_SL   = MAX(100._EB, CP_HI_SL  / MAS_SUM_SL)
+                  ENDIF
+               ENDIF
+               ALPHA_IGN = K_TOP_IGN / MAX(1._EB, RHO_TOP_IGN*CP_TOP_IGN)
+               ALPHA_HI  = K_HI_SL   / MAX(1._EB, RHO_TOP_IGN*CP_HI_SL)
+               Q_ABS_IGN = EMISS_REF * Q_IGN_PTS(1)
+               H_C_IGN   = MERGE(SF%H_FIXED, 10._EB, SF%H_FIXED >= 0._EB)
+               L_REF_IGN = SF%LAYER_THICKNESS(1)
+               IF (ALLOCATED(SF%SPYRO_TH_FACTOR) .AND. ALLOCATED(SF%THICK2QREF)) THEN
+                  REF_THICK_LP: DO NN_SL=1,SF%N_QDOTPP_REF
+                     IF (SF%REFERENCE_T_IGN(NN_SL) <= 0._EB) CYCLE REF_THICK_LP
+                     L_STG_SL = MAX(1, MIN(SF%N_LAYERS, SF%SPYRO_STAGE_OF_REF(NN_SL)))
+                     DO ITH_SL=1,SF%N_THICK_REF
+                        DO JJ_SL=1,SF%THICK2QREF(ITH_SL,0)
+                           IF (SF%THICK2QREF(ITH_SL,JJ_SL) == NN_SL) THEN
+                              IF (SF%SPYRO_TH_FACTOR(ITH_SL) > TWENTY_EPSILON_EB) THEN
+                                 L_REF_IGN = SF%LAYER_THICKNESS(L_STG_SL) * SF%SPYRO_TH_FACTOR(ITH_SL)
+                              ENDIF
+                              EXIT REF_THICK_LP
+                           ENDIF
+                        ENDDO
+                     ENDDO
+                     EXIT REF_THICK_LP
+                  ENDDO REF_THICK_LP
+               ENDIF
+               ! Unified 1-D finite-thickness slab conduction (insulated ASTM E1354 backing, graded mesh & Rannacher CN)
+               ! Accurately spans thermally thick (Fo << 1), intermediate (Fo ~ 0.3-1.5), and thermally thin (Fo >> 1)
+               L_PEN_IGN = 6._EB * SQRT(MAX(1.E-12_EB, MAX(ALPHA_IGN, ALPHA_HI) * T_IGN_PTS(1)))
+               L_EFF_IGN = MAX(1.E-5_EB, MIN(L_REF_IGN, L_PEN_IGN))
+               DO I_SL=0,N_SLAB_IGN
+                  X_SL(I_SL) = L_EFF_IGN * (REAL(I_SL,EB) / REAL(N_SLAB_IGN,EB))**2
+               ENDDO
+               CV_SL(0) = 0.5_EB * (X_SL(1) - X_SL(0))
+               DO I_SL=1,N_SLAB_IGN-1
+                  CV_SL(I_SL) = 0.5_EB * (X_SL(I_SL+1) - X_SL(I_SL-1))
+               ENDDO
+               CV_SL(N_SLAB_IGN) = 0.5_EB * (X_SL(N_SLAB_IGN) - X_SL(N_SLAB_IGN-1))
+               T_SL(0:N_SLAB_IGN) = TMPA
+               DO M_SL=1,NT_SLAB_IGN
+                  DT_SL   = T_IGN_PTS(1) * REAL(2*M_SL - 1, EB) / REAL(NT_SLAB_IGN**2, EB)
+                  TH_SL   = MERGE(1._EB, 0.5_EB, M_SL <= 2)
+                  T_OLD_SL(0:N_SLAB_IGN) = T_SL(0:N_SLAB_IGN)
+                  Q_S_OLD = Q_ABS_IGN - H_C_IGN*(T_OLD_SL(0) - TMPA) - EMISS_REF*SIGMA*(T_OLD_SL(0)**4 - TMPA**4)
+                  DO IT_SL=1,2
+                     DO I_SL=0,N_SLAB_IGN
+                        IF (SF%N_LAYER_MATL(1) >= 1) THEN
+                           ITMP_SL    = MIN(I_MAX_TEMP, MAX(0, NINT(0.5_EB*(T_OLD_SL(I_SL) + T_SL(I_SL)))))
+                           VOL_SUM_SL = 0._EB ; MAS_SUM_SL = 0._EB
+                           K_ACC_SL   = 0._EB ; CP_ACC_SL  = 0._EB
+                           DO IM_SL=1,SF%N_LAYER_MATL(1)
+                              ML => MATERIAL(SF%LAYER_MATL_INDEX(1,IM_SL))
+                              W_M_SL     = MERGE(1._EB, MAX(0._EB, SF%MATL_MASS_FRACTION(1,IM_SL)), SF%N_LAYER_MATL(1) == 1)
+                              V_M_SL     = W_M_SL / MAX(1._EB, ML%RHO_S)
+                              VOL_SUM_SL = VOL_SUM_SL + V_M_SL
+                              MAS_SUM_SL = MAS_SUM_SL + W_M_SL
+                              K_ACC_SL   = K_ACC_SL   + V_M_SL * MAX(0.01_EB, ML%K_S(ITMP_SL))
+                              CP_ACC_SL  = CP_ACC_SL  + W_M_SL * MAX(100._EB, ML%C_S(ITMP_SL))
+                           ENDDO
+                           K_NODE_SL(I_SL)  = MAX(0.01_EB, K_ACC_SL  / MAX(TWENTY_EPSILON_EB, VOL_SUM_SL))
+                           CP_NODE_SL(I_SL) = MAX(100._EB, CP_ACC_SL / MAX(TWENTY_EPSILON_EB, MAS_SUM_SL))
+                        ELSE
+                           K_NODE_SL(I_SL)  = K_TOP_IGN
+                           CP_NODE_SL(I_SL) = CP_TOP_IGN
+                        ENDIF
+                     ENDDO
+                     DO I_SL=1,N_SLAB_IGN
+                        K_FACE_SL      = 2._EB*K_NODE_SL(I_SL-1)*K_NODE_SL(I_SL) / &
+                                         MAX(TWENTY_EPSILON_EB, K_NODE_SL(I_SL-1) + K_NODE_SL(I_SL))
+                        K_INT_SL(I_SL) = K_FACE_SL / MAX(1.E-12_EB, X_SL(I_SL) - X_SL(I_SL-1))
+                     ENDDO
+                     Q_S_NEW = Q_ABS_IGN - H_C_IGN*(T_SL(0) - TMPA) - EMISS_REF*SIGMA*(T_SL(0)**4 - TMPA**4)
+                     DQ_S_SL = H_C_IGN + 4._EB*EMISS_REF*SIGMA*T_SL(0)**3
+                     Q_S_EFF = TH_SL*Q_S_NEW + (1._EB - TH_SL)*Q_S_OLD
+                     A_SL(0) = 0._EB
+                     B_SL(0) = RHO_TOP_IGN*CP_NODE_SL(0)*CV_SL(0)/DT_SL + TH_SL*(K_INT_SL(1) + DQ_S_SL)
+                     C_SL(0) = -TH_SL*K_INT_SL(1)
+                     D_SL(0) = -(RHO_TOP_IGN*CP_NODE_SL(0)*CV_SL(0)*(T_SL(0) - T_OLD_SL(0))/DT_SL + &
+                                 TH_SL*K_INT_SL(1)*(T_SL(0) - T_SL(1)) + &
+                                 (1._EB - TH_SL)*K_INT_SL(1)*(T_OLD_SL(0) - T_OLD_SL(1)) - Q_S_EFF)
+                     DO I_SL=1,N_SLAB_IGN-1
+                        A_SL(I_SL) = -TH_SL*K_INT_SL(I_SL)
+                        B_SL(I_SL) = RHO_TOP_IGN*CP_NODE_SL(I_SL)*CV_SL(I_SL)/DT_SL + &
+                                     TH_SL*(K_INT_SL(I_SL) + K_INT_SL(I_SL+1))
+                        C_SL(I_SL) = -TH_SL*K_INT_SL(I_SL+1)
+                        FL_NEW     = K_INT_SL(I_SL)*(T_SL(I_SL) - T_SL(I_SL-1)) + &
+                                     K_INT_SL(I_SL+1)*(T_SL(I_SL) - T_SL(I_SL+1))
+                        FL_OLD     = K_INT_SL(I_SL)*(T_OLD_SL(I_SL) - T_OLD_SL(I_SL-1)) + &
+                                     K_INT_SL(I_SL+1)*(T_OLD_SL(I_SL) - T_OLD_SL(I_SL+1))
+                        D_SL(I_SL) = -(RHO_TOP_IGN*CP_NODE_SL(I_SL)*CV_SL(I_SL)*(T_SL(I_SL) - T_OLD_SL(I_SL))/DT_SL + &
+                                       TH_SL*FL_NEW + (1._EB - TH_SL)*FL_OLD)
+                     ENDDO
+                     A_SL(N_SLAB_IGN) = -TH_SL*K_INT_SL(N_SLAB_IGN)
+                     B_SL(N_SLAB_IGN) = RHO_TOP_IGN*CP_NODE_SL(N_SLAB_IGN)*CV_SL(N_SLAB_IGN)/DT_SL + &
+                                        TH_SL*K_INT_SL(N_SLAB_IGN)
+                     C_SL(N_SLAB_IGN) = 0._EB
+                     D_SL(N_SLAB_IGN) = -(RHO_TOP_IGN*CP_NODE_SL(N_SLAB_IGN)*CV_SL(N_SLAB_IGN)* &
+                                          (T_SL(N_SLAB_IGN) - T_OLD_SL(N_SLAB_IGN))/DT_SL + &
+                                          TH_SL*K_INT_SL(N_SLAB_IGN)*(T_SL(N_SLAB_IGN) - T_SL(N_SLAB_IGN-1)) + &
+                                          (1._EB - TH_SL)*K_INT_SL(N_SLAB_IGN)* &
+                                          (T_OLD_SL(N_SLAB_IGN) - T_OLD_SL(N_SLAB_IGN-1)))
+                     DO I_SL=1,N_SLAB_IGN
+                        W_SL       = A_SL(I_SL) / MAX(TWENTY_EPSILON_EB, B_SL(I_SL-1))
+                        B_SL(I_SL) = B_SL(I_SL) - W_SL*C_SL(I_SL-1)
+                        D_SL(I_SL) = D_SL(I_SL) - W_SL*D_SL(I_SL-1)
+                     ENDDO
+                     SOL_SL(N_SLAB_IGN) = D_SL(N_SLAB_IGN) / MAX(TWENTY_EPSILON_EB, B_SL(N_SLAB_IGN))
+                     DO I_SL=N_SLAB_IGN-1,0,-1
+                        SOL_SL(I_SL) = (D_SL(I_SL) - C_SL(I_SL)*SOL_SL(I_SL+1)) / MAX(TWENTY_EPSILON_EB, B_SL(I_SL))
+                     ENDDO
+                     DO I_SL=0,N_SLAB_IGN
+                        T_SL(I_SL) = MAX(TMPMIN, MIN(3000._EB, T_SL(I_SL) + SOL_SL(I_SL)))
+                     ENDDO
+                  ENDDO
+               ENDDO
+               TMP_IGN_K  = T_SL(0)
+               SF%TMP_IGN = MIN(1273.15_EB, MAX(TMPA + 20._EB, TMP_IGN_K))
+            END BLOCK SINGLE_IGN_BLK
          ELSEIF (N_IGN_PTS >= 2 .AND. SF%FTP_CR <= 0._EB .AND. SF%TMP_IGN >= 49999._EB) THEN
             Q_MIN_IGN = MINVAL(Q_IGN_PTS(1:N_IGN_PTS))
             PHI_GOLD  = 0.5_EB*(SQRT(5._EB) - 1._EB)
@@ -11031,7 +11168,7 @@ PROCESS_SURF_LOOP: DO N=0,N_SURF
                DO NN=1,N_IGN_PTS
                   ERR_C = ERR_C + (LOG(T_IGN_PTS(NN)) - (LN_FTP_TMP - N_SWP*LOG(MAX(1._EB, Q_IGN_PTS(NN)-QCR_C))))**2
                ENDDO
-               IF (ERR_C < ERR_BEST) THEN
+               IF (ERR_C < ERR_BEST - 1.E-10_EB) THEN
                   ERR_BEST    = ERR_C
                   N_BEST      = N_SWP
                   QCR_BEST    = QCR_C
@@ -11517,6 +11654,11 @@ PROCESS_SURF_LOOP: DO N=0,N_SURF
    ENDIF
    IF (SF%SUBGRID_CORNER_IGNITION .OR. SF%SUBGRID_FLAME_FEEDBACK) THEN
       SF%INCLUDE_BOUNDARY_PROP2_TYPE = .TRUE.
+   ENDIF
+   IF (MY_RANK == 0 .AND. SF%SPYRO_SUBCELL_SPREAD .AND. SF%SUBGRID_FLAME_FEEDBACK) THEN
+      WRITE(LU_ERR,'(3A)') 'NOTE: SURF ',TRIM(SF%ID), &
+         ' enables both SPYRO_SUBCELL_SPREAD and SUBGRID_FLAME_FEEDBACK; '// &
+         'combined sub-grid spread coupling has not been jointly validated.'
    ENDIF
 
 ENDDO PROCESS_SURF_LOOP

@@ -97,7 +97,7 @@ LOGICAL, ALLOCATABLE, SAVE, DIMENSION(:) :: CORNER_TOPOLOGY_DIRTY
 
 PUBLIC WALL_BC,TGA_ANALYSIS,HT3D_TEMPERATURE_EXCHANGE,OPEN_BOUNDARY_ADVECTION,&
        BUILD_SUPERWALL_TILES,INVALIDATE_SUPERWALL_TILES,SYNC_SUPERWALL_ONE_D,&
-       EXCHANGE_SGS_VERTICAL_PLUME
+       EXCHANGE_SGS_VERTICAL_PLUME,FINALIZE_SPYRO_EXPOSED_STEP
 
 CONTAINS
 
@@ -276,8 +276,7 @@ REAL(EB) :: Q_RAD_C(4),HTC_C(4),TMP_G_C(4),Q_CON_C(4),Q_TOT_C(4),AREA_C(4)
 REAL(EB) :: ACT_X1,ACT_X2,ACT_Y1,ACT_Y2,ACT_Z1,ACT_Z2,Q_LIQ_B
 INTEGER :: IW,IP,ICF,ITW,IOB,N_LPC_W,IBATCH,IBK,IT,K,IW1,IWK,N_SPLIT_STEP,N_MERGED_STEP
 INTEGER :: N_HT3D_EXEC_STEP,N_HT3D_SKIP_STEP,N_HT3D_SIMD_STEP,N_WALL_TOT, &
-           IGRP,K_HT3D,NWP_G,CLS_G,N_BUF,IW_BUF(8),TID,N_SIMD_BATCH,BACKING_LOC,BACK_IDX,BACK_MSH,OFF_LOC,NWP_LOC, &
-           OD_BACK_COMMIT
+           IGRP,K_HT3D,NWP_G,CLS_G,N_BUF,IW_BUF(8),TID,N_SIMD_BATCH,BACKING_LOC,BACK_IDX,BACK_MSH,OFF_LOC,NWP_LOC
 TYPE(WALL_TYPE), POINTER :: WC,WC_C,WC_B
 TYPE(THIN_WALL_TYPE), POINTER :: TW
 TYPE(SURFACE_TYPE), POINTER :: SF
@@ -518,8 +517,7 @@ ENDIF
 !$OMP PARALLEL PRIVATE(IW,ITW,WC,WC_C,WC_B,TW,SF,BC,B1,B1_L,B1_C,B1_B,B2,B2_B,LP,LPC,CFA,IP,ICF,SLIP_COEF,IBATCH,&
 !$OMP&                 IT,K,IW1,IWK,TL,TILE_VALID,KEEP_MERGED,AREA_SUM,HTC_AREA_SUM,TMP_F_BAR,Q_SPREAD,TG_SPREAD,&
 !$OMP&                 Q_RAD_C,HTC_C,TMP_G_C,Q_CON_C,Q_TOT_C,AREA_C,ONE_D_LOC,IGRP,K_HT3D,NWP_G,CLS_G,N_BUF,IW_BUF,&
-!$OMP&                 TID,N_SIMD_BATCH,CAN_SIMD,BACKING_LOC,BACK_IDX,BACK_MSH,Q_LIQ_B,OFF_LOC,NWP_LOC,LUMPED_DONE,&
-!$OMP&                 OD_BACK_COMMIT) &
+!$OMP&                 TID,N_SIMD_BATCH,CAN_SIMD,BACKING_LOC,BACK_IDX,BACK_MSH,Q_LIQ_B,OFF_LOC,NWP_LOC,LUMPED_DONE) &
 !$OMP& IF(N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS+N_INTERNAL_CFACE_CELLS+NLP>=128) &
 !$OMP& REDUCTION(+:N_HT3D_EXEC_STEP,N_HT3D_SKIP_STEP,N_HT3D_SIMD_STEP) &
 !$OMP& REDUCTION(MIN:ACT_X1,ACT_Y1,ACT_Z1) REDUCTION(MAX:ACT_X2,ACT_Y2,ACT_Z2)
@@ -862,42 +860,6 @@ ENDDO WALL_CELL_LOOP
 
 ENDIF SUPERWALL_TILING_IF
 
-! Commit staged SPyro per-face conversion outside WALL_CELL_LOOP for OpenMP-safe EXPOSED two-sided coupling
-
-IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE .AND. ANY(SURFACE(0:N_SURF)%N_QDOTPP_REF>0)) THEN
-   !$OMP DO SCHEDULE(STATIC)
-   DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-      WC => WALL(IW)
-      IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. &
-          WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE
-      IF (WC%OD_INDEX>0 .AND. SURFACE(WC%SURF_INDEX)%N_QDOTPP_REF>0) THEN
-         BOUNDARY_ONE_D(WC%OD_INDEX)%SPYRO_XI_SELF = BOUNDARY_ONE_D(WC%OD_INDEX)%SPYRO_XI_NEXT
-      ENDIF
-   ENDDO
-   !$OMP END DO
-   !$OMP DO SCHEDULE(STATIC)
-   DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
-      WC => WALL(IW)
-      IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. &
-          WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE
-      SF => SURFACE(WC%SURF_INDEX)
-      IF (SF%N_QDOTPP_REF>0 .AND. SF%BACKING==EXPOSED .AND. WC%OD_INDEX>0) THEN
-         IF (BOUNDARY_ONE_D(WC%OD_INDEX)%BACK_INDEX>0 .AND. BOUNDARY_ONE_D(WC%OD_INDEX)%BACK_MESH==NM) THEN
-            BACK_IDX = BOUNDARY_ONE_D(WC%OD_INDEX)%BACK_INDEX
-            IF (BACK_IDX<=N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS) THEN
-               OD_BACK_COMMIT = WALL(BACK_IDX)%OD_INDEX
-               IF (OD_BACK_COMMIT>0) THEN
-                  BOUNDARY_PROP1(WC%B1_INDEX)%SPYRO_XI = MIN(1._EB, &
-                     MAX(0._EB,BOUNDARY_ONE_D(WC%OD_INDEX)%SPYRO_XI_SELF) + &
-                     MAX(0._EB,BOUNDARY_ONE_D(OD_BACK_COMMIT)%SPYRO_XI_SELF))
-               ENDIF
-            ENDIF
-         ENDIF
-      ENDIF
-   ENDDO
-   !$OMP END DO
-ENDIF
-
 ! Do lateral heat transfer in thin obstructions
 
 IF (CALL_HT_1D) THEN
@@ -1004,41 +966,6 @@ IF (N_INTERNAL_CFACE_CELLS>0) THEN
 
    ENDDO CFACE_LOOP
    !$OMP END DO
-
-   ! Commit staged SPyro per-face conversion outside CFACE_LOOP for OpenMP-safe EXPOSED two-sided coupling
-
-   IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE .AND. ANY(SURFACE(0:N_SURF)%N_QDOTPP_REF>0)) THEN
-      !$OMP DO SCHEDULE(STATIC)
-      DO ICF=INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
-         CFA => CFACE(ICF)
-         IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
-         IF (CFA%OD_INDEX>0 .AND. SURFACE(CFA%SURF_INDEX)%N_QDOTPP_REF>0) THEN
-            BOUNDARY_ONE_D(CFA%OD_INDEX)%SPYRO_XI_SELF = BOUNDARY_ONE_D(CFA%OD_INDEX)%SPYRO_XI_NEXT
-         ENDIF
-      ENDDO
-      !$OMP END DO
-      !$OMP DO SCHEDULE(STATIC)
-      DO ICF=INTERNAL_CFACE_CELLS_LB+1,INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS
-         CFA => CFACE(ICF)
-         IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
-         SF => SURFACE(CFA%SURF_INDEX)
-         IF (SF%N_QDOTPP_REF>0 .AND. SF%BACKING==EXPOSED .AND. CFA%OD_INDEX>0) THEN
-            IF (BOUNDARY_ONE_D(CFA%OD_INDEX)%BACK_INDEX>0 .AND. BOUNDARY_ONE_D(CFA%OD_INDEX)%BACK_MESH==NM) THEN
-               BACK_IDX = BOUNDARY_ONE_D(CFA%OD_INDEX)%BACK_INDEX
-               IF (BACK_IDX>=INTERNAL_CFACE_CELLS_LB+1 .AND. &
-                   BACK_IDX<=INTERNAL_CFACE_CELLS_LB+N_INTERNAL_CFACE_CELLS) THEN
-                  OD_BACK_COMMIT = CFACE(BACK_IDX)%OD_INDEX
-                  IF (OD_BACK_COMMIT>0) THEN
-                     BOUNDARY_PROP1(CFA%B1_INDEX)%SPYRO_XI = MIN(1._EB, &
-                        MAX(0._EB,BOUNDARY_ONE_D(CFA%OD_INDEX)%SPYRO_XI_SELF) + &
-                        MAX(0._EB,BOUNDARY_ONE_D(OD_BACK_COMMIT)%SPYRO_XI_SELF))
-                  ENDIF
-               ENDIF
-            ENDIF
-         ENDIF
-      ENDDO
-      !$OMP END DO
-   ENDIF
 
 ENDIF
 
@@ -2286,7 +2213,8 @@ REAL(EB) :: RVC,M_DOT_PPP_SINGLE,DENOM,D_SRC_ADD,&
             A_VENT_FDS,P_STAG_NOZ,R_GAS_NOZ,CP_GAS_NOZ,MDOT_NOZ,RHO_EFF_NOZ,T_EFF_NOZ,U_EFF_NOZ,D_EFF_NOZ,&
             A_EFF_NOZ,U_FACE_NOZ,SUPP_FAC,SUPP_CLOCK_FAC,MPUA_W_LOC,CPUA_W_LOC,Q_W_TOT_LOC,MDOT_DRY_SUM,Q_DRIVE_LOC,&
             T_REIGN_LOC,DH_W_EFF,ETA_WET_LOC,E_W_TH,MDOT_W_CRIT,TAU_DRY_LOC,MDOT_W_DELIV,TSI_DRY,DRY_MFLUX_N,K_SUPP_TRIAL,&
-            Q_SGS_ADD,SUPP_FAC_SPYRO,Q_DRIVE_SPYRO,MDOT_CUR_SPYRO,F_BURN_NB,CUP_MULT_NB,TMP_CORNER_EFF,F_CORNER_EFF
+            Q_SGS_ADD,SUPP_FAC_SPYRO,Q_CRIT_SPYRO,Q_DRY_SPYRO,Q_EXC_DRY,Q_EXC_NET,Q_SMOOTH_CLAMP,&
+            F_BURN_NB,CUP_MULT_NB,TMP_CORNER_EFF,F_CORNER_EFF
 INTEGER :: N,NS,IDX1,NQ,ITER,OBST_INDEX,SPECIES_BC_INDEX,IC,ICG,ITMP_G,&
            NEXT_SUPP_STATE,L_CUR,L_NEW,I_TH1,I_TH2,N_IN_TH,II_S,JJ_S,OD_BACK_IDX,BACK_MSH_SC,BACK_IDX_SC, &
            STATE_NEW,N_INT_L,ITMP_SC,N_TH_STG,I_ARR_DRIP,ITMP_E_SC
@@ -2498,15 +2426,25 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
             IF (SF%BACKING == EXPOSED .AND. ONE_D_SC%BACK_INDEX > 0) THEN
                BACK_MSH_SC = ONE_D_SC%BACK_MESH
                BACK_IDX_SC = ONE_D_SC%BACK_INDEX
-               IF (PRESENT(WALL_INDEX)) THEN
-                  IF (BACK_IDX_SC <= SIZE(MESHES(BACK_MSH_SC)%WALL)) THEN
-                     OD_BACK_IDX = MESHES(BACK_MSH_SC)%WALL(BACK_IDX_SC)%OD_INDEX
-                     IF (OD_BACK_IDX > 0) XI_BACK_OLD = MAX(0._EB, MESHES(BACK_MSH_SC)%BOUNDARY_ONE_D(OD_BACK_IDX)%SPYRO_XI_SELF)
-                  ENDIF
-               ELSEIF (PRESENT(CFACE_INDEX)) THEN
-                  IF (BACK_IDX_SC <= SIZE(MESHES(BACK_MSH_SC)%CFACE)) THEN
-                     OD_BACK_IDX = MESHES(BACK_MSH_SC)%CFACE(BACK_IDX_SC)%OD_INDEX
-                     IF (OD_BACK_IDX > 0) XI_BACK_OLD = MAX(0._EB, MESHES(BACK_MSH_SC)%BOUNDARY_ONE_D(OD_BACK_IDX)%SPYRO_XI_SELF)
+               IF (BACK_MSH_SC >= 1 .AND. BACK_MSH_SC <= NMESHES) THEN
+                  IF (PRESENT(WALL_INDEX)) THEN
+                     IF (ALLOCATED(MESHES(BACK_MSH_SC)%WALL) .AND. ALLOCATED(MESHES(BACK_MSH_SC)%BOUNDARY_ONE_D)) THEN
+                        IF (BACK_IDX_SC >= LBOUND(MESHES(BACK_MSH_SC)%WALL,1) .AND. &
+                            BACK_IDX_SC <= UBOUND(MESHES(BACK_MSH_SC)%WALL,1)) THEN
+                           OD_BACK_IDX = MESHES(BACK_MSH_SC)%WALL(BACK_IDX_SC)%OD_INDEX
+                           IF (OD_BACK_IDX > 0 .AND. OD_BACK_IDX <= SIZE(MESHES(BACK_MSH_SC)%BOUNDARY_ONE_D)) &
+                              XI_BACK_OLD = MAX(0._EB, MESHES(BACK_MSH_SC)%BOUNDARY_ONE_D(OD_BACK_IDX)%SPYRO_XI_SELF)
+                        ENDIF
+                     ENDIF
+                  ELSEIF (PRESENT(CFACE_INDEX)) THEN
+                     IF (ALLOCATED(MESHES(BACK_MSH_SC)%CFACE) .AND. ALLOCATED(MESHES(BACK_MSH_SC)%BOUNDARY_ONE_D)) THEN
+                        IF (BACK_IDX_SC >= LBOUND(MESHES(BACK_MSH_SC)%CFACE,1) .AND. &
+                            BACK_IDX_SC <= UBOUND(MESHES(BACK_MSH_SC)%CFACE,1)) THEN
+                           OD_BACK_IDX = MESHES(BACK_MSH_SC)%CFACE(BACK_IDX_SC)%OD_INDEX
+                           IF (OD_BACK_IDX > 0 .AND. OD_BACK_IDX <= SIZE(MESHES(BACK_MSH_SC)%BOUNDARY_ONE_D)) &
+                              XI_BACK_OLD = MAX(0._EB, MESHES(BACK_MSH_SC)%BOUNDARY_ONE_D(OD_BACK_IDX)%SPYRO_XI_SELF)
+                        ENDIF
+                     ENDIF
                   ENDIF
                ENDIF
             ENDIF
@@ -2587,8 +2525,13 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
             ENDIF
             IF (Q_EXT_CHECK < SF%EXTINCTION_HEAT_FLUX) SPYRO_EXTINGUISHED = .TRUE.
          ELSEIF (SF%WATER_SUPPRESSION_ACTIVE .AND. (PRESENT(WALL_INDEX).OR.PRESENT(CFACE_INDEX))) THEN
+            IF (SF%SPYRO_NET_FLUX_SCALING) THEN
+               Q_CRIT_SPYRO = MAX(500._EB, B1%EMISSIVITY*SF%Q_CRIT_SUPP - Q_RR_LOC)
+            ELSE
+               Q_CRIT_SPYRO = SF%Q_CRIT_SUPP
+            ENDIF
             IF ((B2%M_WATER_FILM + B2%M_PORE_WATER > 1.E-4_EB .OR. B2%Q_WATER_FILM > 100._EB) .AND. &
-                (Q_IN_RAW < SF%Q_CRIT_SUPP .OR. B1%TMP_F < SF%TMP_EXT_SUPP)) THEN
+                (Q_IN_RAW < Q_CRIT_SPYRO .OR. B1%TMP_F < SF%TMP_EXT_SUPP)) THEN
                SPYRO_EXTINGUISHED = .TRUE.
             ENDIF
          ENDIF
@@ -2605,14 +2548,16 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
             ENDIF
             Q_W_TOT_LOC = MAX(0._EB, B2%Q_WATER_FILM + CPUA_W_LOC)
             IF (Q_W_TOT_LOC > 100._EB) THEN
-               MDOT_CUR_SPYRO = 0._EB
-               DO N=1,N_TRACKED_SPECIES
-                  IF (N == I_WATER) CYCLE
-                  MDOT_CUR_SPYRO = MDOT_CUR_SPYRO + MAX(0._EB, B1%M_DOT_G_PP_ACTUAL(N))
-               ENDDO
-               Q_DRIVE_SPYRO  = MAX(2500._EB, 0.25_EB*MDOT_CUR_SPYRO*SF%L_GASIFICATION + &
-                                    MAX(0._EB, Q_IN_RAW + Q_W_TOT_LOC - 0.85_EB*SF%Q_CRIT_SUPP))
-               SUPP_FAC_SPYRO = MAX(0._EB, MIN(1._EB, 1._EB - Q_W_TOT_LOC / Q_DRIVE_SPYRO))
+               ! Q_IN_RAW already subtracts Q_W_TOT_LOC via Q_LIQUID_F; apply only the non-double-counted
+               ! critical-flux excess ratio in the matching incident or net-flux basis
+               Q_CRIT_SPYRO = MERGE(SF%EXTINCTION_HEAT_FLUX, SF%Q_CRIT_SUPP, SF%EXTINCTION_HEAT_FLUX > 0._EB)
+               IF (SF%SPYRO_NET_FLUX_SCALING) Q_CRIT_SPYRO = MAX(0._EB, B1%EMISSIVITY*Q_CRIT_SPYRO - Q_RR_LOC)
+               Q_DRY_SPYRO    = MAX(100._EB, Q_IN_RAW + Q_W_TOT_LOC)
+               Q_EXC_DRY      = MAX(100._EB, Q_DRY_SPYRO - 0.85_EB*Q_CRIT_SPYRO)
+               Q_EXC_NET      = MAX(0._EB, Q_IN_RAW - 0.85_EB*Q_CRIT_SPYRO)
+               Q_SMOOTH_CLAMP = MIN(MAX(SF%MINIMUM_SCALING_HEAT_FLUX, Q_IN_RAW), SF%MAXIMUM_SCALING_HEAT_FLUX)
+               SUPP_FAC_SPYRO = MAX(0._EB, MIN(1._EB, (Q_EXC_NET / Q_EXC_DRY) * &
+                                (Q_DRY_SPYRO / MAX(100._EB, Q_SMOOTH_CLAMP))))
                IF (SUPP_FAC_SPYRO < 0.05_EB) SPYRO_EXTINGUISHED = .TRUE.
             ENDIF
          ENDIF
@@ -2621,12 +2566,6 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
             STATE_NEW    = -1
          ELSE
             Q_SMOOTH_NEW = MIN(MAX(SF%MINIMUM_SCALING_HEAT_FLUX,Q_IN_RAW),SF%MAXIMUM_SCALING_HEAT_FLUX)
-            IF (.NOT.SF%SPYRO_CONVERSION_MODE) THEN
-               I_TH1 = SF%STAGE_THICK_RANGE(L_CUR,1)
-               I_TH2 = SF%STAGE_THICK_RANGE(L_CUR,2)
-               Q_INT_NEW(I_TH1:I_TH2) = B1%Q_IN_SMOOTH_INT(I_TH1:I_TH2) + &
-                                        DT_SPYRO(I_TH1:I_TH2) * Q_SMOOTH_NEW * SUPP_FAC_SPYRO
-            ENDIF
          ENDIF
       ENDIF
 
@@ -2941,96 +2880,121 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                   ENDIF
                ENDIF
             ELSE SPYRO_MODE_IF
-               ! Legacy E''-space scaling with monotonic flux sorting, RK2-safe state update, and optional finite-fuel cap
-               DO N = I_TH1, I_TH2
-                  DO IDX1 = 1, SF%THICK2QREF(N,0)
-                     NQ = SF%THICK2QREF(N,IDX1)
-                     RP     => RAMPS(SF%HRRPUA_INT_INDEX(NQ))
-                     RP_REF => RAMPS(SF%QREF_INDEX(NQ))
-                     RP_E2T => RAMPS(SF%E2T_INDEX(NQ))
-                     CALL INTERPOLATE1D_UNIFORM(0,RP_E2T%INTERPOLATED_DATA(:),Q_INT_NEW(N)*RP_E2T%RDT,T_SCALE(NQ))
-                     CALL INTERPOLATE1D_UNIFORM(0,RP_REF%INTERPOLATED_DATA(:),T_SCALE(NQ)*RP_REF%RDT,QDOTPP_REF(NQ))
-                     IF (Q_INT_NEW(N) >= RP_E2T%T_MAX) THEN
-                        IF (SF%SPYRO_FINITE_FUEL) THEN
-                           Q_NEW(NQ) = B1%QDOTPP_INT(NQ)
-                        ELSE
-                           RP => RAMPS(SF%RAMP(TIME_HEAT-NQ+1)%INDEX)
-                           Q_NEW(NQ) = B1%QDOTPP_INT(NQ) + &
-                              DT_SPYRO(N)*RP%INTERPOLATED_DATA(RP%NUMBER_INTERPOLATION_POINTS)*Q_SCALE_USE/ &
-                              MAX(QDOTPP_REF(NQ),TWENTY_EPSILON_EB)
-                        ENDIF
-                     ELSE
-                        CALL INTERPOLATE1D_UNIFORM(0,RP%INTERPOLATED_DATA(:),T_SCALE(NQ)*RP%RDT,Q_NEW(NQ))
-                     ENDIF
-                  ENDDO
-                  N_IN_TH = SF%THICK2QREF(N,0)
-                  DO II_S = 1, N_IN_TH
-                     NQ = SF%THICK2QREF(N,II_S)
-                     Q_SORT(II_S)   = QDOTPP_REF(NQ)
-                     V_SORT(II_S)   = MAX(0._EB, (Q_NEW(NQ) - B1%QDOTPP_INT(NQ)) / MAX(DT_SPYRO(N), TWENTY_EPSILON_EB))
-                     TS_SORT(II_S)  = T_SCALE(NQ)
-                     THR_SORT(II_S) = SF%SPYRO_THR_REF(NQ) / MAX(SF%SPYRO_TH_FACTOR(N), TWENTY_EPSILON_EB)
-                  ENDDO
-                  DO II_S = 2, N_IN_TH
-                     DO JJ_S = II_S, 2, -1
-                        IF (Q_SORT(JJ_S) < Q_SORT(JJ_S-1)) THEN
-                           SWP_TMP = Q_SORT(JJ_S)   ; Q_SORT(JJ_S)   = Q_SORT(JJ_S-1)   ; Q_SORT(JJ_S-1)   = SWP_TMP
-                           SWP_TMP = V_SORT(JJ_S)   ; V_SORT(JJ_S)   = V_SORT(JJ_S-1)   ; V_SORT(JJ_S-1)   = SWP_TMP
-                           SWP_TMP = TS_SORT(JJ_S)  ; TS_SORT(JJ_S)  = TS_SORT(JJ_S-1)  ; TS_SORT(JJ_S-1)  = SWP_TMP
-                           SWP_TMP = THR_SORT(JJ_S) ; THR_SORT(JJ_S) = THR_SORT(JJ_S-1) ; THR_SORT(JJ_S-1) = SWP_TMP
-                        ELSE
-                           EXIT
-                        ENDIF
-                     ENDDO
-                  ENDDO
-                  IF (Q_SCALE_USE <= Q_SORT(1)) THEN
-                     QDOTPP_T(N) = V_SORT(1)
-                     THR_T(N)    = THR_SORT(1)
-                     IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_T(N) = TS_SORT(1)
-                  ELSEIF (Q_SCALE_USE >= Q_SORT(N_IN_TH)) THEN
-                     QDOTPP_T(N) = V_SORT(N_IN_TH)
-                     THR_T(N)    = THR_SORT(N_IN_TH)
-                     IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_T(N) = TS_SORT(N_IN_TH)
-                  ELSE
-                     DO II_S = 2, N_IN_TH
-                        IF (Q_SCALE_USE <= Q_SORT(II_S)) THEN
-                           IF (ABS(Q_SORT(II_S) - Q_SORT(II_S-1)) <= TWENTY_EPSILON_EB) THEN
-                              W_Q = 0.5_EB
+               ! Legacy E''-space scaling with monotonic flux sorting, RK2-safe state update, and THR-conserving modifiers
+               LEGACY_PASS_BLK: BLOCK
+                  INTEGER  :: IPASS_LEG
+                  REAL(EB) :: PHI_LEG_FAC,PHI_MOIST_NEW
+                  PHI_MOIST = 1._EB
+                  LEGACY_PASS_LP: DO IPASS_LEG=1,2
+                     PHI_LEG_FAC = SUPP_FAC_SPYRO * PHI_BI_BACK * PHI_MOIST * PHI_O2
+                     Q_INT_NEW(I_TH1:I_TH2) = B1%Q_IN_SMOOTH_INT(I_TH1:I_TH2) + &
+                                              DT_SPYRO(I_TH1:I_TH2) * Q_SMOOTH_NEW * PHI_LEG_FAC
+                     DO N = I_TH1, I_TH2
+                        DO IDX1 = 1, SF%THICK2QREF(N,0)
+                           NQ = SF%THICK2QREF(N,IDX1)
+                           RP     => RAMPS(SF%HRRPUA_INT_INDEX(NQ))
+                           RP_REF => RAMPS(SF%QREF_INDEX(NQ))
+                           RP_E2T => RAMPS(SF%E2T_INDEX(NQ))
+                           CALL INTERPOLATE1D_UNIFORM(0,RP_E2T%INTERPOLATED_DATA(:),Q_INT_NEW(N)*RP_E2T%RDT,T_SCALE(NQ))
+                           CALL INTERPOLATE1D_UNIFORM(0,RP_REF%INTERPOLATED_DATA(:),T_SCALE(NQ)*RP_REF%RDT,QDOTPP_REF(NQ))
+                           IF (Q_INT_NEW(N) >= RP_E2T%T_MAX) THEN
+                              IF (SF%SPYRO_FINITE_FUEL) THEN
+                                 Q_NEW(NQ) = B1%QDOTPP_INT(NQ)
+                              ELSE
+                                 RP => RAMPS(SF%RAMP(TIME_HEAT-NQ+1)%INDEX)
+                                 Q_NEW(NQ) = B1%QDOTPP_INT(NQ) + &
+                                    DT_SPYRO(N)*RP%INTERPOLATED_DATA(RP%NUMBER_INTERPOLATION_POINTS)* &
+                                    Q_SCALE_USE*PHI_LEG_FAC/MAX(QDOTPP_REF(NQ),TWENTY_EPSILON_EB)
+                              ENDIF
                            ELSE
-                              W_Q = (Q_SCALE_USE - Q_SORT(II_S-1)) / (Q_SORT(II_S) - Q_SORT(II_S-1))
+                              CALL INTERPOLATE1D_UNIFORM(0,RP%INTERPOLATED_DATA(:),T_SCALE(NQ)*RP%RDT,Q_NEW(NQ))
                            ENDIF
-                           QDOTPP_T(N) = V_SORT(II_S-1) + W_Q * (V_SORT(II_S) - V_SORT(II_S-1))
-                           THR_T(N)    = THR_SORT(II_S-1) + W_Q * (THR_SORT(II_S) - THR_SORT(II_S-1))
-                           IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_T(N) = TS_SORT(II_S-1) + W_Q * (TS_SORT(II_S) - TS_SORT(II_S-1))
-                           EXIT
+                        ENDDO
+                        N_IN_TH = SF%THICK2QREF(N,0)
+                        DO II_S = 1, N_IN_TH
+                           NQ = SF%THICK2QREF(N,II_S)
+                           Q_SORT(II_S)   = QDOTPP_REF(NQ)
+                           V_SORT(II_S)   = MAX(0._EB, (Q_NEW(NQ) - B1%QDOTPP_INT(NQ)) / MAX(DT_SPYRO(N), TWENTY_EPSILON_EB))
+                           TS_SORT(II_S)  = T_SCALE(NQ)
+                           THR_SORT(II_S) = SF%SPYRO_THR_REF(NQ) / MAX(SF%SPYRO_TH_FACTOR(N), TWENTY_EPSILON_EB)
+                        ENDDO
+                        DO II_S = 2, N_IN_TH
+                           DO JJ_S = II_S, 2, -1
+                              IF (Q_SORT(JJ_S) < Q_SORT(JJ_S-1)) THEN
+                                 SWP_TMP = Q_SORT(JJ_S)   ; Q_SORT(JJ_S)   = Q_SORT(JJ_S-1)   ; Q_SORT(JJ_S-1)   = SWP_TMP
+                                 SWP_TMP = V_SORT(JJ_S)   ; V_SORT(JJ_S)   = V_SORT(JJ_S-1)   ; V_SORT(JJ_S-1)   = SWP_TMP
+                                 SWP_TMP = TS_SORT(JJ_S)  ; TS_SORT(JJ_S)  = TS_SORT(JJ_S-1)  ; TS_SORT(JJ_S-1)  = SWP_TMP
+                                 SWP_TMP = THR_SORT(JJ_S) ; THR_SORT(JJ_S) = THR_SORT(JJ_S-1) ; THR_SORT(JJ_S-1) = SWP_TMP
+                              ELSE
+                                 EXIT
+                              ENDIF
+                           ENDDO
+                        ENDDO
+                        IF (Q_SCALE_USE <= Q_SORT(1)) THEN
+                           QDOTPP_T(N) = V_SORT(1)
+                           THR_T(N)    = THR_SORT(1)
+                           IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_T(N) = TS_SORT(1)
+                        ELSEIF (Q_SCALE_USE >= Q_SORT(N_IN_TH)) THEN
+                           QDOTPP_T(N) = V_SORT(N_IN_TH)
+                           THR_T(N)    = THR_SORT(N_IN_TH)
+                           IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_T(N) = TS_SORT(N_IN_TH)
+                        ELSE
+                           DO II_S = 2, N_IN_TH
+                              IF (Q_SCALE_USE <= Q_SORT(II_S)) THEN
+                                 IF (ABS(Q_SORT(II_S) - Q_SORT(II_S-1)) <= TWENTY_EPSILON_EB) THEN
+                                    W_Q = 0.5_EB
+                                 ELSE
+                                    W_Q = (Q_SCALE_USE - Q_SORT(II_S-1)) / (Q_SORT(II_S) - Q_SORT(II_S-1))
+                                 ENDIF
+                                 QDOTPP_T(N) = V_SORT(II_S-1) + W_Q * (V_SORT(II_S) - V_SORT(II_S-1))
+                                 THR_T(N)    = THR_SORT(II_S-1) + W_Q * (THR_SORT(II_S) - THR_SORT(II_S-1))
+                                 IF (SF%RAMP_HOC_INDEX > 0) &
+                                    T_SCALE_T(N) = TS_SORT(II_S-1) + W_Q * (TS_SORT(II_S) - TS_SORT(II_S-1))
+                                 EXIT
+                              ENDIF
+                           ENDDO
                         ENDIF
                      ENDDO
-                  ENDIF
-               ENDDO
-               IF (SF%SPYRO_TH_FACTOR(I_TH1) >= 1._EB .OR. N_TH_STG == 1) THEN
-                  QDOTPP        = QDOTPP_T(I_TH1)
-                  THR_STAGE_LIM = THR_T(I_TH1)
-                  IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_EFF = T_SCALE_T(I_TH1)
-               ELSEIF (SF%SPYRO_TH_FACTOR(I_TH2) <= 1._EB) THEN
-                  QDOTPP        = QDOTPP_T(I_TH2)
-                  THR_STAGE_LIM = THR_T(I_TH2)
-                  IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_EFF = T_SCALE_T(I_TH2)
-               ELSE
-                  DO N = I_TH1+1, I_TH2
-                     IF (SF%SPYRO_TH_FACTOR(N) > 1._EB) THEN
-                        W_TH = (1._EB - SF%SPYRO_TH_FACTOR(N-1)) / (SF%SPYRO_TH_FACTOR(N) - SF%SPYRO_TH_FACTOR(N-1))
-                        QDOTPP        = QDOTPP_T(N-1) + W_TH * (QDOTPP_T(N) - QDOTPP_T(N-1))
-                        THR_STAGE_LIM = THR_T(N-1)    + W_TH * (THR_T(N)    - THR_T(N-1))
-                        IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_EFF = T_SCALE_T(N-1) + W_TH * (T_SCALE_T(N) - T_SCALE_T(N-1))
-                        EXIT
+                     IF (SF%SPYRO_TH_FACTOR(I_TH1) >= 1._EB .OR. N_TH_STG == 1) THEN
+                        QDOTPP        = QDOTPP_T(I_TH1)
+                        THR_STAGE_LIM = THR_T(I_TH1)
+                        IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_EFF = T_SCALE_T(I_TH1)
+                     ELSEIF (SF%SPYRO_TH_FACTOR(I_TH2) <= 1._EB) THEN
+                        QDOTPP        = QDOTPP_T(I_TH2)
+                        THR_STAGE_LIM = THR_T(I_TH2)
+                        IF (SF%RAMP_HOC_INDEX > 0) T_SCALE_EFF = T_SCALE_T(I_TH2)
+                     ELSE
+                        DO N = I_TH1+1, I_TH2
+                           IF (SF%SPYRO_TH_FACTOR(N) > 1._EB) THEN
+                              W_TH = (1._EB - SF%SPYRO_TH_FACTOR(N-1)) / &
+                                     (SF%SPYRO_TH_FACTOR(N) - SF%SPYRO_TH_FACTOR(N-1))
+                              QDOTPP        = QDOTPP_T(N-1) + W_TH * (QDOTPP_T(N) - QDOTPP_T(N-1))
+                              THR_STAGE_LIM = THR_T(N-1)    + W_TH * (THR_T(N)    - THR_T(N-1))
+                              IF (SF%RAMP_HOC_INDEX > 0) &
+                                 T_SCALE_EFF = T_SCALE_T(N-1) + W_TH * (T_SCALE_T(N) - T_SCALE_T(N-1))
+                              EXIT
+                           ENDIF
+                        ENDDO
                      ENDIF
-                  ENDDO
-               ENDIF
-               QDOTPP = QDOTPP * PHI_BI_BACK * PHI_O2
+                     IF (IPASS_LEG == 1 .AND. SF%SPYRO_MOISTURE_FRACTION >= 0._EB .AND. &
+                         ABS(SF%SPYRO_MOISTURE_FRACTION - SF%REFERENCE_MOISTURE_FRACTION) > TWENTY_EPSILON_EB .AND. &
+                         QDOTPP > TWENTY_EPSILON_EB) THEN
+                        DH_W_LOC = 4184._EB*MAX(0._EB, 373.15_EB - TMPA) + 2.257E6_EB
+                        DH_G_LOC = MAX(2.E5_EB, SF%HOC_EFF / &
+                                   MAX(0.05_EB, QDOTPP * SCALE_Q_REF_LOC / MAX(100._EB, Q_SCALE_USE * PHI_LEG_FAC)))
+                        M_MOIST_DIFF  = SF%SPYRO_MOISTURE_FRACTION - SF%REFERENCE_MOISTURE_FRACTION
+                        PHI_MOIST_NEW = DH_G_LOC / MAX(2.E5_EB, DH_G_LOC + M_MOIST_DIFF * DH_W_LOC)
+                        PHI_MOIST     = MAX(0.20_EB, MIN(1.50_EB, PHI_MOIST_NEW))
+                        IF (ABS(PHI_MOIST - 1._EB) <= TWENTY_EPSILON_EB) EXIT LEGACY_PASS_LP
+                     ELSE
+                        EXIT LEGACY_PASS_LP
+                     ENDIF
+                  ENDDO LEGACY_PASS_LP
+               END BLOCK LEGACY_PASS_BLK
                ! Finite combustible mass cap when opted into SPYRO_FINITE_FUEL (non-BURN_AWAY surfaces)
                IF (SF%SPYRO_FINITE_FUEL .AND. .NOT.B1%BURNAWAY .AND. SF%SPYRO_STAGE_MPUA(L_CUR) > TWENTY_EPSILON_EB) THEN
                   Q_CAP_FUEL = MAX(0._EB, SF%SPYRO_STAGE_MPUA(L_CUR) - FUEL_USED_CUR) / &
-                               MAX(DT * SUM(SF%MASS_FLUX) * SUPP_FAC_SPYRO * F_BURN_NEW, TWENTY_EPSILON_EB)
+                               MAX(DT * SUM(SF%MASS_FLUX) * F_BURN_NEW, TWENTY_EPSILON_EB)
                   QDOTPP = MIN(QDOTPP, Q_CAP_FUEL)
                ENDIF
                IF (SF%RAMP_HOC_INDEX > 0) THEN
@@ -3045,7 +3009,7 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                ENDIF
                IF (THR_STAGE_LIM > TWENTY_EPSILON_EB) THEN
                   XI_SELF_NEW = MIN(1._EB, XI_SELF_OLD + &
-                                QDOTPP * SCALE_Q_REF_LOC * SUPP_FAC_SPYRO * F_BURN_NEW * DT / THR_STAGE_LIM)
+                                QDOTPP * SCALE_Q_REF_LOC * F_BURN_NEW * DT / THR_STAGE_LIM)
                   XI_TOT_NEW  = MIN(1._EB, XI_SELF_NEW + XI_BACK_OLD)
                ENDIF
                STATE_NEW = MERGE(9, 1, SF%SPYRO_FINITE_FUEL .AND. XI_TOT_NEW >= 1._EB - TWENTY_EPSILON_EB)
@@ -3323,11 +3287,7 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                IF (B1%T_IGN > T .OR. SPYRO_EXTINGUISHED) THEN
                   B1%M_DOT_G_PP_ACTUAL(N) = 0._EB
                ELSE
-                  IF (SF%SPYRO_CONVERSION_MODE) THEN
-                     B1%M_DOT_G_PP_ACTUAL(N) = QDOTPP * SF%MASS_FLUX(N) * F_BURN_NEW
-                  ELSE
-                     B1%M_DOT_G_PP_ACTUAL(N) = QDOTPP * SF%MASS_FLUX(N) * SUPP_FAC_SPYRO * F_BURN_NEW
-                  ENDIF
+                  B1%M_DOT_G_PP_ACTUAL(N) = QDOTPP * SF%MASS_FLUX(N) * F_BURN_NEW
                ENDIF
             ! Trapezoidal HRR curve for level set spread
             ELSEIF (SF%VEG_LSET_SPREAD) THEN
@@ -7090,6 +7050,7 @@ SUB_TIMESTEP_LOOP: DO
    ! Calculate reaction rates based on the solid phase reactions
 
    Q_S(1:NWP) = 0._EB
+   Q_DRY_STEP_SP = 0._EB
 
    PYROLYSIS_PREDICTED_IF: IF (ONE_D%PYROLYSIS_MODEL==PYROLYSIS_PREDICTED) THEN
 
@@ -7100,7 +7061,6 @@ SUB_TIMESTEP_LOOP: DO
 
       ! Take off energy corresponding to actual solid fuel mass loss (multi-species safe)
       MDOT_FUEL_SP  = 0._EB
-      Q_DRY_STEP_SP = 0._EB
       DO NS_SP=1,N_TRACKED_SPECIES
          IF (NS_SP == I_WATER) CYCLE
          MDOT_FUEL_SP = MDOT_FUEL_SP + MAX(0._EB, B1%M_DOT_G_PP_ACTUAL(NS_SP))
@@ -14324,5 +14284,123 @@ ENDDO SGS_WALL_LOOP
 !$OMP END PARALLEL DO
 
 END SUBROUTINE UPDATE_SUBGRID_STORAGE_PHYSICS
+
+
+!> \brief Commit staged SPyro per-face conversion (PHASE=1) and sync EXPOSED total progress post-exchange (PHASE=2)
+!> \param PHASE 1 = commit SPYRO_XI_SELF across local meshes before MESH_EXCHANGE(67); 2 = sum EXPOSED SPYRO_XI after exchange
+
+SUBROUTINE FINALIZE_SPYRO_EXPOSED_STEP(PHASE)
+
+INTEGER, INTENT(IN) :: PHASE
+INTEGER :: NM,IW,ICF,NW_TOT,ICF_LB,ICF_UB,OD_IDX,B1_IDX,BACK_MSH,BACK_IDX,OD_BACK
+TYPE(MESH_TYPE), POINTER :: M
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(CFACE_TYPE), POINTER :: CFA
+TYPE(SURFACE_TYPE), POINTER :: SF
+
+IF (LEVEL_SET_MODE==1) RETURN
+
+MESH_SPYRO_LOOP: DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M => MESHES(NM)
+   IF (.NOT.ALLOCATED(M%BOUNDARY_ONE_D) .OR. .NOT.ALLOCATED(M%BOUNDARY_PROP1)) CYCLE MESH_SPYRO_LOOP
+   NW_TOT = M%N_EXTERNAL_WALL_CELLS + M%N_INTERNAL_WALL_CELLS
+
+   IF (PHASE == 1) THEN
+      IF (ALLOCATED(M%WALL) .AND. NW_TOT > 0) THEN
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IW,WC,OD_IDX) IF(NW_TOT >= 256)
+         DO IW=1,NW_TOT
+            WC => M%WALL(IW)
+            IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. &
+                WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE
+            OD_IDX = WC%OD_INDEX
+            IF (OD_IDX > 0 .AND. SURFACE(WC%SURF_INDEX)%N_QDOTPP_REF > 0) THEN
+               M%BOUNDARY_ONE_D(OD_IDX)%SPYRO_XI_SELF = M%BOUNDARY_ONE_D(OD_IDX)%SPYRO_XI_NEXT
+            ENDIF
+         ENDDO
+         !$OMP END PARALLEL DO
+      ENDIF
+      IF (ALLOCATED(M%CFACE) .AND. M%N_INTERNAL_CFACE_CELLS > 0) THEN
+         ICF_LB = M%INTERNAL_CFACE_CELLS_LB + 1
+         ICF_UB = M%INTERNAL_CFACE_CELLS_LB + M%N_INTERNAL_CFACE_CELLS
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(ICF,CFA,OD_IDX) IF(M%N_INTERNAL_CFACE_CELLS >= 256)
+         DO ICF=ICF_LB,ICF_UB
+            CFA => M%CFACE(ICF)
+            IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+            OD_IDX = CFA%OD_INDEX
+            IF (OD_IDX > 0 .AND. SURFACE(CFA%SURF_INDEX)%N_QDOTPP_REF > 0) THEN
+               M%BOUNDARY_ONE_D(OD_IDX)%SPYRO_XI_SELF = M%BOUNDARY_ONE_D(OD_IDX)%SPYRO_XI_NEXT
+            ENDIF
+         ENDDO
+         !$OMP END PARALLEL DO
+      ENDIF
+   ELSEIF (PHASE == 2) THEN
+      IF (ALLOCATED(M%WALL) .AND. NW_TOT > 0) THEN
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(IW,WC,SF,OD_IDX,B1_IDX,BACK_MSH,BACK_IDX,OD_BACK) IF(NW_TOT >= 256)
+         DO IW=1,NW_TOT
+            WC => M%WALL(IW)
+            IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. &
+                WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE
+            SF => SURFACE(WC%SURF_INDEX)
+            OD_IDX = WC%OD_INDEX
+            IF (SF%N_QDOTPP_REF > 0 .AND. SF%BACKING == EXPOSED .AND. OD_IDX > 0) THEN
+               BACK_IDX = M%BOUNDARY_ONE_D(OD_IDX)%BACK_INDEX
+               IF (BACK_IDX > 0) THEN
+                  BACK_MSH = M%BOUNDARY_ONE_D(OD_IDX)%BACK_MESH
+                  B1_IDX   = WC%B1_INDEX
+                  IF (BACK_MSH >= 1 .AND. BACK_MSH <= NMESHES) THEN
+                     IF (ALLOCATED(MESHES(BACK_MSH)%WALL) .AND. ALLOCATED(MESHES(BACK_MSH)%BOUNDARY_ONE_D)) THEN
+                        IF (BACK_IDX >= LBOUND(MESHES(BACK_MSH)%WALL,1) .AND. &
+                            BACK_IDX <= UBOUND(MESHES(BACK_MSH)%WALL,1)) THEN
+                           OD_BACK = MESHES(BACK_MSH)%WALL(BACK_IDX)%OD_INDEX
+                           IF (OD_BACK > 0 .AND. OD_BACK <= SIZE(MESHES(BACK_MSH)%BOUNDARY_ONE_D)) THEN
+                              M%BOUNDARY_PROP1(B1_IDX)%SPYRO_XI = MIN(1._EB, &
+                                 MAX(0._EB, M%BOUNDARY_ONE_D(OD_IDX)%SPYRO_XI_SELF) + &
+                                 MAX(0._EB, MESHES(BACK_MSH)%BOUNDARY_ONE_D(OD_BACK)%SPYRO_XI_SELF))
+                           ENDIF
+                        ENDIF
+                     ENDIF
+                  ENDIF
+               ENDIF
+            ENDIF
+         ENDDO
+         !$OMP END PARALLEL DO
+      ENDIF
+      IF (ALLOCATED(M%CFACE) .AND. M%N_INTERNAL_CFACE_CELLS > 0) THEN
+         ICF_LB = M%INTERNAL_CFACE_CELLS_LB + 1
+         ICF_UB = M%INTERNAL_CFACE_CELLS_LB + M%N_INTERNAL_CFACE_CELLS
+         !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(ICF,CFA,SF,OD_IDX,B1_IDX,BACK_MSH,BACK_IDX,OD_BACK) &
+         !$OMP& IF(M%N_INTERNAL_CFACE_CELLS >= 256)
+         DO ICF=ICF_LB,ICF_UB
+            CFA => M%CFACE(ICF)
+            IF (CFA%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE
+            SF => SURFACE(CFA%SURF_INDEX)
+            OD_IDX = CFA%OD_INDEX
+            IF (SF%N_QDOTPP_REF > 0 .AND. SF%BACKING == EXPOSED .AND. OD_IDX > 0) THEN
+               BACK_IDX = M%BOUNDARY_ONE_D(OD_IDX)%BACK_INDEX
+               IF (BACK_IDX > 0) THEN
+                  BACK_MSH = M%BOUNDARY_ONE_D(OD_IDX)%BACK_MESH
+                  B1_IDX   = CFA%B1_INDEX
+                  IF (BACK_MSH >= 1 .AND. BACK_MSH <= NMESHES) THEN
+                     IF (ALLOCATED(MESHES(BACK_MSH)%CFACE) .AND. ALLOCATED(MESHES(BACK_MSH)%BOUNDARY_ONE_D)) THEN
+                        IF (BACK_IDX >= LBOUND(MESHES(BACK_MSH)%CFACE,1) .AND. &
+                            BACK_IDX <= UBOUND(MESHES(BACK_MSH)%CFACE,1)) THEN
+                           OD_BACK = MESHES(BACK_MSH)%CFACE(BACK_IDX)%OD_INDEX
+                           IF (OD_BACK > 0 .AND. OD_BACK <= SIZE(MESHES(BACK_MSH)%BOUNDARY_ONE_D)) THEN
+                              M%BOUNDARY_PROP1(B1_IDX)%SPYRO_XI = MIN(1._EB, &
+                                 MAX(0._EB, M%BOUNDARY_ONE_D(OD_IDX)%SPYRO_XI_SELF) + &
+                                 MAX(0._EB, MESHES(BACK_MSH)%BOUNDARY_ONE_D(OD_BACK)%SPYRO_XI_SELF))
+                           ENDIF
+                        ENDIF
+                     ENDIF
+                  ENDIF
+               ENDIF
+            ENDIF
+         ENDDO
+         !$OMP END PARALLEL DO
+      ENDIF
+   ENDIF
+ENDDO MESH_SPYRO_LOOP
+
+END SUBROUTINE FINALIZE_SPYRO_EXPOSED_STEP
 
 END MODULE WALL_ROUTINES
