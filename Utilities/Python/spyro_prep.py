@@ -150,7 +150,7 @@ def fit_ftp_parameters(
                 d_pt = a_lo + phi * (b_hi - a_lo)
         q_mid = 0.5 * (a_lo + b_hi)
         err_m, ftp_m = _sse(float(n_exp), q_mid)
-        if err_m < best_err:
+        if err_m < best_err - 1.0e-10:
             best_err = err_m
             best_n = float(n_exp)
             best_qcr = q_mid
@@ -173,16 +173,89 @@ def _estimate_t_ign_c(
     emissivity: float,
     t_amb_c: float,
     thickness_m: float,
+    h_conv_wm2k: float = 10.0,
 ) -> float:
-    """Estimate effective surface ignition temperature (C) from single-flux semi-infinite/thin model."""
+    """Estimate effective surface ignition temperature (C) via 1-D finite-thickness slab conduction.
+
+    Uses a quadratically graded 20-interval vertex mesh and 48 Rannacher-smoothed Crank-Nicolson
+    steps (insulated ASTM E1354 backing, exact nonlinear radiation + convection), matching FDS
+    Source/read.f90 SINGLE_IGN_BLK seamlessly across thermally thick, intermediate (Fo ~ 0.3-1.5),
+    and thermally thin regimes.
+    """
+    sigma = 5.670374419e-8
+    t_amb_k = t_amb_c + 273.15
     q_abs = emissivity * flux_kwm2 * 1000.0
-    alpha = k_wm_k / max(1.0, rho_kg_m3 * cp_j_kgk)
-    if alpha * t_ign_s > thickness_m * thickness_m:
-        dt_ign = q_abs * t_ign_s / max(1.0, rho_kg_m3 * cp_j_kgk * thickness_m)
-    else:
-        effusivity = math.sqrt(max(1.0, k_wm_k * rho_kg_m3 * cp_j_kgk))
-        dt_ign = 2.0 * q_abs / effusivity * math.sqrt(t_ign_s / math.pi)
-    return min(900.0, max(t_amb_c + 20.0, t_amb_c + dt_ign))
+    k_eff = max(0.01, k_wm_k)
+    rho_eff = max(1.0, rho_kg_m3)
+    cp_eff = max(100.0, cp_j_kgk)
+    alpha = k_eff / max(1.0, rho_eff * cp_eff)
+    n_slab = 20
+    nt_slab = 48
+    l_pen = 6.0 * math.sqrt(max(1.0e-12, alpha * max(1.0e-6, t_ign_s)))
+    l_eff = max(1.0e-5, min(max(1.0e-5, thickness_m), l_pen))
+
+    x_nodes = [l_eff * (i / n_slab) ** 2 for i in range(n_slab + 1)]
+    cv = [0.0] * (n_slab + 1)
+    cv[0] = 0.5 * (x_nodes[1] - x_nodes[0])
+    for i in range(1, n_slab):
+        cv[i] = 0.5 * (x_nodes[i + 1] - x_nodes[i - 1])
+    cv[n_slab] = 0.5 * (x_nodes[n_slab] - x_nodes[n_slab - 1])
+    k_int = [k_eff / max(1.0e-12, x_nodes[i + 1] - x_nodes[i]) for i in range(n_slab)]
+
+    t_sl = [t_amb_k] * (n_slab + 1)
+    for m_step in range(1, nt_slab + 1):
+        dt = max(1.0e-6, t_ign_s) * (2 * m_step - 1) / (nt_slab * nt_slab)
+        th = 1.0 if m_step <= 2 else 0.5
+        t_old = t_sl[:]
+        q_s_old = q_abs - h_conv_wm2k * (t_old[0] - t_amb_k) - emissivity * sigma * (t_old[0] ** 4 - t_amb_k**4)
+        for _ in range(2):
+            a_tri = [0.0] * (n_slab + 1)
+            b_tri = [0.0] * (n_slab + 1)
+            c_tri = [0.0] * (n_slab + 1)
+            d_tri = [0.0] * (n_slab + 1)
+            t0 = t_sl[0]
+            q_s_new = q_abs - h_conv_wm2k * (t0 - t_amb_k) - emissivity * sigma * (t0**4 - t_amb_k**4)
+            dq_s = h_conv_wm2k + 4.0 * emissivity * sigma * (t0**3)
+            q_s_eff = th * q_s_new + (1.0 - th) * q_s_old
+            b_tri[0] = rho_eff * cp_eff * cv[0] / dt + th * (k_int[0] + dq_s)
+            c_tri[0] = -th * k_int[0]
+            d_tri[0] = -(
+                rho_eff * cp_eff * cv[0] * (t0 - t_old[0]) / dt
+                + th * k_int[0] * (t0 - t_sl[1])
+                + (1.0 - th) * k_int[0] * (t_old[0] - t_old[1])
+                - q_s_eff
+            )
+            for i in range(1, n_slab):
+                a_tri[i] = -th * k_int[i - 1]
+                b_tri[i] = rho_eff * cp_eff * cv[i] / dt + th * (k_int[i - 1] + k_int[i])
+                c_tri[i] = -th * k_int[i]
+                fl_new = k_int[i - 1] * (t_sl[i] - t_sl[i - 1]) + k_int[i] * (t_sl[i] - t_sl[i + 1])
+                fl_old = k_int[i - 1] * (t_old[i] - t_old[i - 1]) + k_int[i] * (t_old[i] - t_old[i + 1])
+                d_tri[i] = -(
+                    rho_eff * cp_eff * cv[i] * (t_sl[i] - t_old[i]) / dt
+                    + th * fl_new
+                    + (1.0 - th) * fl_old
+                )
+            a_tri[n_slab] = -th * k_int[n_slab - 1]
+            b_tri[n_slab] = rho_eff * cp_eff * cv[n_slab] / dt + th * k_int[n_slab - 1]
+            d_tri[n_slab] = -(
+                rho_eff * cp_eff * cv[n_slab] * (t_sl[n_slab] - t_old[n_slab]) / dt
+                + th * k_int[n_slab - 1] * (t_sl[n_slab] - t_sl[n_slab - 1])
+                + (1.0 - th) * k_int[n_slab - 1] * (t_old[n_slab] - t_old[n_slab - 1])
+            )
+            for i in range(1, n_slab + 1):
+                w = a_tri[i] / max(1.0e-12, b_tri[i - 1])
+                b_tri[i] -= w * c_tri[i - 1]
+                d_tri[i] -= w * d_tri[i - 1]
+            sol = [0.0] * (n_slab + 1)
+            sol[n_slab] = d_tri[n_slab] / max(1.0e-12, b_tri[n_slab])
+            for i in range(n_slab - 1, -1, -1):
+                sol[i] = (d_tri[i] - c_tri[i] * sol[i + 1]) / max(1.0e-12, b_tri[i])
+            for i in range(n_slab + 1):
+                t_sl[i] = max(200.0, min(3000.0, t_sl[i] + sol[i]))
+
+    t_ign_c = t_sl[0] - 273.15
+    return min(1000.0, max(t_amb_c + 20.0, t_ign_c))
 
 
 def _downsample(t_arr: np.ndarray, q_arr: np.ndarray, max_points: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -244,6 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--flux", action="append", type=float, required=True, help="Cone flux in kW/m2 (repeat per CSV)")
     parser.add_argument("--thickness", action="append", type=float, required=True, help="Sample thickness in m (repeat or single)")
     parser.add_argument("--t-ign", dest="t_ign", action="append", type=float, default=None, help="Ignition time in s (optional)")
+    parser.add_argument("--t-ign-c", dest="t_ign_c", type=float, default=None, help="Explicit ignition temperature in C (optional)")
     parser.add_argument("--time-col", type=int, default=0, help="0-based CSV column index for time (default 0)")
     parser.add_argument("--hrr-col", type=int, default=1, help="0-based CSV column index for HRRPUA in kW/m2 (default 1)")
     parser.add_argument("--surf-id", default="SPYRO_MATL", help="FDS SURF ID")
@@ -318,16 +392,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     supplied_fluxes = [float(r["flux"]) for r in records if r["t_ign_supplied"]]
     supplied_tigns = [float(r["t_ign"]) for r in records if r["t_ign_supplied"]]
     ftp_fit = fit_ftp_parameters(supplied_fluxes, supplied_tigns)
-    eff_t_ign_c = _estimate_t_ign_c(
-        float(records[0]["flux"]),
-        float(records[0]["t_ign"]),
-        args.conductivity,
-        args.density,
-        args.specific_heat * 1000.0,
-        args.emissivity,
-        args.tmpa,
-        float(records[0]["thickness"]),
+    t_ign_unknown = (
+        args.t_ign_c is None
+        and ftp_fit is None
+        and not bool(records[0]["t_ign_supplied"])
+        and float(records[0]["t_ign"]) <= 0.5
     )
+    if args.t_ign_c is not None:
+        eff_t_ign_c = float(args.t_ign_c)
+    elif t_ign_unknown:
+        eff_t_ign_c = 350.0
+    else:
+        eff_t_ign_c = _estimate_t_ign_c(
+            float(records[0]["flux"]),
+            float(records[0]["t_ign"]),
+            args.conductivity,
+            args.density,
+            args.specific_heat * 1000.0,
+            args.emissivity,
+            args.tmpa,
+            float(records[0]["thickness"]),
+        )
 
     lines: List[str] = []
     lines.append(f"! Generated by Utilities/Python/spyro_prep.py for {args.surf_id}")
@@ -345,10 +430,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     thick_str = ",".join(f"{float(r['thickness']):.5f}" for r in records)
     tign_str = ",".join(f"{float(r['t_ign']):.3f}" for r in records)
 
+    lines.append(
+        f"&MATL ID='{args.matl_id}', CONDUCTIVITY={args.conductivity:.4g}, "
+        f"DENSITY={args.density:.4g}, SPECIFIC_HEAT={args.specific_heat:.4g}, "
+        f"EMISSIVITY={args.emissivity:.3f} /"
+    )
+
     surf_parts = [
         f"&SURF ID='{args.surf_id}'",
         f"MATL_ID='{args.matl_id}'",
         f"THICKNESS={float(records[0]['thickness']):.5f}",
+        f"EMISSIVITY={args.emissivity:.3f}",
         "HRRPUA=1.0",
         f"RAMP_Q={ramp_ids_str}",
         f"REFERENCE_HEAT_FLUX={flux_str}",
@@ -356,7 +448,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ]
     if all(bool(r["t_ign_supplied"]) for r in records):
         surf_parts.append(f"REFERENCE_T_IGN={tign_str}")
-    if ftp_fit is not None:
+    if args.t_ign_c is None and ftp_fit is not None:
         lines.append(
             f"! Auto-fit FTP: FTP_Q_CR={ftp_fit['FTP_Q_CR']:.2f} kW/m2, "
             f"FTP_N={ftp_fit['FTP_N']:.3f}, FTP_CR={ftp_fit['FTP_CR']:.2f} (kW/m2)^n*s, "
@@ -366,6 +458,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         surf_parts.append(f"FTP_N={ftp_fit['FTP_N']:.3f}")
         surf_parts.append(f"FTP_CR={ftp_fit['FTP_CR']:.2f}")
     else:
+        if t_ign_unknown:
+            lines.append(
+                "! WARNING: Input CSV is already trimmed at t=0 without --t-ign or --t-ign-c; "
+                "using placeholder IGNITION_TEMPERATURE=350.0 C (supply --t-ign or --t-ign-c for calibrated ignition)."
+            )
         surf_parts.append(f"IGNITION_TEMPERATURE={eff_t_ign_c:.1f}")
     if args.conversion_mode:
         surf_parts.append("SPYRO_CONVERSION_MODE=.TRUE.")
