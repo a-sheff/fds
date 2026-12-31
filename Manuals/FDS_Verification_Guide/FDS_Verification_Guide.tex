@@ -7280,6 +7280,22 @@ where $f(z,t)$ is the particle number density at lateral distance $z$ from the s
 \label{random_walk_fig}
 \end{figure}
 
+\section{Sprinkler Thermal-Element Activation}
+\subsection{2-Node Glass-Bulb versus 1-Node Fusible-Link Sprinkler Activation}
+\label{glass_bulb_vs_link_activation}
+
+The verification case \ct{Sprinklers_and_Sprays/glass_bulb_vs_link_activation.fds} verifies the radiative, free-convective, and phase-change response of thermal sprinkler elements exposed to a \SI{650}{\degreeCelsius} radiant panel in quiescent transparent air (\ct{TMPA=22.0}). Four elements are compared against analytical solid-angle and governing ODE solutions in Fig.~\ref{glass_bulb_vs_link_activation_fig}:
+(1) a \SI{74}{\degreeCelsius} quick-response \ct{FUSIBLE_LINK} ($\hbox{RTI}=24~\unit{(m.s)\tothe{1/2}}$, \ct{LINK_EMISSIVITY=0.867}), verifying two-sided flat-plate radiative absorption and the isothermal eutectic solder melting plateau at \SI{74.0}{\degreeCelsius};
+(2--3) a \SI{68}{\degreeCelsius} quick-response \SI{3}{mm} cylindrical \ct{GLASS_BULB} ($\hbox{RTI}=63~\unit{(m.s)\tothe{1/2}}$) at $0^\circ$ (\ct{FRAME_SHADOW_FACTOR=0.95}) and $90^\circ$ (\ct{FRAME_SHADOW_FACTOR=0.45}), verifying 2-node shell-to-core thermal lag, Kirchhoff two-band semi-transparent radiation without an isothermal solder plateau, and frame-arm shadowing delay; and
+(4) a \SI{141}{\degreeCelsius} standard-response \SI{5}{mm} \ct{GLASS_BULB} ($\hbox{RTI}=153~\unit{(m.s)\tothe{1/2}}$), verifying steady mixed natural-convection and radiative equilibrium below \SI{141}{\degreeCelsius} without false activation.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/glass_bulb_vs_link_activation}
+\caption[Results of the \ct{glass_bulb_vs_link_activation} test case]{Comparison of FDS and analytical thermal-element temperatures for the \ct{glass_bulb_vs_link_activation} verification case.}
+\label{glass_bulb_vs_link_activation_fig}
+\end{figure}
+
 
 
 

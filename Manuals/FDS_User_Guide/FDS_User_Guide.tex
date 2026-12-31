@@ -8041,6 +8041,8 @@ A sprinkler, known as \ct{'Spr-1'}, is located at a point in space given by \ct{
     \item \ct{PART_ID} The name of the \ct{PART} line containing properties of the droplets. See Chapter~\ref{info:PART} for additional details.
     \item \ct{PRESSURE_RAMP} The name of the \ct{RAMP} lines specifying the dependence of pipe pressure on the number of active sprinklers and nozzles. If only \ct{K_FACTOR} is specified for a sprinkler with a \ct{PRESSURE_RAMP}, then the \ct{K_FACTOR} is assumed to be 10~\unit{gpm/psi\tothe{1/2}}.
         \item \ct{SMOKEVIEW_ID} The name of a drawing of a sprinkler to include in the Smokeview animation.
+        \item \ct{THERMAL_ELEMENT_TYPE} and \ct{BULB_DIAMETER}\label{info:sprinkler_thermal_elements}: Optional radiative and thermal-element model distinguishing two-sided metallic solder links (\ct{'FUSIBLE_LINK'}) from 2-node cylindrical borosilicate glass bulbs (\ct{'GLASS_BULB'}, outer diameter \ct{BULB_DIAMETER} in \unit{mm}, typically \SI{3}{mm} quick-response or \SI{5}{mm} standard-response). Setting \ct{'AUTO'} selects \ct{'GLASS_BULB'} for standard bulb temperature ratings (\SI{57}{\degreeCelsius}, \SI{68}{\degreeCelsius}, \SI{79}{\degreeCelsius}, \SI{93}{\degreeCelsius}, \SI{141}{\degreeCelsius}, \SI{182}{\degreeCelsius}, \SI{227}{\degreeCelsius}, \SI{260}{\degreeCelsius}) and \ct{'FUSIBLE_LINK'} otherwise; \ct{'DEFAULT'} (or \ct{'LEGACY'}) preserves the standard convective/conductive RTI model unless \ct{BULB_DIAMETER} is specified.
+        \item \ct{LINK_EMISSIVITY}, \ct{LINK_MASS_PER_AREA}, \ct{LINK_SPECIFIC_HEAT}, \ct{FRAME_SHADOW_FACTOR}, \ct{SOLDER_MELT_LATENT_HEAT}, and \ct{SOLDER_MASS_FRACTION}: Surface emissivity, thermal mass per unit area (\unit{kg/m^2}), specific heat (\unit{J/(kg.K)}), unshadowed radiative frame-arm view factor in $(0,1]$, eutectic solder latent heat of fusion (\unit{kJ/kg}), and solder mass fraction for radiative thermal-element activation~\cite{deVries:FM_RAS2017,SFPE:Fleming2016}.
     \end{itemize}
 
     \begin{figure}[ht]
@@ -13224,6 +13226,7 @@ Keyword                           & Type          & Description                 
 \ct{ALPHA_E}                      & Real          & Section~\ref{info:smoke_detector}         &                       & 0                    \\ \hline
 \ct{BETA_C}                       & Real          & Section~\ref{info:smoke_detector}         &                       &                      \\ \hline
 \ct{BETA_E}                       & Real          & Section~\ref{info:smoke_detector}         &                       &                      \\ \hline
+\ct{BULB_DIAMETER}                & Real          & Section~\ref{info:sprinkler_thermal_elements} & mm                &                      \\ \hline
 \ct{CALIBRATION_CONSTANT}         & Real          & Section~\ref{info:bidir_probe}            &                       & 0.93                 \\ \hline
 \ct{CHARACTERISTIC_VELOCITY}      & Real          & Section~\ref{info:pressure_coefficient}   & m/s                   & 1                    \\ \hline
 \ct{C_FACTOR}                     & Real          & Section~\ref{info:sprinklers}             & \unit{(m/s)\tothe{1/2}} & 0                    \\ \hline
@@ -13234,6 +13237,7 @@ Keyword                           & Type          & Description                 
 \ct{FLOW_RAMP}                    & Character     & Section~\ref{info:sprinklers}             &                       &                      \\ \hline
 \ct{FLOW_RATE}                    & Real          & Section~\ref{info:sprinklers}             & L/min                 &                      \\ \hline
 \ct{FLOW_TAU}                     & Real          & Section~\ref{info:sprinklers}             &                       & 0                    \\ \hline
+\ct{FRAME_SHADOW_FACTOR}          & Real          & Section~\ref{info:sprinkler_thermal_elements} &                   & 1.0                  \\ \hline
 \ct{GAUGE_EMISSIVITY}             & Real          & Section~\ref{info:heat_flux}              &                       & 1                    \\ \hline
 \ct{GAUGE_TEMPERATURE}            & Real          & Section~\ref{info:heat_flux}              & \unit{\degreeCelsius} & \ct{TMPA}           \\ \hline
 \ct{HEAT_TRANSFER_COEFFICIENT}    & Real          & Section~\ref{info:THERMOCOUPLE}           & \unit{W/(m^2.K)}      & \rule{0pt}{2.3ex}   \\ \hline
@@ -13246,6 +13250,9 @@ Keyword                           & Type          & Description                 
 \ct{INITIAL_TEMPERATURE}          & Real          & Section~\ref{info:sprinklers}             & \unit{\degreeCelsius} & \ct{TMPA}           \\ \hline
 \ct{K_FACTOR}                     & Real          & Section~\ref{info:sprinklers}             & \unit{L/(min.bar^{\ha})} &                   \\ \hline
 \ct{LENGTH}                       & Real          & Section~\ref{info:smoke_detector}         & m                     &                      \\ \hline
+\ct{LINK_EMISSIVITY}              & Real          & Section~\ref{info:sprinkler_thermal_elements} &                   & 0 / 0.15 / 0.88      \\ \hline
+\ct{LINK_MASS_PER_AREA}           & Real          & Section~\ref{info:sprinkler_thermal_elements} & \unit{kg/m^2}     & 2.5 / $0.25\rho D_b$ \\ \hline
+\ct{LINK_SPECIFIC_HEAT}           & Real          & Section~\ref{info:sprinkler_thermal_elements} & \unit{J/(kg.K)}   & 385 / 1556           \\ \hline
 \ct{MASS_FLOW_RATE}               & Real          & Section~\ref{info:sprinklers}             & kg/s                  &                      \\ \hline
 \ct{OFFSET}                       & Real          & Section~\ref{info:sprinklers}             & m                     & 0.05                 \\ \hline
 \ct{OPERATING_PRESSURE}           & Real          & Section~\ref{info:sprinklers}             & bar                   &                      \\ \hline
@@ -13269,6 +13276,8 @@ Keyword                           & Type          & Description                 
 \ct{RTI}                          & Real          & Section~\ref{info:sprinklers}             & \unit{(m.s)\tothe{1/2}}    & 100                  \\ \hline
 \ct{SMOKEVIEW_ID(:)}              & Char.~Array   & Section~\ref{info:SMOKEVIEW_ID}           &                       &                      \\ \hline
 \ct{SMOKEVIEW_PARAMETERS(:)}      & Char.~Array   & Section~\ref{info:SMOKEVIEW_PARAMETERS}   &                       &                      \\ \hline
+\ct{SOLDER_MASS_FRACTION}         & Real          & Section~\ref{info:sprinkler_thermal_elements} & kg/kg             & 0.2286               \\ \hline
+\ct{SOLDER_MELT_LATENT_HEAT}      & Real          & Section~\ref{info:sprinkler_thermal_elements} & \unit{kJ/kg}      & 0 / 39.8             \\ \hline
 \ct{SPARK}                        & Logical       & Section~\ref{info:ignition}               &                       & \ct{F}              \\ \hline
 \ct{SPEC_ID}                      & Character     & Section~\ref{info:alternative_smoke}      &                       &                      \\ \hline
 \ct{SPECIFIC_HEAT}                & Real          & Section~\ref{info:THERMOCOUPLE}           & \unit{kJ/(kg.K)}      &                     \\ \hline
@@ -13279,6 +13288,7 @@ Keyword                           & Type          & Description                 
 \ct{SPRAY_PATTERN_SHAPE}          & Character     & Section~\ref{info:sprinklers}             &                       & \ct{'GAUSSIAN'}     \\ \hline
 \ct{SPRAY_PATTERN_TABLE}          & Character     & Section~\ref{info:sprinklers}             &                       &                      \\ \hline
 \ct{TC}                           & Logical       & Section~\ref{info:bidir_probe}            &                       & \ct{T}               \\ \hline
+\ct{THERMAL_ELEMENT_TYPE}         & Character     & Section~\ref{info:sprinkler_thermal_elements} &                   & \ct{'DEFAULT'}       \\ \hline
 \ct{TIME_CONSTANT}                & Real          & Section~\ref{info:THERMOCOUPLE}           & s                     &                      \\ \hline
 \ct{VELOCITY_COMPONENT}           & Integer       & Section~\ref{info:velocity_patch}         &                       &                      \\ \hline
 \ct{VIEW_ANGLE}                   & Real          & Section~\ref{info:heat_flux}              & degrees               & 180                  \\ \hline
