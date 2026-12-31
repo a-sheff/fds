@@ -518,6 +518,7 @@ $QFDS -d Pyrolysis cable_701_insulation_mcc.fds
 $QFDS -d Pyrolysis cable_11_jacket_mcc.fds
 $QFDS -d Pyrolysis cable_23_jacket_mcc.fds
 $QFDS -d Pyrolysis cable_701_jacket_mcc.fds
+$QFDS -d Pyrolysis carton_breach_surf_interior.fds
 $QFDS -d Pyrolysis cell_burn_away.fds
 $QFDS -d Pyrolysis cellulose_TGA_1KPM_Air.fds
 $QFDS -d Pyrolysis cellulose_TGA_3KPM_Air.fds
@@ -547,6 +548,7 @@ $QFDS -d Pyrolysis pyrolysis_1.fds
 $QFDS -d Pyrolysis pyrolysis_2.fds
 $QFDS -d Pyrolysis specified_hrr.fds
 $QFDS -d Pyrolysis shrink_swell.fds
+$QFDS -d Pyrolysis spyro_burn_away_slab.fds
 $QFDS -d Pyrolysis spyro_cone_demo.fds
 $QFDS -d Pyrolysis spyro_cone_demo_2.fds
 $QFDS -d Pyrolysis spyro_cone_demo_3.fds
