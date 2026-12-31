@@ -6464,6 +6464,284 @@ KKO = 0
 END SUBROUTINE SEARCH_OTHER_MESHES
 
 
+!> \brief Scan across abutting meshes from a mesh seam along X or Y to detect an opposing solid or mirror flue wall.
+!> \param NM_START Starting mesh index
+!> \param X_SEAM Physical X coordinate on the seam (or cell center X when AXIS==2)
+!> \param Y_SEAM Physical Y coordinate on the seam (or cell center Y when AXIS==1)
+!> \param Z_PT Physical Z coordinate of the scan plane
+!> \param AXIS Scan axis (1=X, 2=Y)
+!> \param IDIR Scan direction (+1 or -1)
+!> \param W_START Flue width already traversed in starting mesh (m)
+!> \param W_MAX Maximum flue width to search (m)
+!> \param FOUND_WALL Returns .TRUE. if a solid or mirror opposing flue wall is found within W_MAX
+!> \param W_TOTAL Returns total flue width (m) when FOUND_WALL is .TRUE.
+
+SUBROUTINE CHECK_CROSS_MESH_FLUE_WALL(NM_START,X_SEAM,Y_SEAM,Z_PT,AXIS,IDIR,W_START,W_MAX,FOUND_WALL,W_TOTAL)
+
+INTEGER, INTENT(IN) :: NM_START,AXIS,IDIR
+REAL(EB), INTENT(IN) :: X_SEAM,Y_SEAM,Z_PT,W_START,W_MAX
+LOGICAL, INTENT(OUT) :: FOUND_WALL
+REAL(EB), INTENT(OUT) :: W_TOTAL
+
+INTEGER :: ITER_M,NM_PREV,NM_CUR,NOM,I_LO,I_HI,I_MID,I2,J2,K2,I_PREV,J_PREV,K_PREV,&
+           IC2,IW_E,IW_F,IOB,IV,IOR_SCAN,I_ENT,I_FAR,J_ENT,J_FAR
+REAL(EB) :: S_CUR,X_Q,Y_Q,Z_Q,DS_CELL,S_FACE_NEXT,X_EXT,Y_EXT,VOL_BEST,VOL_CUR,DR2_VT
+REAL(EB), PARAMETER :: PT_TOL = 1.E-4_EB, BND_TOL = 1.E-6_EB
+LOGICAL :: FOUND_MESH,IS_OPEN_EXT,IS_MIRROR_EXT,ON_EXT_PLANE
+TYPE(MESH_TYPE), POINTER :: M2,MP
+TYPE(OBSTRUCTION_TYPE), POINTER :: OB
+TYPE(VENTS_TYPE), POINTER :: VT
+
+FOUND_WALL = .FALSE.
+W_TOTAL    = W_START
+IF (W_START > W_MAX + BND_TOL .OR. (AXIS /= 1 .AND. AXIS /= 2) .OR. ABS(IDIR) /= 1) RETURN
+
+IOR_SCAN = MERGE(IDIR, 2*IDIR, AXIS == 1)
+S_CUR    = MERGE(X_SEAM, Y_SEAM, AXIS == 1)
+NM_PREV  = NM_START
+I_PREV   = 0
+J_PREV   = 0
+K_PREV   = 0
+
+SCAN_CELL_LOOP: DO ITER_M=1,256
+   IF (W_TOTAL > W_MAX + BND_TOL) RETURN
+   IF (AXIS == 1) THEN
+      X_Q = S_CUR + REAL(IDIR,EB)*PT_TOL
+      Y_Q = Y_SEAM
+   ELSE
+      X_Q = X_SEAM
+      Y_Q = S_CUR + REAL(IDIR,EB)*PT_TOL
+   ENDIF
+   Z_Q = Z_PT
+
+   FOUND_MESH = .FALSE.
+   NM_CUR     = 0
+   VOL_BEST   = HUGE(1._EB)
+   DO NOM=1,NMESHES
+      IF (ITER_M == 1 .AND. NOM == NM_START) CYCLE
+      M2 => MESHES(NOM)
+      IF (AXIS == 1) THEN
+         IF (X_Q <= M2%XS + BND_TOL .OR. X_Q >= M2%XF - BND_TOL) CYCLE
+         IF (Y_Q < M2%YS - BND_TOL .OR. Y_Q > M2%YF + BND_TOL) CYCLE
+      ELSE
+         IF (Y_Q <= M2%YS + BND_TOL .OR. Y_Q >= M2%YF - BND_TOL) CYCLE
+         IF (X_Q < M2%XS - BND_TOL .OR. X_Q > M2%XF + BND_TOL) CYCLE
+      ENDIF
+      IF (Z_Q < M2%ZS - BND_TOL .OR. Z_Q > M2%ZF + BND_TOL) CYCLE
+      VOL_CUR = ((M2%XF - M2%XS)/REAL(MAX(1,M2%IBAR),EB)) * &
+                ((M2%YF - M2%YS)/REAL(MAX(1,M2%JBAR),EB)) * &
+                ((M2%ZF - M2%ZS)/REAL(MAX(1,M2%KBAR),EB))
+      IF (.NOT.FOUND_MESH .OR. VOL_CUR < VOL_BEST) THEN
+         FOUND_MESH = .TRUE.
+         NM_CUR     = NOM
+         VOL_BEST   = VOL_CUR
+      ENDIF
+   ENDDO
+
+   IF (.NOT.FOUND_MESH) THEN
+      IF (ITER_M == 1) RETURN
+      MP => MESHES(NM_PREV)
+      IF (ALLOCATED(MP%CELL) .AND. ALLOCATED(MP%CELL_INDEX) .AND. ALLOCATED(MP%WALL) .AND. &
+          I_PREV >= 1 .AND. I_PREV <= MP%IBAR .AND. J_PREV >= 1 .AND. J_PREV <= MP%JBAR .AND. &
+          K_PREV >= 1 .AND. K_PREV <= MP%KBAR) THEN
+         IW_F = MP%CELL(MP%CELL_INDEX(I_PREV,J_PREV,K_PREV))%WALL_INDEX(IOR_SCAN)
+         IF (IW_F > 0) THEN
+            IF (MP%WALL(IW_F)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
+               FOUND_WALL = .TRUE.
+            ELSEIF (MP%WALL(IW_F)%BOUNDARY_TYPE == MIRROR_BOUNDARY .AND. 2._EB*W_TOTAL <= W_MAX + BND_TOL) THEN
+               W_TOTAL    = 2._EB*W_TOTAL
+               FOUND_WALL = .TRUE.
+            ENDIF
+         ENDIF
+      ELSE
+         ! Remote MPI rank: VT%IOR is 0 on remote ranks, so match vent plane directly via VT%X1..Z2 and VT%BOUNDARY_TYPE
+         X_EXT = MERGE(S_CUR, X_SEAM, AXIS == 1)
+         Y_EXT = MERGE(S_CUR, Y_SEAM, AXIS == 2)
+         IS_OPEN_EXT   = .FALSE.
+         IS_MIRROR_EXT = .FALSE.
+         IF (ALLOCATED(MP%VENTS)) THEN
+            DO IV=1,MP%N_VENT
+               VT => MP%VENTS(IV)
+               IF (.NOT.VT%ACTIVATED) CYCLE
+               IF (AXIS == 1) THEN
+                  ON_EXT_PLANE = (ABS(VT%X1 - S_CUR) < PT_TOL .AND. ABS(VT%X2 - S_CUR) < PT_TOL)
+               ELSE
+                  ON_EXT_PLANE = (ABS(VT%Y1 - S_CUR) < PT_TOL .AND. ABS(VT%Y2 - S_CUR) < PT_TOL)
+               ENDIF
+               IF (.NOT.ON_EXT_PLANE) CYCLE
+               IF (X_EXT >= VT%X1 - PT_TOL .AND. X_EXT <= VT%X2 + PT_TOL .AND. &
+                   Y_EXT >= VT%Y1 - PT_TOL .AND. Y_EXT <= VT%Y2 + PT_TOL .AND. &
+                   Z_PT  >= VT%Z1 - PT_TOL .AND. Z_PT  <= VT%Z2 + PT_TOL) THEN
+                  IF (VT%RADIUS > 0._EB) THEN
+                     DR2_VT = (X_EXT - VT%X0)**2 + (Y_EXT - VT%Y0)**2 + (Z_PT - VT%Z0)**2
+                     IF (DR2_VT > (VT%RADIUS + PT_TOL)**2) CYCLE
+                  ENDIF
+                  IF (VT%BOUNDARY_TYPE == OPEN_BOUNDARY .OR. VT%BOUNDARY_TYPE == PERIODIC_BOUNDARY) THEN
+                     IS_OPEN_EXT   = .TRUE.
+                     IS_MIRROR_EXT = .FALSE.
+                  ELSEIF (VT%BOUNDARY_TYPE == MIRROR_BOUNDARY) THEN
+                     IS_MIRROR_EXT = .TRUE.
+                     IS_OPEN_EXT   = .FALSE.
+                  ELSE
+                     IS_OPEN_EXT   = .FALSE.
+                     IS_MIRROR_EXT = .FALSE.
+                  ENDIF
+               ENDIF
+            ENDDO
+         ENDIF
+         IF (.NOT.IS_OPEN_EXT) THEN
+            IF (IS_MIRROR_EXT) THEN
+               IF (2._EB*W_TOTAL <= W_MAX + BND_TOL) THEN
+                  W_TOTAL    = 2._EB*W_TOTAL
+                  FOUND_WALL = .TRUE.
+               ENDIF
+            ELSE
+               FOUND_WALL = .TRUE.
+            ENDIF
+         ENDIF
+      ENDIF
+      RETURN
+   ENDIF
+
+   M2 => MESHES(NM_CUR)
+   IF (.NOT.ALLOCATED(M2%X) .OR. .NOT.ALLOCATED(M2%Y) .OR. .NOT.ALLOCATED(M2%Z)) RETURN
+
+   I_LO = 1 ; I_HI = M2%IBAR
+   DO WHILE (I_LO < I_HI)
+      I_MID = (I_LO + I_HI) / 2
+      IF (X_Q > M2%X(I_MID)) THEN
+         I_LO = I_MID + 1
+      ELSE
+         I_HI = I_MID
+      ENDIF
+   ENDDO
+   I2 = I_LO
+
+   I_LO = 1 ; I_HI = M2%JBAR
+   DO WHILE (I_LO < I_HI)
+      I_MID = (I_LO + I_HI) / 2
+      IF (Y_Q > M2%Y(I_MID)) THEN
+         I_LO = I_MID + 1
+      ELSE
+         I_HI = I_MID
+      ENDIF
+   ENDDO
+   J2 = I_LO
+
+   I_LO = 1 ; I_HI = M2%KBAR
+   DO WHILE (I_LO < I_HI)
+      I_MID = (I_LO + I_HI) / 2
+      IF (Z_Q > M2%Z(I_MID)) THEN
+         I_LO = I_MID + 1
+      ELSE
+         I_HI = I_MID
+      ENDIF
+   ENDDO
+   K2 = I_LO
+
+   IF (AXIS == 1) THEN
+      DS_CELL     = M2%DX(I2)
+      S_FACE_NEXT = MERGE(M2%X(I2), M2%X(I2-1), IDIR > 0)
+   ELSE
+      DS_CELL     = M2%DY(J2)
+      S_FACE_NEXT = MERGE(M2%Y(J2), M2%Y(J2-1), IDIR > 0)
+   ENDIF
+
+   IF (ALLOCATED(M2%CELL) .AND. ALLOCATED(M2%CELL_INDEX) .AND. ALLOCATED(M2%WALL)) THEN
+      IC2 = M2%CELL_INDEX(I2,J2,K2)
+      IW_E = M2%CELL(IC2)%WALL_INDEX(-IOR_SCAN)
+      IF (IW_E > 0) THEN
+         IF (M2%WALL(IW_E)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
+            FOUND_WALL = .TRUE.
+            RETURN
+         ENDIF
+      ENDIF
+      IF (M2%CELL(IC2)%SOLID) THEN
+         FOUND_WALL = .TRUE.
+         RETURN
+      ENDIF
+      W_TOTAL = W_TOTAL + DS_CELL
+      S_CUR   = S_FACE_NEXT
+      NM_PREV = NM_CUR
+      I_PREV  = I2 ; J_PREV = J2 ; K_PREV = K2
+      IF (W_TOTAL > W_MAX + BND_TOL) RETURN
+      IW_F = M2%CELL(IC2)%WALL_INDEX(IOR_SCAN)
+      IF (IW_F > 0) THEN
+         IF (M2%WALL(IW_F)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
+            FOUND_WALL = .TRUE.
+            RETURN
+         ELSEIF (M2%WALL(IW_F)%BOUNDARY_TYPE == MIRROR_BOUNDARY) THEN
+            IF (2._EB*W_TOTAL <= W_MAX + BND_TOL) THEN
+               W_TOTAL    = 2._EB*W_TOTAL
+               FOUND_WALL = .TRUE.
+            ENDIF
+            RETURN
+         ELSEIF (M2%WALL(IW_F)%BOUNDARY_TYPE == OPEN_BOUNDARY .OR. &
+                 M2%WALL(IW_F)%BOUNDARY_TYPE == PERIODIC_BOUNDARY) THEN
+            RETURN
+         ENDIF
+      ENDIF
+   ELSE
+      ! Remote MPI rank: use exact grid-snapped OB%I1..K2 matching BLOCK_CELL for thin baffles and solid cells
+      I_ENT = MERGE(I2 - 1, I2, IDIR > 0)
+      I_FAR = MERGE(I2, I2 - 1, IDIR > 0)
+      J_ENT = MERGE(J2 - 1, J2, IDIR > 0)
+      J_FAR = MERGE(J2, J2 - 1, IDIR > 0)
+      IF (ALLOCATED(M2%OBSTRUCTION)) THEN
+         DO IOB=1,M2%N_OBST
+            OB => M2%OBSTRUCTION(IOB)
+            IF (OB%HIDDEN .OR. OB%MASS <= 0._EB) CYCLE
+            IF (AXIS == 1) THEN
+               IF (OB%I1 == OB%I2 .AND. OB%I1 == I_ENT .AND. &
+                   J2 >= OB%J1 + 1 .AND. J2 <= OB%J2 .AND. K2 >= OB%K1 + 1 .AND. K2 <= OB%K2) THEN
+                  FOUND_WALL = .TRUE.
+                  RETURN
+               ENDIF
+            ELSE
+               IF (OB%J1 == OB%J2 .AND. OB%J1 == J_ENT .AND. &
+                   I2 >= OB%I1 + 1 .AND. I2 <= OB%I2 .AND. K2 >= OB%K1 + 1 .AND. K2 <= OB%K2) THEN
+                  FOUND_WALL = .TRUE.
+                  RETURN
+               ENDIF
+            ENDIF
+            IF (I2 >= OB%I1 + 1 .AND. I2 <= OB%I2 .AND. &
+                J2 >= OB%J1 + 1 .AND. J2 <= OB%J2 .AND. &
+                K2 >= OB%K1 + 1 .AND. K2 <= OB%K2) THEN
+               FOUND_WALL = .TRUE.
+               RETURN
+            ENDIF
+         ENDDO
+      ENDIF
+      W_TOTAL = W_TOTAL + DS_CELL
+      S_CUR   = S_FACE_NEXT
+      NM_PREV = NM_CUR
+      I_PREV  = 0 ; J_PREV = 0 ; K_PREV = 0
+      IF (W_TOTAL > W_MAX + BND_TOL) RETURN
+      IF (ALLOCATED(M2%OBSTRUCTION)) THEN
+         DO IOB=1,M2%N_OBST
+            OB => M2%OBSTRUCTION(IOB)
+            IF (OB%HIDDEN .OR. OB%MASS <= 0._EB) CYCLE
+            IF (AXIS == 1) THEN
+               IF (OB%I1 == OB%I2 .AND. OB%I1 == I_FAR .AND. &
+                   J2 >= OB%J1 + 1 .AND. J2 <= OB%J2 .AND. K2 >= OB%K1 + 1 .AND. K2 <= OB%K2) THEN
+                  FOUND_WALL = .TRUE.
+                  RETURN
+               ENDIF
+            ELSE
+               IF (OB%J1 == OB%J2 .AND. OB%J1 == J_FAR .AND. &
+                   I2 >= OB%I1 + 1 .AND. I2 <= OB%I2 .AND. K2 >= OB%K1 + 1 .AND. K2 <= OB%K2) THEN
+                  FOUND_WALL = .TRUE.
+                  RETURN
+               ENDIF
+            ENDIF
+         ENDDO
+      ENDIF
+   ENDIF
+ENDDO SCAN_CELL_LOOP
+
+END SUBROUTINE CHECK_CROSS_MESH_FLUE_WALL
+
+
 SUBROUTINE FIND_WALL_INDEX(II,JJ,KK,NN,IOR,IW_FOUND,NN_FOUND,MESH_CUTS)
 
 INTEGER, INTENT(IN) :: II,JJ,KK,NN,IOR

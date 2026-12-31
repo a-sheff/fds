@@ -3391,8 +3391,12 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                MFT = MFT * CUP_MULT_NB
             ENDIF
             IF (CORRECTOR .AND. B2%CARTON_BREACH < 1._EB) THEN
-               B2%CARTON_MASS_USED = B2%CARTON_MASS_USED + DT * &
-                  SUM(MAX(0._EB, B1%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES))) / MAX(1._EB, CUP_MULT_NB)
+               MDOT_DRY_ACT = 0._EB
+               DO N=1,N_TRACKED_SPECIES
+                  IF (N == I_WATER) CYCLE
+                  MDOT_DRY_ACT = MDOT_DRY_ACT + MAX(0._EB, B1%M_DOT_G_PP_ACTUAL(N))
+               ENDDO
+               B2%CARTON_MASS_USED = B2%CARTON_MASS_USED + DT * MDOT_DRY_ACT / MAX(1._EB, CUP_MULT_NB)
                F_BURN_NB           = B2%CARTON_MASS_USED / SF%OUTER_CARTON_MPUA
                B2%CARTON_BREACH    = MAX(B2%CARTON_BREACH, MIN(1._EB, MAX(0._EB, &
                                      MAX((F_BURN_NB - 0.50_EB)/0.35_EB, &
@@ -6389,7 +6393,7 @@ REAL(EB) :: RDT,DTMP,QDXKF,QDXKB,RR,RFACF,RFACB,RFACF2,RFACB2,Q_RAD_IN_B,RFLUX_U
             Q_WFILM_AVAIL,DT_WFILM,M_LOC,PHI_LEID,F_SB_EFF,RFLUX_SURF_IN,Q_EMIT_SB,&
             F_RIV_BOIL,F_QUENCH_BOIL,&
             M_EVAP_W_STEP,M_REM_EVAP,DH_EVAP_W,RVC_W,MW_RAT_W,CP_GAS_W,Q_SUB_OIL_SINK,DT_GAS_EFF,&
-            M_W_TOT_SENS,AREA_F_W,HS_BW,Q_RAD_FILM_ABS,Q_WFILM_COND_MAX,&
+            M_W_TOT_SENS,AREA_F_W,HS_BW,Q_RAD_FILM_ABS,Q_WFILM_COND_MAX,E_SENS_NEED,E_W_STEP,&
             MDOT_FUEL_SP,Q_SINK_IMP_SP,T_P_HOLD_SP,Q_DRY_STEP_SP,E_DRY_USED_SP,Q_DRY_NEW_SP,WT_DRY_SP
 REAL(EB), DIMENSION(MAX_MATERIALS) :: M_DOT_S_PP,M_DOT_S_PP_NET,T_BOIL_EFF
 REAL(EB), DIMENSION(MAX_LPC) :: Q_DOT_PART_S,M_DOT_PART_S
@@ -7873,8 +7877,17 @@ SUB_TIMESTEP_LOOP: DO
          ENDIF
       ENDIF
       IF (H_WFILM > 0._EB) THEN
-         DT_WFILM = MAX(B1%TMP_F - T_SINK_WFILM, 1._EB)
-         IF (H_WFILM*DT_WFILM > Q_WFILM_COND_MAX) H_WFILM = Q_WFILM_COND_MAX / DT_WFILM
+         WFILM_COND_CAP: BLOCK
+            REAL(EB) :: Q_WFILM_LIM
+            DT_WFILM    = MAX(B1%TMP_F - T_SINK_WFILM, 1._EB)
+            Q_WFILM_LIM = Q_WFILM_COND_MAX
+            IF (B1%TMP_F <= T_BOIL_WATER) THEN
+               ! Conductive wall-to-film heating below boiling cannot exceed sensible equilibrium at B1%TMP_F (2nd Law)
+               Q_WFILM_LIM = MIN(Q_WFILM_LIM, &
+                  MPUA_WATER * 4184._EB * MAX(0._EB, B1%TMP_F - T_SINK_WFILM) / MAX(DT_BC, TWENTY_EPSILON_EB))
+            ENDIF
+            IF (H_WFILM*DT_WFILM > Q_WFILM_LIM) H_WFILM = Q_WFILM_LIM / DT_WFILM
+         END BLOCK WFILM_COND_CAP
       ENDIF
    ELSEIF (F_WET_FILM > TWENTY_EPSILON_EB .AND. Q_WFILM_AVAIL > TWENTY_EPSILON_EB) THEN
       IF (B1%TMP_F > T_BOIL_WATER) THEN
@@ -8008,11 +8021,36 @@ IF (PRESENT(WALL_INDEX) .OR. PRESENT(CFACE_INDEX)) THEN
                M_EVAP_W_STEP   = M_EVAP_W_STEP + M_LOC
             ENDIF
          ELSE
-            M_W_TOT_SENS = B2%M_WATER_FILM + B2%M_PORE_WATER + B2%M_POOL_WATER
+            M_W_TOT_SENS = B2%M_WATER_FILM + B2%M_PORE_WATER + &
+                           MERGE(B2%M_POOL_WATER, 0._EB, Q_SUB_OIL_SINK > TWENTY_EPSILON_EB)
             IF (M_W_TOT_SENS > TWENTY_EPSILON_EB) THEN
-               ! Sensible heating of subcooled film / pore / pool water toward T_BOIL_WATER
-               B2%TMP_WATER_FILM = MIN(T_BOIL_WATER, B2%TMP_WATER_FILM + &
-                                   B2%Q_WATER_FILM*DT_BC / (4184._EB*M_W_TOT_SENS))
+               ! Conservative sensible heating of subcooled film/pore water; only direct flame NIR absorption can boil below T_boil
+               E_SENS_NEED = 4184._EB * M_W_TOT_SENS * MAX(0._EB, T_BOIL_WATER - B2%TMP_WATER_FILM)
+               E_W_STEP    = B2%Q_WATER_FILM * DT_BC
+               IF (E_W_STEP <= E_SENS_NEED) THEN
+                  B2%TMP_WATER_FILM = MIN(T_BOIL_WATER, B2%TMP_WATER_FILM + E_W_STEP / (4184._EB*M_W_TOT_SENS))
+               ELSE
+                  B2%TMP_WATER_FILM = T_BOIL_WATER
+                  M_REM_EVAP = (E_W_STEP - E_SENS_NEED) / MAX(1.E5_EB, H_V_WATER)
+                  IF (B2%M_WATER_FILM > 0._EB) THEN
+                     M_LOC           = MIN(B2%M_WATER_FILM, M_REM_EVAP)
+                     B2%M_WATER_FILM = B2%M_WATER_FILM - M_LOC
+                     M_REM_EVAP      = M_REM_EVAP - M_LOC
+                     M_EVAP_W_STEP   = M_EVAP_W_STEP + M_LOC
+                  ENDIF
+                  IF (M_REM_EVAP > 0._EB .AND. B2%M_PORE_WATER > 0._EB) THEN
+                     M_LOC           = MIN(B2%M_PORE_WATER, M_REM_EVAP)
+                     B2%M_PORE_WATER = B2%M_PORE_WATER - M_LOC
+                     M_REM_EVAP      = M_REM_EVAP - M_LOC
+                     M_EVAP_W_STEP   = M_EVAP_W_STEP + M_LOC
+                  ENDIF
+                  IF (M_REM_EVAP > 0._EB .AND. B2%M_POOL_WATER > 0._EB .AND. Q_SUB_OIL_SINK > TWENTY_EPSILON_EB) THEN
+                     M_LOC           = MIN(B2%M_POOL_WATER, M_REM_EVAP)
+                     B2%M_POOL_WATER = B2%M_POOL_WATER - M_LOC
+                     M_REM_EVAP      = M_REM_EVAP - M_LOC
+                     M_EVAP_W_STEP   = M_EVAP_W_STEP + M_LOC
+                  ENDIF
+               ENDIF
             ENDIF
          ENDIF
          IF (M_EVAP_W_STEP > TWENTY_EPSILON_EB .AND. .NOT.SOLID_PHASE_ONLY .AND. &
@@ -9412,6 +9450,7 @@ MATERIAL_LOOP: DO N=1,N_MATS  ! Loop over all materials in the cell (alpha subsc
             ! Reaction rate in 1/s (Tech Guide: r_alpha_beta)
             PYRO_SOL_BLK: BLOCK
                REAL(EB) :: TMP_PYRO_EFF,F_WET_LOC,S_PORE_LOC,PORE_CAP_PYRO
+               LOGICAL  :: IS_WATER_ONLY_REAC
                TMP_PYRO_EFF = TMP_S
                IF (ML%N_O2(J) > TWENTY_EPSILON_EB .AND. SF%WATER_SUPPRESSION_ACTIVE .AND. &
                    SF%CHAR_OXIDATION_COUPLING .AND. SF%MATERIAL_CLASS <= MATL_CLASS_INERT_SOLID .AND. &
@@ -9444,9 +9483,15 @@ MATERIAL_LOOP: DO N=1,N_MATS  ! Loop over all materials in the cell (alpha subsc
                   IF (ASSOCIATED(B2_OPT)) THEN
                      F_WET_LOC = MAX(0._EB, MIN(1._EB, B2_OPT%WET_FRACTION))
                      IF (ML%N_O2(J) <= TWENTY_EPSILON_EB) THEN
+                        IS_WATER_ONLY_REAC = .FALSE.
+                        IF (I_WATER > 0) THEN
+                           IF (ML%NU_GAS(I_WATER,J) > TWENTY_EPSILON_EB .AND. &
+                               ABS(ML%NU_GAS(I_WATER,J) - SUM(MAX(0._EB, ML%NU_GAS(:,J)))) <= TWENTY_EPSILON_EB) THEN
+                              IS_WATER_ONLY_REAC = .TRUE.
+                           ENDIF
+                        ENDIF
                         IF (TMP_F > T_BOIL_W_PYRO + 5._EB .AND. DEPTH <= MAX(3.E-3_EB, SF%PORE_SORPTION_DEPTH) .AND. &
-                            .NOT.(I_WATER > 0 .AND. ML%NU_GAS(I_WATER,J) > TWENTY_EPSILON_EB .AND. &
-                                  ABS(ML%NU_GAS(I_WATER,J) - SUM(MAX(0._EB, ML%NU_GAS(:,J)))) <= TWENTY_EPSILON_EB)) THEN
+                            .NOT.IS_WATER_ONLY_REAC) THEN
                            REACTION_RATE = REACTION_RATE * (1._EB - F_WET_LOC)
                         ENDIF
                      ELSE
@@ -12264,11 +12309,13 @@ SUBROUTINE UPDATE_UNIFIED_WALL_WATER(T_NOW,DT_STEP,NM)
 
 USE OUTPUT_DATA, ONLY: M_DOT,Q_DOT
 USE PHYSICAL_FUNCTIONS, ONLY: CP_Z_T,H_SENS_Z_T,GET_MASS_FRACTION
+USE GEOMETRY_FUNCTIONS, ONLY: CHECK_CROSS_MESH_FLUE_WALL
 REAL(EB), INTENT(IN) :: T_NOW,DT_STEP
 INTEGER, INTENT(IN) :: NM
 INTEGER :: IW,ICF,NW_TOT,NCF_TOT,N_LPC_L,IDIR,ISUB_F,N_SUB_FILM,DI_H(4),DJ_H(4),IOR_S(4),&
            I_N,J_N,IC_N,IW_N,IC_S,IW_S,IC_DN,IW_DN,IW_FL,IW_BLK,NOM_BLK,IIO_B,JJO_B,KKO_B,IW_O_FL,&
-           ITMP_GSUB,ITMP_BSUB,NS_F,IW_UP_Q,IC_UP_Q
+           ITMP_GSUB,ITMP_BSUB,NS_F,IW_UP_Q,IC_UP_Q,&
+           I_SMIX_O2_CH,I_SMIX_CO2_CH,I_SMIX_AIR_CH,I_SMIX_PROD_CH
 REAL(EB) :: RHO_W,SIGMA_W,MU_W,H_V_W,T_BOIL_W,GRAV_MAG,G_DOWN_Z,G_SLOPE,HEAD_EFF,DS_EFF,&
             M_OLD,T_OLD,M_ADD,H_ADD,PORE_SPACE,M_WICK,THETA_EFF,H_RET,H_FILM,H_MOB,&
             GAMMA_OUT,M_OUT_MAX,M_OUT_TOT,M_EDGE,WIDTH_EDGE,DS_EDGE,H_N,GAMMA_DIR,WE_CORNER,&
@@ -12277,7 +12324,7 @@ REAL(EB) :: RHO_W,SIGMA_W,MU_W,H_V_W,T_BOIL_W,GRAV_MAG,G_DOWN_Z,G_SLOPE,HEAD_EFF
             Q_NET_SUB,Q_COND_SUB,C_NODE_SUB,H_W_SUB,T_SINK_SUB,M_EVAP_SUB,M_EVAP_ACTUAL,DH_EVAP_SUB,MDOT_SUB_ACT,&
             Q_FL_MIN,Q_INC_RES,M_W_TOT_SUB,DT_W_SENS,RVC_SUB,MW_RAT_SUB,CP_G_SUB,TMP_F_OLD,AREA_F_SUB,HS_BSUB,&
             DS_MIN_MESH,DT_FILM,ALPHA_IMP,ALPHA_IMP_H,T_DRY_ZONE,H_SP_FLUID,H_SP_EFF,GAMMA_FRONT_LOC,&
-            Q_DRY_NET,C_DRY_SUB,F_PORE_ACC,MDOT_FUEL_ACT,DM_IN_EFF,GAMMA_UP_Q
+            Q_DRY_NET,C_DRY_SUB,F_PORE_ACC,MDOT_FUEL_ACT,DM_IN_EFF,GAMMA_UP_Q,NU_O2_C_CH,Y_O2_AIR_CH
 LOGICAL  :: HAS_WATER_LOC,IS_HRRPUA_MANAGED,IS_HORIZ_SURF
 REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:) :: DM_FILM_BUF,DH_FILM_BUF,DM_IN_TOT,DM_NET_TOT,M_ADD_SAVE,DM_PORE_BUF
 TYPE(MESH_TYPE), POINTER :: M
@@ -12316,6 +12363,40 @@ DI_H        = (/ 1, -1,  0,  0 /)
 DJ_H        = (/ 0,  0,  1, -1 /)
 IOR_S       = (/ 1, -1,  2, -2 /)
 
+I_SMIX_O2_CH   = 0
+I_SMIX_CO2_CH  = 0
+I_SMIX_AIR_CH  = 0
+I_SMIX_PROD_CH = 0
+Y_O2_AIR_CH    = 0._EB
+NU_O2_C_CH     = 2.664_EB
+IF (O2_INDEX > 0 .AND. CO2_INDEX > 0) THEN
+   IF (SPECIES(CO2_INDEX)%MW > SPECIES(O2_INDEX)%MW + 1._EB) THEN
+      NU_O2_C_CH = SPECIES(O2_INDEX)%MW / (SPECIES(CO2_INDEX)%MW - SPECIES(O2_INDEX)%MW)
+   ENDIF
+ENDIF
+DO NS_F=1,N_TRACKED_SPECIES
+   IF (O2_INDEX > 0 .AND. SPECIES_MIXTURE(NS_F)%SINGLE_SPEC_INDEX == O2_INDEX) I_SMIX_O2_CH = NS_F
+   IF (CO2_INDEX > 0 .AND. SPECIES_MIXTURE(NS_F)%SINGLE_SPEC_INDEX == CO2_INDEX) I_SMIX_CO2_CH = NS_F
+   IF (O2_INDEX > 0 .AND. I_SMIX_AIR_CH == 0) THEN
+      IF (SPECIES_MIXTURE(NS_F)%ID == 'AIR' .AND. Z2Y(O2_INDEX,NS_F) > 0.05_EB) THEN
+         I_SMIX_AIR_CH = NS_F
+         Y_O2_AIR_CH   = Z2Y(O2_INDEX,NS_F)
+      ENDIF
+   ENDIF
+   IF (I_SMIX_PROD_CH == 0) THEN
+      IF (SPECIES_MIXTURE(NS_F)%ID == 'PRODUCTS') I_SMIX_PROD_CH = NS_F
+   ENDIF
+ENDDO
+IF (I_SMIX_AIR_CH == 0 .AND. O2_INDEX > 0) THEN
+   DO NS_F=1,N_TRACKED_SPECIES
+      IF (SPECIES_MIXTURE(NS_F)%SINGLE_SPEC_INDEX <= 0 .AND. Z2Y(O2_INDEX,NS_F) > 0.05_EB) THEN
+         I_SMIX_AIR_CH = NS_F
+         Y_O2_AIR_CH   = Z2Y(O2_INDEX,NS_F)
+         EXIT
+      ENDIF
+   ENDDO
+ENDIF
+
 IF (NW_TOT > 0) THEN
    IF (.NOT.ALLOCATED(UWW_DM_FILM_BUF)) THEN
       ALLOCATE(UWW_DM_FILM_BUF(1:NW_TOT), UWW_DH_FILM_BUF(1:NW_TOT), UWW_DM_IN_TOT(1:NW_TOT), &
@@ -12351,8 +12432,9 @@ DO IW=1,NW_TOT
    IF ((WATER_SUPPRESSION .OR. ANY_WATER_SUPPRESSION_SURF) .AND. COUNTERCURRENT_QUENCH_SLOWDOWN .AND. &
        .NOT.SOLID_PHASE_ONLY .AND. (ABS(BC%IOR) == 1 .OR. ABS(BC%IOR) == 2)) THEN
       CCFL_PASS1_BLK: BLOCK
-         REAL(EB) :: W_GAS_UP,W_CELL_UP,RHO_GAS_LOC,L_CCFL,W_FLUE_ACC,W_SCAN_ACC,JW_FLUE_ACC,DS_SCAN,J_STAR_G
-         INTEGER  :: IDIR_CCFL,ISTEP_F,I_SCAN,J_SCAN,IC_SCAN,IW_OPP,I_NXT,J_NXT
+         REAL(EB) :: W_GAS_UP,W_CELL_UP,RHO_GAS_LOC,L_CCFL,W_FLUE_ACC,W_SCAN_ACC,JW_FLUE_ACC,DS_SCAN,J_STAR_G,&
+                     X_SEAM_C,Y_SEAM_C,W_FLUE_EXT
+         INTEGER  :: IDIR_CCFL,ISTEP_F,I_SCAN,J_SCAN,IC_SCAN,IW_OPP,I_NXT,J_NXT,AXIS_CCFL
          LOGICAL  :: FOUND_FLUE_W
          IF (BC%IIG >= 1 .AND. BC%IIG <= M%IBAR .AND. BC%JJG >= 1 .AND. BC%JJG <= M%JBAR .AND. &
              BC%KKG >= 1 .AND. BC%KKG <= M%KBAR) THEN
@@ -12364,7 +12446,7 @@ DO IW=1,NW_TOT
                W_SCAN_ACC   = 0._EB
                JW_FLUE_ACC  = 0._EB
                FOUND_FLUE_W = .FALSE.
-               FLUE_SCAN_LP: DO ISTEP_F=0,15
+               FLUE_SCAN_LP: DO ISTEP_F=0,63
                   IF (ABS(BC%IOR) == 1) THEN
                      I_SCAN = BC%IIG + ISTEP_F*IDIR_CCFL
                      J_SCAN = BC%JJG
@@ -12394,6 +12476,14 @@ DO IW=1,NW_TOT
                              2._EB*W_FLUE_ACC <= 0.305_EB) THEN
                         W_FLUE_ACC   = 2._EB*W_FLUE_ACC
                         FOUND_FLUE_W = .TRUE.
+                        EXIT FLUE_SCAN_LP
+                     ELSEIF (M%WALL(IW_OPP)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) THEN
+                        AXIS_CCFL = ABS(BC%IOR)
+                        X_SEAM_C  = MERGE(MERGE(M%X(I_SCAN), M%X(I_SCAN-1), IDIR_CCFL > 0), M%XC(I_SCAN), AXIS_CCFL == 1)
+                        Y_SEAM_C  = MERGE(MERGE(M%Y(J_SCAN), M%Y(J_SCAN-1), IDIR_CCFL > 0), M%YC(J_SCAN), AXIS_CCFL == 2)
+                        CALL CHECK_CROSS_MESH_FLUE_WALL(NM, X_SEAM_C, Y_SEAM_C, M%ZC(BC%KKG), AXIS_CCFL, IDIR_CCFL, &
+                                                        W_FLUE_ACC, 0.305_EB, FOUND_FLUE_W, W_FLUE_EXT)
+                        IF (FOUND_FLUE_W) W_FLUE_ACC = W_FLUE_EXT
                         EXIT FLUE_SCAN_LP
                      ENDIF
                   ENDIF
@@ -12666,11 +12756,42 @@ IF (NW_TOT > 0) THEN
                      JJO_B = M%EXTERNAL_WALL(IW_BLK)%JJO_MIN
                      KKO_B = M%EXTERNAL_WALL(IW_BLK)%KKO_MIN
                      IF (KKO_B <= 1) CYCLE
-                     IF (MESHES(NOM_BLK)%CELL(MESHES(NOM_BLK)%CELL_INDEX(IIO_B,JJO_B,KKO_B))%SOLID) CYCLE
-                     IF (MESHES(NOM_BLK)%CELL(MESHES(NOM_BLK)%CELL_INDEX(IIO_B,JJO_B,KKO_B-1))%SOLID) CYCLE
-                     IW_O_FL = MESHES(NOM_BLK)%CELL(MESHES(NOM_BLK)%CELL_INDEX(IIO_B,JJO_B,KKO_B))%WALL_INDEX(-3)
-                     IF (IW_O_FL > 0) THEN
-                        IF (MESHES(NOM_BLK)%WALL(IW_O_FL)%BOUNDARY_TYPE == SOLID_BOUNDARY) CYCLE
+                     IF (ALLOCATED(MESHES(NOM_BLK)%CELL) .AND. ALLOCATED(MESHES(NOM_BLK)%CELL_INDEX) .AND. &
+                         ALLOCATED(MESHES(NOM_BLK)%WALL)) THEN
+                        IF (MESHES(NOM_BLK)%CELL(MESHES(NOM_BLK)%CELL_INDEX(IIO_B,JJO_B,KKO_B))%SOLID) CYCLE
+                        IF (MESHES(NOM_BLK)%CELL(MESHES(NOM_BLK)%CELL_INDEX(IIO_B,JJO_B,KKO_B-1))%SOLID) CYCLE
+                        IW_O_FL = MESHES(NOM_BLK)%CELL(MESHES(NOM_BLK)%CELL_INDEX(IIO_B,JJO_B,KKO_B))%WALL_INDEX(-3)
+                        IF (IW_O_FL > 0) THEN
+                           IF (MESHES(NOM_BLK)%WALL(IW_O_FL)%BOUNDARY_TYPE == SOLID_BOUNDARY) CYCLE
+                        ENDIF
+                     ELSE
+                        ! Remote MPI rank: use exact grid-snapped OB%I1..K2 matching BLOCK_CELL for blocking solid or thin floor
+                        MPI_CLIFF_CHK: BLOCK
+                           INTEGER :: IOB_B
+                           LOGICAL :: BLOCKED_MPI
+                           TYPE(MESH_TYPE), POINTER :: M_NB
+                           TYPE(OBSTRUCTION_TYPE), POINTER :: OB_B
+                           BLOCKED_MPI = .FALSE.
+                           M_NB => MESHES(NOM_BLK)
+                           IF (ALLOCATED(M_NB%OBSTRUCTION)) THEN
+                              DO IOB_B=1,M_NB%N_OBST
+                                 OB_B => M_NB%OBSTRUCTION(IOB_B)
+                                 IF (OB_B%HIDDEN .OR. OB_B%MASS <= 0._EB) CYCLE
+                                 IF (IIO_B >= OB_B%I1 + 1 .AND. IIO_B <= OB_B%I2 .AND. &
+                                     JJO_B >= OB_B%J1 + 1 .AND. JJO_B <= OB_B%J2) THEN
+                                    IF ((KKO_B >= OB_B%K1 + 1 .AND. KKO_B <= OB_B%K2) .OR. &
+                                        (KKO_B - 1 >= OB_B%K1 + 1 .AND. KKO_B - 1 <= OB_B%K2) .OR. &
+                                        (OB_B%K1 == OB_B%K2 .AND. OB_B%K1 == KKO_B - 1)) THEN
+                                       BLOCKED_MPI = .TRUE.
+                                       EXIT
+                                    ENDIF
+                                 ENDIF
+                              ENDDO
+                           ELSE
+                              BLOCKED_MPI = .TRUE.
+                           ENDIF
+                           IF (BLOCKED_MPI) CYCLE
+                        END BLOCK MPI_CLIFF_CHK
                      ENDIF
                   ENDIF
                ENDIF
@@ -13110,9 +13231,12 @@ DO IW=1,NW_TOT + NCF_TOT
       CHAR_OX_DRY_BLK: BLOCK
          REAL(EB) :: MDOT_FUEL_CH,M_PORE_MAX_CH,S_PORE_CH,Y_O2_GAS,T_CHAR,H_MASS_CH,PHI_PORE_O2,K_KIN_CH,&
                      MDOT_CHAR_OX,Q_CHAR_BED,Q_FL_DRY,F_CAV_CH,Q_CHAR_COOL,F_DRYOUT_CH,DH_EVAP_CH,&
-                     M_DRYOUT_P,Q_DRYOUT_USED,Q_CHAR_SOLID
+                     M_DRYOUT_P,Q_DRYOUT_USED,Q_CHAR_SOLID,ZZ_CH(N_TRACKED_SPECIES),RVC_CH,DM_O2_CH,DM_CO2_CH,&
+                     RHO_Z_REM_CH,DTMP_GCH,HS_O2_CH,HS_CO2_CH
+         INTEGER  :: ITMP_GCH
          LOGICAL  :: DO_CHAR_OX
          MDOT_FUEL_CH = 0._EB
+         MDOT_CHAR_OX = 0._EB
          IF (ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
             DO NS_F=1,N_TRACKED_SPECIES
                IF (NS_F == I_WATER) CYCLE
@@ -13147,7 +13271,8 @@ DO IW=1,NW_TOT + NCF_TOT
                IF (BC%IIG>=1 .AND. BC%IIG<=M%IBAR .AND. BC%JJG>=1 .AND. BC%JJG<=M%JBAR .AND. &
                    BC%KKG>=1 .AND. BC%KKG<=M%KBAR) THEN
                   IF (.NOT.M%CELL(M%CELL_INDEX(BC%IIG,BC%JJG,BC%KKG))%SOLID) THEN
-                     CALL GET_MASS_FRACTION(M%ZZ(BC%IIG,BC%JJG,BC%KKG,1:N_TRACKED_SPECIES), O2_INDEX, Y_O2_GAS)
+                     ZZ_CH(1:N_TRACKED_SPECIES) = M%ZZ(BC%IIG,BC%JJG,BC%KKG,1:N_TRACKED_SPECIES)
+                     CALL GET_MASS_FRACTION(ZZ_CH(1:N_TRACKED_SPECIES), O2_INDEX, Y_O2_GAS)
                   ENDIF
                ENDIF
             ENDIF
@@ -13156,8 +13281,28 @@ DO IW=1,NW_TOT + NCF_TOT
             PHI_PORE_O2  = (1._EB - B2%WET_FRACTION) * (MAX(0._EB, 1._EB - 0.92_EB * S_PORE_CH)**1.3333_EB)
             K_KIN_CH     = 420._EB * EXP(-8900._EB / MAX(250._EB, T_CHAR))
             MDOT_CHAR_OX = MIN(B2%CHAR_MPUA_AVAIL / MAX(1.E-6_EB, DT_STEP), &
-                               PHI_PORE_O2 * (H_MASS_CH * Y_O2_GAS / 2.664_EB) * &
+                               PHI_PORE_O2 * (H_MASS_CH * Y_O2_GAS / NU_O2_C_CH) * &
                                (K_KIN_CH / MAX(1.E-9_EB, H_MASS_CH + K_KIN_CH)))
+            IF (.NOT.SOLID_PHASE_ONLY .AND. MDOT_CHAR_OX > TWENTY_EPSILON_EB .AND. &
+                B1%AREA > TWENTY_EPSILON_EB .AND. ALLOCATED(M%M_DOT_PPP)) THEN
+               IF (BC%IIG>=1 .AND. BC%IIG<=M%IBAR .AND. BC%JJG>=1 .AND. BC%JJG<=M%JBAR .AND. &
+                   BC%KKG>=1 .AND. BC%KKG<=M%KBAR) THEN
+                  IF (.NOT.M%CELL(M%CELL_INDEX(BC%IIG,BC%JJG,BC%KKG))%SOLID) THEN
+                     RVC_CH = M%RDX(BC%IIG)*M%RRN(BC%IIG)*M%RDY(BC%JJG)*M%RDZ(BC%KKG)
+                     IF (I_SMIX_O2_CH > 0 .AND. I_SMIX_CO2_CH > 0) THEN
+                        RHO_Z_REM_CH = MAX(0._EB, B1%RHO_G * MAX(0._EB, M%ZZ(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH)) + &
+                                       MIN(0._EB, M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH) * DT_STEP))
+                        MDOT_CHAR_OX = MIN(MDOT_CHAR_OX, 0.15_EB * RHO_Z_REM_CH / &
+                           MAX(TWENTY_EPSILON_EB, NU_O2_C_CH * B1%AREA * RVC_CH * DT_STEP))
+                     ELSEIF (I_SMIX_AIR_CH > 0 .AND. I_SMIX_PROD_CH > 0 .AND. Y_O2_AIR_CH > 0.05_EB) THEN
+                        RHO_Z_REM_CH = MAX(0._EB, B1%RHO_G * MAX(0._EB, M%ZZ(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH)) + &
+                                       MIN(0._EB, M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH) * DT_STEP))
+                        MDOT_CHAR_OX = MIN(MDOT_CHAR_OX, 0.15_EB * RHO_Z_REM_CH * Y_O2_AIR_CH / &
+                           MAX(TWENTY_EPSILON_EB, NU_O2_C_CH * B1%AREA * RVC_CH * DT_STEP))
+                     ENDIF
+                  ENDIF
+               ENDIF
+            ENDIF
             B2%CHAR_MPUA_AVAIL = MAX(0._EB, B2%CHAR_MPUA_AVAIL - MDOT_CHAR_OX * DT_STEP)
             B2%Q_CHAR_OX       = MDOT_CHAR_OX * 28.5E6_EB
             Q_CHAR_BED         = 0.65_EB * B2%Q_CHAR_OX
@@ -13290,8 +13435,14 @@ DO IW=1,NW_TOT + NCF_TOT
                   ELSEIF (TMP_F_OLD > B2%TMP_WATER_FILM + 2._EB) THEN
                      H_W_SUB    = F_RIV_LOC * (F_FILM_BOIL*350._EB + (1._EB - F_FILM_BOIL)*H_PORE_SUB)
                   ENDIF
-                  H_W_SUB = MIN(H_W_SUB, MAX(0._EB, Q_AVAIL_SUB - Q_RAD_ABS_SUB) / &
-                                MAX(1._EB, MAX(1._EB, TMP_F_OLD - T_SINK_SUB)))
+                  IF (TMP_F_OLD <= T_BOIL_W) THEN
+                     H_W_SUB = MIN(H_W_SUB, MAX(0._EB, MIN(Q_AVAIL_SUB - Q_RAD_ABS_SUB, &
+                               M_W_TOT_SUB * 4184._EB * MAX(0._EB, TMP_F_OLD - T_SINK_SUB) / MAX(1.E-4_EB, DT_STEP))) / &
+                               MAX(1._EB, TMP_F_OLD - T_SINK_SUB))
+                  ELSE
+                     H_W_SUB = MIN(H_W_SUB, MAX(0._EB, Q_AVAIL_SUB - Q_RAD_ABS_SUB) / &
+                               MAX(1._EB, TMP_F_OLD - T_SINK_SUB))
+                  ENDIF
                ENDIF
                K_COND_SUB  = 2._EB*SF%K_SUPP_SUB / MAX(5.E-4_EB, SF%THICK_SUPP_SUB)
                Q_COND_SUB  = K_COND_SUB * (TMP_F_OLD - B2%TMP_SUB_SUPP)
@@ -13301,8 +13452,7 @@ DO IW=1,NW_TOT + NCF_TOT
                Q_NET_SUB   = Q_INC_RES + Q_CHAR_SOLID - &
                              F_RAD_CH*B1%EMISSIVITY*SIGMA*(TMP_F_OLD**4 - MERGE(B1%TMP_G**4, 0._EB, F_RAD_CH < 0.99_EB)) - &
                              H_W_SUB*MAX(0._EB, TMP_F_OLD - T_SINK_SUB) - CPUA_LAGR - Q_COND_SUB
-               MDOT_SUB_ACT = 0._EB
-               IF (ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) MDOT_SUB_ACT = SUM(MAX(0._EB, B1%M_DOT_G_PP_ACTUAL(1:N_TRACKED_SPECIES)))
+               MDOT_SUB_ACT = MDOT_FUEL_CH
                Q_FL_ADD = 0._EB
                IF (T_NOW >= B1%T_IGN .AND. B2%SUPP_STATE /= SUPP_STATE_QUENCHED .AND. MDOT_SUB_ACT > 1.E-5_EB) THEN
                   ! Continuous sub-grid boundary-layer flame feedback deficit (Quintiere/Orloff-de Ris) on active burning fuel
@@ -13381,6 +13531,60 @@ DO IW=1,NW_TOT + NCF_TOT
                      ENDIF
                   ENDIF
                   IF (B2%Q_CHAR_OX > TWENTY_EPSILON_EB) THEN
+                     IF (ALLOCATED(M%M_DOT_PPP) .AND. MDOT_CHAR_OX > TWENTY_EPSILON_EB) THEN
+                        IF (I_SMIX_O2_CH > 0 .AND. I_SMIX_CO2_CH > 0) THEN
+                           ! Exact elemental C & O conservation for C(s) + O2(g) -> CO2(g)
+                           DM_O2_CH  = -NU_O2_C_CH * MDOT_CHAR_OX * B1%AREA * RVC_SUB
+                           DM_CO2_CH =  (1._EB + NU_O2_C_CH) * MDOT_CHAR_OX * B1%AREA * RVC_SUB
+                           M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH) = &
+                              M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH) + DM_O2_CH
+                           M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_CO2_CH) = &
+                              M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_CO2_CH) + DM_CO2_CH
+                           M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) = M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) + &
+                              (DM_O2_CH*SPECIES_MIXTURE(I_SMIX_O2_CH)%RCON + &
+                               DM_CO2_CH*SPECIES_MIXTURE(I_SMIX_CO2_CH)%RCON) / &
+                              (MAX(TWENTY_EPSILON_EB, M%RSUM(BC%IIG,BC%JJG,BC%KKG)) * MAX(0.05_EB, B1%RHO_G))
+                           IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE) THEN
+                              ITMP_GCH  = MIN(I_MAX_TEMP-1, MAX(0, INT(B1%TMP_G)))
+                              DTMP_GCH  = MAX(0._EB, MIN(1._EB, B1%TMP_G - REAL(ITMP_GCH,EB)))
+                              HS_O2_CH  = H_SENS_Z_T(I_SMIX_O2_CH,ITMP_GCH) + &
+                                          DTMP_GCH*(H_SENS_Z_T(I_SMIX_O2_CH,ITMP_GCH+1) - H_SENS_Z_T(I_SMIX_O2_CH,ITMP_GCH))
+                              HS_CO2_CH = H_SENS_Z_T(I_SMIX_CO2_CH,ITMP_GCH) + &
+                                          DTMP_GCH*(H_SENS_Z_T(I_SMIX_CO2_CH,ITMP_GCH+1) - H_SENS_Z_T(I_SMIX_CO2_CH,ITMP_GCH))
+                              M_DOT(I_SMIX_O2_CH)  = M_DOT(I_SMIX_O2_CH)  - NU_O2_C_CH * MDOT_CHAR_OX * AREA_F_SUB
+                              M_DOT(I_SMIX_CO2_CH) = M_DOT(I_SMIX_CO2_CH) + (1._EB + NU_O2_C_CH) * MDOT_CHAR_OX * AREA_F_SUB
+                              Q_DOT(4) = Q_DOT(4) + (-NU_O2_C_CH*HS_O2_CH + (1._EB + NU_O2_C_CH)*HS_CO2_CH) * &
+                                         MDOT_CHAR_OX * AREA_F_SUB
+                           ENDIF
+                        ELSEIF (I_SMIX_AIR_CH > 0 .AND. I_SMIX_PROD_CH > 0 .AND. Y_O2_AIR_CH > 0.05_EB) THEN
+                           ! Simple-chemistry fallback: conserve total mass & O2 depletion via AIR -> PRODUCTS
+                           DM_O2_CH  = -(NU_O2_C_CH / Y_O2_AIR_CH) * MDOT_CHAR_OX * B1%AREA * RVC_SUB
+                           DM_CO2_CH =  (NU_O2_C_CH / Y_O2_AIR_CH + 1._EB) * MDOT_CHAR_OX * B1%AREA * RVC_SUB
+                           M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH) = &
+                              M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH) + DM_O2_CH
+                           M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_PROD_CH) = &
+                              M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_PROD_CH) + DM_CO2_CH
+                           M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) = M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) + &
+                              (DM_O2_CH*SPECIES_MIXTURE(I_SMIX_AIR_CH)%RCON + &
+                               DM_CO2_CH*SPECIES_MIXTURE(I_SMIX_PROD_CH)%RCON) / &
+                              (MAX(TWENTY_EPSILON_EB, M%RSUM(BC%IIG,BC%JJG,BC%KKG)) * MAX(0.05_EB, B1%RHO_G))
+                           IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE) THEN
+                              ITMP_GCH  = MIN(I_MAX_TEMP-1, MAX(0, INT(B1%TMP_G)))
+                              DTMP_GCH  = MAX(0._EB, MIN(1._EB, B1%TMP_G - REAL(ITMP_GCH,EB)))
+                              HS_O2_CH  = H_SENS_Z_T(I_SMIX_AIR_CH,ITMP_GCH) + &
+                                          DTMP_GCH*(H_SENS_Z_T(I_SMIX_AIR_CH,ITMP_GCH+1) - H_SENS_Z_T(I_SMIX_AIR_CH,ITMP_GCH))
+                              HS_CO2_CH = H_SENS_Z_T(I_SMIX_PROD_CH,ITMP_GCH) + &
+                                          DTMP_GCH*(H_SENS_Z_T(I_SMIX_PROD_CH,ITMP_GCH+1) - H_SENS_Z_T(I_SMIX_PROD_CH,ITMP_GCH))
+                              M_DOT(I_SMIX_AIR_CH)  = M_DOT(I_SMIX_AIR_CH) - &
+                                 (NU_O2_C_CH / Y_O2_AIR_CH) * MDOT_CHAR_OX * AREA_F_SUB
+                              M_DOT(I_SMIX_PROD_CH) = M_DOT(I_SMIX_PROD_CH) + &
+                                 (NU_O2_C_CH / Y_O2_AIR_CH + 1._EB) * MDOT_CHAR_OX * AREA_F_SUB
+                              Q_DOT(4) = Q_DOT(4) + (-(NU_O2_C_CH / Y_O2_AIR_CH)*HS_O2_CH + &
+                                         (NU_O2_C_CH / Y_O2_AIR_CH + 1._EB)*HS_CO2_CH) * &
+                                         MDOT_CHAR_OX * AREA_F_SUB
+                           ENDIF
+                        ENDIF
+                     ENDIF
                      M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) = M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) + &
                         0.35_EB * B2%Q_CHAR_OX * B1%AREA * RVC_SUB / MAX(1.E3_EB, CP_G_SUB * B1%TMP_G * B1%RHO_G)
                      IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE) THEN

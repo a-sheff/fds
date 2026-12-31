@@ -164,6 +164,26 @@ IF (.NOT.SPRAY_CO_CACHE_INIT) THEN
             R_H2O_CO_CACHE = R_H2O_CO2_CACHE * SPECIES(CO2_INDEX)%MW / SPECIES(CO_INDEX)%MW
          ENDIF
       ENDIF
+      IF (MY_RANK == 0 .AND. WATER_SUPPRESSION .AND. SPRAY_CO_QUENCH_ENHANCEMENT .AND. &
+          N_REACTIONS >= 1 .AND. I_WATER > 0) THEN
+         CO_WARN_CHK: BLOCK
+            LOGICAL :: HAS_CO_PATH
+            HAS_CO_PATH = (I_SMIX_CO_C > 0 .AND. I_SMIX_CO2_C > 0 .AND. I_SMIX_O2_C > 0)
+            IF (.NOT.HAS_CO_PATH .AND. COMBUSTION_ODE_SOLVER /= CVODE_SOLVER) THEN
+               DO NR_C=1,N_REACTIONS
+                  IF (REACTION(NR_C)%PRIORITY == 2) THEN
+                     HAS_CO_PATH = .TRUE.
+                     EXIT
+                  ENDIF
+               ENDDO
+            ENDIF
+            IF (.NOT.HAS_CO_PATH) THEN
+               WRITE(LU_ERR,'(A)') 'NOTE: SPRAY_CO_QUENCH_ENHANCEMENT requires 2-step chemistry ' // &
+                  '(N_SIMPLE_CHEMISTRY_REACTIONS=2) or explicitly tracked CO, CO2, and O2; ' // &
+                  'inactive for 1-step lumped PRODUCTS chemistry.'
+            ENDIF
+         END BLOCK CO_WARN_CHK
+      ENDIF
       SPRAY_CO_CACHE_INIT = .TRUE.
    END BLOCK SPRAY_CO_CACHE_BLK
 ENDIF

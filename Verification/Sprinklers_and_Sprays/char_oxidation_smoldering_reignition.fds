@@ -1,16 +1,19 @@
 ! Verification of First-Principles Oxygen-Diffusive Heterogeneous Char Oxidation &
 ! Autonomous Smoldering-to-Flaming Re-Ignition Coupling (Zero External Radiant Heater).
-! Compares two isolated exposed wood/CLT char beds (EXTERNAL_FLUX=0.0):
-!   1. Bay 1 (X < -0.10): Marginal short-pulse spray knocks down flaming to SUPPRESSION STATE = 4,
+! Compares three isolated exposed wood/CLT char beds (EXTERNAL_FLUX=0.0):
+!   1. Bay 1 (Mesh 1, X < -0.10): Marginal short-pulse spray knocks down flaming to SUPPRESSION STATE = 4,
 !      after which glowing CHAR OXIDATION HRRPUA in ambient O2 boils off residual pore moisture,
 !      self-heats the char surface above T_ign, and triggers autonomous re-ignition (STATE = 5).
-!   2. Bay 2 (X > +0.10): Heavy deluge saturates char pores (S_pore -> 1, Millington-Quirk O2
+!   2. Bay 2 (Mesh 1, X > +0.10): Heavy deluge saturates char pores (S_pore -> 1, Millington-Quirk O2
 !      plugging) and cools T_char < 500 K, quenching CHAR OXIDATION HRRPUA -> 0 (permanent STATE = 4).
+!   3. Bay 3 (Mesh 2, M_DRY_REF): Ventilated dry glowing-char control in ambient air (T_g=20 C, Y_O2=0.231)
+!      verifying the exact closed-form glowing-char equilibrium fixed point (T_eq=882.6 C, Q_eq=44.61 kW/m^2).
 
 &HEAD CHID='char_oxidation_smoldering_reignition',
       TITLE='Oxygen-Diffusive Char Oxidation Pore Dry-Out and Autonomous Smoldering-to-Flaming Re-Ignition' /
 
-&MESH IJK=18,8,10, XB=-0.90,0.90,-0.40,0.40,0.00,1.00 /
+&MESH ID='M_SPRAY',   IJK=18,8,10, XB=-0.90,0.90,-0.40,0.40,0.00,1.00 /
+&MESH ID='M_DRY_REF', IJK= 6,6, 8, XB= 1.20,1.80,-0.30,0.30,0.00,0.80 /
 &TIME T_END=44.0, DT=0.04 /
 &DUMP DT_DEVC=0.50, DT_HRR=0.50 /
 &MISC TMPA=20.0, WATER_SUPPRESSION=.TRUE., CHAR_OXIDATION_COUPLING=.TRUE.,
@@ -35,18 +38,42 @@
       EXTERNAL_FLUX=0.0,
       COLOR='SIENNA' /
 
+! Pure dry glowing-char analytical control bed initialized at exact energy-balance equilibrium (T_eq = 882.6 C)
+&SURF ID='DRY_CHAR_REF',
+      SURFACE_MATERIAL_CLASS='CELLULOSIC',
+      CHAR_OXIDATION_COUPLING=.TRUE.,
+      HRRPUA=0.01,
+      BURN_DURATION=180.0,
+      TMP_FRONT_INITIAL=882.6,
+      IGNITION_TEMPERATURE=325.0,
+      HEAT_OF_GASIFICATION=1800.0,
+      CRITICAL_HEAT_FLUX=11.0,
+      EXTERNAL_FLUX=0.0,
+      COLOR='DARK ORANGE' /
+
+&SURF ID='AIR_SWEEP', VEL=-3.0 /
+
 ! Full-height center baffle isolating Bay 1 (marginal short pulse) from Bay 2 (heavy deluge)
 &OBST XB=-0.10, 0.10,-0.40,0.40,0.00,0.90, SURF_ID='INERT' /
 
-! Bay 1 (Marginal Short-Pulse Spray) and Bay 2 (Heavy Deluge Quench) Wood/CLT Beds
+! Bay 1 (Marginal Short-Pulse Spray), Bay 2 (Heavy Deluge Quench), and Bay 3 (Dry Analytical Control)
 &OBST XB=-0.70,-0.30,-0.20,0.20,0.00,0.20, SURF_IDS='WOOD_CHAR_BED','INERT','INERT' /
 &OBST XB= 0.30, 0.70,-0.20,0.20,0.00,0.20, SURF_IDS='WOOD_CHAR_BED','INERT','INERT' /
+&OBST XB= 1.40, 1.60,-0.10,0.10,0.00,0.20, SURF_IDS='DRY_CHAR_REF','INERT','INERT' /
 
-&VENT MB='XMIN', SURF_ID='OPEN' /
-&VENT MB='XMAX', SURF_ID='OPEN' /
-&VENT MB='YMIN', SURF_ID='OPEN' /
-&VENT MB='YMAX', SURF_ID='OPEN' /
-&VENT MB='ZMAX', SURF_ID='OPEN' /
+! Mesh 1 open vents
+&VENT XB=-0.90,-0.90,-0.40, 0.40,0.00,1.00, SURF_ID='OPEN' /
+&VENT XB= 0.90, 0.90,-0.40, 0.40,0.00,1.00, SURF_ID='OPEN' /
+&VENT XB=-0.90, 0.90,-0.40,-0.40,0.00,1.00, SURF_ID='OPEN' /
+&VENT XB=-0.90, 0.90, 0.40, 0.40,0.00,1.00, SURF_ID='OPEN' /
+&VENT XB=-0.90, 0.90,-0.40, 0.40,1.00,1.00, SURF_ID='OPEN' /
+
+! Mesh 2 ventilated ambient crossflow vents (maintains fresh ambient O2=0.231, T_g=20 C over dry char control)
+&VENT XB= 1.20, 1.20,-0.30, 0.30,0.00,0.80, SURF_ID='AIR_SWEEP' /
+&VENT XB= 1.80, 1.80,-0.30, 0.30,0.00,0.80, SURF_ID='OPEN' /
+&VENT XB= 1.20, 1.80,-0.30,-0.30,0.00,0.80, SURF_ID='OPEN' /
+&VENT XB= 1.20, 1.80, 0.30, 0.30,0.00,0.80, SURF_ID='OPEN' /
+&VENT XB= 1.20, 1.80,-0.30, 0.30,0.80,0.80, SURF_ID='OPEN' /
 
 ! Bay 1: 1.2 s marginal pulse knocks down flaming into STATE=4 without saturating deep glowing char
 &RAMP ID='R_SHORT_PULSE', T= 0.00, F=1.00 /
@@ -84,5 +111,8 @@
 &DEVC ID='TSURF_DELUGE', XB= 0.30, 0.70,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='WALL TEMPERATURE',      SPATIAL_STATISTIC='MEAN' /
 &DEVC ID='MLR_DELUGE',   XB= 0.30, 0.70,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='BURNING RATE',          SPATIAL_STATISTIC='MEAN' /
 &DEVC ID='STATE_DELUGE', XB= 0.30, 0.70,-0.20,0.20,0.20,0.20, IOR=3, QUANTITY='SUPPRESSION STATE',     SPATIAL_STATISTIC='MAX' /
+
+! Bay 3 Diagnostics: Dry Glowing-Char Analytical Control (Exact Closed-Form Fixed Point = 44.61 kW/m^2)
+&DEVC ID='QCHAR_DRY_REF', XB= 1.40, 1.60,-0.10,0.10,0.20,0.20, IOR=3, QUANTITY='CHAR OXIDATION HRRPUA', SPATIAL_STATISTIC='MEAN' /
 
 &TAIL /
