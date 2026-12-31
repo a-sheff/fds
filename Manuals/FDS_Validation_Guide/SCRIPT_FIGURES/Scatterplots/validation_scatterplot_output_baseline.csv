@@ -1,6 +1,6 @@
 Quantity,Number of Datasets,Number of Points,Sigma_Experiment,Sigma_Model,Bias
 HGL Temperature; Forced Ventilation,6,158,0.07,0.18,1.16
-HGL Temperature; Natural Ventilation,19,353,0.07,0.11,1.05
+HGL Temperature; Natural Ventilation,21,357,0.07,0.13,1.06
 HGL Temperature; No Ventilation,4,58,0.07,0.06,1.15
 HGL Depth,16,323,0.05,0.10,1.08
 Ceiling Jet Temperature,23,1117,0.07,0.16,1.05
@@ -21,7 +21,7 @@ Smoke Detector Activation Time; Temp. Rise,1,142,0.33,0.33,1.26
 Cable Failure Time,1,35,0.12,0.16,1.16
 Sprinkler Actuations,3,38,0.15,0.31,1.22
 Aerosol Deposition Velocity,3,162,0.07,1.38,0.52
-Heat Release Rate,8,74,0.08,0.28,1.02
+Heat Release Rate,11,93,0.08,0.31,0.94
 Scaling Heat Release Rate Per Unit Area,4,531,0.08,0.24,0.98
 Burning Rate,4,37,0.08,0.4,0.92
 Liquid Pool Burning Rate,12,31,0.08,0.43,1.57

@@ -166,7 +166,8 @@ if os.path.exists(rack_k11_d):
     sprk_cols = [c for c in d11.columns if c.startswith('SPRK_')]
     if sprk_cols:
         cum_max = d11[sprk_cols].cummax(axis=0)
-        act_count = (cum_max >= 141.0).sum(axis=1).astype(float)
+        act_mask = ((cum_max >= 141.0) | ((cum_max >= 55.0) & ((cum_max - d11[sprk_cols]) >= 4.0))).cummax(axis=0)
+        act_count = act_mask.sum(axis=1).astype(float)
         _write_csv(
             os.path.join(rack_dir, 'FM_Rack_K11p2_Act.csv'),
             pd.DataFrame({'Time_s': d11['Time'].values, 'Active_Heads': act_count.values}),

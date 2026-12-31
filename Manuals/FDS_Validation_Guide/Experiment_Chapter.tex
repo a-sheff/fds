@@ -824,7 +824,7 @@ Conventional sprinkler validation studies (e.g., Bittern and Vettori) rely prima
 
 \subsubsection{Modeling Notes}
 
-The validation input decks (\ct{FM_RAS_FPA_Link.fds}, \ct{FM_RAS_GlassBulb_Panel.fds}, and \ct{FM_RAS_Pool_Phase3.fds}) exercise radiative link heating, frame-arm shadowing, Indalloy~158 solder latent-heat phase change, and two-node borosilicate glass-bulb thermal response (\ct{SPRINKLER_HEAD_TYPE='FUSIBLE_LINK'} and \ct{'GLASS_BULB'}, \ct{LINK_EMISSIVITY}, \ct{LINK_MASS_PER_AREA}, \ct{LINK_SPECIFIC_HEAT}, \ct{FRAME_SHADOW_FACTOR}, and \ct{SOLDER_MELT_LATENT_HEAT} on \ct{&PROP}). Phase~III open-pool simulations employ $\dx = 0.05$~m ($D^*/\dx = 25.3$ for the $\approx$2.0~MW heptane pool), with $\dot{Q}^* = 1.80$ and $r_{\rm rad}/D = 2.0\text{--}3.6$ (Table~\ref{Test_Parameters}).
+The validation input decks (\ct{FM_RAS_FPA_Link.fds}, \ct{FM_RAS_GlassBulb_Panel.fds}, and \ct{FM_RAS_Pool_Phase3.fds}) exercise radiative link heating, frame-arm shadowing, Indalloy~158 solder latent-heat phase change, and two-node borosilicate glass-bulb thermal response (\ct{THERMAL_ELEMENT_TYPE='FUSIBLE_LINK'} and \ct{'GLASS_BULB'}, \ct{LINK_EMISSIVITY}, \ct{LINK_MASS_PER_AREA}, \ct{LINK_SPECIFIC_HEAT}, \ct{FRAME_SHADOW_FACTOR}, and \ct{SOLDER_MELT_LATENT_HEAT} on \ct{&PROP}). Phase~III open-pool simulations employ $\dx = 0.10$~m ($D^*/\dx = 12.7$ for the $\approx$2.0~MW heptane pool), with $\dot{Q}^* = 1.80$ and $r_{\rm rad}/D = 2.0\text{--}3.6$ (Table~\ref{Test_Parameters}).
 
 \FloatBarrier
 
@@ -4549,7 +4549,7 @@ DelCo Trainers      & 0.7 -- 1.0    & 6.9 -- 10     & 2.3 -- 3.5    \\ \hline
 FAA Cargo           & 0.1           & 5.6           & 12            \\ \hline
 Fleury Heat Flux    & 0.4 -- 0.6    & 8 -- 12       & Open          \\ \hline
 FM Global 2$\times$6$\times$3 Rack & 1.3 -- 3.4 & 6 -- 67 & 2.3 -- 6.0 \\ \hline
-FM Global RAS       & 1.27          & 25.3          & Open          \\ \hline
+FM Global RAS       & 1.27          & 12.7          & Open          \\ \hline
 FM/NBS Multi-Room   & 0.3 -- 0.7    & 6 -- 7        & 3.3 -- 8.1    \\ \hline
 FM Panels           & 0.2 -- 0.4    & 12 -- 19      & Open          \\ \hline
 FM Wet Panels       & 0.29 -- 0.92  & 5.7 -- 18.3   & Open          \\ \hline
