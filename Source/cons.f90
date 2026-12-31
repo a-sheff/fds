@@ -500,6 +500,8 @@ INTEGER :: ANGLE_INCREMENT=0                               !< Indicates how many
 INTEGER :: RADIATION_ITERATIONS=1                          !< Number of times to repeat radiation solve in a single time step
 LOGICAL :: KBA_SWEEP=.TRUE.                                !< Pipeline each angle's sweep across meshes in upwind order (KBA)
 CHARACTER(100) :: KBA_SWEEP_OFF_REASON=''                  !< Why KBA_SWEEP is off (written to the .out file)
+LOGICAL :: NEE_GAUGES=.FALSE.                              !< Use deviational QMC next-event estimation for gas radiative gauges
+INTEGER :: N_NEE_RAYS=256                                  !< Number of stratified QMC emitter rays per gauge for NEE_GAUGES
 INTEGER :: INITIAL_RADIATION_ITERATIONS                    !< Number of radiation solves before time stepping starts
 INTEGER :: RAD_DIFF_SCHEME=1                         !< FVM spatial differencing: 1=STEP, 2=DIAMOND, 3=EXPONENTIAL
 

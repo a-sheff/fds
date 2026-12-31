@@ -933,8 +933,16 @@ FDS uses Lagrangian particles to represent objects that are not resolvable on th
 
 
 
+\section{Deviational Next-Event Estimation for Radiative Heat Flux Gauges}
+\label{sec:rad_nee_gauges}
 
+For compact fire plumes observed at moderate-to-far standoff distances, the solid angle subtended by the emitting flame volume can be smaller than an individual finite-volume discrete solid angle $\delta\Omega^l$, producing discrete-ordinates ray effects at oriented gas-phase radiative heat flux gauges. When \ct{NEE_GAUGES=T} is enabled on \ct{RADI}, the incident radiative heat flux at each oriented massless target particle located at $\bx_{\rm g}$ with unit viewing normal $\hat{\mathbf{o}}_{\rm g}$ and continuous view-angle factor $V_{\rm f} = 1/\sin^2(\theta_{\rm view}/2) = 1/(1 - \cos^2(\theta_{\rm view}/2))$ is evaluated in each spectral band $b$ using a deviational control-variate decomposition around the uniform ambient equilibrium intensity $I_{{\rm a},b} = f_b(T_\infty)\,\sigma T_\infty^4 / \pi$:
+\be
+\dot{q}''_{{\rm inc},b}(\bx_{\rm g})
+= f_b(T_\infty)\,\sigma T_\infty^4
++ V_{\rm f} \iiint_{\Omega_{\rm g}} \frac{\Delta S_{{\rm vol},b}(\bx_{\rm e})\,\cos\theta_{\rm g}}{4\pi r_{\rm eff}^2}\, e^{-\tau_b(\bx_{\rm g},\bx_{\rm e})}\,\mathbb{I}_{\rm vis}(\bx_{\rm g},\bx_{\rm e})\,\d V_{\rm e}
++ V_{\rm f} \iint_{\partial\Omega_{\rm g}} \frac{\Delta J_{{\rm w},b}(\bx_{\rm w})\,\cos\theta_{\rm w}\,\cos\theta_{\rm g}}{\pi r_{\rm eff}^2}\, e^{-\tau_b(\bx_{\rm g},\bx_{\rm w})}\,\mathbb{I}_{\rm vis}(\bx_{\rm g},\bx_{\rm w})\,\d A_{\rm w}
+\ee
+where $\Delta S_{{\rm vol},b} = S_{{\rm vol},b} - 4\beta_b f_b(T_\infty)\sigma T_\infty^4$ is the deviational volumetric emission source density, $\Delta J_{{\rm w},b} = f_b(T_{\rm w})\varepsilon_{\rm w}\sigma T_{\rm w}^4 + (1-\varepsilon_{\rm w})\dot{q}''_{{\rm inc},{\rm w},b} - f_b(T_\infty)\sigma T_\infty^4$ is the deviational solid-wall radiosity including diffuse reflection (and $f_b(T_\infty)\sigma(T_{\rm ext}^4 - T_\infty^4)$ for hot open boundaries), $\cos\theta_{\rm g} = \hat{\mathbf{u}}\cdot\hat{\mathbf{o}}_{\rm g}$ with $\hat{\mathbf{u}} = (\bx_{\rm e}-\bx_{\rm g})/|\bx_{\rm e}-\bx_{\rm g}|$ restricted to $\cos\theta_{\rm g} > \cos(\theta_{\rm view}/2)$, $\cos\theta_{\rm w} = (-\hat{\mathbf{u}})\cdot\hat{\mathbf{n}}_{\rm w} > 0$, $\mathbb{I}_{\rm vis} \in \{0,1\}$ is the line-of-sight visibility indicator against solid cells and thin solid obstruction faces, and $\tau_b(\bx_{\rm g},\bx_{\rm e}) = \int_{\bx_{\rm g}}^{\bx_{\rm e}} \beta_b(\bx)\,\d s$ is the chord optical depth integrated across all meshes using a 3D non-uniform digital differential analyzer (DDA). To bound near-field variance when a gauge lies inside an emitting cell or immediately adjacent to a wall face, the denominator uses $r_{\rm eff}^2 = \max(|\bx_{\rm e}-\bx_{\rm g}|^2, r_0^2)$ with $r_0 = 0.25\,V_{\rm e}^{1/3}$ for volume cells and $r_0 = 0.05\,A_{\rm w}^{1/2}$ for wall patches.
 
-
-
-
+By construction, an isothermal enclosure at $T_\infty$ of arbitrary wall emissivity $\varepsilon_{\rm w}$ has $\Delta S_{{\rm vol},b} = 0$ and $\Delta J_{{\rm w},b} = 0$, recovering $\dot{q}''_{\rm inc} = \sigma T_\infty^4$ identically with zero variance. For non-isothermal fields, $N_{\rm NEE}$ stratified quasi-Monte Carlo rays (\ct{N_NEE_RAYS}, default 256) are drawn from the cumulative absolute deviational power distribution $W_{\rm tot} = \sum_k |\Delta\Phi_k|$ with three-dimensional Halton $(2,3,5)$ sub-cell coordinates inside each sampled emitter volume or wall patch, yielding a consistent low-variance estimator across both positive and negative deviational sources without altering the bulk finite-volume radiation transport in the gas phase or on solid boundaries.

@@ -5905,6 +5905,8 @@ The spatial differencing of the RTE is set with \ct{DIFFERENCING_SCHEME}. \ct{'S
 
 For 3D Cartesian cases, the radiation solver sweeps the meshes in upwind order by default (Koch-Baker-Alcouffe sweep~\cite{Koch:1992}, \ct{KBA_SWEEP=T}). For each angle, a mesh begins its sweep as soon as its upwind neighbors have sent their outgoing face intensities, so radiation crosses all mesh boundaries within a single update. The KBA sweep is not available for 2D and cylindrical cases. With \ct{KBA_SWEEP=F}, the meshes exchange intensities only after each update, so radiation cannot pass from one mesh to the next within a single time step. If this causes a noticeable delay in the propagation of radiation across meshes, increase \ct{RADIATION_ITERATIONS} (1 by default), the number of times the radiative intensity is updated within a time step. This is rarely needed.
 
+To mitigate discrete-ordinates ray effects at oriented gas-phase radiative heat flux gauges (\ct{RADIATIVE HEAT FLUX GAS}, \ct{GAUGE HEAT FLUX GAS}, \ct{ADIABATIC SURFACE TEMPERATURE GAS}, and \ct{RADIOMETER GAS}), set \ct{NEE_GAUGES=T} on the \ct{RADI} line (3D Cartesian cases without periodic or mirror boundaries; requires \ct{KBA_SWEEP=T} for multi-mesh calculations). When enabled, incident radiative fluxes on oriented massless target particles are evaluated via deviational quasi-Monte Carlo next-event estimation using \ct{N_NEE_RAYS} (default 256) stratified rays per gauge traced with exact 3D digital differential analyzer (DDA) attenuation and solid-obstruction occlusion (including thin obstructions) across all meshes, while the bulk finite-volume radiation solve for gas cells and walls remains unchanged.
+
 The radiation solver is called before the start of the calculation to establish the radiation field in the event that you specify something to have a non-ambient temperature initially. By default, the radiation and wall boundary routines are iterated three times to establish thermal equilibrium. To change the number of iterations, set \ct{INITIAL_RADIATION_ITERATIONS} on the \ct{RADI} line.
 
 
@@ -13341,7 +13343,9 @@ Keyword                            & Type         & Description                 
 \ct{MIE_MINIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 0.5            \\ \hline
 \ct{MIE_MAXIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 1.5$\times D$  \\ \hline
 \ct{MIE_NDG}                       & Integer      & Section~\ref{info:RADI_Two_Phase}    &                 & 50             \\ \hline
+\ct{NEE_GAUGES}                    & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{F}         \\ \hline
 \ct{NMIEANG}                       & Integer      & Section~\ref{info:RADI_Two_Phase}    &                 & 15             \\ \hline
+\ct{N_NEE_RAYS}                    & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 256            \\ \hline
 \ct{NUMBER_RADIATION_ANGLES}       & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 24\,(rotation),100\,(3D),60\,(2D) \\ \hline
 \ct{OPTICALLY_THIN}                & Logical      & Section~\ref{info:OPTICALLY_THIN}    &                 & \ct{F}  \\ \hline
 \ct{PATH_LENGTH}                   & Real         & Section~\ref{info:RadCal}            &   m             & 0.1            \\ \hline

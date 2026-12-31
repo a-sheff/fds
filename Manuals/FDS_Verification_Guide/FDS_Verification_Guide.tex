@@ -3778,6 +3778,23 @@ This case tests the functionality of particle ``targets;'' that is, massless Lag
 
 
 
+\section{Next-Event Estimation for Radiative Heat Flux Gauges}
+\label{nee_gauge_point_source}
+
+This case verifies the deviational quasi-Monte Carlo next-event estimation (\ct{NEE_GAUGES=T}) option for oriented gas-phase radiative heat flux gauges in a participating medium. A cubic domain spanning $-1.6$~m to $1.6$~m along each axis ($32 \times 32 \times 32$ uniform cells with open boundaries at $T_\infty = 20$~\unit{\degreeCelsius} and uniform absorption coefficient $\kappa_0 = 0.2$~m$^{-1}$) contains a compact central volumetric radiative source over $[-0.1, 0.1]^3$~m with $\dot{q}'''_{\rm r} = 12\,500$~kW/m$^3$ (total radiative power $Q_{\rm r} = 100$~kW). Sixteen \ct{RADIATIVE HEAT FLUX GAS} devices oriented along $(-1,0,0)$ are placed along an off-axis line from $(0.40, 0.35, 0.25)$~m to $(1.40, 0.35, 0.25)$~m, testing oblique incidence angle projection, inverse-square geometric attenuation, and Beer--Lambert extinction simultaneously. The exact net incident radiative heat flux at each gauge location $\bx_{\rm g}$ is
+\be
+   \dot{q}''_{\rm exact}(\bx_{\rm g}) = \iiint_{[-0.1,0.1]^3} \frac{\dot{q}'''_{\rm r} \cos\theta_{\rm g}}{4\pi |\bx_{\rm e}-\bx_{\rm g}|^2} \exp\!\left(-\kappa_0 |\bx_{\rm e}-\bx_{\rm g}|\right) \d V_{\rm e}
+\ee
+evaluated via high-order Gauss--Legendre quadrature. Model predictions using \ct{N_NEE_RAYS=512} are compared with the analytical solution in Fig.~\ref{nee_gauge_point_source_plot}.
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/nee_gauge_point_source}
+\caption[The \ct{nee_gauge_point_source} case]{Model predictions of net incident radiative heat flux along an off-axis line of gas-phase gauges compared with the exact participating-medium integral.}
+\label{nee_gauge_point_source_plot}
+\end{figure}
+
+
+
 \section{Radiation Shield}
 \label{radiation_shield}
 
