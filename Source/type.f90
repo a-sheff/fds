@@ -359,7 +359,7 @@ TYPE BOUNDARY_PROP1_TYPE
    INTEGER :: SPYRO_STATE=0          !< SPyro state: 0=pre-ign, 1=active, -1=paused, 2=char-tail, 9=exhausted
    LOGICAL :: SPYRO_Q_INIT=.FALSE.   !< True once Q_IN_SMOOTH has been seeded after ignition
    REAL(EB) :: B_NUMBER=0._EB        !< B number for droplet or wall
-   REAL(EB) :: M_DOT_PART_ACTUAL     !< Mass flux of all particles (kg/m2/s)
+   REAL(EB) :: M_DOT_PART_ACTUAL=0._EB !< Mass flux of all particles (kg/m2/s)
    REAL(EB) :: Q_LEAK=0._EB          !< Heat production of leaking gas (W/m3)
    REAL(EB) :: VEL_ERR_NEW=0._EB     !< Velocity mismatch at mesh or solid boundary (m/s)
    REAL(EB) :: INT_FTP=0._EB         !< Flux time product integral (kJ/m2)^FTP_N

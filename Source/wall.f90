@@ -2220,7 +2220,7 @@ INTEGER :: N,NS,IDX1,NQ,ITER,OBST_INDEX,SPECIES_BC_INDEX,IC,ICG,ITMP_G,&
            STATE_NEW,N_INT_L,ITMP_SC,N_TH_STG,I_ARR_DRIP,ITMP_E_SC
 INTEGER, INTENT(IN), OPTIONAL :: WALL_INDEX,CFACE_INDEX,PARTICLE_INDEX
 LOGICAL :: SPYRO_EXTINGUISHED,USE_CONSERVED_BURN_CLOCK,BURN_EXPIRED_LOC,USE_UNIFIED_HRRPUA_SUPP,IS_CARTON_NB, &
-           SPYRO_Q_INIT_NEW,STAGE_ADV,HAVE_OD_SC,DO_SPYRO_STEP
+           SPYRO_Q_INIT_NEW,STAGE_ADV,HAVE_OD_SC,DO_SPYRO_STEP,ALLOW_DRIP_FACE
 TYPE(RAMPS_TYPE), POINTER :: RP,RP_E2T,RP_REF,RP_HOC,RP_XI2ETA,RP_XI2T
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
@@ -2464,7 +2464,9 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
          Q_RR_LOC = B1%EMISSIVITY * SIGMA * MAX(0._EB, TMP_SURF_SC**4 - TMPA**4)
          Y_S_EFF_T = MERGE(SF%SPYRO_STAGE_Y_S(L_CUR), SF%Y_S_EFF, SF%SPYRO_STAGE_Y_S(L_CUR) >= 0._EB)
          CHI_R_EFF_T = MERGE(SF%SPYRO_STAGE_CHI_R(L_CUR), SF%CHI_R_EFF, SF%SPYRO_STAGE_CHI_R(L_CUR) >= 0._EB)
-         IF ((PRESENT(WALL_INDEX) .OR. PRESENT(CFACE_INDEX)) .AND. B2%CHI_R_SURF > 0._EB) CHI_R_EFF_T = B2%CHI_R_SURF
+         IF (PRESENT(WALL_INDEX) .OR. PRESENT(CFACE_INDEX)) THEN
+            IF (B2%CHI_R_SURF > 0._EB) CHI_R_EFF_T = B2%CHI_R_SURF
+         ENDIF
 
          IF (SOLID_PHASE_ONLY .AND. .NOT. SF%INERT_Q_REF) THEN
             IF (B1%EMISSIVITY > TWENTY_EPSILON_EB) THEN
@@ -2522,10 +2524,12 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                ELSE
                   Q_EXT_CHECK = B1%Q_RAD_IN
                ENDIF
+               IF (Q_EXT_CHECK < SF%EXTINCTION_HEAT_FLUX) SPYRO_EXTINGUISHED = .TRUE.
+            ELSEIF (SF%SPYRO_NET_FLUX_SCALING) THEN
+               IF (Q_IN_RAW < MAX(500._EB, B1%EMISSIVITY*SF%EXTINCTION_HEAT_FLUX - Q_RR_LOC)) SPYRO_EXTINGUISHED = .TRUE.
             ELSE
-               Q_EXT_CHECK = Q_IN_RAW
+               IF (Q_IN_RAW < SF%EXTINCTION_HEAT_FLUX) SPYRO_EXTINGUISHED = .TRUE.
             ENDIF
-            IF (Q_EXT_CHECK < SF%EXTINCTION_HEAT_FLUX) SPYRO_EXTINGUISHED = .TRUE.
          ELSEIF (SF%WATER_SUPPRESSION_ACTIVE .AND. (PRESENT(WALL_INDEX).OR.PRESENT(CFACE_INDEX))) THEN
             IF (SF%SPYRO_NET_FLUX_SCALING) THEN
                Q_CRIT_SPYRO = MAX(500._EB, B1%EMISSIVITY*SF%Q_CRIT_SUPP - Q_RR_LOC)
@@ -2703,7 +2707,7 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                R_BACK_REF = (E_FUEL_1 - SF%REFERENCE_BACKING_EFFUSIVITY) / (E_FUEL_1 + SF%REFERENCE_BACKING_EFFUSIVITY)
                T_S_SC   = MAX(TMPA, B1%TMP_F)
                Q_RAD_IN_LOC_SC = MAX(0._EB, B1%Q_RAD_IN)
-               T_RAD_SC = (Q_RAD_IN_LOC_SC / MAX(0.05_EB*SIGMA, B1%EMISSIVITY*SIGMA))**0.25_EB
+               T_RAD_SC = SQRT(SQRT(Q_RAD_IN_LOC_SC / MAX(0.05_EB*SIGMA, B1%EMISSIVITY*SIGMA)))
                H_R_SC   = B1%EMISSIVITY * SIGMA * (T_RAD_SC + T_S_SC) * (T_RAD_SC**2 + T_S_SC**2)
                H_C_SC   = MAX(0._EB, B1%HEAT_TRANS_COEF)
                BI_SIM   = MAX(0.05_EB, (H_C_SC + H_R_SC) * L_1_SC / K_1_SC)
@@ -2865,7 +2869,10 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
                      PHI_MOIST = MAX(0.20_EB, MIN(1.50_EB, PHI_MOIST))
                   ENDIF
                   QDOTPP_RAW = MAX(0._EB, ETA_EFF * Q_SCALE_USE * PHI_BI_BACK * PHI_MOIST * PHI_O2 * SUPP_FAC_SPYRO)
-                  CAP_FAC_SC = MERGE(0.5_EB, 1._EB, HAVE_OD_SC .AND. SF%BACKING == EXPOSED .AND. ONE_D_SC%BACK_INDEX > 0)
+                  CAP_FAC_SC = 1._EB
+                  IF (HAVE_OD_SC) THEN
+                     IF (SF%BACKING == EXPOSED .AND. ONE_D_SC%BACK_INDEX > 0) CAP_FAC_SC = 0.5_EB
+                  ENDIF
                   Q_CAP_FUEL = CAP_FAC_SC * MAX(0._EB, (1._EB - XI_TOT_OLD) * THR_EFF) / MAX(F_BURN_NEW * DT, TWENTY_EPSILON_EB)
                   QDOTPP_W   = MIN(QDOTPP_RAW, Q_CAP_FUEL)
                   IF (THR_EFF > TWENTY_EPSILON_EB) THEN
@@ -3410,11 +3417,20 @@ METHOD_OF_MASS_TRANSFER: SELECT CASE(SPECIES_BC_INDEX)
       ! Account for accumulation of ember mass or thermoplastic melt-drip shedding (pre-transport)
 
       MDOT_DRIP_ACT = 0._EB
-      IF (SF%SPYRO_DRIP_FRACTION > 0._EB .AND. SF%PART_INDEX > 0 .AND. BC%IOR /= 3 .AND. &
+      ALLOW_DRIP_FACE = (BC%IOR /= 3)
+      IF (PRESENT(CFACE_INDEX)) THEN
+         IF (BC%NVEC(3) > 0.5_EB) ALLOW_DRIP_FACE = .FALSE.
+      ENDIF
+      IF (SF%SPYRO_DRIP_FRACTION > 0._EB .AND. SF%PART_INDEX > 0 .AND. ALLOW_DRIP_FACE .AND. &
           B1%TMP_F >= SF%SPYRO_DRIP_TMP .AND. (PRESENT(WALL_INDEX).OR.PRESENT(CFACE_INDEX))) THEN
          I_ARR_DRIP = LAGRANGIAN_PARTICLE_CLASS(SF%PART_INDEX)%ARRAY_INDEX
          IF (I_ARR_DRIP > 0) THEN
-            W_DRIP_IOR = MERGE(1._EB, 0.75_EB, BC%IOR == -3)
+            W_DRIP_IOR = 0.75_EB
+            IF (BC%IOR == -3) THEN
+               W_DRIP_IOR = 1._EB
+            ELSEIF (PRESENT(CFACE_INDEX)) THEN
+               IF (BC%NVEC(3) < -0.5_EB) W_DRIP_IOR = 1._EB
+            ENDIF
             F_DRIP_EFF = MIN(0.95_EB, SF%SPYRO_DRIP_FRACTION * W_DRIP_IOR)
             DO NS=1,N_TRACKED_SPECIES
                IF (NS == I_WATER) CYCLE
@@ -7291,7 +7307,10 @@ SUB_TIMESTEP_LOOP: DO
 
    T_BC_SUB = T_BC_SUB + DT_BC_SUB
    IF (ONE_D%PYROLYSIS_MODEL==PYROLYSIS_SPECIFIED) THEN
-      IF (Q_DRY_STEP_SP > TWENTY_EPSILON_EB) E_DRY_USED_SP = E_DRY_USED_SP + Q_DRY_STEP_SP*DT_BC_SUB
+      IF (Q_DRY_STEP_SP > TWENTY_EPSILON_EB) THEN
+         WT_DRY_SP = MERGE(SF%HT3D_WEIGHT(HT_3D_SWEEP_DIRECTION), 1._EB, SF%HT_DIM > 1)
+         E_DRY_USED_SP = E_DRY_USED_SP + WT_DRY_SP*Q_DRY_STEP_SP*DT_BC_SUB
+      ENDIF
    ENDIF
 
    ! Store the mass and energy fluxes from this time sub-iteration
@@ -8021,10 +8040,9 @@ IF (PRESENT(WALL_INDEX) .OR. PRESENT(CFACE_INDEX)) THEN
                M_EVAP_W_STEP   = M_EVAP_W_STEP + M_LOC
             ENDIF
          ELSE
-            M_W_TOT_SENS = B2%M_WATER_FILM + B2%M_PORE_WATER + &
-                           MERGE(B2%M_POOL_WATER, 0._EB, Q_SUB_OIL_SINK > TWENTY_EPSILON_EB)
+            M_W_TOT_SENS = B2%M_WATER_FILM + B2%M_PORE_WATER + B2%M_POOL_WATER
             IF (M_W_TOT_SENS > TWENTY_EPSILON_EB) THEN
-               ! Conservative sensible heating of subcooled film/pore water; only direct flame NIR absorption can boil below T_boil
+               ! Conservative sensible heating of subcooled film/pore/pool water; only direct flame NIR can boil below T_boil
                E_SENS_NEED = 4184._EB * M_W_TOT_SENS * MAX(0._EB, T_BOIL_WATER - B2%TMP_WATER_FILM)
                E_W_STEP    = B2%Q_WATER_FILM * DT_BC
                IF (E_W_STEP <= E_SENS_NEED) THEN
@@ -8041,12 +8059,6 @@ IF (PRESENT(WALL_INDEX) .OR. PRESENT(CFACE_INDEX)) THEN
                   IF (M_REM_EVAP > 0._EB .AND. B2%M_PORE_WATER > 0._EB) THEN
                      M_LOC           = MIN(B2%M_PORE_WATER, M_REM_EVAP)
                      B2%M_PORE_WATER = B2%M_PORE_WATER - M_LOC
-                     M_REM_EVAP      = M_REM_EVAP - M_LOC
-                     M_EVAP_W_STEP   = M_EVAP_W_STEP + M_LOC
-                  ENDIF
-                  IF (M_REM_EVAP > 0._EB .AND. B2%M_POOL_WATER > 0._EB .AND. Q_SUB_OIL_SINK > TWENTY_EPSILON_EB) THEN
-                     M_LOC           = MIN(B2%M_POOL_WATER, M_REM_EVAP)
-                     B2%M_POOL_WATER = B2%M_POOL_WATER - M_LOC
                      M_REM_EVAP      = M_REM_EVAP - M_LOC
                      M_EVAP_W_STEP   = M_EVAP_W_STEP + M_LOC
                   ENDIF
@@ -13483,10 +13495,10 @@ DO IW=1,NW_TOT + NCF_TOT
                ELSE
                   DT_W_SENS         = MIN(T_BOIL_W - B2%TMP_WATER_FILM, &
                                           B2%Q_WATER_FILM * DT_STEP / &
-                                          MAX(TWENTY_EPSILON_EB, 4184._EB*MAX(1.E-6_EB, B2%M_WATER_FILM + B2%M_PORE_WATER)))
+                                          MAX(TWENTY_EPSILON_EB, 4184._EB*MAX(1.E-6_EB, M_W_TOT_SUB)))
                   B2%TMP_WATER_FILM = MIN(T_BOIL_W, B2%TMP_WATER_FILM + DT_W_SENS)
                   M_EVAP_SUB        = MAX(0._EB, B2%Q_WATER_FILM*DT_STEP - &
-                                          4184._EB*MAX(0._EB, B2%M_WATER_FILM + B2%M_PORE_WATER)*DT_W_SENS) / H_V_W
+                                          4184._EB*MAX(0._EB, M_W_TOT_SUB)*DT_W_SENS) / H_V_W
                ENDIF
                M_EVAP_ACTUAL = MIN(M_EVAP_SUB, B2%M_WATER_FILM + B2%M_PORE_WATER)
                IF (B2%M_WATER_FILM >= M_EVAP_ACTUAL) THEN
