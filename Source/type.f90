@@ -342,6 +342,7 @@ TYPE BOUNDARY_PROP1_TYPE
 
    LOGICAL :: BURNAWAY=.FALSE.       !< Indicater if cell can burn away when fuel is exhausted
    LOGICAL :: LAYER_REMOVED=.FALSE.  !< Indicator that at least one layer has been removed during the time step
+   LOGICAL :: SPYRO_Q_INIT=.FALSE.   !< Indicator that Q_IN_SMOOTH has been initialized after ignition
 
 END TYPE BOUNDARY_PROP1_TYPE
 
