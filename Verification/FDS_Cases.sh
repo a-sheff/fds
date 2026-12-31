@@ -832,6 +832,7 @@ $QFDS -d Sprinklers_and_Sprays porous_media.fds
 $QFDS -d Sprinklers_and_Sprays water_evap_1_const_gamma.fds
 $QFDS -d Sprinklers_and_Sprays glass_bulb_vs_link_activation.fds
 $QFDS -p 2 -d Sprinklers_and_Sprays eulerian_film_corner_drip.fds
+$QFDS -p 2 -d Sprinklers_and_Sprays eulerian_film_multimesh_seam.fds
 $QFDS -d Sprinklers_and_Sprays subgrid_quench_front_ir.fds
 $QFDS -d Sprinklers_and_Sprays subgrid_quench_dx100mm.fds
 $QFDS -d Sprinklers_and_Sprays subgrid_quench_dx075mm.fds

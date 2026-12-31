@@ -35,6 +35,7 @@
 ! P1 Bare QR Soldered Link (FM RAS Table 2-1/2-2: RTI=24, T_act=74 C, eps=0.867, m''*cp=1024 J/(K*m2), Delta_Hf=39.8 kJ/kg)
 &PROP ID='QR_LINK_P1_SOLDER',
       QUANTITY='SPRINKLER LINK TEMPERATURE',
+      THERMAL_ELEMENT_TYPE='FUSIBLE_LINK',
       ACTIVATION_TEMPERATURE=74.0,
       RTI=24.0,
       C_FACTOR=0.4,
@@ -47,6 +48,7 @@
 ! Sensitivity pair: same radiative link without solder latent heat & with 90-deg frame shadowing
 &PROP ID='QR_LINK_P1_NOSOLDER',
       QUANTITY='SPRINKLER LINK TEMPERATURE',
+      THERMAL_ELEMENT_TYPE='FUSIBLE_LINK',
       ACTIVATION_TEMPERATURE=74.0,
       RTI=24.0,
       C_FACTOR=0.4,
@@ -58,6 +60,7 @@
 
 &PROP ID='QR_LINK_P1_SHADOW90',
       QUANTITY='SPRINKLER LINK TEMPERATURE',
+      THERMAL_ELEMENT_TYPE='FUSIBLE_LINK',
       ACTIVATION_TEMPERATURE=74.0,
       RTI=24.0,
       C_FACTOR=0.4,

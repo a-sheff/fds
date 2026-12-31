@@ -88,7 +88,7 @@ e1355_rows = []
 ras_pool_p = os.path.join(outdir, 'FM_Global_RAS/FM_RAS_Pool_Phase3_devc.csv')
 if os.path.exists(ras_pool_p):
     df = _read_fds_csv(ras_pool_p)
-    crossed = df[df['SPRK_RAS_A'] >= 74.0]
+    crossed = df[df['SPRK_RAS_A'] > 74.0]
     t_act = float(crossed['Time'].iloc[0]) if len(crossed) else float(df['Time'].iloc[-1])
     tests = np.arange(2, 11, dtype=int)
     _write_csv(

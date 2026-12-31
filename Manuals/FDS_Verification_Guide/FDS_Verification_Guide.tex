@@ -7358,6 +7358,20 @@ Figure~\ref{eulerian_film_corner_drip_fig} compares the steady collector-pan acc
 \label{eulerian_film_corner_drip_fig}
 \end{figure}
 
+\subsection{Cross-Rank MPI 2-D Eulerian Wall-Film Horizontal Seam Conservation}
+\label{eulerian_film_multimesh_seam}
+
+The 2-mesh MPI case \ct{Sprinklers_and_Sprays/eulerian_film_multimesh_seam.fds} verifies conservative 2-D Eulerian wall-film transport across a vertical MPI mesh seam ($x=\SI{0.00}{m}$ separating \ct{MPI_PROCESS=0} and \ct{MPI_PROCESS=1}) for a closed \SI{0.20}{m} by \SI{0.60}{m} horizontal stainless-steel channel fed on its upstream half at \SI{3.6}{L/min} (\SI{60}{cm^3/s}).
+An identical unsplit \SI{0.20}{m} by \SI{0.60}{m} control channel resides wholly inside Mesh~1 (\ct{MPI_PROCESS=0}).
+Figure~\ref{eulerian_film_multimesh_seam_fig} compares the downstream-half film volume crossing the vertical MPI seam against the unsplit control downstream volume together with the total closed-channel film inventory against the exact cumulative inflow rate.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/eulerian_film_multimesh_seam}
+\caption[Results of the \ct{eulerian_film_multimesh_seam} test case]{Cross-rank MPI seam downstream film volume compared with the unsplit single-mesh control and total closed-channel water volume compared with the exact inflow slope for \ct{eulerian_film_multimesh_seam}.}
+\label{eulerian_film_multimesh_seam_fig}
+\end{figure}
+
 \subsection{Yamanouchi Sub-Grid Quench-Front Progression and LWIR Brightness Temperature}
 \label{subgrid_quench_front_ir}
 \label{subgrid_quench_grid_quartet}
