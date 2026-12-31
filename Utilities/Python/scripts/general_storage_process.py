@@ -50,7 +50,7 @@ fm_paths = {
     'FDS_dx05cm_MW': _find_hrr(fm_dir, 'FM_Rack_2x4x3_FreeBurn_dx05cm'),
 }
 if any(fm_paths.values()):
-    tg = np.linspace(0.0, 160.0, 161)
+    tg = np.linspace(0.0, 180.0, 181)
     data = {'Time_s': tg}
     for col, path in fm_paths.items():
         if path:
@@ -135,7 +135,7 @@ pal_paths = {
     'FDS_dx3cm_kW': _find_hrr(tc_dir, 'pallet_1x1x4_dx3cm'),
 }
 if any(pal_paths.values()):
-    tg = np.linspace(0.0, 720.0, 145)
+    tg = np.linspace(0.0, 900.0, 181)
     data = {'Time_s': tg}
     for col, path in pal_paths.items():
         if path:
