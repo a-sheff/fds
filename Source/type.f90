@@ -335,7 +335,7 @@ TYPE BOUNDARY_PROP1_TYPE
    REAL(EB) :: BURN_DURATION=0._EB   !< Duration of a specified fire (s)
    REAL(EB) :: Q_IN_SMOOTH=0._EB     !< Smoothed incident flux for the S_Pyro method (kJ)
    REAL(EB) :: B_NUMBER=0._EB        !< B number for droplet or wall
-   REAL(EB) :: M_DOT_PART_ACTUAL     !< Mass flux of all particles (kg/m2/s)
+   REAL(EB) :: M_DOT_PART_ACTUAL=0._EB !< Mass flux of all particles (kg/m2/s)
    REAL(EB) :: Q_LEAK=0._EB          !< Heat production of leaking gas (W/m3)
    REAL(EB) :: VEL_ERR_NEW=0._EB     !< Velocity mismatch at mesh or solid boundary (m/s)
    REAL(EB) :: INT_FTP=0._EB         !< Flux time product integral (kJ/m2)^FTP_N
