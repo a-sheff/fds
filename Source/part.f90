@@ -848,23 +848,54 @@ DO IW_D=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
                      IIO_D = EXTERNAL_WALL(IW_BLK_D)%IIO_MIN
                      JJO_D = EXTERNAL_WALL(IW_BLK_D)%JJO_MIN
                      KKO_D = EXTERNAL_WALL(IW_BLK_D)%KKO_MIN
-                     IF (KKO_D > 1 .AND. &
-                         .NOT.MESHES(NOM_D)%CELL(MESHES(NOM_D)%CELL_INDEX(IIO_D,JJO_D,KKO_D))%SOLID .AND. &
-                         .NOT.MESHES(NOM_D)%CELL(MESHES(NOM_D)%CELL_INDEX(IIO_D,JJO_D,KKO_D-1))%SOLID) THEN
-                        IW_O_FL = MESHES(NOM_D)%CELL(MESHES(NOM_D)%CELL_INDEX(IIO_D,JJO_D,KKO_D))%WALL_INDEX(-3)
-                        IF (IW_O_FL <= 0 .OR. MESHES(NOM_D)%WALL(IW_O_FL)%BOUNDARY_TYPE /= SOLID_BOUNDARY) THEN
-                           X_SPAWN = XC(BC_D%IIG)
-                           Y_SPAWN = YC(BC_D%JJG)
-                           Z_SPAWN = Z(BC_D%KKG-1) + 0.05_EB*DZ(BC_D%KKG)
-                           SELECT CASE(IDIR_D)
-                              CASE(1) ; X_SPAWN = X(BC_D%IIG)   - 0.02_EB*DX(BC_D%IIG) ; U_SPAWN =  0.25_EB
-                              CASE(2) ; X_SPAWN = X(BC_D%IIG-1) + 0.02_EB*DX(BC_D%IIG) ; U_SPAWN = -0.25_EB
-                              CASE(3) ; Y_SPAWN = Y(BC_D%JJG)   - 0.02_EB*DY(BC_D%JJG) ; V_SPAWN =  0.25_EB
-                              CASE(4) ; Y_SPAWN = Y(BC_D%JJG-1) + 0.02_EB*DY(BC_D%JJG) ; V_SPAWN = -0.25_EB
-                           END SELECT
-                           CAN_SPAWN_DRIP = .TRUE.
-                           EXIT
-                        ENDIF
+                     IF (KKO_D > 1) THEN
+                        DRIP_CLIFF_CHK: BLOCK
+                           LOGICAL :: OPEN_CLIFF_D
+                           INTEGER :: IOB_D
+                           TYPE(MESH_TYPE), POINTER :: M_ND
+                           TYPE(OBSTRUCTION_TYPE), POINTER :: OB_D
+                           OPEN_CLIFF_D = .FALSE.
+                           M_ND => MESHES(NOM_D)
+                           IF (ALLOCATED(M_ND%CELL) .AND. ALLOCATED(M_ND%CELL_INDEX) .AND. &
+                               ALLOCATED(M_ND%WALL)) THEN
+                              IF (.NOT.M_ND%CELL(M_ND%CELL_INDEX(IIO_D,JJO_D,KKO_D))%SOLID .AND. &
+                                  .NOT.M_ND%CELL(M_ND%CELL_INDEX(IIO_D,JJO_D,KKO_D-1))%SOLID) THEN
+                                 IW_O_FL = M_ND%CELL(M_ND%CELL_INDEX(IIO_D,JJO_D,KKO_D))%WALL_INDEX(-3)
+                                 OPEN_CLIFF_D = .TRUE.
+                                 IF (IW_O_FL > 0) THEN
+                                    IF (M_ND%WALL(IW_O_FL)%BOUNDARY_TYPE == SOLID_BOUNDARY) OPEN_CLIFF_D = .FALSE.
+                                 ENDIF
+                              ENDIF
+                           ELSEIF (ALLOCATED(M_ND%OBSTRUCTION)) THEN
+                              OPEN_CLIFF_D = .TRUE.
+                              DO IOB_D=1,M_ND%N_OBST
+                                 OB_D => M_ND%OBSTRUCTION(IOB_D)
+                                 IF (OB_D%HIDDEN .OR. OB_D%MASS <= 0._EB) CYCLE
+                                 IF (IIO_D >= OB_D%I1 + 1 .AND. IIO_D <= OB_D%I2 .AND. &
+                                     JJO_D >= OB_D%J1 + 1 .AND. JJO_D <= OB_D%J2) THEN
+                                    IF ((KKO_D >= OB_D%K1 + 1 .AND. KKO_D <= OB_D%K2) .OR. &
+                                        (KKO_D - 1 >= OB_D%K1 + 1 .AND. KKO_D - 1 <= OB_D%K2) .OR. &
+                                        (OB_D%K1 == OB_D%K2 .AND. OB_D%K1 == KKO_D - 1)) THEN
+                                       OPEN_CLIFF_D = .FALSE.
+                                       EXIT
+                                    ENDIF
+                                 ENDIF
+                              ENDDO
+                           ENDIF
+                           IF (OPEN_CLIFF_D) THEN
+                              X_SPAWN = XC(BC_D%IIG)
+                              Y_SPAWN = YC(BC_D%JJG)
+                              Z_SPAWN = Z(BC_D%KKG-1) + 0.05_EB*DZ(BC_D%KKG)
+                              SELECT CASE(IDIR_D)
+                                 CASE(1) ; X_SPAWN = X(BC_D%IIG)   - 0.02_EB*DX(BC_D%IIG) ; U_SPAWN =  0.25_EB
+                                 CASE(2) ; X_SPAWN = X(BC_D%IIG-1) + 0.02_EB*DX(BC_D%IIG) ; U_SPAWN = -0.25_EB
+                                 CASE(3) ; Y_SPAWN = Y(BC_D%JJG)   - 0.02_EB*DY(BC_D%JJG) ; V_SPAWN =  0.25_EB
+                                 CASE(4) ; Y_SPAWN = Y(BC_D%JJG-1) + 0.02_EB*DY(BC_D%JJG) ; V_SPAWN = -0.25_EB
+                              END SELECT
+                              CAN_SPAWN_DRIP = .TRUE.
+                           ENDIF
+                        END BLOCK DRIP_CLIFF_CHK
+                        IF (CAN_SPAWN_DRIP) EXIT
                      ENDIF
                   ENDIF
                ENDIF
@@ -3792,7 +3823,7 @@ TYPE(BOUNDARY_COORD_TYPE),            POINTER, INTENT(IN) :: BC
 REAL(EB), INTENT(IN) :: R_D
 LOGICAL, INTENT(OUT) :: EXTRACT
 LOGICAL, INTENT(INOUT) :: HIT_SOLID
-LOGICAL :: SET_EXTRACT
+LOGICAL :: SET_EXTRACT,SKIP_POROUS_FLOOR_EXTRACT
 INTEGER, INTENT(IN), OPTIONAL :: WALL_INDEX,CFACE_INDEX
 INTEGER :: SURF_INDEX,NOM,IIO,JJO,KKO
 REAL(EB) :: DMPUA
@@ -3804,6 +3835,7 @@ TYPE (CFACE_TYPE), POINTER :: CFA
 
 EXTRACT = .FALSE.
 SET_EXTRACT = .FALSE.
+SKIP_POROUS_FLOOR_EXTRACT = .FALSE.
 
 IF (PRESENT(WALL_INDEX)) THEN
    WC => WALL(WALL_INDEX)
@@ -3830,8 +3862,20 @@ IF (ACCUMULATE_WATER .AND. .NOT.LP%SPLAT .AND. LPC%ADHERE_TO_SOLID) THEN
    LP%SPLAT = .TRUE.
 ENDIF
 
+IF (I_WATER > 0 .AND. LPC%Z_INDEX == I_WATER) THEN
+   IF (SURFACE(SURF_INDEX)%WATER_SUPPRESSION_ACTIVE .AND. &
+       SURFACE(SURF_INDEX)%WALL_WATER_MODEL /= WALL_WATER_LEGACY .AND. &
+       (SURFACE(SURF_INDEX)%MATERIAL_CLASS /= MATL_CLASS_INERT_SOLID .OR. &
+        SURFACE(SURF_INDEX)%PYROLYSIS_MODEL /= PYROLYSIS_NONE .OR. &
+        SURFACE(SURF_INDEX)%HRRPUA > TWENTY_EPSILON_EB .OR. &
+        SURFACE(SURF_INDEX)%MLRPUA > TWENTY_EPSILON_EB .OR. &
+        SURFACE(SURF_INDEX)%N_QDOTPP_REF > 0)) THEN
+      SKIP_POROUS_FLOOR_EXTRACT = .TRUE.
+   ENDIF
+ENDIF
+
 IF_EXTRACT: IF ( B1%U_NORMAL>SURFACE(SURF_INDEX)%PARTICLE_EXTRACTION_VELOCITY .OR. &
-     (POROUS_FLOOR .AND. BC%Z<ZS .AND. LPC%LIQUID_DROPLET) ) THEN
+     (POROUS_FLOOR .AND. .NOT.SKIP_POROUS_FLOOR_EXTRACT .AND. BC%Z<ZS .AND. LPC%LIQUID_DROPLET) ) THEN
    CALL SEARCH_OTHER_MESHES(BC%X,BC%Y,BC%Z,NOM,IIO,JJO,KKO)
    IF (POROUS_FLOOR .AND. BC%Z<ZS .AND. LPC%LIQUID_DROPLET .AND. NOM>0) EXIT IF_EXTRACT  ! Do not remove particle still in domain
    IF (B1%NODE_INDEX > 0) THEN
@@ -9288,6 +9332,7 @@ END SUBROUTINE APPLY_LAGRANGIAN_EDGE_AND_TRICKLE
 
 SUBROUTINE APPLY_SPRAY_AERODYNAMICS(T,DT,NM)
 
+USE GEOMETRY_FUNCTIONS, ONLY: CHECK_CROSS_MESH_FLUE_WALL
 REAL(EB), INTENT(IN) :: T,DT
 INTEGER,  INTENT(IN) :: NM
 
@@ -9312,7 +9357,7 @@ MODIFIED_ANY = .FALSE.
 FLUE_PINCH_BLK: BLOCK
    INTEGER, PARAMETER :: IOR_H_LIST(4) = (/-1, 1, -2, 2/)
    INTEGER :: IOR_IDX,IOR_H,IW_F,IW_OPP,I_STEP,J_STEP,I_SCAN,J_SCAN,IC_S
-   REAL(EB) :: W_FLUE,W_GAP,F_PINCH,M_DROP_ONE,DM_PINCH,MPUA_PINCH,RVC_PINCH
+   REAL(EB) :: W_FLUE,W_GAP,W_GAP_EXT,X_SEAM_P,Y_SEAM_P,F_PINCH,M_DROP_ONE,DM_PINCH,MPUA_PINCH,RVC_PINCH
    LOGICAL :: HAS_OPP_FLUE
    TYPE(WALL_TYPE), POINTER :: WC_F
    TYPE(SURFACE_TYPE), POINTER :: SF_F
@@ -9363,11 +9408,16 @@ FLUE_PINCH_BLK: BLOCK
                   IW_OPP = CELL(IC_S)%WALL_INDEX(-IOR_H)
                   IF (IW_OPP > 0) THEN
                      IF (WALL(IW_OPP)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
-                        HAS_OPP_FLUE = .TRUE. ; EXIT
-                     ELSEIF ((WALL(IW_OPP)%BOUNDARY_TYPE == MIRROR_BOUNDARY .OR. &
-                              WALL(IW_OPP)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) .AND. &
+                        W_FLUE = W_GAP ; HAS_OPP_FLUE = .TRUE. ; EXIT
+                     ELSEIF (WALL(IW_OPP)%BOUNDARY_TYPE == MIRROR_BOUNDARY .AND. &
                              2._EB*W_GAP <= 0.2501_EB) THEN
-                        HAS_OPP_FLUE = .TRUE. ; EXIT
+                        W_FLUE = 2._EB*W_GAP ; HAS_OPP_FLUE = .TRUE. ; EXIT
+                     ELSEIF (WALL(IW_OPP)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) THEN
+                        X_SEAM_P = MERGE(X(I_SCAN), X(I_SCAN-1), I_STEP > 0)
+                        CALL CHECK_CROSS_MESH_FLUE_WALL(NM, X_SEAM_P, YC(JJG), ZC(KKG), 1, I_STEP, &
+                                                        W_GAP, 0.2501_EB, HAS_OPP_FLUE, W_GAP_EXT)
+                        IF (HAS_OPP_FLUE) W_FLUE = W_GAP_EXT
+                        EXIT
                      ENDIF
                   ENDIF
                ENDIF
@@ -9389,11 +9439,16 @@ FLUE_PINCH_BLK: BLOCK
                   IW_OPP = CELL(IC_S)%WALL_INDEX(-IOR_H)
                   IF (IW_OPP > 0) THEN
                      IF (WALL(IW_OPP)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
-                        HAS_OPP_FLUE = .TRUE. ; EXIT
-                     ELSEIF ((WALL(IW_OPP)%BOUNDARY_TYPE == MIRROR_BOUNDARY .OR. &
-                              WALL(IW_OPP)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) .AND. &
+                        W_FLUE = W_GAP ; HAS_OPP_FLUE = .TRUE. ; EXIT
+                     ELSEIF (WALL(IW_OPP)%BOUNDARY_TYPE == MIRROR_BOUNDARY .AND. &
                              2._EB*W_GAP <= 0.2501_EB) THEN
-                        HAS_OPP_FLUE = .TRUE. ; EXIT
+                        W_FLUE = 2._EB*W_GAP ; HAS_OPP_FLUE = .TRUE. ; EXIT
+                     ELSEIF (WALL(IW_OPP)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) THEN
+                        Y_SEAM_P = MERGE(Y(J_SCAN), Y(J_SCAN-1), J_STEP > 0)
+                        CALL CHECK_CROSS_MESH_FLUE_WALL(NM, XC(IIG), Y_SEAM_P, ZC(KKG), 2, J_STEP, &
+                                                        W_GAP, 0.2501_EB, HAS_OPP_FLUE, W_GAP_EXT)
+                        IF (HAS_OPP_FLUE) W_FLUE = W_GAP_EXT
+                        EXIT
                      ENDIF
                   ENDIF
                ENDIF

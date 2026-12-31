@@ -7404,7 +7404,7 @@ Regime~L3 water-miscible polar fuel (\ct{WATER_MISCIBLE=.TRUE.}, \ct{SPEC_ID='ME
 \label{spray_plume_breakup_coalescence}
 
 The 3-mesh verification case \ct{Sprinklers_and_Sprays/spray_plume_breakup_coalescence.fds} verifies post-atomization spray aerodynamics and 3-D pallet under-deck splash wetting under \ct{WATER_SUPPRESSION=.TRUE.} (\ct{SPRAY_SECONDARY_BREAKUP=.TRUE.}, \ct{SPRAY_COALESCENCE=.TRUE.}):
-(1) in Mesh~1 (\ct{ZONE_BRK}), \SI{1400}{\micro\meter} water droplets descending into a counter-flowing \SI{150}{\degreeCelsius} upward gas jet exceed the Pilch--Erdman critical Weber threshold and relax to the analytical stable Sauter mean diameter while conserving parcel water mass (Fig.~\ref{spray_plume_breakup_coalescence_fig});
+(1) in Mesh~1 (\ct{ZONE_BRK}), \SI{1400}{\micro\meter} water droplets injected into a counter-flowing \SI{150}{\degreeCelsius} upward gas column exceed the Pilch--Erdman critical Weber threshold and relax to the analytical stable Sauter mean diameter while conserving parcel water mass (Fig.~\ref{spray_plume_breakup_coalescence_fig});
 (2) in Mesh~2 (\ct{ZONE_COAL}), intersecting dense polydisperse sprays inside a sealed isothermal chamber undergo O'Rourke / Brazier-Smith collision coalescence while conserving chamber water mass; and
 (3) in Mesh~3 (\ct{ZONE_PALLET}), overhead spray entering through lateral pallet flues strikes the lower upward-facing deckboard ($z=\SI{0.10}{m}$, \ct{IOR=3}) and ejects Mundo corona-splash daughters at $25^\circ\text{--}55^\circ$ elevation onto the overhanging upper deck underside ($z=\SI{0.25}{m}$, \ct{IOR=-3}), wetting the shielded underside and feeding capillary pore sorption.
 
@@ -7431,14 +7431,15 @@ Under warm soaking ($S_{\rm pore} > 0.55$, $T_{\rm liner} > \SI{70}{\degreeCelsi
 \subsection{Oxygen-Diffusive Char Oxidation and Autonomous Smoldering-to-Flaming Re-Ignition}
 \label{char_oxidation_smoldering_reignition}
 
-The verification case \ct{Sprinklers_and_Sprays/char_oxidation_smoldering_reignition.fds} tests sub-grid oxygen-diffusive heterogeneous char oxidation (\ct{CHAR_OXIDATION_COUPLING=.TRUE.}, \ct{CHAR OXIDATION HRRPUA}) on two isolated cellulosic fuel beds with zero external radiant flux (\ct{EXTERNAL_FLUX=0.0}):
-(1) under a marginal short-pulse water spray, flaming volatiles temporarily quench (\ct{SUPPRESSION STATE} $= 4$), after which glowing char oxidation matches the analytical boundary-layer/Arrhenius oxygen-diffusion rate (Fig.~\ref{char_oxidation_smoldering_reignition_fig}), evaporates residual pore moisture, self-heats the thermal substrate above $T_{\rm ign}$, and triggers autonomous smoldering-to-flaming re-ignition (\ct{SUPPRESSION STATE} $= 5$); whereas
-(2) under sustained deluge, pore saturation reaches the analytical sorption limit ($\SI{0.675}{kg/m^2}$), plugging oxygen diffusion via Millington--Quirk tortuosity (\ct{CHAR OXIDATION HRRPUA} $\to \SI{0}{kW/m^2}$) and permanently extinguishing combustion (\ct{SUPPRESSION STATE} $= 4$).
+The verification case \ct{Sprinklers_and_Sprays/char_oxidation_smoldering_reignition.fds} tests sub-grid oxygen-diffusive heterogeneous char oxidation (\ct{CHAR_OXIDATION_COUPLING=.TRUE.}, \ct{CHAR OXIDATION HRRPUA}) across three isolated cellulosic fuel beds with zero external radiant flux (\ct{EXTERNAL_FLUX=0.0}):
+(1) a ventilated dry glowing-char analytical control bed in ambient air ($T_g=\SI{20}{\degreeCelsius}$, $Y_{\rm O_2}=0.231$) verifying the exact closed-form energy-balance equilibrium fixed point ($T_{\rm eq}=\SI{882.6}{\degreeCelsius}$, $\dot{q}_{\rm char}''=\SI{44.61}{kW/m^2}$, Fig.~\ref{char_oxidation_smoldering_reignition_fig});
+(2) under sustained deluge, pore saturation reaches the analytical sorption limit ($\SI{0.675}{kg/m^2}$), plugging oxygen diffusion via Millington--Quirk tortuosity (\ct{CHAR OXIDATION HRRPUA} $\to \SI{0}{kW/m^2}$) and permanently extinguishing combustion (\ct{SUPPRESSION STATE} $= 4$); and
+(3) under a marginal short-pulse water spray, flaming volatiles temporarily quench (\ct{SUPPRESSION STATE} $= 4$), after which glowing char oxidation evaporates residual pore moisture, self-heats the thermal substrate above $T_{\rm ign}$, and triggers autonomous smoldering-to-flaming re-ignition (\ct{SUPPRESSION STATE} $= 5$), with boundary-layer oxygen depletion reducing the post-reignition char oxidation rate below the unvitiated ambient control.
 
 \begin{figure}[!ht]
 \centering
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/char_oxidation_smoldering_reignition}
-\caption[Results of the \ct{char_oxidation_smoldering_reignition} test case]{Char oxidation heat release rate per unit area under marginal short-pulse spray versus pore-saturating deluge compared with analytical limits in \ct{char_oxidation_smoldering_reignition}.}
+\caption[Results of the \ct{char_oxidation_smoldering_reignition} test case]{Char oxidation heat release rate per unit area across the ventilated dry glowing-char control, marginal short-pulse spray, and pore-saturating deluge beds compared with analytical limits in \ct{char_oxidation_smoldering_reignition}.}
 \label{char_oxidation_smoldering_reignition_fig}
 \end{figure}
 
