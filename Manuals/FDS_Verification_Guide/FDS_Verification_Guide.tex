@@ -6626,6 +6626,25 @@ The third case checks the mass loss scaling that occurs when a \ct{MATL HEAT_OF_
     \label{fig:spyro_hoc}
 \end{figure}
 
+\subsection{Scaling Pyrolysis and Interior Surface \ct{BURN_AWAY} State Continuity}
+\label{spyro_burn_away_slab}
+
+The case \ct{Pyrolysis/spyro_burn_away_slab.fds} verifies continuous \ct{SPyro} burning across obstruction cell removal (\ct{BURN_AWAY=.TRUE.}). A two-cell thick slab exposed to a steady 50~\unit{kW/m^2} reference cone ramp consumes its outer solid cell at mid-run and transfers the smoothed incident heat flux, integrated cone energy, and near-surface thermal profile to the newly exposed interior face (Fig.~\ref{fig:spyro_burn_away_slab}).
+
+\label{carton_breach_surf_interior}
+
+The paired case \ct{Pyrolysis/carton_breach_surf_interior.fds} verifies \ct{BURN_AWAY} handoff from an outer surface to a distinct interior combustible surface specified via \ct{SURF_ID_INTERIOR}. When the outer cell burns away, the newly exposed interior face inherits the pre-heated surface thermal boundary layer and ignites immediately to establish the interior surface burning rate (Fig.~\ref{fig:carton_breach_surf_interior}).
+
+\begin{figure}[!ht]
+    \begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+        \includegraphics[width=3.2in]{SCRIPT_FIGURES/spyro_burn_away_slab} &
+        \includegraphics[width=3.2in]{SCRIPT_FIGURES/carton_breach_surf_interior}
+    \end{tabular*}
+    \caption[Results of \ct{spyro_burn_away_slab} and \ct{carton_breach_surf_interior}]{Heat release rate continuity across \ct{BURN_AWAY} cell removal for \ct{spyro_burn_away_slab} (left) and outer-to-\ct{SURF_ID_INTERIOR} transition in \ct{carton_breach_surf_interior} (right).}
+    \label{fig:spyro_burn_away_slab}
+    \label{fig:carton_breach_surf_interior}
+\end{figure}
+
 \section{Melting Ice Cube}
 \label{ice_cube}
 
