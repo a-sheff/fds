@@ -23,7 +23,10 @@ elif [ -z "$HYPRE_HOME" ]; then
       export HYPRE_HOME="$HOME/Documents/FireStudio_BetaCache/hypre_v3"
    fi
 fi
+if [ "$1" != "--no-libs" ] && [ -z "$SUNDIALS_HOME" ] && [ -d "../../../libs/sundials/v7.5.0/lib" ]; then
+   export SUNDIALS_HOME="$(cd ../../../libs/sundials/v7.5.0 && pwd)"
+fi
 
 JOBS=${FDS_MAKE_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}
-echo "Building $target (JOBS=$JOBS, COMP_FC=$COMP_FC, HYPRE_HOME=${HYPRE_HOME:-none})"
+echo "Building $target (JOBS=$JOBS, COMP_FC=$COMP_FC, HYPRE_HOME=${HYPRE_HOME:-none}, SUNDIALS_HOME=${SUNDIALS_HOME:-none})"
 make -j"$JOBS" VPATH="../../Source" -f ../makefile "$target"

@@ -1322,7 +1322,7 @@ INSERT_TYPE_LOOP: DO INSERT_TYPE = 1,2
          SELECT CASE (INSERT_TYPE)
             CASE (1) ! PART_ID on SURF
                IF (MASS_SUM > 0._EB) THEN
-                  IF (SF%PARTICLE_MASS_FLUX > 0._EB .OR. SF%EMBER_YIELD>0._EB) THEN
+                  IF (SF%PARTICLE_MASS_FLUX > 0._EB .OR. SF%EMBER_YIELD>0._EB .OR. SF%SPYRO_DRIP_FRACTION > 0._EB) THEN
                      DO I=1,NPPC
                         IF (LP_INDEX_LOOKUP(I)<=0) CYCLE
                         LP => LAGRANGIAN_PARTICLE(LP_INDEX_LOOKUP(I))

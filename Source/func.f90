@@ -5889,6 +5889,8 @@ B1%BURN_DURATION   = SF%BURN_DURATION
 
 B1%M_DOT_G_PP_ACTUAL = 0._EB
 B1%M_DOT_G_PP_ADJUST = 0._EB
+B1%M_DOT_PART_ACTUAL = 0._EB
+B1%M_DOT_LAYER_PP = 0._EB
 B1%ZZ_F(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0
 B1%ZZ_G(1:N_TRACKED_SPECIES) = SPECIES_MIXTURE(1:N_TRACKED_SPECIES)%ZZ0
 B1%RHO_D_F = 0._EB
@@ -6559,36 +6561,35 @@ SCAN_CELL_LOOP: DO ITER_M=1,256
          Y_EXT = MERGE(S_CUR, Y_SEAM, AXIS == 2)
          IS_OPEN_EXT   = .FALSE.
          IS_MIRROR_EXT = .FALSE.
-         IF (ALLOCATED(MP%VENTS)) THEN
-            DO IV=1,MP%N_VENT
-               VT => MP%VENTS(IV)
-               IF (.NOT.VT%ACTIVATED) CYCLE
-               IF (AXIS == 1) THEN
-                  ON_EXT_PLANE = (ABS(VT%X1 - S_CUR) < PT_TOL .AND. ABS(VT%X2 - S_CUR) < PT_TOL)
+         IF (.NOT.ALLOCATED(MP%VENTS)) RETURN
+         DO IV=1,MP%N_VENT
+            VT => MP%VENTS(IV)
+            IF (.NOT.VT%ACTIVATED) CYCLE
+            IF (AXIS == 1) THEN
+               ON_EXT_PLANE = (ABS(VT%X1 - S_CUR) < PT_TOL .AND. ABS(VT%X2 - S_CUR) < PT_TOL)
+            ELSE
+               ON_EXT_PLANE = (ABS(VT%Y1 - S_CUR) < PT_TOL .AND. ABS(VT%Y2 - S_CUR) < PT_TOL)
+            ENDIF
+            IF (.NOT.ON_EXT_PLANE) CYCLE
+            IF (X_EXT >= VT%X1 - PT_TOL .AND. X_EXT <= VT%X2 + PT_TOL .AND. &
+                Y_EXT >= VT%Y1 - PT_TOL .AND. Y_EXT <= VT%Y2 + PT_TOL .AND. &
+                Z_PT  >= VT%Z1 - PT_TOL .AND. Z_PT  <= VT%Z2 + PT_TOL) THEN
+               IF (VT%RADIUS > 0._EB) THEN
+                  DR2_VT = (X_EXT - VT%X0)**2 + (Y_EXT - VT%Y0)**2 + (Z_PT - VT%Z0)**2
+                  IF (DR2_VT > (VT%RADIUS + PT_TOL)**2) CYCLE
+               ENDIF
+               IF (VT%BOUNDARY_TYPE == OPEN_BOUNDARY .OR. VT%BOUNDARY_TYPE == PERIODIC_BOUNDARY) THEN
+                  IS_OPEN_EXT   = .TRUE.
+                  IS_MIRROR_EXT = .FALSE.
+               ELSEIF (VT%BOUNDARY_TYPE == MIRROR_BOUNDARY) THEN
+                  IS_MIRROR_EXT = .TRUE.
+                  IS_OPEN_EXT   = .FALSE.
                ELSE
-                  ON_EXT_PLANE = (ABS(VT%Y1 - S_CUR) < PT_TOL .AND. ABS(VT%Y2 - S_CUR) < PT_TOL)
+                  IS_OPEN_EXT   = .FALSE.
+                  IS_MIRROR_EXT = .FALSE.
                ENDIF
-               IF (.NOT.ON_EXT_PLANE) CYCLE
-               IF (X_EXT >= VT%X1 - PT_TOL .AND. X_EXT <= VT%X2 + PT_TOL .AND. &
-                   Y_EXT >= VT%Y1 - PT_TOL .AND. Y_EXT <= VT%Y2 + PT_TOL .AND. &
-                   Z_PT  >= VT%Z1 - PT_TOL .AND. Z_PT  <= VT%Z2 + PT_TOL) THEN
-                  IF (VT%RADIUS > 0._EB) THEN
-                     DR2_VT = (X_EXT - VT%X0)**2 + (Y_EXT - VT%Y0)**2 + (Z_PT - VT%Z0)**2
-                     IF (DR2_VT > (VT%RADIUS + PT_TOL)**2) CYCLE
-                  ENDIF
-                  IF (VT%BOUNDARY_TYPE == OPEN_BOUNDARY .OR. VT%BOUNDARY_TYPE == PERIODIC_BOUNDARY) THEN
-                     IS_OPEN_EXT   = .TRUE.
-                     IS_MIRROR_EXT = .FALSE.
-                  ELSEIF (VT%BOUNDARY_TYPE == MIRROR_BOUNDARY) THEN
-                     IS_MIRROR_EXT = .TRUE.
-                     IS_OPEN_EXT   = .FALSE.
-                  ELSE
-                     IS_OPEN_EXT   = .FALSE.
-                     IS_MIRROR_EXT = .FALSE.
-                  ENDIF
-               ENDIF
-            ENDDO
-         ENDIF
+            ENDIF
+         ENDDO
          IF (.NOT.IS_OPEN_EXT) THEN
             IF (IS_MIRROR_EXT) THEN
                IF (2._EB*W_TOTAL <= W_MAX + BND_TOL) THEN

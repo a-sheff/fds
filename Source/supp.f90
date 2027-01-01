@@ -1021,6 +1021,8 @@ DO IW=1,NW_TOT + NCF_TOT
       ENDIF
       MU_W = MAX(2.8E-4_EB, 2.414E-5_EB * 10._EB**(247.8_EB / MAX(40._EB, B2%TMP_WATER_FILM - 140._EB)))
       ROUGH_PASS3: BLOCK
+         ! Hartley & Murgatroyd (1964) laminar force-balance minimum wetting rate constant 15**(3/5)/3 = 1.6925188
+         REAL(EB), PARAMETER :: C_HM_MWR = 1.69252_EB
          REAL(EB) :: KS_P3,HYST_P3,LCAP_P3,RW_P3,TH_ADV_P3,TH_REC_P3,DPIN_P3,TH_PIN_EFF,KS_POST_P3,HYST_POST_P3
          KS_POST_P3   = MERGE(3.5E-5_EB,      2.0E-6_EB,      SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)
          HYST_POST_P3 = MERGE(16._EB*DEG2RAD, 12._EB*DEG2RAD, SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)
@@ -1038,19 +1040,21 @@ DO IW=1,NW_TOT + NCF_TOT
             H_RET = 1.0E-4_EB * MAX(0.15_EB, (1._EB - COS(THETA_EFF)) + 0.65_EB*DPIN_P3) * SQRT(RW_P3)
          ENDIF
          TH_PIN_EFF = 0.5_EB*(THETA_EFF + TH_ADV_P3)
-         ! Hartley-Murgatroyd (1964) / El-Genk & Saber (2001) rivulet minimum wetting rate with advancing-angle pinning
-         GAMMA_MIN_HM = 1.38_EB * (MU_W * RHO_W / GRAV_MAG)**0.2_EB * &
+         ! Hartley & Murgatroyd (1964) / El-Genk & Saber (2001) minimum wetting rate with advancing-angle pinning
+         GAMMA_MIN_HM = C_HM_MWR * (MU_W * RHO_W / GRAV_MAG)**0.2_EB * &
                         (SIGMA_W * MAX(1.E-4_EB, 1._EB - COS(TH_PIN_EFF)))**0.6_EB
       END BLOCK ROUGH_PASS3
       IF (H_FILM > TWENTY_EPSILON_EB .OR. B2%M_PORE_WATER > 1.E-4_EB .OR. B2%MDOT_W_IMP > 1.E-4_EB) THEN
          IF (IS_HORIZ_SURF) THEN
             F_RIV_LOC = MAX(H_FILM / MAX(1.5E-4_EB, H_RET), MIN(1._EB, B2%MDOT_W_IMP / 0.020_EB))
          ELSE
+            ! Towell & Rothfeld (1966) linear rivulet wetted-area partitioning; hydrophilic limit (theta->0) yields f_riv->1
             M_ADD = 0._EB
             IF (IW <= NW_TOT) M_ADD = M_ADD_SAVE(IW) / DT_STEP
-            F_RIV_LOC = MAX(MERGE(0.08_EB, 0.35_EB, IW <= NW_TOT)*MIN(1._EB, H_FILM/MAX(2.E-5_EB, H_RET)), &
-                            (B2%GAMMA_FILM / MAX(1.E-5_EB, GAMMA_MIN_HM))**TWTH, &
-                            MIN(1._EB, M_ADD / 0.025_EB))
+            CELL_SPAN = M%DZ(MAX(1,MIN(M%KBAR,BC%KKG)))
+            F_RIV_LOC = MAX(MERGE(0.05_EB, 0.35_EB, IW <= NW_TOT)*MIN(1._EB, H_FILM/MAX(2.E-5_EB, H_RET)), &
+                            B2%GAMMA_FILM / MAX(1.E-5_EB, GAMMA_MIN_HM), &
+                            MIN(1._EB, (M_ADD * CELL_SPAN) / MAX(1.E-5_EB, GAMMA_MIN_HM)))
          ENDIF
          IF (B2%M_PORE_WATER > 1.E-3_EB .AND. (1._EB - B2%CARTON_BREACH)*SF%PORE_CAPACITY_MPUA > 1.E-3_EB) THEN
             F_RIV_LOC = MAX(F_RIV_LOC, B2%M_PORE_WATER / MAX(0.05_EB, (1._EB - B2%CARTON_BREACH)*SF%PORE_CAPACITY_MPUA))
@@ -1317,10 +1321,10 @@ DO IW=1,NW_TOT + NCF_TOT
                ELSE
                   DT_W_SENS         = MIN(T_BOIL_W - B2%TMP_WATER_FILM, &
                                           B2%Q_WATER_FILM * DT_STEP / &
-                                          MAX(TWENTY_EPSILON_EB, 4184._EB*MAX(1.E-6_EB, B2%M_WATER_FILM + B2%M_PORE_WATER)))
+                                          MAX(TWENTY_EPSILON_EB, 4184._EB*MAX(1.E-6_EB, M_W_TOT_SUB)))
                   B2%TMP_WATER_FILM = MIN(T_BOIL_W, B2%TMP_WATER_FILM + DT_W_SENS)
                   M_EVAP_SUB        = MAX(0._EB, B2%Q_WATER_FILM*DT_STEP - &
-                                          4184._EB*MAX(0._EB, B2%M_WATER_FILM + B2%M_PORE_WATER)*DT_W_SENS) / H_V_W
+                                          4184._EB*MAX(0._EB, M_W_TOT_SUB)*DT_W_SENS) / H_V_W
                ENDIF
                M_EVAP_ACTUAL = MIN(M_EVAP_SUB, B2%M_WATER_FILM + B2%M_PORE_WATER)
                IF (B2%M_WATER_FILM >= M_EVAP_ACTUAL) THEN
