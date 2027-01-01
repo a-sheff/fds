@@ -15,10 +15,10 @@ export FDS_BUILD_TARGET=$target
 if [ "$1" = "--with-libs" ] && [ -f ../Scripts/build_thirdparty_libs.sh ]; then
    source ../Scripts/build_thirdparty_libs.sh "$@"
 elif [ -z "$HYPRE_HOME" ]; then
-   if [ -d "$HOME/Documents/FireStudio_BetaCache/hypre_v3/lib" ]; then
-      export HYPRE_HOME="$HOME/Documents/FireStudio_BetaCache/hypre_v3"
-   elif [ -d "../../../libs/hypre/v3.0.0/lib" ]; then
+   if [ -d "../../../libs/hypre/v3.0.0/lib" ]; then
       export HYPRE_HOME="$(cd ../../../libs/hypre/v3.0.0 && pwd)"
+   elif [ -d "$HOME/Documents/FireStudio_BetaCache/hypre_v3/lib" ]; then
+      export HYPRE_HOME="$HOME/Documents/FireStudio_BetaCache/hypre_v3"
    fi
 fi
 
