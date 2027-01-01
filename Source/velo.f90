@@ -37,12 +37,14 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 REAL(EB) :: NU_EDDY,DELTA,KSGS,U2,V2,W2,AA,A_IJ(3,3),BB,B_IJ(3,3),&
             DUDX,DUDY,DUDZ,DVDX,DVDY,DVDZ,DWDX,DWDY,DWDZ,VDF,WGT,T_NOW,&
             U_TANG_CJ,ROUGH_CJ,SLIP_CJ,U_TAU_CJ,Y_PLUS_CJ,WC_CJ,DWDZ_CJ,W_HOT_CJ,DT_HOT_CJ,&
-            DZ_CJ,DRHODZ_CJ,N2_CJ,S_V_CJ,NU_CJ,UP_M,UP_P,VP_M,VP_P
-REAL(EB), PARAMETER :: RAPLUS=1._EB/26._EB
+            DZ_CJ,DRHODZ_CJ,N2_CJ,S_V_CJ,NU_CJ,UP_M,UP_P,VP_M,VP_P,&
+            K_LOC,E_LOC,DEN_PANS,UC_P,VC_P,WC_P,U_TANG_P,Y_P_PANS,SLIP_PANS,U_TAU_PANS,Y_PLUS_PANS,&
+            NU_MOL_P,S_PLUS_P,Y_PLUS_VISC_P,UN_IN_P
+REAL(EB), PARAMETER :: RAPLUS=1._EB/26._EB, SQRT3_CMU=1.7320508075688772_EB*C_PANS_MU
 INTEGER :: I,J,K,IIG,JJG,KKG,II,JJ,IW,IC,KM_CJ,KP_CJ
 REAL(EB), POINTER, DIMENSION(:,:,:) :: RHOP,UP,VP,WP, &
                                        UP_HAT,VP_HAT,WP_HAT, &
-                                       UU,VV,WW
+                                       UU,VV,WW,KP_PANS,EP_PANS,MU_PANS_SAVE
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZP
 INTEGER, POINTER, DIMENSION(:,:,:) :: CELL_COUNTER
 TYPE(WALL_TYPE), POINTER :: WC
@@ -114,7 +116,7 @@ IF (CC_IBM) THEN
    T_NOW = CURRENT_TIME()
 ENDIF
 
-IF (TURB_MODEL==CONSMAG .OR. TURB_MODEL==DYNSMAG .OR. TEST_NEW_KSGS_MODEL .OR. &
+IF (TURB_MODEL==CONSMAG .OR. TURB_MODEL==DYNSMAG .OR. TURB_MODEL==PANS .OR. TEST_NEW_KSGS_MODEL .OR. &
     ANY(SURFACE(:)%NEAR_WALL_TURB_MODEL==CONSMAG)) CALL COMPUTE_STRAIN_RATE
 
 SELECT_TURB: SELECT CASE (TURB_MODEL)
@@ -293,6 +295,34 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
          ENDDO
       ENDDO
 
+   CASE (PANS) SELECT_TURB
+
+      IF (APPLY_TO_ESTIMATED_VARIABLES) THEN
+         KP_PANS => K_US
+         EP_PANS => EPS_US
+      ELSE
+         KP_PANS => K_U
+         EP_PANS => EPS_U
+      ENDIF
+
+      !$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K,K_LOC,E_LOC,DEN_PANS,NU_EDDY)
+      DO K=1,KBAR
+         DO J=1,JBAR
+            DO I=1,IBAR
+               IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+                  MU(I,J,K) = MU_DNS(I,J,K)
+               ELSE
+                  K_LOC    = MAX(KP_PANS(I,J,K),0._EB)
+                  E_LOC    = EP_PANS(I,J,K)
+                  DEN_PANS = MAX(E_LOC, SQRT3_CMU*K_LOC*STRAIN_RATE(I,J,K), TWENTY_EPSILON_EB)
+                  NU_EDDY  = C_PANS_MU*K_LOC**2/DEN_PANS
+                  MU(I,J,K) = MU_DNS(I,J,K) + RHOP(I,J,K)*NU_EDDY
+               ENDIF
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END PARALLEL DO
+
 END SELECT SELECT_TURB
 
 ! Average squared face velocities to match the kinetic energy gradient in the rotational advection stencil.
@@ -315,6 +345,11 @@ IF (CC_IBM) THEN
 ENDIF
 
 ! Compute viscosity in near-wall gas cells (IIG,JJG,KKG). Corner cells use the average of surrounding solid cells.
+
+IF (TURB_MODEL==PANS) THEN
+   MU_PANS_SAVE => WORK7
+   MU_PANS_SAVE = MU
+ENDIF
 
 CELL_COUNTER => IWORK1 ; CELL_COUNTER = 0
 
@@ -340,20 +375,62 @@ WALL_LOOP_1: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
             VDF = 1._EB-EXP(-B2%Y_PLUS*RAPLUS)
             NU_EDDY = (VDF*C_SMAGORINSKY*DELTA)**2*STRAIN_RATE(IIG,JJG,KKG)
          CASE(WALE)
-            ! compute velocity gradient tensor
-            DUDX = RDX(IIG)*(UU(IIG,JJG,KKG)-UU(IIG-1,JJG,KKG))
-            DVDY = RDY(JJG)*(VV(IIG,JJG,KKG)-VV(IIG,JJG-1,KKG))
-            DWDZ = RDZ(KKG)*(WW(IIG,JJG,KKG)-WW(IIG,JJG,KKG-1))
-            DUDY = 0.25_EB*RDY(JJG)*(UU(IIG,JJG+1,KKG)-UU(IIG,JJG-1,KKG)+UU(IIG-1,JJG+1,KKG)-UU(IIG-1,JJG-1,KKG))
-            DUDZ = 0.25_EB*RDZ(KKG)*(UU(IIG,JJG,KKG+1)-UU(IIG,JJG,KKG-1)+UU(IIG-1,JJG,KKG+1)-UU(IIG-1,JJG,KKG-1))
-            DVDX = 0.25_EB*RDX(IIG)*(VV(IIG+1,JJG,KKG)-VV(IIG-1,JJG,KKG)+VV(IIG+1,JJG-1,KKG)-VV(IIG-1,JJG-1,KKG))
-            DVDZ = 0.25_EB*RDZ(KKG)*(VV(IIG,JJG,KKG+1)-VV(IIG,JJG,KKG-1)+VV(IIG,JJG-1,KKG+1)-VV(IIG,JJG-1,KKG-1))
-            DWDX = 0.25_EB*RDX(IIG)*(WW(IIG+1,JJG,KKG)-WW(IIG-1,JJG,KKG)+WW(IIG+1,JJG,KKG-1)-WW(IIG-1,JJG,KKG-1))
-            DWDY = 0.25_EB*RDY(JJG)*(WW(IIG,JJG+1,KKG)-WW(IIG,JJG-1,KKG)+WW(IIG,JJG+1,KKG-1)-WW(IIG,JJG-1,KKG-1))
-            A_IJ(1,1)=DUDX; A_IJ(1,2)=DUDY; A_IJ(1,3)=DUDZ
-            A_IJ(2,1)=DVDX; A_IJ(2,2)=DVDY; A_IJ(2,3)=DVDZ
-            A_IJ(3,1)=DWDX; A_IJ(3,2)=DWDY; A_IJ(3,3)=DWDZ
-            CALL WALE_VISCOSITY(NU_EDDY,A_IJ,DELTA)
+            IF (TURB_MODEL==PANS) THEN
+               ! Preserve PANS eddy viscosity in coarse turbulent near-wall cells with smooth van Driest sublayer damping;
+               ! bypass sublayer damping on active normal inflow (burners/inlets) and fully rough walls (s+ >= 1)
+               SELECT CASE(BC%IOR)
+                  CASE( 1); UN_IN_P =  UU(IIG-1,JJG,KKG)
+                  CASE(-1); UN_IN_P = -UU(IIG,JJG,KKG)
+                  CASE( 2); UN_IN_P =  VV(IIG,JJG-1,KKG)
+                  CASE(-2); UN_IN_P = -VV(IIG,JJG,KKG)
+                  CASE( 3); UN_IN_P =  WW(IIG,JJG,KKG-1)
+                  CASE(-3); UN_IN_P = -WW(IIG,JJG,KKG)
+               END SELECT
+               NU_MOL_P = MU_DNS(IIG,JJG,KKG)/MAX(TWENTY_EPSILON_EB,RHOP(IIG,JJG,KKG))
+               IF (UN_IN_P>TWENTY_EPSILON_EB) THEN
+                  VDF = 1._EB
+               ELSE
+                  UC_P = 0.5_EB*(UU(IIG-1,JJG,KKG)+UU(IIG,JJG,KKG))
+                  VC_P = 0.5_EB*(VV(IIG,JJG-1,KKG)+VV(IIG,JJG,KKG))
+                  WC_P = 0.5_EB*(WW(IIG,JJG,KKG-1)+WW(IIG,JJG,KKG))
+                  SELECT CASE(ABS(BC%IOR))
+                     CASE(1)
+                        U_TANG_P = SQRT(VC_P**2 + WC_P**2)
+                        Y_P_PANS = 0.5_EB*DX(IIG)
+                     CASE(2)
+                        U_TANG_P = SQRT(UC_P**2 + WC_P**2)
+                        Y_P_PANS = 0.5_EB*DY(JJG)
+                     CASE(3)
+                        U_TANG_P = SQRT(UC_P**2 + VC_P**2)
+                        Y_P_PANS = 0.5_EB*DZ(KKG)
+                  END SELECT
+                  CALL WALL_MODEL(SLIP_PANS,U_TAU_PANS,Y_PLUS_PANS,NU_MOL_P,SF%ROUGHNESS,Y_P_PANS,U_TANG_P)
+                  S_PLUS_P = SF%ROUGHNESS*U_TAU_PANS/MAX(TWENTY_EPSILON_EB,NU_MOL_P)
+                  IF (S_PLUS_P>=1._EB) THEN
+                     VDF = 1._EB
+                  ELSE
+                     Y_PLUS_VISC_P = Y_P_PANS*U_TAU_PANS/MAX(TWENTY_EPSILON_EB,NU_MOL_P)
+                     VDF = 1._EB - EXP(-Y_PLUS_VISC_P*RAPLUS)
+                  ENDIF
+               ENDIF
+               NU_EDDY = (VDF**2)*MAX(0._EB,MU_PANS_SAVE(IIG,JJG,KKG)-MU_DNS(IIG,JJG,KKG))/&
+                         MAX(TWENTY_EPSILON_EB,RHOP(IIG,JJG,KKG))
+            ELSE
+               ! compute velocity gradient tensor
+               DUDX = RDX(IIG)*(UU(IIG,JJG,KKG)-UU(IIG-1,JJG,KKG))
+               DVDY = RDY(JJG)*(VV(IIG,JJG,KKG)-VV(IIG,JJG-1,KKG))
+               DWDZ = RDZ(KKG)*(WW(IIG,JJG,KKG)-WW(IIG,JJG,KKG-1))
+               DUDY = 0.25_EB*RDY(JJG)*(UU(IIG,JJG+1,KKG)-UU(IIG,JJG-1,KKG)+UU(IIG-1,JJG+1,KKG)-UU(IIG-1,JJG-1,KKG))
+               DUDZ = 0.25_EB*RDZ(KKG)*(UU(IIG,JJG,KKG+1)-UU(IIG,JJG,KKG-1)+UU(IIG-1,JJG,KKG+1)-UU(IIG-1,JJG,KKG-1))
+               DVDX = 0.25_EB*RDX(IIG)*(VV(IIG+1,JJG,KKG)-VV(IIG-1,JJG,KKG)+VV(IIG+1,JJG-1,KKG)-VV(IIG-1,JJG-1,KKG))
+               DVDZ = 0.25_EB*RDZ(KKG)*(VV(IIG,JJG,KKG+1)-VV(IIG,JJG,KKG-1)+VV(IIG,JJG-1,KKG+1)-VV(IIG,JJG-1,KKG-1))
+               DWDX = 0.25_EB*RDX(IIG)*(WW(IIG+1,JJG,KKG)-WW(IIG-1,JJG,KKG)+WW(IIG+1,JJG,KKG-1)-WW(IIG-1,JJG,KKG-1))
+               DWDY = 0.25_EB*RDY(JJG)*(WW(IIG,JJG+1,KKG)-WW(IIG,JJG-1,KKG)+WW(IIG,JJG+1,KKG-1)-WW(IIG,JJG-1,KKG-1))
+               A_IJ(1,1)=DUDX; A_IJ(1,2)=DUDY; A_IJ(1,3)=DUDZ
+               A_IJ(2,1)=DVDX; A_IJ(2,2)=DVDY; A_IJ(2,3)=DVDZ
+               A_IJ(3,1)=DWDX; A_IJ(3,2)=DWDY; A_IJ(3,3)=DWDZ
+               CALL WALE_VISCOSITY(NU_EDDY,A_IJ,DELTA)
+            ENDIF
       END SELECT
       IF (CEILING_JET_TURB_MODEL .AND. BC%IOR==-3) THEN
          ! Prevent near-ceiling WALE zero-shear collapse at horizontal ceiling faces (IOR=-3)
@@ -640,24 +717,28 @@ REAL(EB) :: MUX,MUY,MUZ,UP,UM,VP,VM,WP,WM,VTRM,OMXP,OMXM,OMYP,OMYM,OMZP,OMZM,TXY
             VOMZ,WOMY,UOMY,VOMX,UOMZ,WOMX, &
             RRHO,GX(0:IBAR_MAX),GY(0:IBAR_MAX),GZ(0:IBAR_MAX),TXXP,TXXM,TYYP,TYYM,TZZP,TZZM,DTXXDX,DTYYDY,DTZZDZ,T_NOW,G_VEC(3)
 INTEGER :: I,J,K,IEXP,IEXM,IEYP,IEYM,IEZP,IEZM,IC,IC1,IC2
-REAL(EB), POINTER, DIMENSION(:,:,:) :: TXY,TXZ,TYZ,OMX,OMY,OMZ,UU,VV,WW,RHOP,DP
+LOGICAL :: IS_PANS
+REAL(EB), POINTER, DIMENSION(:,:,:) :: TXY,TXZ,TYZ,OMX,OMY,OMZ,UU,VV,WW,RHOP,DP,KP_PANS
 
 T_NOW=CURRENT_TIME()
 
 CALL POINT_TO_MESH(NM)
 
+IS_PANS = (TURB_MODEL==PANS)
 IF (APPLY_TO_ESTIMATED_VARIABLES) THEN
    UU => US
    VV => VS
    WW => WS
    DP => DS
    RHOP => RHOS
+   IF (IS_PANS) KP_PANS => K_US
 ELSE
    UU => U
    VV => V
    WW => W
    DP => D
    RHOP => RHO
+   IF (IS_PANS) KP_PANS => K_U
 ENDIF
 
 TXY => WORK1
@@ -771,6 +852,10 @@ DO K=1,KBAR
          DVDY  = (VV(I,J,K)-VV(I,J-1,K))*RDY(J)
          DWDZ  = (WW(I,J,K)-WW(I,J,K-1))*RDZ(K)
          TXXM  = MU(I,J,K)  *( FOTH*DP(I,J,K)   - 2._EB*(DVDY+DWDZ) )
+         IF (IS_PANS) THEN
+            TXXP = TXXP - TWTH*RHOP(I+1,J,K)*KP_PANS(I+1,J,K)
+            TXXM = TXXM - TWTH*RHOP(I,J,K)*KP_PANS(I,J,K)
+         ENDIF
          DTXXDX= RDXN(I)*(TXXP-TXXM)
          DTXYDY= RDY(J) *(TXYP-TXYM)
          DTXZDZ= RDZ(K) *(TXZP-TXZM)
@@ -829,6 +914,10 @@ DO K=1,KBAR
          DUDX  = (UU(I,J,K)-UU(I-1,J,K))*RDX(I)
          DWDZ  = (WW(I,J,K)-WW(I,J,K-1))*RDZ(K)
          TYYM  = MU(I,J,K)  *( FOTH*DP(I,J,K)   - 2._EB*(DUDX+DWDZ) )
+         IF (IS_PANS) THEN
+            TYYP = TYYP - TWTH*RHOP(I,J+1,K)*KP_PANS(I,J+1,K)
+            TYYM = TYYM - TWTH*RHOP(I,J,K)*KP_PANS(I,J,K)
+         ENDIF
          DTXYDX= RDX(I) *(TXYP-TXYM)
          DTYYDY= RDYN(J)*(TYYP-TYYM)
          DTYZDZ= RDZ(K) *(TYZP-TYZM)
@@ -887,6 +976,10 @@ DO K=0,KBAR
          DUDX  = (UU(I,J,K)-UU(I-1,J,K))*RDX(I)
          DVDY  = (VV(I,J,K)-VV(I,J-1,K))*RDY(J)
          TZZM  = MU(I,J,K)  *( FOTH*DP(I,J,K)   - 2._EB*(DUDX+DVDY) )
+         IF (IS_PANS) THEN
+            TZZP = TZZP - TWTH*RHOP(I,J,K+1)*KP_PANS(I,J,K+1)
+            TZZM = TZZM - TWTH*RHOP(I,J,K)*KP_PANS(I,J,K)
+         ENDIF
          DTXZDX= RDX(I) *(TXZP-TXZM)
          DTYZDY= RDY(J) *(TYZP-TYZM)
          DTZZDZ= RDZN(K)*(TZZP-TZZM)
@@ -3119,7 +3212,7 @@ USE MATH_FUNCTIONS, ONLY: EVALUATE_RAMP
 INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: DT,T
 REAL(EB) :: UODX,VODY,WODZ,UVW,UVWMAX,R_DX2,R_DX2_TMP,RDZ2,RDYZ2,VN_TMP,VN_MAX_TMP, &
-            MUTRM,PART_CFL,MU_TMP,UVWMAX_TMP,DT_CLIP,T_NOW
+            MUTRM,PART_CFL,MU_TMP,UVWMAX_TMP,DT_CLIP,T_NOW,PANS_INV_SIGMA_MAX
 REAL(EB) :: DT_NEW(NMESHES)
 INTEGER  :: I,J,K,IW,IIG,JJG,KKG, ICFL_TMP, JCFL_TMP, KCFL_TMP
 REAL(EB), PARAMETER :: DT_EPS = 1.E-10_EB
@@ -3203,6 +3296,10 @@ PART_CFL = DT*PART_UVWMAX
 PARABOLIC_IF: IF (CHECK_VN) THEN
 
    VN_MAX_TMP = 0._EB
+   PANS_INV_SIGMA_MAX = 1._EB
+   IF (TURB_MODEL==PANS) THEN
+      PANS_INV_SIGMA_MAX = MAX(PANS_F_EPS/(SIGMA_PANS_K*PANS_F_K**2), PANS_F_EPS/(SIGMA_PANS_EPS*PANS_F_K**2))
+   ENDIF
    DO K=1,KBAR
       RDZ2 = RDZ(K)**2
       DO J=1,JBAR
@@ -3214,6 +3311,9 @@ PARABOLIC_IF: IF (CHECK_VN) THEN
          I_LOOP: DO I=1,IBAR
             IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE I_LOOP
             MU_TMP = MAX(D_Z_MAX(I,J,K),MU(I,J,K)/RHOS(I,J,K))
+            IF (TURB_MODEL==PANS) THEN
+               MU_TMP = MAX(MU_TMP,(MU_DNS(I,J,K)+MAX(0._EB,MU(I,J,K)-MU_DNS(I,J,K))*PANS_INV_SIGMA_MAX)/RHOS(I,J,K))
+            ENDIF
             R_DX2_TMP = RDX(I)**2 + RDYZ2
             VN_TMP = R_DX2_TMP*MU_TMP
             IF (VN_TMP>=VN_MAX_TMP) THEN

@@ -6,7 +6,7 @@ MODULE TURBULENCE
 USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
-USE COMP_FUNCTIONS, ONLY: GET_FILE_NUMBER,SHUTDOWN
+USE COMP_FUNCTIONS, ONLY: GET_FILE_NUMBER,SHUTDOWN,CURRENT_TIME
 
 IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
@@ -17,7 +17,7 @@ PUBLIC :: INIT_TURB_ARRAYS, VARDEN_DYNSMAG, &
           TWOD_VORTEX_CERFACS, TWOD_VORTEX_UMD, TWOD_SOBOROT_UMD, &
           NS_ANALYTICAL_SOLUTION, NS_U_EXACT, NS_V_EXACT, NS_H_EXACT, SANDIA_DAT, SPECTRAL_OUTPUT, SANDIA_OUT, &
           FILL_EDGES, WALE_VISCOSITY, TAU_WALL_IJ, TEST_FILTER_LOCAL, K_SGS_POPE, &
-          CEILING_JET_EDDY_VISCOSITY
+          CEILING_JET_EDDY_VISCOSITY, ADVANCE_PANS_SCALARS
 
 
 CONTAINS
@@ -1194,6 +1194,726 @@ F_RI = 1._EB / (1._EB + RI_G / MAX(0.05_EB, RI_CRIT))
 NU_CJ = W_SHEAR * W_STRAT * (L_MIX_CJ*L_MIX_CJ) * S_V * F_RI
 
 END SUBROUTINE CEILING_JET_EDDY_VISCOSITY
+
+
+!> \brief Advance single-mesh buoyancy-modified PANS unresolved kinetic energy (K_U) and dissipation rate (EPS_U)
+!> \param DT Time step (s)
+!> \param NM Mesh number
+
+SUBROUTINE ADVANCE_PANS_SCALARS(DT,NM)
+
+USE MATH_FUNCTIONS, ONLY: GET_SCALAR_FACE_VALUE
+
+INTEGER, INTENT(IN) :: NM
+REAL(EB), INTENT(IN) :: DT
+
+REAL(EB), PARAMETER :: SQRT3_CMU=1.7320508075688772_EB*C_PANS_MU, Y_PLUS_LOG=11.225_EB, EPS_VEL=1.E-6_EB, &
+                       I_TURB_INLET=0.02_EB, L_MIN_INLET=0.01_EB
+REAL(EB) :: T_NOW,C_EPS2_STAR,INV_SIGMA_KU,INV_SIGMA_EU,RHO_G,K_LOC,E_LOC,MU_TURB,NU_TURB,TAU_U,DIV_U,&
+            DUDX,DVDY,DWDZ,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY,ONTHDIV,S11,S22,S33,S12,S13,S23,&
+            DRHO_DX,DRHO_DY,DRHO_DZ,FLUX_B1,FLUX_B2,FLUX_B3,G_BU,G_BU_POS,G_BU_NEG,G_MAG,&
+            UC_LOC,VC_LOC,WC_LOC,U_PAR,U_PERP,C_EPS3,P_K_POS,LAMBDA_DIL,S_K_POS,S_E_POS,LAMBDA_K,LAMBDA_E,&
+            TRANS_K,TRANS_E,K_OLD,E_OLD,NUM_K,DEN_K,NUM_E,DEN_E,K_TOT_W,Y_P_W,NU_MOL,U_TANG_W,&
+            SLIP_W,U_TAU_W,Y_PLUS_W,Y_PLUS_VISC,S_PLUS_W,WGT,UN_IN_W
+INTEGER :: I,J,K,IW,IIG,JJG,KKG,IC,IW_P,IW_M
+LOGICAL :: BLK_P,BLK_M
+REAL(EB), POINTER, DIMENSION(:,:,:) :: UU,VV,WW,RHO_N,RHO_CUR,RHO_NEW,K_CUR,E_CUR,K_OUT,E_OUT,&
+                                       F_AD_K,F_AD_E,DEL_RHO,Y_P_WALL,LAM_K_WALL
+INTEGER, POINTER, DIMENSION(:,:,:) :: CELL_COUNTER
+TYPE(WALL_TYPE), POINTER :: WC
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(SURFACE_TYPE), POINTER :: SF
+
+IF (SOLID_PHASE_ONLY .OR. FREEZE_VELOCITY) RETURN
+
+SELECT CASE (PERIODIC_TEST)
+   CASE DEFAULT
+      IF (ICYC<=1) RETURN
+   CASE (5,8)
+      RETURN
+   CASE (4,7,11,21,22)
+END SELECT
+
+T_NOW = CURRENT_TIME()
+CALL POINT_TO_MESH(NM)
+
+IF (PREDICTOR) THEN
+   UU      => U
+   VV      => V
+   WW      => W
+   RHO_CUR => RHO
+   RHO_NEW => RHOS
+   K_CUR   => K_U
+   E_CUR   => EPS_U
+   K_OUT   => K_US
+   E_OUT   => EPS_US
+ELSE
+   UU      => US
+   VV      => VS
+   WW      => WS
+   RHO_N   => PANS_RHO_N
+   RHO_CUR => RHOS
+   RHO_NEW => RHO
+   K_CUR   => K_US
+   E_CUR   => EPS_US
+   K_OUT   => K_U
+   E_OUT   => EPS_U
+ENDIF
+
+! Girimaji (2006) Zero-Transport-Model PANS closure coefficients
+
+C_EPS2_STAR  = C_PANS_EPS1 + (PANS_F_K/PANS_F_EPS)*(C_PANS_EPS2 - C_PANS_EPS1)
+INV_SIGMA_KU = PANS_F_EPS / (SIGMA_PANS_K   * PANS_F_K**2)
+INV_SIGMA_EU = PANS_F_EPS / (SIGMA_PANS_EPS * PANS_F_K**2)
+
+! Step A: Populate ghost cells (1st and 2nd layers) before conservative advection/diffusion
+
+CALL PANS_FILL_GHOSTS(K_CUR,E_CUR)
+
+! Step B: Conservative TVD advection + Girimaji ZTM turbulent diffusion
+! Buffer map: WORK8 holds F_AD_K; WORK9 holds F_AD_E (PANS_RHO_N stores RHO^n safely across DENSITY/SETTLING_VELOCITY)
+
+F_AD_K => WORK8
+F_AD_E => WORK9
+CALL COMPUTE_PANS_TRANSPORT(K_CUR,INV_SIGMA_KU,.TRUE., F_AD_K)
+CALL COMPUTE_PANS_TRANSPORT(E_CUR,INV_SIGMA_EU,.FALSE.,F_AD_E)
+
+! Step C1: Perturbation density (rho - rho_0(z)) on interior + external boundary ghost cells only
+
+DEL_RHO => WORK1
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
+DO K=0,KBP1
+   DO J=0,JBP1
+      DO I=0,IBP1
+         DEL_RHO(I,J,K) = RHO_CUR(I,J,K) - RHO_0(K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+
+WALL_DRHO_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS
+   WC => WALL(IW)
+   IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_DRHO_LOOP
+   BC => BOUNDARY_COORD(WC%BC_INDEX)
+   IF (WC%BOUNDARY_TYPE==SOLID_BOUNDARY .OR. WC%BOUNDARY_TYPE==MIRROR_BOUNDARY) THEN
+      DEL_RHO(BC%II,BC%JJ,BC%KK) = DEL_RHO(BC%IIG,BC%JJG,BC%KKG)
+   ELSEIF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
+      IF (EXTERNAL_WALL(IW)%NOM==NM) THEN
+         DEL_RHO(BC%II,BC%JJ,BC%KK) = RHO_CUR(EXTERNAL_WALL(IW)%IIO_MIN,EXTERNAL_WALL(IW)%JJO_MIN,EXTERNAL_WALL(IW)%KKO_MIN) &
+                                    - RHO_0(EXTERNAL_WALL(IW)%KKO_MIN)
+      ENDIF
+   ENDIF
+ENDDO WALL_DRHO_LOOP
+
+! Step C2: Near-wall viscous sublayer dissipation rate and log-layer wall-function cell distances
+
+Y_P_WALL     => WORK2
+LAM_K_WALL   => WORK3
+CELL_COUNTER => IWORK1
+Y_P_WALL     = 0._EB
+LAM_K_WALL   = 0._EB
+CELL_COUNTER = 0
+
+WALL_PANS_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+   WC => WALL(IW)
+   IF (WC%BOUNDARY_TYPE/=SOLID_BOUNDARY) CYCLE WALL_PANS_LOOP
+   BC => BOUNDARY_COORD(WC%BC_INDEX)
+   SF => SURFACE(WC%SURF_INDEX)
+   IIG = BC%IIG ; JJG = BC%JJG ; KKG = BC%KKG
+   IF (IIG<1 .OR. IIG>IBAR .OR. JJG<1 .OR. JJG>JBAR .OR. KKG<1 .OR. KKG>KBAR) CYCLE WALL_PANS_LOOP
+   IF (CELL(CELL_INDEX(IIG,JJG,KKG))%SOLID) CYCLE WALL_PANS_LOOP
+   SELECT CASE(BC%IOR)
+      CASE( 1); UN_IN_W =  UU(IIG-1,JJG,KKG)
+      CASE(-1); UN_IN_W = -UU(IIG,JJG,KKG)
+      CASE( 2); UN_IN_W =  VV(IIG,JJG-1,KKG)
+      CASE(-2); UN_IN_W = -VV(IIG,JJG,KKG)
+      CASE( 3); UN_IN_W =  WW(IIG,JJG,KKG-1)
+      CASE(-3); UN_IN_W = -WW(IIG,JJG,KKG)
+   END SELECT
+   IF (ABS(UN_IN_W)>TWENTY_EPSILON_EB) CYCLE WALL_PANS_LOOP
+   UC_LOC = 0.5_EB*(UU(IIG-1,JJG,KKG)+UU(IIG,JJG,KKG))
+   VC_LOC = 0.5_EB*(VV(IIG,JJG-1,KKG)+VV(IIG,JJG,KKG))
+   WC_LOC = 0.5_EB*(WW(IIG,JJG,KKG-1)+WW(IIG,JJG,KKG))
+   SELECT CASE(ABS(BC%IOR))
+      CASE(1)
+         U_TANG_W = SQRT(VC_LOC**2 + WC_LOC**2)
+         Y_P_W    = 0.5_EB*DX(IIG)
+      CASE(2)
+         U_TANG_W = SQRT(UC_LOC**2 + WC_LOC**2)
+         Y_P_W    = 0.5_EB*DY(JJG)
+      CASE(3)
+         U_TANG_W = SQRT(UC_LOC**2 + VC_LOC**2)
+         Y_P_W    = 0.5_EB*DZ(KKG)
+   END SELECT
+   NU_MOL = MU_DNS(IIG,JJG,KKG)/MAX(RHO_CUR(IIG,JJG,KKG),TWENTY_EPSILON_EB)
+   LAM_K_WALL(IIG,JJG,KKG) = MAX(LAM_K_WALL(IIG,JJG,KKG), 2._EB*NU_MOL/(Y_P_W**2))
+   CALL WALL_MODEL(SLIP_W,U_TAU_W,Y_PLUS_W,NU_MOL,SF%ROUGHNESS,Y_P_W,U_TANG_W)
+   S_PLUS_W    = SF%ROUGHNESS*U_TAU_W/MAX(NU_MOL,TWENTY_EPSILON_EB)
+   Y_PLUS_VISC = Y_P_W*U_TAU_W/MAX(NU_MOL,TWENTY_EPSILON_EB)
+   IF (S_PLUS_W>=1._EB .OR. Y_PLUS_VISC>Y_PLUS_LOG) THEN
+      CELL_COUNTER(IIG,JJG,KKG) = CELL_COUNTER(IIG,JJG,KKG) + 1
+      WGT = 1._EB/REAL(CELL_COUNTER(IIG,JJG,KKG),EB)
+      Y_P_WALL(IIG,JJG,KKG) = (1._EB-WGT)*Y_P_WALL(IIG,JJG,KKG) + WGT*Y_P_W
+   ENDIF
+ENDDO WALL_PANS_LOOP
+
+! Step C3: Source-sink assembly and 2nd-order unconditionally positive Kopecz-Meister MPRK22 update
+
+G_MAG = SQRT(GVEC(1)**2 + GVEC(2)**2 + GVEC(3)**2)
+
+!$OMP PARALLEL DO SCHEDULE(STATIC) &
+!$OMP& PRIVATE(I,J,K,IC,RHO_G,K_LOC,E_LOC,MU_TURB,NU_TURB,TAU_U,DUDX,DVDY,DWDZ,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY, &
+!$OMP& ONTHDIV,S11,S22,S33,S12,S13,S23,DIV_U,P_K_POS,LAMBDA_DIL,IW_P,IW_M,BLK_P,BLK_M,DRHO_DX,DRHO_DY,DRHO_DZ, &
+!$OMP& FLUX_B1,FLUX_B2,FLUX_B3,G_BU,G_BU_POS,G_BU_NEG,UC_LOC,VC_LOC,WC_LOC,U_PAR,U_PERP,C_EPS3, &
+!$OMP& S_K_POS,S_E_POS,LAMBDA_K,LAMBDA_E,TRANS_K,TRANS_E,K_OLD,E_OLD,NUM_K,DEN_K,NUM_E,DEN_E,K_TOT_W)
+DO K=1,KBAR
+   DO J=1,JBAR
+      DO I=1,IBAR
+         IC = CELL_INDEX(I,J,K)
+         IF (CELL(IC)%SOLID) CYCLE
+
+         RHO_G   = MAX(RHO_CUR(I,J,K),TWENTY_EPSILON_EB)
+         K_LOC   = MAX(K_CUR(I,J,K),TWENTY_EPSILON_EB)
+         E_LOC   = MAX(E_CUR(I,J,K),TWENTY_EPSILON_EB)
+         MU_TURB = MAX(0._EB, MU(I,J,K) - MU_DNS(I,J,K))
+         NU_TURB = MU_TURB/RHO_G
+         TAU_U   = K_LOC / MAX(E_LOC, SQRT3_CMU*K_LOC*STRAIN_RATE(I,J,K), TWENTY_EPSILON_EB)
+
+         ! Deviatoric strain-rate tensor S_ij^d and velocity divergence
+         DUDX = RDX(I)*(UU(I,J,K)-UU(I-1,J,K))
+         DVDY = RDY(J)*(VV(I,J,K)-VV(I,J-1,K))
+         DWDZ = RDZ(K)*(WW(I,J,K)-WW(I,J,K-1))
+         DIV_U = DUDX + DVDY + DWDZ
+         ONTHDIV = ONTH*DIV_U
+         S11 = DUDX - ONTHDIV
+         S22 = DVDY - ONTHDIV
+         S33 = DWDZ - ONTHDIV
+         IF (TWO_D) THEN
+            DUDY = 0._EB ; DVDX = 0._EB ; DVDZ = 0._EB ; DWDY = 0._EB
+         ELSE
+            DUDY = 0.25_EB*RDY(J)*(UU(I,J+1,K)-UU(I,J-1,K)+UU(I-1,J+1,K)-UU(I-1,J-1,K))
+            DVDX = 0.25_EB*RDX(I)*(VV(I+1,J,K)-VV(I-1,J,K)+VV(I+1,J-1,K)-VV(I-1,J-1,K))
+            DVDZ = 0.25_EB*RDZ(K)*(VV(I,J,K+1)-VV(I,J,K-1)+VV(I,J-1,K+1)-VV(I,J-1,K-1))
+            DWDY = 0.25_EB*RDY(J)*(WW(I,J+1,K)-WW(I,J-1,K)+WW(I,J+1,K-1)-WW(I,J-1,K-1))
+         ENDIF
+         DUDZ = 0.25_EB*RDZ(K)*(UU(I,J,K+1)-UU(I,J,K-1)+UU(I-1,J,K+1)-UU(I-1,J,K-1))
+         DWDX = 0.25_EB*RDX(I)*(WW(I+1,J,K)-WW(I-1,J,K)+WW(I+1,J,K-1)-WW(I-1,J,K-1))
+         S12 = 0.5_EB*(DUDY + DVDX)
+         S13 = 0.5_EB*(DUDZ + DWDX)
+         S23 = 0.5_EB*(DVDZ + DWDY)
+
+         ! Shear production and dilatation splitting
+         P_K_POS    = MU_TURB*STRAIN_RATE(I,J,K)**2 + TWTH*RHO_G*K_LOC*MAX(0._EB,-DIV_U)
+         LAMBDA_DIL = TWTH*MAX(0._EB,DIV_U)
+
+         ! Yan-Holmstedt / Daly-Harlow GGDH buoyancy production (one-sided across solid/thin walls)
+         IF (G_MAG>TWENTY_EPSILON_EB) THEN
+            IW_P = CELL(IC)%WALL_INDEX(+1) ; IW_M = CELL(IC)%WALL_INDEX(-1)
+            BLK_P = .FALSE. ; BLK_M = .FALSE.
+            IF (IW_P>0) BLK_P = (WALL(IW_P)%BOUNDARY_TYPE==SOLID_BOUNDARY .OR. WALL(IW_P)%BOUNDARY_TYPE==MIRROR_BOUNDARY)
+            IF (IW_M>0) BLK_M = (WALL(IW_M)%BOUNDARY_TYPE==SOLID_BOUNDARY .OR. WALL(IW_M)%BOUNDARY_TYPE==MIRROR_BOUNDARY)
+            IF (.NOT.BLK_P .AND. .NOT.BLK_M) THEN
+               DRHO_DX = (DEL_RHO(I+1,J,K) - DEL_RHO(I-1,J,K)) / (DXN(I) + DXN(I-1))
+            ELSEIF (BLK_P .AND. .NOT.BLK_M) THEN
+               DRHO_DX = (DEL_RHO(I,J,K) - DEL_RHO(I-1,J,K)) / DXN(I-1)
+            ELSEIF (BLK_M .AND. .NOT.BLK_P) THEN
+               DRHO_DX = (DEL_RHO(I+1,J,K) - DEL_RHO(I,J,K)) / DXN(I)
+            ELSE
+               DRHO_DX = 0._EB
+            ENDIF
+
+            IF (TWO_D) THEN
+               DRHO_DY = 0._EB
+            ELSE
+               IW_P = CELL(IC)%WALL_INDEX(+2) ; IW_M = CELL(IC)%WALL_INDEX(-2)
+               BLK_P = .FALSE. ; BLK_M = .FALSE.
+               IF (IW_P>0) BLK_P = (WALL(IW_P)%BOUNDARY_TYPE==SOLID_BOUNDARY .OR. WALL(IW_P)%BOUNDARY_TYPE==MIRROR_BOUNDARY)
+               IF (IW_M>0) BLK_M = (WALL(IW_M)%BOUNDARY_TYPE==SOLID_BOUNDARY .OR. WALL(IW_M)%BOUNDARY_TYPE==MIRROR_BOUNDARY)
+               IF (.NOT.BLK_P .AND. .NOT.BLK_M) THEN
+                  DRHO_DY = (DEL_RHO(I,J+1,K) - DEL_RHO(I,J-1,K)) / (DYN(J) + DYN(J-1))
+               ELSEIF (BLK_P .AND. .NOT.BLK_M) THEN
+                  DRHO_DY = (DEL_RHO(I,J,K) - DEL_RHO(I,J-1,K)) / DYN(J-1)
+               ELSEIF (BLK_M .AND. .NOT.BLK_P) THEN
+                  DRHO_DY = (DEL_RHO(I,J+1,K) - DEL_RHO(I,J,K)) / DYN(J)
+               ELSE
+                  DRHO_DY = 0._EB
+               ENDIF
+            ENDIF
+
+            IW_P = CELL(IC)%WALL_INDEX(+3) ; IW_M = CELL(IC)%WALL_INDEX(-3)
+            BLK_P = .FALSE. ; BLK_M = .FALSE.
+            IF (IW_P>0) BLK_P = (WALL(IW_P)%BOUNDARY_TYPE==SOLID_BOUNDARY .OR. WALL(IW_P)%BOUNDARY_TYPE==MIRROR_BOUNDARY)
+            IF (IW_M>0) BLK_M = (WALL(IW_M)%BOUNDARY_TYPE==SOLID_BOUNDARY .OR. WALL(IW_M)%BOUNDARY_TYPE==MIRROR_BOUNDARY)
+            IF (.NOT.BLK_P .AND. .NOT.BLK_M) THEN
+               DRHO_DZ = (DEL_RHO(I,J,K+1) - DEL_RHO(I,J,K-1)) / (DZN(K) + DZN(K-1))
+            ELSEIF (BLK_P .AND. .NOT.BLK_M) THEN
+               DRHO_DZ = (DEL_RHO(I,J,K) - DEL_RHO(I,J,K-1)) / DZN(K-1)
+            ELSEIF (BLK_M .AND. .NOT.BLK_P) THEN
+               DRHO_DZ = (DEL_RHO(I,J,K+1) - DEL_RHO(I,J,K)) / DZN(K)
+            ELSE
+               DRHO_DZ = 0._EB
+            ENDIF
+
+            FLUX_B1 = -RPR_T*NU_TURB*DRHO_DX + 3._EB*C_PANS_MU*RPR_T*TAU_U*NU_TURB*(S11*DRHO_DX + S12*DRHO_DY + S13*DRHO_DZ)
+            FLUX_B2 = -RPR_T*NU_TURB*DRHO_DY + 3._EB*C_PANS_MU*RPR_T*TAU_U*NU_TURB*(S12*DRHO_DX + S22*DRHO_DY + S23*DRHO_DZ)
+            FLUX_B3 = -RPR_T*NU_TURB*DRHO_DZ + 3._EB*C_PANS_MU*RPR_T*TAU_U*NU_TURB*(S13*DRHO_DX + S23*DRHO_DY + S33*DRHO_DZ)
+
+            G_BU     = FLUX_B1*GVEC(1) + FLUX_B2*GVEC(2) + FLUX_B3*GVEC(3)
+            G_BU_POS = MAX(0._EB, G_BU)
+            G_BU_NEG = MAX(0._EB,-G_BU)
+
+            UC_LOC = 0.5_EB*(UU(I-1,J,K) + UU(I,J,K))
+            VC_LOC = 0.5_EB*(VV(I,J-1,K) + VV(I,J,K))
+            WC_LOC = 0.5_EB*(WW(I,J,K-1) + WW(I,J,K))
+            U_PAR  = ABS(UC_LOC*GVEC(1) + VC_LOC*GVEC(2) + WC_LOC*GVEC(3))/G_MAG
+            U_PERP = SQRT(MAX(0._EB, UC_LOC**2 + VC_LOC**2 + WC_LOC**2 - U_PAR**2))
+            C_EPS3 = TANH(U_PAR/(U_PERP + EPS_VEL))
+         ELSE
+            G_BU_POS = 0._EB
+            G_BU_NEG = 0._EB
+            C_EPS3   = 0._EB
+         ENDIF
+
+         S_K_POS  = P_K_POS + G_BU_POS
+         LAMBDA_K = MAX(E_LOC/K_LOC, LAM_K_WALL(I,J,K)) + G_BU_NEG/(RHO_G*K_LOC) + LAMBDA_DIL
+         S_E_POS  = C_PANS_EPS1*(E_LOC/K_LOC)*(P_K_POS + C_EPS3*G_BU_POS)
+         LAMBDA_E = C_EPS2_STAR*(E_LOC/K_LOC) + C_PANS_EPS1*LAMBDA_DIL
+
+         IF (PREDICTOR) THEN
+            PANS_LK(I,J,K) = LAMBDA_K
+            PANS_LE(I,J,K) = LAMBDA_E
+
+            TRANS_K = MAX(0._EB, RHO_G*K_LOC + DT*F_AD_K(I,J,K))
+            TRANS_E = MAX(0._EB, RHO_G*E_LOC + DT*F_AD_E(I,J,K))
+
+            K_OUT(I,J,K) = MAX(TWENTY_EPSILON_EB, (TRANS_K + DT*S_K_POS)/&
+                                                  (MAX(RHO_NEW(I,J,K),TWENTY_EPSILON_EB)*(1._EB+DT*LAMBDA_K)))
+            IF (CELL_COUNTER(I,J,K)>0) THEN
+               K_TOT_W = K_OUT(I,J,K)/PANS_F_K
+               E_OUT(I,J,K) = MAX(TWENTY_EPSILON_EB, PANS_F_EPS*C_PANS_MU_34*K_TOT_W*SQRT(K_TOT_W)/&
+                                                     (VON_KARMAN_CONSTANT*Y_P_WALL(I,J,K)))
+            ELSE
+               E_OUT(I,J,K) = MAX(TWENTY_EPSILON_EB, (TRANS_E + DT*S_E_POS)/&
+                                                     (MAX(RHO_NEW(I,J,K),TWENTY_EPSILON_EB)*(1._EB+DT*LAMBDA_E)))
+            ENDIF
+         ELSE
+            K_OLD = MAX(K_U(I,J,K),TWENTY_EPSILON_EB)
+            E_OLD = MAX(EPS_U(I,J,K),TWENTY_EPSILON_EB)
+
+            TRANS_K = 0.5_EB*(RHO_N(I,J,K)*K_OLD + MAX(0._EB, RHO_G*K_LOC + DT*F_AD_K(I,J,K)))
+            NUM_K   = TRANS_K + 0.5_EB*DT*(S_K_POS + RHO_G*PANS_LK(I,J,K)*K_LOC)
+            DEN_K   = MAX(RHO_NEW(I,J,K),TWENTY_EPSILON_EB) + &
+                      0.5_EB*DT*(RHO_N(I,J,K)*PANS_LK(I,J,K)*K_OLD + RHO_G*LAMBDA_K*K_LOC)/K_LOC
+            K_OUT(I,J,K) = MAX(TWENTY_EPSILON_EB, NUM_K/DEN_K)
+
+            IF (CELL_COUNTER(I,J,K)>0) THEN
+               K_TOT_W = K_OUT(I,J,K)/PANS_F_K
+               E_OUT(I,J,K) = MAX(TWENTY_EPSILON_EB, PANS_F_EPS*C_PANS_MU_34*K_TOT_W*SQRT(K_TOT_W)/&
+                                                     (VON_KARMAN_CONSTANT*Y_P_WALL(I,J,K)))
+            ELSE
+               TRANS_E = 0.5_EB*(RHO_N(I,J,K)*E_OLD + MAX(0._EB, RHO_G*E_LOC + DT*F_AD_E(I,J,K)))
+               NUM_E   = TRANS_E + 0.5_EB*DT*(S_E_POS + RHO_G*PANS_LE(I,J,K)*E_LOC)
+               DEN_E   = MAX(RHO_NEW(I,J,K),TWENTY_EPSILON_EB) + &
+                         0.5_EB*DT*(RHO_N(I,J,K)*PANS_LE(I,J,K)*E_OLD + RHO_G*LAMBDA_E*E_LOC)/E_LOC
+               E_OUT(I,J,K) = MAX(TWENTY_EPSILON_EB, NUM_E/DEN_E)
+            ENDIF
+         ENDIF
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+
+! Refresh ghost cells of newly updated K_OUT and E_OUT for downstream VISCOSITY, VELOCITY_FLUX, and OUTPUT
+
+CALL PANS_FILL_GHOSTS(K_OUT,E_OUT)
+
+T_USED(4) = T_USED(4) + CURRENT_TIME() - T_NOW
+
+CONTAINS
+
+SUBROUTINE PANS_INLET_SCALES(UN_INWARD,DELTA_LOC,K_IN,E_IN)
+
+REAL(EB), INTENT(IN)  :: UN_INWARD,DELTA_LOC
+REAL(EB), INTENT(OUT) :: K_IN,E_IN
+REAL(EB) :: K_TOT_IN
+
+K_TOT_IN = 1.5_EB*(I_TURB_INLET*ABS(UN_INWARD))**2
+K_IN     = MAX(PANS_K_INIT, PANS_F_K*K_TOT_IN)
+K_TOT_IN = K_IN/PANS_F_K
+E_IN     = MAX(PANS_EPS_INIT, PANS_F_EPS*C_PANS_MU_34*K_TOT_IN*SQRT(K_TOT_IN)/MAX(DELTA_LOC,L_MIN_INLET))
+
+END SUBROUTINE PANS_INLET_SCALES
+
+
+SUBROUTINE PANS_FILL_GHOSTS(K_ARR,E_ARR)
+
+REAL(EB), POINTER, INTENT(IN) :: K_ARR(:,:,:),E_ARR(:,:,:)
+INTEGER :: IW_G,II_G,JJ_G,KK_G,II2_G,JJ2_G,KK2_G,IIG_G,JJG_G,KKG_G,IOR_G,IIO,JJO,KKO,IIO2,JJO2,KKO2
+REAL(EB) :: UN_IN,K_IN_G,E_IN_G,K_SUM,E_SUM,K_SUM2,E_SUM2,N_CNT
+TYPE(WALL_TYPE), POINTER :: WC_G
+TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC_G
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC_G
+
+GHOST_LOOP: DO IW_G=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+   WC_G => WALL(IW_G)
+   IF (WC_G%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE GHOST_LOOP
+   BC_G  => BOUNDARY_COORD(WC_G%BC_INDEX)
+   II_G  = BC_G%II  ; JJ_G  = BC_G%JJ  ; KK_G  = BC_G%KK
+   II2_G = BC_G%II2 ; JJ2_G = BC_G%JJ2 ; KK2_G = BC_G%KK2
+   IIG_G = BC_G%IIG ; JJG_G = BC_G%JJG ; KKG_G = BC_G%KKG
+   IOR_G = BC_G%IOR
+
+   SELECT CASE(WC_G%BOUNDARY_TYPE)
+      CASE(INTERPOLATED_BOUNDARY)
+         IF (IW_G<=N_EXTERNAL_WALL_CELLS) THEN
+            EWC_G => EXTERNAL_WALL(IW_G)
+            IF (EWC_G%NOM==NM) THEN
+               K_SUM = 0._EB ; E_SUM = 0._EB ; K_SUM2 = 0._EB ; E_SUM2 = 0._EB ; N_CNT = 0._EB
+               DO KKO=EWC_G%KKO_MIN,EWC_G%KKO_MAX
+                  DO JJO=EWC_G%JJO_MIN,EWC_G%JJO_MAX
+                     DO IIO=EWC_G%IIO_MIN,EWC_G%IIO_MAX
+                        K_SUM = K_SUM + K_ARR(IIO,JJO,KKO)
+                        E_SUM = E_SUM + E_ARR(IIO,JJO,KKO)
+                        IIO2 = IIO ; JJO2 = JJO ; KKO2 = KKO
+                        SELECT CASE(ABS(IOR_G))
+                           CASE(1); IIO2 = MAX(1,MIN(IBAR,IIO - SIGN(1,IOR_G)))
+                           CASE(2); JJO2 = MAX(1,MIN(JBAR,JJO - SIGN(1,IOR_G)))
+                           CASE(3); KKO2 = MAX(1,MIN(KBAR,KKO - SIGN(1,IOR_G)))
+                        END SELECT
+                        K_SUM2 = K_SUM2 + K_ARR(IIO2,JJO2,KKO2)
+                        E_SUM2 = E_SUM2 + E_ARR(IIO2,JJO2,KKO2)
+                        N_CNT  = N_CNT + 1._EB
+                     ENDDO
+                  ENDDO
+               ENDDO
+               IF (N_CNT>0._EB) THEN
+                  K_ARR(II_G,JJ_G,KK_G)    = K_SUM/N_CNT
+                  E_ARR(II_G,JJ_G,KK_G)    = E_SUM/N_CNT
+                  K_ARR(II2_G,JJ2_G,KK2_G) = K_SUM2/N_CNT
+                  E_ARR(II2_G,JJ2_G,KK2_G) = E_SUM2/N_CNT
+               ENDIF
+            ENDIF
+         ENDIF
+      CASE(OPEN_BOUNDARY)
+         SELECT CASE(IOR_G)
+            CASE( 1); UN_IN =  UU(0,JJG_G,KKG_G)
+            CASE(-1); UN_IN = -UU(IBAR,JJG_G,KKG_G)
+            CASE( 2); UN_IN =  VV(IIG_G,0,KKG_G)
+            CASE(-2); UN_IN = -VV(IIG_G,JBAR,KKG_G)
+            CASE( 3); UN_IN =  WW(IIG_G,JJG_G,0)
+            CASE(-3); UN_IN = -WW(IIG_G,JJG_G,KBAR)
+         END SELECT
+         IF (UN_IN>TWENTY_EPSILON_EB) THEN
+            K_ARR(II_G,JJ_G,KK_G)    = PANS_K_INIT
+            E_ARR(II_G,JJ_G,KK_G)    = PANS_EPS_INIT
+            K_ARR(II2_G,JJ2_G,KK2_G) = PANS_K_INIT
+            E_ARR(II2_G,JJ2_G,KK2_G) = PANS_EPS_INIT
+         ELSE
+            K_ARR(II_G,JJ_G,KK_G)    = K_ARR(IIG_G,JJG_G,KKG_G)
+            E_ARR(II_G,JJ_G,KK_G)    = E_ARR(IIG_G,JJG_G,KKG_G)
+            K_ARR(II2_G,JJ2_G,KK2_G) = K_ARR(IIG_G,JJG_G,KKG_G)
+            E_ARR(II2_G,JJ2_G,KK2_G) = E_ARR(IIG_G,JJG_G,KKG_G)
+         ENDIF
+      CASE(SOLID_BOUNDARY)
+         IF (WC_G%THIN) CYCLE GHOST_LOOP
+         SELECT CASE(IOR_G)
+            CASE( 1); UN_IN =  UU(IIG_G-1,JJG_G,KKG_G)
+            CASE(-1); UN_IN = -UU(IIG_G,JJG_G,KKG_G)
+            CASE( 2); UN_IN =  VV(IIG_G,JJG_G-1,KKG_G)
+            CASE(-2); UN_IN = -VV(IIG_G,JJG_G,KKG_G)
+            CASE( 3); UN_IN =  WW(IIG_G,JJG_G,KKG_G-1)
+            CASE(-3); UN_IN = -WW(IIG_G,JJG_G,KKG_G)
+         END SELECT
+         IF (UN_IN>TWENTY_EPSILON_EB) THEN
+            CALL PANS_INLET_SCALES(UN_IN,LES_FILTER_WIDTH(IIG_G,JJG_G,KKG_G),K_IN_G,E_IN_G)
+            K_ARR(II_G,JJ_G,KK_G) = K_IN_G
+            E_ARR(II_G,JJ_G,KK_G) = E_IN_G
+            IF (IW_G<=N_EXTERNAL_WALL_CELLS) THEN
+               K_ARR(II2_G,JJ2_G,KK2_G) = K_IN_G
+               E_ARR(II2_G,JJ2_G,KK2_G) = E_IN_G
+            ENDIF
+         ELSE
+            K_ARR(II_G,JJ_G,KK_G) = K_ARR(IIG_G,JJG_G,KKG_G)
+            E_ARR(II_G,JJ_G,KK_G) = E_ARR(IIG_G,JJG_G,KKG_G)
+            IF (IW_G<=N_EXTERNAL_WALL_CELLS) THEN
+               K_ARR(II2_G,JJ2_G,KK2_G) = K_ARR(IIG_G,JJG_G,KKG_G)
+               E_ARR(II2_G,JJ2_G,KK2_G) = E_ARR(IIG_G,JJG_G,KKG_G)
+            ENDIF
+         ENDIF
+      CASE DEFAULT
+         K_ARR(II_G,JJ_G,KK_G) = K_ARR(IIG_G,JJG_G,KKG_G)
+         E_ARR(II_G,JJ_G,KK_G) = E_ARR(IIG_G,JJG_G,KKG_G)
+         IF (IW_G<=N_EXTERNAL_WALL_CELLS) THEN
+            K_ARR(II2_G,JJ2_G,KK2_G) = K_ARR(IIG_G,JJG_G,KKG_G)
+            E_ARR(II2_G,JJ2_G,KK2_G) = E_ARR(IIG_G,JJG_G,KKG_G)
+         ENDIF
+   END SELECT
+ENDDO GHOST_LOOP
+
+END SUBROUTINE PANS_FILL_GHOSTS
+
+
+SUBROUTINE COMPUTE_PANS_TRANSPORT(PHI_CUR,INV_SIGMA,IS_K_EQ,F_AD_OUT)
+
+REAL(EB), POINTER, INTENT(IN) :: PHI_CUR(:,:,:),F_AD_OUT(:,:,:)
+REAL(EB), INTENT(IN) :: INV_SIGMA
+LOGICAL, INTENT(IN) :: IS_K_EQ
+
+REAL(EB), POINTER, DIMENSION(:,:,:) :: RHO_PHI,FX_P,FY_P,FZ_P,GAMMA_P,DFX_P,DFY_P,DFZ_P,U_TEMP,Z_TEMP,F_TEMP
+REAL(EB), TARGET, DIMENSION(-1:3,-1:3,-1:3) :: U_WORK,Z_WORK
+REAL(EB), TARGET, DIMENSION(0:3,0:3,0:3) :: F_WORK
+REAL(EB) :: UN_IN_T,K_IN_T,E_IN_T,PHI_WALL,DUMMY,G_SUM,G_CNT
+INTEGER :: I,J,K,II_T,JJ_T,KK_T,IIG_T,JJG_T,KKG_T,IOR_T,IC_T,IW_T,IIO,JJO,KKO
+TYPE(WALL_TYPE), POINTER :: WC_T
+TYPE(EXTERNAL_WALL_TYPE), POINTER :: EWC_T
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC_T
+TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1_T
+
+RHO_PHI => WORK_PAD
+FX_P    => WORK1
+FY_P    => WORK2
+FZ_P    => WORK3
+GAMMA_P => WORK4
+DFX_P   => WORK5
+DFY_P   => WORK6
+DFZ_P   => WORK7
+DUMMY   = 0._EB
+
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
+DO K=-1,KBP1+1
+   DO J=-1,JBP1+1
+      DO I=-1,IBP1+1
+         RHO_PHI(I,J,K) = RHO_CUR(I,J,K)*PHI_CUR(I,J,K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+
+CALL GET_SCALAR_FACE_VALUE(UU,RHO_PHI,FX_P,0,IBAR,1,JBAR,1,KBAR,1,I_FLUX_LIMITER)
+CALL GET_SCALAR_FACE_VALUE(VV,RHO_PHI,FY_P,1,IBAR,0,JBAR,1,KBAR,2,I_FLUX_LIMITER)
+CALL GET_SCALAR_FACE_VALUE(WW,RHO_PHI,FZ_P,1,IBAR,1,JBAR,0,KBAR,3,I_FLUX_LIMITER)
+
+!$OMP PARALLEL PRIVATE(IW_T,WC_T,BC_T,B1_T,II_T,JJ_T,KK_T,IIG_T,JJG_T,KKG_T,IOR_T,IC_T, &
+!$OMP& UN_IN_T,K_IN_T,E_IN_T,PHI_WALL,U_TEMP,Z_TEMP,F_TEMP,U_WORK,Z_WORK,F_WORK)
+U_TEMP => U_WORK
+Z_TEMP => Z_WORK
+F_TEMP => F_WORK
+!$OMP DO
+WALL_ADV_LOOP: DO IW_T=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+   WC_T => WALL(IW_T)
+   IF (WC_T%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_ADV_LOOP
+   BC_T  => BOUNDARY_COORD(WC_T%BC_INDEX)
+   B1_T  => BOUNDARY_PROP1(WC_T%B1_INDEX)
+   II_T  = BC_T%II  ; JJ_T  = BC_T%JJ  ; KK_T  = BC_T%KK
+   IIG_T = BC_T%IIG ; JJG_T = BC_T%JJG ; KKG_T = BC_T%KKG
+   IOR_T = BC_T%IOR
+   IC_T  = CELL_INDEX(II_T,JJ_T,KK_T)
+
+   IF (WC_T%BOUNDARY_TYPE==SOLID_BOUNDARY .AND. .NOT.CELL(IC_T)%SOLID .AND. .NOT.CELL(IC_T)%EXTERIOR) THEN
+      IF (IOR_T>0) THEN
+         SELECT CASE(IOR_T)
+            CASE(1); FX_P(IIG_T-1,JJG_T,KKG_T) = 0._EB
+            CASE(2); FY_P(IIG_T,JJG_T-1,KKG_T) = 0._EB
+            CASE(3); FZ_P(IIG_T,JJG_T,KKG_T-1) = 0._EB
+         END SELECT
+      ENDIF
+   ELSEIF (WC_T%BOUNDARY_TYPE==SOLID_BOUNDARY) THEN
+      SELECT CASE(IOR_T)
+         CASE( 1); UN_IN_T =  UU(IIG_T-1,JJG_T,KKG_T)
+         CASE(-1); UN_IN_T = -UU(IIG_T,JJG_T,KKG_T)
+         CASE( 2); UN_IN_T =  VV(IIG_T,JJG_T-1,KKG_T)
+         CASE(-2); UN_IN_T = -VV(IIG_T,JJG_T,KKG_T)
+         CASE( 3); UN_IN_T =  WW(IIG_T,JJG_T,KKG_T-1)
+         CASE(-3); UN_IN_T = -WW(IIG_T,JJG_T,KKG_T)
+      END SELECT
+      IF (UN_IN_T>TWENTY_EPSILON_EB) THEN
+         CALL PANS_INLET_SCALES(UN_IN_T,LES_FILTER_WIDTH(IIG_T,JJG_T,KKG_T),K_IN_T,E_IN_T)
+         IF (IS_K_EQ) THEN
+            PHI_WALL = K_IN_T
+         ELSE
+            PHI_WALL = E_IN_T
+         ENDIF
+      ELSE
+         PHI_WALL = PHI_CUR(IIG_T,JJG_T,KKG_T)
+      ENDIF
+      SELECT CASE(IOR_T)
+         CASE( 1); FX_P(IIG_T-1,JJG_T,KKG_T) = B1_T%RHO_F*PHI_WALL
+         CASE(-1); FX_P(IIG_T,JJG_T,KKG_T)   = B1_T%RHO_F*PHI_WALL
+         CASE( 2); FY_P(IIG_T,JJG_T-1,KKG_T) = B1_T%RHO_F*PHI_WALL
+         CASE(-2); FY_P(IIG_T,JJG_T,KKG_T)   = B1_T%RHO_F*PHI_WALL
+         CASE( 3); FZ_P(IIG_T,JJG_T,KKG_T-1) = B1_T%RHO_F*PHI_WALL
+         CASE(-3); FZ_P(IIG_T,JJG_T,KKG_T)   = B1_T%RHO_F*PHI_WALL
+      END SELECT
+   ENDIF
+
+   IF (WC_T%BOUNDARY_TYPE/=INTERPOLATED_BOUNDARY .AND. WC_T%BOUNDARY_TYPE/=OPEN_BOUNDARY) THEN
+      SELECT CASE(IOR_T)
+         CASE( 1)
+            IF (II_T+2<=IBP1) THEN
+               IF (UU(II_T+1,JJ_T,KK_T)>0._EB .AND. .NOT.(CELL(CELL_INDEX(II_T+1,JJ_T,KK_T))%WALL_INDEX(+1)>0)) THEN
+                  Z_TEMP(0:3,1,1) = (/RHO_PHI(II_T+1,JJ_T,KK_T),RHO_PHI(II_T+1:II_T+2,JJ_T,KK_T),DUMMY/)
+                  U_TEMP(1,1,1) = UU(II_T+1,JJ_T,KK_T)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+                  FX_P(II_T+1,JJ_T,KK_T) = F_TEMP(1,1,1)
+               ENDIF
+            ENDIF
+         CASE(-1)
+            IF (II_T-2>=0) THEN
+               IF (UU(II_T-2,JJ_T,KK_T)<0._EB .AND. .NOT.(CELL(CELL_INDEX(II_T-1,JJ_T,KK_T))%WALL_INDEX(-1)>0)) THEN
+                  Z_TEMP(0:3,1,1) = (/DUMMY,RHO_PHI(II_T-2:II_T-1,JJ_T,KK_T),RHO_PHI(II_T-1,JJ_T,KK_T)/)
+                  U_TEMP(1,1,1) = UU(II_T-2,JJ_T,KK_T)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,1,I_FLUX_LIMITER)
+                  FX_P(II_T-2,JJ_T,KK_T) = F_TEMP(1,1,1)
+               ENDIF
+            ENDIF
+         CASE( 2)
+            IF (JJ_T+2<=JBP1) THEN
+               IF (VV(II_T,JJ_T+1,KK_T)>0._EB .AND. .NOT.(CELL(CELL_INDEX(II_T,JJ_T+1,KK_T))%WALL_INDEX(+2)>0)) THEN
+                  Z_TEMP(1,0:3,1) = (/RHO_PHI(II_T,JJ_T+1,KK_T),RHO_PHI(II_T,JJ_T+1:JJ_T+2,KK_T),DUMMY/)
+                  U_TEMP(1,1,1) = VV(II_T,JJ_T+1,KK_T)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
+                  FY_P(II_T,JJ_T+1,KK_T) = F_TEMP(1,1,1)
+               ENDIF
+            ENDIF
+         CASE(-2)
+            IF (JJ_T-2>=0) THEN
+               IF (VV(II_T,JJ_T-2,KK_T)<0._EB .AND. .NOT.(CELL(CELL_INDEX(II_T,JJ_T-1,KK_T))%WALL_INDEX(-2)>0)) THEN
+                  Z_TEMP(1,0:3,1) = (/DUMMY,RHO_PHI(II_T,JJ_T-2:JJ_T-1,KK_T),RHO_PHI(II_T,JJ_T-1,KK_T)/)
+                  U_TEMP(1,1,1) = VV(II_T,JJ_T-2,KK_T)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,2,I_FLUX_LIMITER)
+                  FY_P(II_T,JJ_T-2,KK_T) = F_TEMP(1,1,1)
+               ENDIF
+            ENDIF
+         CASE( 3)
+            IF (KK_T+2<=KBP1) THEN
+               IF (WW(II_T,JJ_T,KK_T+1)>0._EB .AND. .NOT.(CELL(CELL_INDEX(II_T,JJ_T,KK_T+1))%WALL_INDEX(+3)>0)) THEN
+                  Z_TEMP(1,1,0:3) = (/RHO_PHI(II_T,JJ_T,KK_T+1),RHO_PHI(II_T,JJ_T,KK_T+1:KK_T+2),DUMMY/)
+                  U_TEMP(1,1,1) = WW(II_T,JJ_T,KK_T+1)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
+                  FZ_P(II_T,JJ_T,KK_T+1) = F_TEMP(1,1,1)
+               ENDIF
+            ENDIF
+         CASE(-3)
+            IF (KK_T-2>=0) THEN
+               IF (WW(II_T,JJ_T,KK_T-2)<0._EB .AND. .NOT.(CELL(CELL_INDEX(II_T,JJ_T,KK_T-1))%WALL_INDEX(-3)>0)) THEN
+                  Z_TEMP(1,1,0:3) = (/DUMMY,RHO_PHI(II_T,JJ_T,KK_T-2:KK_T-1),RHO_PHI(II_T,JJ_T,KK_T-1)/)
+                  U_TEMP(1,1,1) = WW(II_T,JJ_T,KK_T-2)
+                  CALL GET_SCALAR_FACE_VALUE(U_TEMP,Z_TEMP,F_TEMP,1,1,1,1,1,1,3,I_FLUX_LIMITER)
+                  FZ_P(II_T,JJ_T,KK_T-2) = F_TEMP(1,1,1)
+               ENDIF
+            ENDIF
+      END SELECT
+   ENDIF
+ENDDO WALL_ADV_LOOP
+!$OMP END DO
+!$OMP END PARALLEL
+
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
+DO K=1,KBAR
+   DO J=1,JBAR
+      DO I=1,IBAR
+         GAMMA_P(I,J,K) = MU_DNS(I,J,K) + MAX(0._EB,MU(I,J,K)-MU_DNS(I,J,K))*INV_SIGMA
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+
+! Fill external ghost-cell effective diffusivities consistently (periodic wrap vs zero-gradient mirror)
+
+WALL_GAMMA_LOOP: DO IW_T=1,N_EXTERNAL_WALL_CELLS
+   WC_T => WALL(IW_T)
+   BC_T  => BOUNDARY_COORD(WC_T%BC_INDEX)
+   II_T  = BC_T%II  ; JJ_T  = BC_T%JJ  ; KK_T  = BC_T%KK
+   IIG_T = BC_T%IIG ; JJG_T = BC_T%JJG ; KKG_T = BC_T%KKG
+   IF (WC_T%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
+      EWC_T => EXTERNAL_WALL(IW_T)
+      IF (EWC_T%NOM==NM) THEN
+         G_SUM = 0._EB ; G_CNT = 0._EB
+         DO KKO=EWC_T%KKO_MIN,EWC_T%KKO_MAX
+            DO JJO=EWC_T%JJO_MIN,EWC_T%JJO_MAX
+               DO IIO=EWC_T%IIO_MIN,EWC_T%IIO_MAX
+                  G_SUM = G_SUM + GAMMA_P(IIO,JJO,KKO)
+                  G_CNT = G_CNT + 1._EB
+               ENDDO
+            ENDDO
+         ENDDO
+         IF (G_CNT>0._EB) GAMMA_P(II_T,JJ_T,KK_T) = G_SUM/G_CNT
+      ELSE
+         GAMMA_P(II_T,JJ_T,KK_T) = GAMMA_P(IIG_T,JJG_T,KKG_T)
+      ENDIF
+   ELSE
+      GAMMA_P(II_T,JJ_T,KK_T) = GAMMA_P(IIG_T,JJG_T,KKG_T)
+   ENDIF
+ENDDO WALL_GAMMA_LOOP
+
+!$OMP PARALLEL PRIVATE(I,J,K)
+!$OMP DO SCHEDULE(STATIC)
+DO K=1,KBAR
+   DO J=1,JBAR
+      DO I=0,IBAR
+         DFX_P(I,J,K) = 0.5_EB*(GAMMA_P(I+1,J,K)+GAMMA_P(I,J,K))*(PHI_CUR(I+1,J,K)-PHI_CUR(I,J,K))*RDXN(I)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END DO NOWAIT
+!$OMP DO SCHEDULE(STATIC)
+DO K=1,KBAR
+   DO J=0,JBAR
+      DO I=1,IBAR
+         DFY_P(I,J,K) = 0.5_EB*(GAMMA_P(I,J+1,K)+GAMMA_P(I,J,K))*(PHI_CUR(I,J+1,K)-PHI_CUR(I,J,K))*RDYN(J)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END DO NOWAIT
+!$OMP DO SCHEDULE(STATIC)
+DO K=0,KBAR
+   DO J=1,JBAR
+      DO I=1,IBAR
+         DFZ_P(I,J,K) = 0.5_EB*(GAMMA_P(I,J,K+1)+GAMMA_P(I,J,K))*(PHI_CUR(I,J,K+1)-PHI_CUR(I,J,K))*RDZN(K)
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END DO NOWAIT
+!$OMP END PARALLEL
+
+WALL_DIFF_LOOP: DO IW_T=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
+   WC_T => WALL(IW_T)
+   IF (WC_T%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC_T%BOUNDARY_TYPE==OPEN_BOUNDARY .OR. &
+       WC_T%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE WALL_DIFF_LOOP
+   BC_T  => BOUNDARY_COORD(WC_T%BC_INDEX)
+   IIG_T = BC_T%IIG ; JJG_T = BC_T%JJG ; KKG_T = BC_T%KKG
+   SELECT CASE(BC_T%IOR)
+      CASE( 1); DFX_P(IIG_T-1,JJG_T,KKG_T) = 0._EB
+      CASE(-1); DFX_P(IIG_T,JJG_T,KKG_T)   = 0._EB
+      CASE( 2); DFY_P(IIG_T,JJG_T-1,KKG_T) = 0._EB
+      CASE(-2); DFY_P(IIG_T,JJG_T,KKG_T)   = 0._EB
+      CASE( 3); DFZ_P(IIG_T,JJG_T,KKG_T-1) = 0._EB
+      CASE(-3); DFZ_P(IIG_T,JJG_T,KKG_T)   = 0._EB
+   END SELECT
+ENDDO WALL_DIFF_LOOP
+
+!$OMP PARALLEL DO SCHEDULE(STATIC) PRIVATE(I,J,K)
+DO K=1,KBAR
+   DO J=1,JBAR
+      DO I=1,IBAR
+         IF (CELL(CELL_INDEX(I,J,K))%SOLID) THEN
+            F_AD_OUT(I,J,K) = 0._EB
+         ELSE
+            F_AD_OUT(I,J,K) = -( (FX_P(I,J,K)*UU(I,J,K)*R(I) - FX_P(I-1,J,K)*UU(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                               + (FY_P(I,J,K)*VV(I,J,K)      - FY_P(I,J-1,K)*VV(I,J-1,K)       )*RDY(J)        &
+                               + (FZ_P(I,J,K)*WW(I,J,K)      - FZ_P(I,J,K-1)*WW(I,J,K-1)       )*RDZ(K) )      &
+                            +  ( (DFX_P(I,J,K)*R(I) - DFX_P(I-1,J,K)*R(I-1))*RDX(I)*RRN(I) &
+                               + (DFY_P(I,J,K)      - DFY_P(I,J-1,K)       )*RDY(J)        &
+                               + (DFZ_P(I,J,K)      - DFZ_P(I,J,K-1)       )*RDZ(K) )
+         ENDIF
+      ENDDO
+   ENDDO
+ENDDO
+!$OMP END PARALLEL DO
+
+END SUBROUTINE COMPUTE_PANS_TRANSPORT
+
+END SUBROUTINE ADVANCE_PANS_SCALARS
 
 
 SUBROUTINE WALL_MODEL(SLIP_FACTOR,U_TAU,Y_PLUS,NU,S,Y_EXTERNAL_POINT,U_EXTERNAL_POINT,&

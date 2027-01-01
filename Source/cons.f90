@@ -40,6 +40,7 @@ INTEGER, PARAMETER :: DEARDORFF=3                !< Flag for TURB_MODEL: Deardor
 INTEGER, PARAMETER :: VREMAN=4                   !< Flag for TURB_MODEL: Vreman turbulence model
 INTEGER, PARAMETER :: WALE=5                     !< Flag for TURB_MODEL: Wall-Adapting Local Eddy viscosity turbulence model
 INTEGER, PARAMETER :: CONSTANT_EDDY_VISCOSITY=6  !< Flag for NEAR_WALL_TURB_MODEL: specified near wall eddy viscosity
+INTEGER, PARAMETER :: PANS=7                     !< Flag for TURB_MODEL: Partially-Averaged Navier-Stokes (k_u - eps_u)
 
 INTEGER, PARAMETER :: MEAN_LES_FILTER=1          !< Flag for LES_FILTER_WIDTH_TYPE: geometric mean filter width
 INTEGER, PARAMETER :: MAX_LES_FILTER=2           !< Flag for LES_FILTER_WIDTH_TYPE: take max of DX,DY,DZ
@@ -331,6 +332,16 @@ REAL(EB) :: C_SMAGORINSKY=0.2_EB               !< Coefficient in turbulence mode
 REAL(EB) :: C_DEARDORFF=0.1_EB                 !< Coefficient in turbulence model
 REAL(EB) :: C_VREMAN=0.07_EB                   !< Coefficient in turbulence model
 REAL(EB) :: C_WALE=0.60_EB                     !< Coefficient in turbulence model
+REAL(EB), PARAMETER :: C_PANS_MU=0.09_EB       !< Standard Launder-Spalding eddy-viscosity coefficient C_mu
+REAL(EB), PARAMETER :: C_PANS_MU_34=0.16431676725154983_EB !< Precomputed C_PANS_MU**0.75 for wall equilibrium
+REAL(EB), PARAMETER :: C_PANS_EPS1=1.44_EB     !< Standard k-epsilon production coefficient C_eps1
+REAL(EB), PARAMETER :: C_PANS_EPS2=1.92_EB     !< Standard k-epsilon destruction coefficient C_eps2
+REAL(EB), PARAMETER :: SIGMA_PANS_K=1.0_EB     !< Parent RANS turbulent Prandtl number for k
+REAL(EB), PARAMETER :: SIGMA_PANS_EPS=1.3_EB   !< Parent RANS turbulent Prandtl number for epsilon
+REAL(EB) :: PANS_F_K=0.5_EB                    !< PANS unresolved-to-total kinetic energy ratio f_k
+REAL(EB) :: PANS_F_EPS=1.0_EB                  !< PANS unresolved-to-total dissipation ratio f_eps
+REAL(EB) :: PANS_K_INIT=1.E-4_EB               !< Ambient/initial PANS unresolved kinetic energy (m2/s2)
+REAL(EB) :: PANS_EPS_INIT=1.E-4_EB             !< Ambient/initial PANS unresolved dissipation rate (m2/s3)
 REAL(EB) :: CEILING_JET_RI_CRIT=0.25_EB        !< Critical gradient Richardson number for ceiling-jet stratification
 REAL(EB) :: CEILING_JET_ROUGHNESS=0.02_EB      !< Effective hot ceiling-jet roughness length scale (m) at IOR=-3
 REAL(EB) :: LAPSE_RATE                         !< Temperature change with height (K/m)

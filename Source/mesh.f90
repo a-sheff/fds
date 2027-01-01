@@ -27,6 +27,13 @@ TYPE MESH_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: H       !< \f$ \tilde{p}_{ijk}/\rho_{ijk} + |\mathbf{u}|^2_{ijk}/2 \f$
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: HS      !< H estimated at next time step
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: KRES    !< Resolved kinetic energy, \f$ |\mathbf{u}|^2_{ijk}/2 \f$
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: K_U     !< PANS unresolved kinetic energy, \f$ k_{u,ijk}^n \f$ (m2/s2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: K_US    !< PANS predicted unresolved kinetic energy, \f$ k_{u,ijk}^* \f$ (m2/s2)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: EPS_U   !< PANS unresolved dissipation rate, \f$ \varepsilon_{u,ijk}^n \f$ (m2/s3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: EPS_US  !< PANS predicted unresolved dissipation rate, \f$ \varepsilon_{u,ijk}^* \f$
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: PANS_LK    !< PANS predictor implicit k_u sink rate (1/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: PANS_LE    !< PANS predictor implicit eps_u sink rate (1/s)
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: PANS_RHO_N !< Saved density at time level n for PANS MPRK22 corrector (kg/m3)
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: FVX     !< Momentum equation flux terms, \f$ F_{{\rm A},x,ijk}+F_{{\rm B},x,ijk} \f$
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: FVY     !< Momentum equation flux terms, \f$ F_{{\rm A},y,ijk}+F_{{\rm B},y,ijk} \f$
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: FVZ     !< Momentum equation flux terms, \f$ F_{{\rm A},z,ijk}+F_{{\rm B},z,ijk} \f$
@@ -385,7 +392,8 @@ USE MESH_VARIABLES
 IMPLICIT NONE (TYPE,EXTERNAL)
 
 REAL(EB), POINTER, DIMENSION(:,:,:) :: &
-   U,V,W,US,VS,WS,DDDT,D,DS,H,HS,KRES,FVX,FVY,FVZ,FVX_B,FVY_B,FVZ_B,FVX_D,FVY_D,FVZ_D,RHO,RHOS, &
+   U,V,W,US,VS,WS,DDDT,D,DS,H,HS,KRES,K_U,K_US,EPS_U,EPS_US,PANS_LK,PANS_LE,PANS_RHO_N, &
+   FVX,FVY,FVZ,FVX_B,FVY_B,FVZ_B,FVX_D,FVY_D,FVZ_D,RHO,RHOS, &
    MU,MU_DNS,TMP,Q,KAPPA_GAS,CHI_R,QR,QR_W,RADIATION_EMISSION,RADIATION_ABSORPTION,UII,RSUM,D_SOURCE, &
    CSD2,MTR,MSR,WEM,MIX_TIME,CHEM_SUBIT,STRAIN_RATE,D_Z_MAX,PP_RESIDUAL,LES_FILTER_WIDTH
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: ZZ,ZZS,REAC_SOURCE_TERM,DEL_RHO_D_DEL_Z,FX,FY,FZ, &
@@ -541,6 +549,13 @@ DS=>M%DS
 H=>M%H
 HS=>M%HS
 KRES=>M%KRES
+K_U=>M%K_U
+K_US=>M%K_US
+EPS_U=>M%EPS_U
+EPS_US=>M%EPS_US
+PANS_LK=>M%PANS_LK
+PANS_LE=>M%PANS_LE
+PANS_RHO_N=>M%PANS_RHO_N
 FVX=>M%FVX
 FVY=>M%FVY
 FVZ=>M%FVZ
