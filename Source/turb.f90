@@ -1161,16 +1161,17 @@ END SUBROUTINE WALE_VISCOSITY
 !> \param N2 Stable Brunt-Vaisala buoyancy frequency squared max(0, -(g/rho)*drho/dz) (1/s2)
 !> \param DELTA Local LES filter width (m)
 !> \param RI_CRIT Critical gradient Richardson number (default 0.25)
+!> \param Z_CEIL Vertical distance from cell center to nearest overhead solid ceiling face (m)
 
-SUBROUTINE CEILING_JET_EDDY_VISCOSITY(NU_CJ,W_C,DWDZ,S_V,N2,DELTA,RI_CRIT)
+SUBROUTINE CEILING_JET_EDDY_VISCOSITY(NU_CJ,W_C,DWDZ,S_V,N2,DELTA,RI_CRIT,Z_CEIL)
 
 REAL(EB), INTENT(OUT) :: NU_CJ
-REAL(EB), INTENT(IN)  :: W_C,DWDZ,S_V,N2,DELTA,RI_CRIT
+REAL(EB), INTENT(IN)  :: W_C,DWDZ,S_V,N2,DELTA,RI_CRIT,Z_CEIL
 
 REAL(EB), PARAMETER :: L_MIX_CJ=0.18_EB, EPS_S=1.E-6_EB
-REAL(EB) :: W_SHEAR,W_STRAT,RI_G,F_RI,W_VERT_RATE
+REAL(EB) :: W_SHEAR,W_STRAT,RI_G,F_RI,W_VERT_RATE,L_EFF_CJ,F_DEPTH
 
-IF (N2 <= TWENTY_EPSILON_EB .OR. S_V <= TWENTY_EPSILON_EB) THEN
+IF (N2 <= TWENTY_EPSILON_EB .OR. S_V <= TWENTY_EPSILON_EB .OR. Z_CEIL <= TWENTY_EPSILON_EB) THEN
    NU_CJ = 0._EB
    RETURN
 ENDIF
@@ -1189,9 +1190,12 @@ W_STRAT = N2 / (N2 + 0.1_EB)
 RI_G = N2 / (S_V*S_V + EPS_S)
 F_RI = 1._EB / (1._EB + RI_G / MAX(0.05_EB, RI_CRIT))
 
-! Grid-independent physical ceiling-jet shear-layer mixing length (invariant under mesh refinement)
+! Bound mixing length by Prandtl ceiling-wall distance, LES filter width, and physical ceiling-jet depth
 
-NU_CJ = W_SHEAR * W_STRAT * (L_MIX_CJ*L_MIX_CJ) * S_V * F_RI
+L_EFF_CJ = MIN(VON_KARMAN_CONSTANT*Z_CEIL, 2._EB*DELTA, L_MIX_CJ)
+F_DEPTH  = 1._EB / (1._EB + (Z_CEIL / (2.5_EB*L_MIX_CJ))**2)
+
+NU_CJ = W_SHEAR * W_STRAT * F_DEPTH * (L_EFF_CJ*L_EFF_CJ) * S_V * F_RI
 
 END SUBROUTINE CEILING_JET_EDDY_VISCOSITY
 
