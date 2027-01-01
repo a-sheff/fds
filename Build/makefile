@@ -177,17 +177,6 @@ else
   endif
 endif
 
-# Optional parameterized AMReX distributed FFT (PFFT) support (uses libfftw3_omp, zero hardcoded paths)
-AMREX_FFT_DIR ?=
-FFTW_OMP_LIBS ?= -lfftw3_omp -lfftw3 -lfftw3f_omp -lfftw3f
-ifneq (,$(wildcard $(AMREX_FFT_DIR)/lib/libamrex_3d.a))
-  FFLAGS_AMREX_PFFT = -DWITH_AMREX_PFFT
-  LFLAGS_AMREX_PFFT = $(AMREX_FFT_DIR)/lib/libamrex_3d.a $(if $(FFTW_LIB_DIR),-L$(FFTW_LIB_DIR),) $(FFTW_OMP_LIBS) -lstdc++
-else
-  FFLAGS_AMREX_PFFT =
-  LFLAGS_AMREX_PFFT =
-endif
-
 ifdef MKLROOT # This assumes the MKL library is available.
 #Set MKLLIBDIR
 MKL_DIR_UNIX  := $(subst \,/,$(MKLROOT))
@@ -239,7 +228,7 @@ endif # MKLROOT test
 ifdef SUNDIALS_HOME # This assumes the SUNDIALS library is available.
    FFLAGS_SUNDIALS = -DWITH_SUNDIALS ${SUNDIALS_INFO} -I"${SUNDIALS_HOME}/fortran"
    FFLAGS_SUNDIALS_WIN = -DWITH_SUNDIALS ${SUNDIALS_INFO} /I"${SUNDIALS_HOME}\fortran"
-   LFLAGS_SUNDIALS = ${SUNDIALS_HOME}/lib/libsundials_fcvode_mod.a ${SUNDIALS_HOME}/lib/libsundials_fnvecserial_mod.a ${SUNDIALS_HOME}/lib/libsundials_cvode.a ${SUNDIALS_HOME}/lib/libsundials_fcore_mod.a ${SUNDIALS_HOME}/lib/libsundials_core.a
+   LFLAGS_SUNDIALS = "${SUNDIALS_HOME}/lib/libsundials_fcvode_mod.a" "${SUNDIALS_HOME}/lib/libsundials_fnvecserial_mod.a" "${SUNDIALS_HOME}/lib/libsundials_cvode.a" "${SUNDIALS_HOME}/lib/libsundials_fcore_mod.a" "${SUNDIALS_HOME}/lib/libsundials_core.a"
    LFLAGS_SUNDIALS_WIN = ${SUNDIALS_HOME}\lib\sundials_fcvode_mod_static.lib ${SUNDIALS_HOME}\lib\sundials_fnvecserial_mod_static.lib ${SUNDIALS_HOME}\lib\sundials_cvode_static.lib ${SUNDIALS_HOME}\lib\sundials_fcore_mod.lib ${SUNDIALS_HOME}\lib\sundials_core_static.lib /link  /NODEFAULTLIB:MSVCRTD /NODEFAULTLIB:libcmtd.lib
 endif
 
@@ -251,7 +240,13 @@ ifdef HYPRE_HOME # This assumes the HYPRE library is available.
 endif
 
 # Optional AMReX distributed FFT (PFFT) solver
-AMREX_FFT_DIR ?= ../../../libs/amrex_fft
+ifeq ($(strip $(AMREX_FFT_DIR)),)
+   ifneq (,$(wildcard ../../../libs/amrex_fft/lib/libamrex_3d.a))
+      AMREX_FFT_DIR = ../../../libs/amrex_fft
+   else ifneq (,$(wildcard ../../../../libs/amrex_fft/lib/libamrex_3d.a))
+      AMREX_FFT_DIR = ../../../../libs/amrex_fft
+   endif
+endif
 ifneq (,$(wildcard $(AMREX_FFT_DIR)/lib/libamrex_3d.a))
    FFLAGS_AMREX_PFFT = -DWITH_AMREX_PFFT
    OBJ_AMREX_PFFT    = pfft_amrex_bridge.o

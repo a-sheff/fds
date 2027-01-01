@@ -157,8 +157,8 @@ static int    g_vcycles         = 1;
 static int    g_amg_sweeps      = 1;
 static int    g_fft_rings       = 1;
 static int    g_fft_sweeps      = 1;
-static int    g_dist_mode       = 2;    /* 0=hybrid V-cycle, 1=additive coarse, 2=fine+seam (auto-coarse if floating) */
-static int    g_dist_seam       = 4;    /* 0=off, 1..4=symmetric L1-hybrid-SGS seam sweeps */
+static int    g_dist_mode       = 1;    /* 0=hybrid V-cycle, 1=additive coarse (1 Allreduce), 2=fine+seam */
+static int    g_dist_seam       = 1;    /* 0=off, 1..4=symmetric L1-hybrid-SGS seam sweeps (1=2 halos/iter) */
 static int    g_dist_neum       = 0;    /* 0=Dirichlet seam FFT (exact A_diag match), 1=Neumann seam FFT */
 static int    g_dist_pcg        = 1;    /* 1=exact linear FP64 PCG when all ranks use FFT-Schwarz (0=FPCG m=4) */
 
