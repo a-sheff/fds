@@ -237,7 +237,7 @@ def plot_benchmark_a_tenability_comparison(
 
 def main() -> int:
     p6_root = Path(
-        "/Users/alexshefferman/Documents/FDS Development/fds_fpe_prototypes/Prototypes_Output/P6_Design_Optimizer"
+        "/Users/alexshefferman/Developer/FDS Development/fds_fpe_prototypes/Prototypes_Output/P6_Design_Optimizer"
     )
     t_all_start = time.perf_counter()
 

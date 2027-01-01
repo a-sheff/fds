@@ -30,7 +30,7 @@ from fds_opt.study import FDSStudyRunner, SimulationResult, StudyManifest
 
 def main() -> int:
     p6_root = Path(
-        "/Users/alexshefferman/Documents/FDS Development/fds_fpe_prototypes/Prototypes_Output/P6_Design_Optimizer"
+        "/Users/alexshefferman/Developer/FDS Development/fds_fpe_prototypes/Prototypes_Output/P6_Design_Optimizer"
     )
     prev_json_path = p6_root / "p6_optimizer_results.json"
     prev_data = json.loads(prev_json_path.read_text(encoding="utf-8"))
