@@ -479,6 +479,8 @@ LOGICAL, ALLOCATABLE, DIMENSION(:) :: RADIATION_COMPLETED  !< Indicates that the
 
 LOGICAL :: RANDOM_ROTATION=.TRUE.                           !< If TRUE, randomly rotate solid angles each full RTE solve
                                                             !< (default, except for 2D and cylindrical cases)
+LOGICAL :: QUASI_RANDOM_ROTATION=.FALSE.                    !< If TRUE, use deterministic 3D Kronecker angle rotation
+INTEGER :: ANGLE_ROTATION_COUNTER=0                         !< Deterministic rotation step counter for QMC rotation
 LOGICAL :: RADIATION_AVERAGE=.FALSE.                        !< Apply filtered sources and matched boundary fluxes
                                                             !< (default with RANDOM_ROTATION)
 CHARACTER(100) :: RADIATION_AVERAGE_OFF_REASON=''           !< Why the running average is off (written to the .out file)
@@ -668,7 +670,8 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: NU_SOOT_OX
 
 ! Agglomeration model
 
-LOGICAL :: AGGLOMERATION = .TRUE.,SOOT_OXIDATION=.FALSE.
+LOGICAL :: AGGLOMERATION = .TRUE.,SOOT_OXIDATION=.FALSE.,MECHANISTIC_SOOT=.FALSE.
+INTEGER :: C2H2_SMIX_INDEX=0,O2_SMIX_INDEX=0,H2_SMIX_INDEX=0,CO_SMIX_INDEX=0,OH_SMIX_INDEX=0,H_SMIX_INDEX=0,SOOT_SMIX_INDEX=0
 INTEGER :: N_AGGLOMERATION_SPECIES=0
 INTEGER, ALLOCATABLE, DIMENSION(:) :: N_PARTICLE_BINS,AGGLOMERATION_SPEC_INDEX,AGGLOMERATION_SMIX_INDEX
 REAL(EB) :: NUCLEATION_SITES=1.E7_EB !1E7 is 10 nucleation sites per cm^3

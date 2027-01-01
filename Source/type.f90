@@ -258,6 +258,12 @@ TYPE BOUNDARY_ONE_D_TYPE
 
    LOGICAL, ALLOCATABLE, DIMENSION(:) :: HT3D_LAYER           !< (1:N_LAYERS) Indicator that layer in 3D
    LOGICAL :: INTERNAL_RADIATION=.FALSE.                      !< Indicator that internal radiation transport done in solid
+   LOGICAL :: HAS_HEAT_SOURCE=.FALSE.                         !< True if any layer carries non-zero HEAT_SOURCE
+   LOGICAL :: HAS_THERMAL_RUNAWAY=.FALSE.                     !< True if any material enables self-heating thermal runaway
+   LOGICAL :: HAS_CONVERSION_KINETICS=.FALSE.                 !< True if any material uses initial-volume n_s kinetics
+   REAL(EB) :: RUNAWAY_FRACTION=0._EB                         !< Thickness-weighted thermal runaway progress in [0,1]
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: RUNAWAY_ALPHA       !< (1:N_CELLS_MAX) Per-node runaway progress [0,1]
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: SHRINK_JAC          !< (1:N_CELLS_MAX) Node shrinkage Jacobian dx/dx0
 
    TYPE(MATL_COMP_TYPE), ALLOCATABLE, DIMENSION(:) :: MATL_COMP !< (1:%N_MATL) Material component
 
@@ -736,6 +742,7 @@ TYPE REACTION_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: NU_MW_O_MW_F_FR !< Finite rate species mol. weight times stoich. coef. over fuel MW
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: THIRD_EFF       !< Third body collision efficiencies
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: THIRD_EFF_READ  !< Holding array for THIRD_EFF
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: THIRD_EFF_SMIX  !< Tracked-species third body efficiencies
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: DELTA_G         !< The DELTA_G(T) array for a reverse reaction pair
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: DELTA_S         !< The DELTA_S(T) array for a reverse reaction pair (entropy)
    INTEGER, ALLOCATABLE, DIMENSION(:) :: N_S_INDEX        !< Primitive species indices for N_S
@@ -796,6 +803,16 @@ TYPE MATERIAL_TYPE
    CHARACTER(LABEL_LENGTH) :: ID                        !< Identifier
    CHARACTER(LABEL_LENGTH) :: RAMP_K_S                  !< Name of RAMP for thermal conductivity of solid
    CHARACTER(LABEL_LENGTH) :: RAMP_C_S                  !< Name of RAMP for specific heat of solid
+   REAL(EB) :: CONDUCTIVITY_ORTHO(3) = -1._EB             !< Directional HT3D conductivities (W/m/K)
+   REAL(EB) :: K_ORTHO_RATIO(3) = 1._EB                   !< Ratios k_x,k_y,k_z / k_base
+   LOGICAL :: ORTHOTROPIC = .FALSE.                       !< True if CONDUCTIVITY_ORTHO is active
+   LOGICAL :: CONVERSION_KINETICS = .FALSE.               !< True to use initial-volume n_s kinetics when shrinking
+   LOGICAL :: THERMAL_RUNAWAY = .FALSE.                   !< True to enable temperature-latched exothermic runaway
+   REAL(EB) :: RUNAWAY_TEMPERATURE = 1.E9_EB              !< Runaway onset temperature (K)
+   REAL(EB) :: RUNAWAY_ENERGY = 0._EB                     !< Total runaway exothermic energy (J/kg)
+   REAL(EB) :: RUNAWAY_DURATION = 10._EB                  !< Runaway release duration (s)
+   REAL(EB) :: RUNAWAY_VENT_FRACTION = 0._EB              !< Fraction of runaway energy diverted to vent gas
+   INTEGER :: RUNAWAY_SPEC_INDEX = 0                      !< Tracked species index for runaway vent gas
    INTEGER :: N_REACTIONS                               !< Number of solid phase reactions
    INTEGER :: PROP_INDEX=-1
    INTEGER :: I_RAMP_K_S=-1                             !< Index of conductivity RAMP
@@ -990,6 +1007,12 @@ TYPE SURFACE_TYPE
    CHARACTER(LABEL_LENGTH), DIMENSION(MAX_LAYERS,MAX_MATERIALS) :: MATL_ID
    CHARACTER(LABEL_LENGTH) :: NODE_ID='null'           !< ID of a duct node
    REAL(EB), DIMENSION(MAX_LAYERS,MAX_MATERIALS) :: MATL_MASS_FRACTION
+   INTEGER :: EXTERNAL_SOLID_SLOT=0 !< Plugin slot index for EXTERNAL_SOLID_LIB
+   CHARACTER(250) :: EXTERNAL_SOLID_LIB='null'    !< Path to external solid-phase plugin shared library
+   CHARACTER(250) :: EXTERNAL_SOLID_CONFIG='null' !< Path to optional external solid-phase plugin config file
+   LOGICAL :: EXTERNAL_SOLID=.FALSE.              !< True if surface delegates solid solve to external plugin
+   LOGICAL :: HAS_THERMAL_RUNAWAY=.FALSE.         !< True if any material on surface has THERMAL_RUNAWAY
+   LOGICAL :: HAS_CONVERSION_KINETICS=.FALSE.     !< True if any material on surface has CONVERSION_KINETICS
    LOGICAL :: BURN_AWAY,ADIABATIC,USER_DEFINED=.TRUE., &
               FREE_SLIP=.FALSE.,NO_SLIP=.FALSE.,SPECIFIED_NORMAL_VELOCITY=.FALSE.,SPECIFIED_TANGENTIAL_VELOCITY=.FALSE., &
               SPECIFIED_NORMAL_GRADIENT=.FALSE.,CONVERT_VOLUME_TO_MASS=.FALSE.,&
