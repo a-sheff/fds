@@ -2115,7 +2115,7 @@ DO N=1,N_INC
       ZZ_OUT = ZZ_OUT/TOTAL_MIXED_MASS_OUT
    ELSE
       ZZ_OUT = ZZ_TMP_0
-      TOTAL_MIXED_MASS_OUT = 0._EB
+      TOTAL_MIXED_MASS_OUT = TOTAL_MIXED_MASS_0
    ENDIF
 
    ZETA_OUT = MAX(0._EB,1._EB-TOTAL_MIXED_MASS_OUT/CELL_MASS)
@@ -2254,7 +2254,8 @@ KINETICS_SELECT: SELECT CASE(KINETICS)
                   ENDIF
                ENDIF
                IF (RN%REVERSE) THEN ! compute equilibrium constant
-                  DZ_F0_LOC(I) = DZ_F0_LOC(I)*EXP(RN%DELTA_G(MIN(I_MAX_TEMP,NINT(TMP_0)))/TMP_0)*MOLPCM3_LOC**RN%C0_EXP
+                  DZ_F0_LOC(I) = DZ_F0_LOC(I)*EXP(RN%DELTA_G(MIN(I_MAX_TEMP,NINT(TMP_0)))/TMP_0)* &
+                                 (P_STP/(R0*TMP_0)*1.E-3_EB)**RN%C0_EXP
                ENDIF
             ENDIF
             DZ_F = DZ_F0_LOC(I)

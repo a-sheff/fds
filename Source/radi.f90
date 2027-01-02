@@ -7390,11 +7390,15 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      IF (IC>0) ALPHA_CC = CUT_CELL(IC)%ALPHA_CC
                   ENDIF
                   BBF = BLACKBODY_FRACTION(WL_LOW(IBND),WL_HIGH(IBND),TMP(I,J,K))
-                  KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
-                  IF (.NOT.LOCAL_RTE_SOURCE_CORRECTION .AND. CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                     VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                     RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                     KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                  IF (RTE_SOURCE_CORRECTION) THEN
+                     KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                     IF (.NOT.LOCAL_RTE_SOURCE_CORRECTION .AND. CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
+                        VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                        RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                        KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     ENDIF
+                  ELSE ! OPTICALLY_THIN
+                     KFST4_GAS(I,J,K) = BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND)
                   ENDIF
                ENDDO
             ENDDO
@@ -7402,7 +7406,7 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
 
       ELSEIF (WSGG_MODEL) THEN WIDE_BAND_MODEL_IF
 
-         IF (.NOT.WSGG_SOOT_COUPLED .AND. ALLOCATED(RMW%ALPHA_CC_F32)) THEN
+         IF (RTE_SOURCE_CORRECTION .AND. .NOT.WSGG_SOOT_COUPLED .AND. ALLOCATED(RMW%ALPHA_CC_F32)) THEN
             GPU_KAPPA_CORR_DONE = APPLE_RADI_WSGG_BAND(NM, IBND, (IBND==1), &
                RTE_SOURCE_CORRECTION .AND. .NOT.LOCAL_RTE_SOURCE_CORRECTION, &
                FOUR_SIGMA, QR_CLIP, RTE_SOURCE_CORRECTION_FACTOR, RMW%ALPHA_CC_F32, &
@@ -7442,11 +7446,15 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                         KAPPA_SOOT_LOC = KAPPA_SOOT_LOC * (C_SOOT_WSGG(IBND) / C_SOOT_NORM)
                      ENDIF
                      KAPPA_GAS(I,J,K) = KAPPA_WSGG_5(IBND) + KAPPA_SOOT_LOC
-                     KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
-                     IF (.NOT.LOCAL_RTE_SOURCE_CORRECTION .AND. CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                        VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                        RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                        KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     IF (RTE_SOURCE_CORRECTION) THEN
+                        KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                        IF (.NOT.LOCAL_RTE_SOURCE_CORRECTION .AND. CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
+                           VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                           RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                           KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                        ENDIF
+                     ELSE ! OPTICALLY_THIN
+                        KFST4_GAS(I,J,K) = BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND)
                      ENDIF
                   ENDDO
                ENDDO
@@ -7492,11 +7500,15 @@ BAND_LOOP: DO IBND = 1,NUMBER_SPECTRAL_BANDS
                      FV_SOOT_LOC = RHO(I,J,K)*SOOT_MASS_FRACTION/MAX(SPECIES(SOOT_INDEX)%DENSITY_SOLID,1._EB)
                   ENDIF
                   KAPPA_GAS(I,J,K) = KAPPA_FSK(X_H2O,X_CO2,X_CO_LOC,X_FUEL_LOC,FV_SOOT_LOC,MOL_RAT,TOTAL_P,TMP(I,J,K),IBND)
-                  KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
-                  IF (.NOT.LOCAL_RTE_SOURCE_CORRECTION .AND. CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
-                     VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
-                     RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
-                     KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                  IF (RTE_SOURCE_CORRECTION) THEN
+                     KFST4_GAS(I,J,K) = BBF*KAPPA_GAS(I,J,K)*FOUR_SIGMA*TMP(I,J,K)**4
+                     IF (.NOT.LOCAL_RTE_SOURCE_CORRECTION .AND. CHI_R(I,J,K)*Q(I,J,K)>QR_CLIP) THEN
+                        VOL = RC(I)*DX(I)*DY(J)*DZ(K)*ALPHA_CC
+                        RAD_Q_SUM = RAD_Q_SUM + (BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND))*VOL
+                        KFST4_SUM = KFST4_SUM + KFST4_GAS(I,J,K)*VOL
+                     ENDIF
+                  ELSE ! OPTICALLY_THIN
+                     KFST4_GAS(I,J,K) = BBF*CHI_R(I,J,K)*Q(I,J,K) + KAPPA_GAS(I,J,K)*UIID(I,J,K,IBND)
                   ENDIF
                ENDDO
             ENDDO
