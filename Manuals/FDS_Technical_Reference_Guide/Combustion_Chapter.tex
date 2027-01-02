@@ -101,8 +101,8 @@ y_\mathrm{CO} = \frac{\mbox{mass CO in Products}}{\mbox{mass of Fuel reacted}}
 \end{equation}
 In this reaction system, Air (Background) is lumped species 1, Fuel is lumped species 2, and Products is lumped species 3. To find the stoichiometric coefficients of CO and soot within the products lumped species, FDS uses
 \begin{align}\label{eq:yields}
-\nu_{2}\upsilon_{\mathrm{CO},2}&=-\nu_{1}\frac{W_1}{W_{\mathrm{CO}}}y_{\mathrm{CO}} \\
-\nu_{2}\upsilon_{\mathrm{S},2}&=-\nu_{1}\frac{W_1}{W_{\mathrm{S}}}y_{\mathrm{S}}
+\nu_{3}\upsilon_{\mathrm{CO},3}&=\nu_{2}\frac{W_2}{W_{\mathrm{CO}}}y_{\mathrm{CO}} \\
+\nu_{3}\upsilon_{\mathrm{S},3}&=\nu_{2}\frac{W_2}{W_{\mathrm{S}}}y_{\mathrm{S}}
 \end{align}
 The remaining coefficients come from an atom balance.
 
@@ -388,8 +388,8 @@ k_{\mathrm{low},i} = A_{\mathrm{low},i}\;T^{n_{\mathrm{low},i}}\;\mathrm{e}^{-E_
 And, $F_i$ is the fall-off blending factor:
 \begin{equation}\label{eq:falloff_Fi}
 \begin{aligned}
-F_i &= 1, \ \text{for Lindermann fall-off reaction} \\
-    &= \exp\left( {\left\{1+ {\left[\frac{\log[P_{r,i}] + c}{n-d(\log[P_{r,i}] + c)} \right]}^2 \right\}^{-1} {\log[F_{\mathrm{cent}}] }} \right) , \ \text{for Troe fall-off reaction} \\
+F_i &= 1, \ \text{for Lindemann fall-off reaction} \\
+    &= 10^{\left( {\left\{1+ {\left[\frac{\log_{10}[P_{i}] + c}{n-d(\log_{10}[P_{i}] + c)} \right]}^2 \right\}^{-1} {\log_{10}[F_{\mathrm{cent}}] }} \right)} , \ \text{for Troe fall-off reaction} \\
 \end{aligned}
 \end{equation}
 Where, 

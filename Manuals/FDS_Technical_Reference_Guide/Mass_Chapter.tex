@@ -47,7 +47,7 @@ $\Gamma$ is the lapse rate (e.g., $\Gamma = -\SI{0.0098}{K/m}$ is the {\em adiab
 In this case $\bp_0$ and $\rho_0$ are derived from Eqs.~(\ref{pstrat}) and (\ref{state}), respectively.
 It can then be shown that for $\Gamma \ne 0$ the pressure stratification becomes
 \be
-   \bp_0(z) = p_\infty  \left( \frac{T_0(z)}{T_\infty} \right)^{\overline{W}g/\R \Gamma}
+   \bp_0(z) = p_\infty  \left( \frac{T_0(z)}{T_\infty} \right)^{-\overline{W}g/(\R \Gamma)}
    \label{pstrat2}
 \ee
 
@@ -88,7 +88,7 @@ Note that the $\pm\ha$ suffixes indicates a face value for a particular cell $i$
 Consider face $i+\frac{1}{2}$ between cells $i$ and $i+1$ and let $\phi$ denote a general scalar variable, like $\rho Z_\alpha$.  The local (loc) and upstream (up) data variations are
 \begin{align}
 \delta \phi_{\rm loc} &= \phi_{i+1}-\phi_i \\
-\delta \phi_{\rm up}  &= \left\{ \begin{array}{ll} \phi_i-\phi_{i-1} & \mbox{if} \quad u_i>0 \\ \phi_{i+2}-\phi_{i+1} & \mbox{if} \quad u_i<0 \end{array} \right.
+\delta \phi_{\rm up}  &= \left\{ \begin{array}{ll} \phi_i-\phi_{i-1} & \mbox{if} \quad u_{i+1/2}>0 \\ \phi_{i+2}-\phi_{i+1} & \mbox{if} \quad u_{i+1/2}<0 \end{array} \right.
 \end{align}
 The limiter function $B(r)$ depends on the upstream-to-local data ratio, $r=\delta \phi_{\rm up}/\delta \phi_{\rm loc}$. In FDS, options for the limiter function include \cite{Toro}:
 \begin{table}[H]
@@ -106,20 +106,20 @@ CHARM \cite{Zhou:1995} (LES and DNS default)    & $s(3s+1)/(s+1)^2$; $s=1/r$    
 \noindent For the Central Difference, Godunov, and Superbee limiters, the scalar face value is found from
 \begin{equation}
 \label{eqn_flux_limiter}
-\overline{\phi}^{\rm FL}_{i+1/2} = \left\{ \begin{array}{lcll} \phi_i &+& B(r) \,\frac{1}{2} \,\delta \phi_{\rm loc} & \mbox{if} \quad u_i>0 \vspace{0.2 cm}\\
-\phi_{i+1} &-& B(r) \,\frac{1}{2} \,\delta \phi_{\rm loc} & \mbox{if} \quad u_i<0 \end{array} \right.
+\overline{\phi}^{\rm FL}_{i+1/2} = \left\{ \begin{array}{lcll} \phi_i &+& B(r) \,\frac{1}{2} \,\delta \phi_{\rm loc} & \mbox{if} \quad u_{i+1/2}>0 \vspace{0.2 cm}\\
+\phi_{i+1} &-& B(r) \,\frac{1}{2} \,\delta \phi_{\rm loc} & \mbox{if} \quad u_{i+1/2}<0 \end{array} \right.
 \end{equation}
 For CHARM, the face value is given by~\cite{Kempf:2003}
 \begin{equation}
 \label{eqn_charm_limiter}
-\overline{\phi}^{\rm FL}_{i+1/2} = \left\{ \begin{array}{lcll} \phi_i &+& B(r) \,\frac{1}{2} \,\delta \phi_{\rm up} & \mbox{if} \quad u_i>0 \vspace{0.2 cm}\\
-\phi_{i+1} &-& B(r) \,\frac{1}{2} \,\delta \phi_{\rm up} & \mbox{if} \quad u_i<0 \end{array} \right.
+\overline{\phi}^{\rm FL}_{i+1/2} = \left\{ \begin{array}{lcll} \phi_i &+& B(r) \,\frac{1}{2} \,\delta \phi_{\rm up} & \mbox{if} \quad u_{i+1/2}>0 \vspace{0.2 cm}\\
+\phi_{i+1} &-& B(r) \,\frac{1}{2} \,\delta \phi_{\rm up} & \mbox{if} \quad u_{i+1/2}<0 \end{array} \right.
 \end{equation}
 
 
 \subsubsection{Notes on Implementation}
 
-In practice, we set $r=0$ initially and only compute $r$ if the denominator is not zero.  Note that for $\delta \phi_{loc}=0$, it does not matter which limiter is used: all the limiters yield the same scalar face value.  For CHARM, we set both $r=0$ and $B=0$ initially and only compute $B$ if $r>0$ (this requires data variations to have the same sign). Otherwise, CHARM reduces to Godunov's scheme.
+In practice, we set $r=0$ initially and only compute $r$ if the denominator is not zero.  Note that for $\delta \phi_{loc}=0$, it does not matter which limiter is used: all the limiters yield the same scalar face value.  For CHARM, we set both $s=0$ and $B=0$ initially, compute $s=1/r=\delta\phi_{\rm loc}/\delta\phi_{\rm up}$ only when $|\delta\phi_{\rm up}|>20\epsilon$, and only compute $B$ if $s>0$ (this requires data variations to have the same sign). Otherwise, CHARM reduces to Godunov's scheme.
 
 The Central Difference and Godunov limiters are included for completeness, debugging, and educational purposes.  These schemes have little utility for typical FDS applications.
 
@@ -377,15 +377,15 @@ The differencing of the convection terms, $\mathbf{u} \cdot\nabla (\rho h_s)$ an
 \subsection{Computing the Temperature}
 
 The mean cell gas temperature, $T$, is derived from the density and species mass fractions via the equation of state:
-\be T_{ijk} = \frac{\bp_m}{\rho_{ijk} \R\, \sum_{\alpha=0}^{N_s} (Z_{\alpha,ijk}/W_\alpha)}\ee
+\be T_{ijk} = \frac{\bp_m}{\rho_{ijk} \R\, \sum_{\alpha=1}^{N_s} (Z_{\alpha,ijk}/W_\alpha)}\ee
 
 \subsection{Sensible Enthalpy}
 
 The sensible enthalpy of the gas is a mass-weighted average of the enthalpies of the lumped species (denoted by $\alpha$), which are in turn a mass-weighted average of the enthalpies of the individual gas species (denoted by $n$):
 \be
-  h_{\rm s} = \sum_\alpha Z_\alpha \, h_{\rm s,\alpha} \quad;\quad  h_{\rm s,\alpha}=\sum_n Y_n \, h_{{\rm s},n}  \quad; \quad h_{{\rm s},n}(T)=\int_{T_0}^T c_{p,n}(T') \, \mbox{d}T'
+  h_{\rm s} = \sum_\alpha Z_\alpha \, h_{\rm s,\alpha} \quad;\quad  h_{\rm s,\alpha}=\sum_n Y_{n,\alpha} \, h_{{\rm s},n}  \quad; \quad h_{{\rm s},n}(T)=\int_{T_{\rm ref}}^T c_{p,n}(T') \, \mbox{d}T'
 \ee
-The values of $h_{{\rm s},n}$ and $c_{p,n}$ for the individual gas species are obtained by table lookup from NASA polynomials~\cite{NASA_TP_211556} or the NIST-JANAF tables~\cite{NIST_JANAF}. The values are taken to the nearest degree Kelvin.
+The values of $h_{{\rm s},n}$ and $c_{p,n}$ for the individual gas species are obtained from tabulated NASA polynomials~\cite{NASA_TP_211556} or NIST-JANAF tables~\cite{NIST_JANAF} at 1~K resolution and evaluated by linear interpolation in temperature ($T_{\rm ref} = 298.15\text{ K}$ for variable specific heat, or $0\text{ K}$ for constant specific heat ratio).
 
 \subsection{Computing the Background Pressure Rise}
 

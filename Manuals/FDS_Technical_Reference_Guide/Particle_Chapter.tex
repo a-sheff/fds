@@ -45,7 +45,7 @@ where $\mu(T)$ is the dynamic viscosity of air at temperature $T$~\cite{Crowe:1}
 \end{align}
 For thin disk shaped particles, the following correlation was derived from data presented in Hoerner~\cite{Hoerner:1965}:
 \be
-    C_{\d} = \frac{20.37}{\RE_D}+\frac{1.17}{1+1/\RE_D},
+    C_{\rm d} = \frac{20.37}{\RE_D}+\frac{1.17}{1+1/\RE_D},
 \ee
 where the particle diameter, $D$, for square Cartesian particles is taken as the hydraulic diameter, $A_{\rm p,c}^{1/2}$.
 
@@ -250,7 +250,7 @@ where $n$ represents the sub-time step in the integration of the droplet mass an
 
 In practice, the filtered mass and energy source term contributions to the velocity divergence constraint are collected in a single term denoted \ct{D\_SOURCE} within the code,
 \begin{equation}
-D_{\unit{\tiny SOURCE}} = \frac{1}{\rho} \sum_\alpha \frac{\overline{W}}{W_\alpha} \, \dot{m}_{{\rm b},\alpha}^{\ppp} + \frac{1}{\rho c_p T} \left( \dot{q}_{\rm b}^{\ppp} - \sum_\alpha \dot{m}_{{\rm b},\alpha}^{\ppp} \, \int_{T_{\rm b}}^T c_{p,\alpha} \d T'  \right)
+D_{\unit{\tiny SOURCE}} = \frac{1}{\rho} \sum_\alpha \frac{\overline{W}}{W_\alpha} \, \dot{m}_{{\rm b},\alpha}^{\ppp} + \frac{1}{\rho c_p T} \left( \dot{q}_{\rm b}^{\ppp} - \sum_\alpha \dot{m}_{{\rm b},\alpha}^{\ppp} \, \int_{T_{\rm p}}^T c_{p,\alpha} \d T'  \right)
 \label{eq:D_SOURCE_vap}
 \end{equation}
 which is embedded in Eq.~(\ref{eqn_fdsD1}).
@@ -337,7 +337,7 @@ The force vector $\bof_{\rm b}$ in Eq.~(\ref{momentum}) represents the momentum 
 
 For the special case of screens, gratings, and similar thin porous materials the permeability and inertial constants have been experimentally correlated to screen porosity.  $K$ and $Y$ are functions of the screen porosity (free area/total area), $\phi$:\cite{Bartzanas:1}:
 \be
-   K = 3.44 \times 10^{-9} \; \phi^{1.6} \; \; \hbox{m}^2 \quad ; \quad Y = 0.043 \, \phi^{2.13}
+   K = 3.44 \times 10^{-9} \; \phi^{1.6} \; \; \hbox{m}^2 \quad ; \quad Y = 0.043 \, \phi^{-2.13}
 \ee
 For a screen the force vector must account for the actual screen thickness, $l$, being less than that of the grid cell:
 \be

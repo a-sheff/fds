@@ -72,7 +72,7 @@ This is the default mode of FDS. For optically thin flames, however, where the y
              & \multicolumn{1}{@{\hspace{-.2in} 2.63}c@{}}{ }
              & \multicolumn{1}{@{\hspace{-.2in} 2.94}c@{}}{ }
              & \multicolumn{1}{@{\hspace{-.2in} 4.17}c@{}}{ }
-             & \multicolumn{1}{@{\hspace{-.2in} 4.70}c@{}}{ }
+             & \multicolumn{1}{@{\hspace{-.2in} 4.60}c@{}}{ }
              & \multicolumn{1}{@{\hspace{-.2in} 10.0}c@{200}}{ } \\
 \end{tabular}
 \end{center}
@@ -745,7 +745,7 @@ When rotation is enabled, the discrete angular integration coefficients (e.g., $
 
 \end{tikzpicture}
 
-\caption[Finite volume method angular discretization]{Finite volume method angular discretization with the default 100 discrete directions (which turned out to be 104). The angular discretization consists of 8 divisions in the polar angle $\theta$, with the corresponding number of divisions in the azimuthal angle $\phi$ given by [4, 12, 16, 20, 20, 16, 12, 4]. Top left: default angular discretization without rotation. Top right: $45^\circ$ clockwise rotation of the azimuthal ($y'$) and axial ($z'$) coordinate axes in the $YZ$ plane, relative to which the angular discretization is performed. Bottom left: $125^\circ$ clockwise rotation. Bottom right: $225^\circ$ clockwise rotation.}
+\caption[Finite volume method angular discretization]{Finite volume method angular discretization with the default 100 discrete directions (which turned out to be 104). The angular discretization consists of 8 divisions in the polar angle $\theta$, with the corresponding number of divisions in the azimuthal angle $\phi$ given by [4, 12, 16, 20, 20, 16, 12, 4]. Top left: default angular discretization without rotation. Top right: $45^\circ$ clockwise rotation of the azimuthal ($y'$) and axial ($z'$) coordinate axes in the $YZ$ plane, relative to which the angular discretization is performed. Bottom left: $135^\circ$ clockwise rotation. Bottom right: $225^\circ$ clockwise rotation.}
 \label{fig:FVMAngularRotation}
 \end{figure}
 
@@ -772,9 +772,9 @@ D_f^l & = \int_{\Omega^l}(\bs \cdot \bn_f) \d \Omega \\
 & = \int_{\dph}\int_{\dth} [\cos\phi\sin\theta \, \hat{x}_f + \sin\phi\sin\theta \, \hat{y}_f + \cos\theta \, \hat{z}_f] \sin\theta \; \d \theta \d\phi \notag \\
 & = D_x^l \, \hat{x}_f + D_y^l \, \hat{y}_f + D_z^l \, \hat{z}_f, \notag
 \end{align}
-with $D_x^l$, $D_y^l$, and $D_z^l$ defined as above and ($\hat{x}_f,\hat{y}_f,\hat{z}_f$) is the unit normal vector of the relevant face. If $D_f^l>0$ the faces are upwind for a given angular direction, $D_{fu}^l$, and downwind otherwise, $D_{fd}^l$. Equation~\ref{RTEdiscrete4} can then be rewritten as
+with $D_x^l$, $D_y^l$, and $D_z^l$ defined as above and ($\hat{x}_f,\hat{y}_f,\hat{z}_f$) is the \emph{inward} unit normal vector of the relevant face (note Eq.~(\ref{RTEdiscrete3}) uses the outward normal). If $D_f^l>0$ the faces are upwind for a given angular direction, $D_{fu}^l$, and downwind otherwise, $D_{fd}^l$ ($D_{fd}^l<0$). Equation~\ref{RTEdiscrete4} can then be rewritten as
 \be
-   \sum_{fd} A_{fd} \; I_{ijk}^l \; D_{fd}^l = \kappa_{ijk}\,I_{{\rm b},ijk} V_{ijk} \,\delta \Omega^l
+   \sum_{fd} A_{fd} \; I_{ijk}^l \; |D_{fd}^l| - \sum_{fu} A_{fu} \; I_{fu}^l \; D_{fu}^l = \kappa_{ijk}\,I_{{\rm b},ijk} V_{ijk} \,\delta \Omega^l
    - \kappa_{ijk}\,I_{ijk}^l\,V_{ijk} \,\delta \Omega^l.
 \ee
 In this case the upwind cut-face intensities, $I_{nu}^l$, come from the upwind value for gasphase cut-faces (as with the Cartesian solution) and from the boundary conditions for in-boundary cut-faces.  The downwind cut-face intensities, $I_{nd}^l$, use the cell value, $I_{ijk}^l$.
@@ -785,9 +785,9 @@ Adopting the previous notation, the equation for intensity becomes
 \ee
 where
 \begin{align}
-  a_{ijk}^l & = \sum_{nd} A_{nd} [D_x^l \, \hat{x}_{nd} + D_y^l \, \hat{y}_{nd} + D_z^l \, \hat{z}_{nd}] +
+  a_{ijk}^l & = \sum_{nd} A_{nd} \left|D_x^l \, \hat{x}_{nd} + D_y^l \, \hat{y}_{nd} + D_z^l \, \hat{z}_{nd}\right| +
   \kappa_{ijk} \; V_{ijk} \delta\Omega^l \\
-  a_{nu}^l & = A_{nu} [D_x^l \, \hat{x}_{nu} + D_y^l \, \hat{y}_{nu} + D_z^l \, \hat{z}_{nu}] \\
+  a_{nu}^l & = A_{nu} \left|D_x^l \, \hat{x}_{nu} + D_y^l \, \hat{y}_{nu} + D_z^l \, \hat{z}_{nu}\right| \\
   b_{ijk}^l & = \kappa_{ijk} \; I_{{\rm b},ijk} \; V_{ijk} \; \delta\Omega^l
 \end{align}
 
@@ -795,7 +795,7 @@ where
 
 The boundary condition for the radiation intensity leaving a gray diffuse wall is given as
 \be I_{\rm w}(\bs) = \frac{\epsilon \, \sigma \, T_{\rm w}^4}{\pi} + \frac{1-\epsilon}{\pi}
- \int_{\bs\cdot \bn_{\rm w} < 0} I_{\rm w}(\bs)\; |\bs\cdot \bn_{\rm w} | \; \d\Omega
+ \int_{\bs'\cdot \bn_{\rm w} < 0} I_{\rm w}(\bs')\; |\bs'\cdot \bn_{\rm w} | \; \d\Omega'
  \label{RTEbc} 
 \ee
 where $I_{\rm w}(\bs)$ is the intensity at the wall, $\epsilon$ is the emissivity, and $T_{w}$ is the wall surface temperature. In discretized form, the boundary condition on a solid wall is given as
@@ -881,7 +881,7 @@ The effective scattering coefficient in Eq.~(\ref{simple_particle_RTE}) is defin
 where $\chi_{\rm f}$ is the fraction of the total intensity originally within the solid angle $\delta\Omega^l$ that is scattered into the same angle, $\delta\Omega^l$. The computation of $\chi_{\rm f}$ has been derived in Ref.~\cite{Yang:3}. It can be shown that here $\chi_{\rm f}$ becomes:
 \be
 \chi_{\rm f}(r,\la) = \frac{1}{\delta\Omega^l}
-\int_{\mu^l}^1\int_{\mu^l}^1\int_{\mu_{\rm p,0}}^{\mu_{\rm p,\pi}}
+\int_{\mu^l}^1\int_{\mu^l}^1\int_{\mu_{\rm p,\pi}}^{\mu_{\rm p,0}}
 \frac{P_0(\theta_{\rm p},\la)}
 {\left[(1-\mu^2)(1-\mu'^2)-(\mu_{\rm p}-\mu\mu')^2\right]^{1/2}}
 \; \d\mu_{\rm p} \, \d\mu \, \d\mu'
@@ -889,7 +889,7 @@ where $\chi_{\rm f}$ is the fraction of the total intensity originally within th
 where $\mu_{\rm p}$ is a cosine of the scattering angle $\theta_{\rm p}$ and $P_0(\theta_{\rm p},\la)$ is a single droplet scattering phase function
 \be
 P_0(\theta_{\rm p},\la) =
-\frac{\la^2\left(|S_1(\theta_{\rm p})|^2+|S_2(\theta_{\rm p})|^2\right)}{2 \, Q_{\rm s}(r,\la) \pi r^2}
+\frac{\la^2\left(|S_1(\theta_{\rm p})|^2+|S_2(\theta_{\rm p})|^2\right)}{2\pi \, Q_{\rm s}(r,\la) \pi r^2}
 \ee
 $S_1(\theta_{\rm p})$ and $S_2(\theta_{\rm p})$ are the scattering amplitudes, given by Mie-theory. The integration limit, $\mu^l$, is a cosine of the polar angle defining the boundary of the symmetric control angle, $\delta\Omega^l$
 \be

@@ -91,7 +91,7 @@ C = 7.47 \, \exp \left(-0.8711 \, \sigma^{0.55}\right) \\[8pt]
 E = 0.715 \, \exp (-0.01094 \, \sigma) \\[8pt]
 \beta_{\text {op }} = 0.20395 \, \sigma^{-0.8189}
 \end{gather}
-However, this can also be defined as a custom function using \ct{RAMP} functionality. The slope function, $\phi_{\rm W}$, is defined as
+However, this can also be defined as a custom function using \ct{RAMP} functionality. The slope function, $\phi_{\rm S}$, is defined as
 \begin{equation}
 \phi_{\rm S} = 5.275 \, \beta^{-0.3}(\tan \Phi)^{2} \label{eq:roth_slope}
 \end{equation}
@@ -108,7 +108,7 @@ R = R_0 \, \left(1 + \sqrt{(\phi_{\mathrm{W},x} + \phi_{\mathrm{S},x})^2 + (\phi
 The vector form of the wind factor is based on the direction of the midflame wind speed
 \begin{equation}
 (\phi_{\mathrm{W},x}, \phi_{\mathrm{W},y}) = 
-C \left(3.281 \, U_{\rm mf}\right)^{B-1}\left(\frac{\beta}{\beta_{\rm op}}\right)^{-E} \, (U_{\rm mf,x},U_{\rm mf,y})
+3.281 \, C \left(3.281 \, U_{\rm mf}\right)^{B-1}\left(\frac{\beta}{\beta_{\rm op}}\right)^{-E} \, (U_{\rm mf,x},U_{\rm mf,y})
 \end{equation}
 and the vector form of the slope factor is based on the direction of the gradient vector
 \begin{equation}
@@ -157,7 +157,7 @@ To solve Eq.~\ref{eq:level_set} on the FDS grid, the gradients of the level set 
 \left(\frac{\partial \phi}{\partial y}\right)_{i, j}^{n} \approx \left(\frac{\delta \phi}{\delta y}\right)_{i, j}^{n} =
 \frac{\phi_{i, j+\frac{1}{2}}^{n}-\phi_{i, j-\frac{1}{2}}^{n}}{\Delta y}
 \end{gather}
-The face values depend on the ratio of local to upwind difference in $\phi$
+The face values depend on the ratio of upwind to local difference in $\phi$
 \begin{equation}
 r= \begin{cases}
     \frac{\Delta \phi_{\rm upwind}}{\Delta \phi_{\rm local}} & \phi_{\rm local} \neq 0 \\[6pt]
@@ -174,7 +174,10 @@ If we take the example of the face $i+\frac{1}{2}$ then
 \end{gather}
 and the level set value is computed as
 \begin{equation}
-\phi_{i+\frac{1}{2},j} = \phi_{i,j} + 0.5 \, B(r) \left[\phi_{i+1,j}-\phi_{i,j} \right]
+\phi_{i+\frac{1}{2},j} = \begin{cases}
+    \phi_{i,j} + 0.5 \, B(r) \left[\phi_{i+1,j}-\phi_{i,j} \right] & \quad R_x > 0 \\[6pt]
+    \phi_{i+1,j} + 0.5 \, B(r) \left[\phi_{i,j}-\phi_{i+1,j} \right] & \quad R_x < 0
+\end{cases}
 \end{equation}
 The value of $B(r)$ depends on the choice of flux-limiting scheme
 \begin{equation}

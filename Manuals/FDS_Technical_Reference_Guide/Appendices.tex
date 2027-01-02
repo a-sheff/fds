@@ -732,7 +732,7 @@ at a total pressure $P_T$ and with an optical pathlength $U = P_i L$ ($L$
 being the column physical length and $P_i$ the $i$th participating radiating
 species partial pressure), is given by the expression \cite{Modest:2003}:
 \be\label{eq::Elsasser}
-    \bar{\tau}_{\om} = 1- \erf \left( \frac{\sqrt{\pi} \, \bar{\kappa}_i \, U }{\displaystyle \sqrt{1 + \frac{\pi \, \bar{\kappa}_i \, U}{4 \, \bar{\gamma}_i \, P_T}}}  \right)
+    \bar{\tau}_{\om} = 1- \erf \left( \frac{\frac{\sqrt{\pi}}{2} \, \bar{\kappa}_i \, U }{\displaystyle \sqrt{1 + \frac{\pi \, \bar{\kappa}_i \, U}{16 \, \bar{\gamma}_i \, P_T}}}  \right)
 \ee
 where $\bar{\gamma}_i$ is the spectral fine structure parameter of the narrow
 band. Its units are in $\rm atm^{-1}$. $\bar{\kappa}_i$ is the spectral absorption coefficient of the narrow
@@ -783,7 +783,7 @@ A_2=A\left(\frac{h}{2}\right) + \underbrace{a_{1}\left(\frac{h}{2}\right) + a_{2
 \end{equation}
 Here the subscript on $A$ represents subdivisions of the time step $h$, where $A_1$ takes $h/1$ steps, $A_2$ takes $h/2$ steps, and so on. The $a_{1}$ terms can be eliminated by subtracting Eq.~(\ref{eq:h1}) from two times Eq.~(\ref{eq:h2}):
 \begin{equation}\label{eq:A2}
-A=2\,A_2-A_1 = 2\,A\left(\frac{h}{2}\right) - A(h) + \underbrace{a_{2}\left(\frac{h}{2}\right)^2 + \mathit{O}(h^3)}_{\mathit{O}(h^2)}
+A=2\,A_2-A_1 = 2\,A\left(\frac{h}{2}\right) - A(h) + \underbrace{(-2)\,a_{2}\left(\frac{h}{2}\right)^2 + \mathit{O}(h^3)}_{\mathit{O}(h^2)}
 \end{equation}
 which results in a solution with a higher order of error.
 
@@ -815,13 +815,13 @@ The stiffness associated with a flame front is handled by the error controller a
 
 If the values are fluctuating around a fixed value bounded by the error tolerance, the integrator is doing extra work by continuing to calculate every fluctuation within a time step. To minimize the computational expense, a total variation (TV) scheme has been developed. This scheme examines the differences in species mass fractions at four consecutive sub-time steps. Within this four point stencil, there are three differences for each species mass fraction. The TV scheme compares the absolute value of the sum of the differences to the sum of the absolute values of the differences.  For a monotonic function, the following condition must hold:
 \begin{equation}\label{eq:monotone}
-\sum_{i=1}^{4}|Y(i+1)-Y(i)| = |\sum_{i=1}^{4}(Y(i+1)-Y(i))|
+\sum_{i=1}^{3}|Y(i+1)-Y(i)| = |\sum_{i=1}^{3}(Y(i+1)-Y(i))|
 \end{equation}
 The reader unfamiliar with the concept of ``data variation'' should stop and think about this for a moment.  It says that, regardless of other complexities, the monotonicity constraint (no fluctuations) is sufficient to guarantee the condition stated in Eq.~(\ref{eq:monotone}).  The corollary is that if Eq.~(\ref{eq:monotone}) does not hold, then we are guaranteed to have some level of fluctuation.
 
 The condition which corresponds to the extreme case of repeating fluctuations between the error tolerance bounds for our four point stencil is
 \begin{equation}\label{eq:TV}
-\sum_{i=1}^{4}|Y(i+1)-Y(i)| = 3 \, |\sum_{i=1}^{4}(Y(i+1)-Y(i))|
+\sum_{i=1}^{3}|Y(i+1)-Y(i)| = 3 \, |\sum_{i=1}^{3}(Y(i+1)-Y(i))|
 \end{equation}
 This is illustrated in Fig.~\ref{fig:TV}, which shows a quantity fluctuating between 0 and 1 about a fixed point.
 \begin{figure}
@@ -832,11 +832,11 @@ This is illustrated in Fig.~\ref{fig:TV}, which shows a quantity fluctuating bet
 \end{figure}
 We can compare the sum of the absolute value of the differences between the four points,
 \begin{equation}\label{eq:sum_abs_tv}
-\displaystyle \sum_{i=1}^{4}|Y(i+1)-Y(i)| = |1-0| + |0-1| + |1-0| = 3
+\displaystyle \sum_{i=1}^{3}|Y(i+1)-Y(i)| = |1-0| + |0-1| + |1-0| = 3
 \end{equation}
 to the absolute value of the sum of the differences,
 \begin{equation}\label{eq:abs_sum_tv}
-|\displaystyle \sum_{i=1}^{4}(Y(i+1)-Y(i))| = |(1-0)+(0-1)+(1-0)| = 1
+|\displaystyle \sum_{i=1}^{3}(Y(i+1)-Y(i))| = |(1-0)+(0-1)+(1-0)| = 1
 \end{equation}
 The ratio of Eq.~(\ref{eq:sum_abs_tv}) and Eq.~(\ref{eq:abs_sum_tv}) is 3, which indicates that this data is fluctuating. For the implementation of this scheme in FDS, instead of comparing directly to 3, we use 2.9 because floating point division might not return a value of exactly 3. If fluctuations have been identified, then the values at the fourth point in the stencil are frozen and become the final values at the end of an integration time step. This prevents unnecessary sub-time steps being taken by the integrator. Because the error controller is bounding the solution, any one of the values within the stencil is also within the error tolerance and is therefore acceptable.
 
@@ -950,7 +950,7 @@ Applying Eq.~(\ref{eq:mixedinternalenergy}) to Eq.~(\ref{eq:mixedenergy}):
 
 \begin{align} \label{eq:mixedenergy2}
      M \left[\frac{\d  \hat{h} }{\d t} -\cancel{P \frac{\d  \hat{v} }{\d t}} \right] + \hat{u}\frac{\d  M }{\d t} &= \frac{\d  M }{\d t} \widetilde{h}^0 - M \cancel{P \frac{\d  \hat{v} }{\d t}} - P \hat{v} \frac{\d  M }{\d t}\\
-    \frac{\d  \hat{h} }{\d t} &= -\frac{1}{M} \frac{\d  M }{\d t} (\hat{u} -\widetilde{h}^0 - P \hat{v}) \\
+    \frac{\d  \hat{h} }{\d t} &= -\frac{1}{M} \frac{\d  M }{\d t} (\hat{u} -\widetilde{h}^0 + P \hat{v}) \\
     &= -\frac{\zeta}{(1-\zeta) \tau_{\rm mix}} (\hat{h} - \widetilde{h}^0)
 \end{align}
 
@@ -969,8 +969,8 @@ Using $\frac{\d  h_{j} }{\d t} = \hat{C}_{p,j} \frac{\d  T }{\d t}$, where $\hat
 Now, equating Eq. \ref{eq:mixedenthalpy2} with Eq. \ref{eq:mixedenergy2}:
 
 \begin{align} \label{eq:tempeqn}
- \frac{\d \hat{T} }{\d t} &= \dot{\hat{T}} = -\frac{1}{\hat{\rho} \hat{c}_p} (\underbrace{\sum \hat{h}_j W_j \dot{\omega}_j}_{\dot{q}'''} - \dot{q}_{\rm loss}^{'''})  -  \frac{\zeta}{(1-\zeta) \tau_{\rm mix}} \frac{1}{\hat{c}_p}  \left[ \cancel{\hat{h}} - \widetilde{h}^0 + \sum{\hat{h}_j \widetilde{Y}_j^0} - \cancel{\sum{\hat{h}_j \hat{Y}_j}} \right] \\
- &=-\frac{1}{\hat{\rho} \hat{c}_p} \left[ \dot{q}''' (1-\chi_{\rm loss}) +  \frac{\zeta}{(1-\zeta) \tau_{\rm mix}}  \left( \hat{\rho} \sum{(\hat{h}_j \widetilde{Y}_j^0)} - \hat{\rho} \widetilde{h}^0 \right) \right]
+ \frac{\d \hat{T} }{\d t} &= \dot{\hat{T}} = -\frac{1}{\hat{\rho} \hat{c}_p} (\underbrace{\sum \hat{h}_j W_j \dot{\omega}_j}_{-\dot{q}'''} + \dot{q}_{\rm loss}^{'''})  -  \frac{\zeta}{(1-\zeta) \tau_{\rm mix}} \frac{1}{\hat{c}_p}  \left[ \cancel{\hat{h}} - \widetilde{h}^0 + \sum{\hat{h}_j \widetilde{Y}_j^0} - \cancel{\sum{\hat{h}_j \hat{Y}_j}} \right] \\
+ &=\frac{1}{\hat{\rho} \hat{c}_p} \left[ \dot{q}''' (1-\chi_{\rm loss}) -  \frac{\zeta}{(1-\zeta) \tau_{\rm mix}}  \left( \hat{\rho} \sum{(\hat{h}_j \widetilde{Y}_j^0)} - \hat{\rho} \widetilde{h}^0 \right) \right]
 \end{align}
 Here, $\chi_{\rm loss}$ can be considered a radiation loss fraction if known \emph{a priori}.
 
@@ -1114,9 +1114,9 @@ This term can be be calculated using Eq. \ref{eq:Jac4th} detailed in Section \re
 \subsection*{Calculation of $\frac{\partial \dot{\hat{T}}_B}{\partial \hat{T}}$}
 
 \begin{align}\label{eq:JacTBT}
-\frac{\partial {\dot{\hat{T}}_{k,B}}}{\partial \hat{T}} &= - \frac{\zeta}{(1-\zeta) \tau_{\rm mix}} \left[\frac{1}{\hat{c}_p}  \left( \sum{\hat{C}_{p,j}\widetilde{Y}_j^0} \right)
-+ \left( \sum{\hat{h}_j \widetilde{Y}_j^0} - \widetilde{h}^0 \right) \frac{1}{\left(\hat{c}_p\right)^2} \frac{\partial \hat{c}_p}{\partial \hat{T}}   \right] \\
-&= - \frac{\zeta}{(1-\zeta) \tau_{\rm mix}} \frac{1}{\hat{c}_p} \left[ \sum{\hat{C}_{p,j}\widetilde{Y}_j^0} + \frac{1}{\hat{c}_p}\left( \sum{\hat{h}_j \widetilde{Y}_j^0} - \widetilde{h}^0 \right) \frac{\partial \hat{c}_p}{\partial \hat{T}}  \right]
+\frac{\partial {\dot{\hat{T}}_{B}}}{\partial \hat{T}} &= - \frac{\zeta}{(1-\zeta) \tau_{\rm mix}} \left[\frac{1}{\hat{c}_p}  \left( \sum{\hat{C}_{p,j}\widetilde{Y}_j^0} \right)
+- \left( \sum{\hat{h}_j \widetilde{Y}_j^0} - \widetilde{h}^0 \right) \frac{1}{\left(\hat{c}_p\right)^2} \frac{\partial \hat{c}_p}{\partial \hat{T}}   \right] \\
+&= - \frac{\zeta}{(1-\zeta) \tau_{\rm mix}} \frac{1}{\hat{c}_p} \left[ \sum{\hat{C}_{p,j}\widetilde{Y}_j^0} - \frac{1}{\hat{c}_p}\left( \sum{\hat{h}_j \widetilde{Y}_j^0} - \widetilde{h}^0 \right) \frac{\partial \hat{c}_p}{\partial \hat{T}}  \right]
 \end{align}
 
 \section{Chemistry Source Term Calculation}
@@ -1217,7 +1217,7 @@ By taking derivative of Eq.~(\ref{eq:TemperatureDerivativeAppendix}) with respec
 \end{equation}
 Using the relations $\frac{\partial \rho}{\partial C_l} = W_l$ and $\frac{\partial c_p}{\partial C_l} = - \frac{W_l}{\rho}\left( c_p -c_{p,l} \right)$, we can rewrite Eq. ~(\ref{eq:Jac3rd}) as:
 \begin{equation} \label{eq:Jac3rd_final}
-\frac{\partial \dot{T}}{\partial C_l} = \frac{W_l c_{p,l}}{\rho c_p} \dot{T} - \frac{1}{{\rho} c_p} \sum_{j=1}^{N_{\rm s}}h_j W_j \frac{\partial \dot{\omega}_j}{\partial C_l}
+\frac{\partial \dot{T}}{\partial C_l} = -\frac{W_l c_{p,l}}{\rho c_p} \dot{T} - \frac{1}{{\rho} c_p} \sum_{j=1}^{N_{\rm s}}h_j W_j \frac{\partial \dot{\omega}_j}{\partial C_l}
 \end{equation}
 Here, $c_{p,l}$ is the specific heat of species $l$. The last term Eq.~(\ref{eq:Jac3rd_final}) can be obtained using Eq. \ref{eq:Jac1st}.
 
@@ -1823,7 +1823,7 @@ assuming that the gas velocity $\mathbf{u}$ is unchanging over the short duratio
 
 In FDS, the particle position is advanced over the course of a gas-phase time step, $\delta t$, by a series of sub-time steps, $\delta t_{\rm p}$, that are determined so as to ensure that the particle does not traverse the width of a grid cell in one sub-time step:
 \be
-   \delta t_{\rm p} = \frac{\delta t}{\lceil 0.9 \, \hbox{CFL} \rceil } \quad ; \quad \hbox{CFL} = \delta t \max \left( \frac{|u_{\rm p}^n|}{\dx},\frac{|v_{\rm p}^n|}{\dy},\frac{|w_{\rm p}^n|}{\dz} \right)
+   \delta t_{\rm p} = \frac{\delta t}{\lceil \hbox{CFL} / 0.9 \rceil } \quad ; \quad \hbox{CFL} = \delta t \max \left( \frac{|u_{\rm p}^n|}{\dx},\frac{|v_{\rm p}^n|}{\dy},\frac{|w_{\rm p}^n|}{\dz} \right)
 \ee
 Note that the {\em ceiling} function, $\lceil \hbox{CFL} \rceil$, denotes the least integer greater than the CFL. For a given time step, denoted by $n$, the particle position is advanced according to:
 \begin{equation}
@@ -1907,7 +1907,7 @@ The burning rate of liquid pool fires depends in part on the convective and radi
 
 Where data on absorption coefficients of liquids exists in the open literature, such as the Coblentz Society data found on the NIST Chemistry WebBook~\cite{Coblentz:1}, it usually  only contains data for wavelengths from approximately \SI{2.5}{\micro m} upward. A large part of the total energy in the emission spectrum of flames may easily be contained in wavelengths shorter than \SI{2.5}{\micro m}. However, absorption spectra that begin from \SI{1}{\micro m} exists for a few liquids, including toluene~(\cite{Bertie:JMS2005}, \cite{Bertie:AS1994a}), methanol~\cite{Bertie:AS1993a}, benzene~\cite{Bertie:AS1993b} and water~\cite{Bertie:AS1996}. Furthermore, Ref.~\cite{Suo-Anttila:PCT2009} includes spectrally resolved transmission spectra of ethanol, heptane, JP-8, and an ethanol-toluene blend. Complex refractive index spectra for a few diesel fuels were reported in Ref.~\cite{Sazhin:IJHMT2004b}. Different diesel fuels have slightly different absorption spectra, due to differing additives. However, the data reported in Ref.~\cite{Sazhin:IJHMT2004b} can perhaps be used to obtain an order of magnitude estimate for the absorption coefficient of diesel fuel.
 
-Often we are not interested in resolving the spectra of the transmitted radiation; rather, we are interested in modeling the total transmitted radiation. In these cases, it is convenient to write the radiation transport equations in terms of mean absorption coefficients. This is done to avoid the time-consuming integrations over all wavelengths. For this reason, a number of mean absorption coefficients have been introduced, such as the Rosselland-mean absorption coefficient and the Planck-mean absorption coefficient. These correspond to the optically-thin approximation and the Rosselland diffusion approximation of radiation transport. The absorption coefficients of liquids are highly wavelength dependent and are even transparent in some areas. In this case, the Planck-mean absorption coefficients are too large by several orders of magnitude. It is preferable to determine an effective absorption coefficient that attempts to replicate the absorption of radiation over a certain path length over which the majority of the radiation is absorbed.
+Often we are not interested in resolving the spectra of the transmitted radiation; rather, we are interested in modeling the total transmitted radiation. In these cases, it is convenient to write the radiation transport equations in terms of mean absorption coefficients. This is done to avoid the time-consuming integrations over all wavelengths. For this reason, a number of mean absorption coefficients have been introduced, such as the Rosseland-mean absorption coefficient and the Planck-mean absorption coefficient. These correspond to the Rosseland diffusion (optically-thick) approximation and the optically-thin approximation, respectively, of radiation transport. The absorption coefficients of liquids are highly wavelength dependent and are even transparent in some areas. In this case, the Planck-mean absorption coefficients are too large by several orders of magnitude. It is preferable to determine an effective absorption coefficient that attempts to replicate the absorption of radiation over a certain path length over which the majority of the radiation is absorbed.
 
 Table~\ref{tbl_abscoeff} lists effective absorption coefficients for a few selected liquids. It contains two types of absorption coefficients. One type is determined by assuming the incoming radiation is blackbody radiation at a temperature of 1450~K. The other type is based on actual flame radiation spectra. If the wavenumber range is listed, then a blackbody temperature 1450~K is assumed in calculating the transmission. If the wavenumber range is not listed, then transmission data from Ref.~\cite{Suo-Anttila:PCT2009} is used. The path length is \SI{3}{\milli m} in all cases.
 
@@ -1918,7 +1918,7 @@ The assumption of blackbody radiation is adequate for sooty flames in which radi
 \centering
 \begin{tabular}{l c c}
 \hline\hline
-Liquid                                              & Wavenumber Range (\unit{1/\cm})  & Effective Absorption Coefficient, $\kappa$    \\ \hline
+Liquid                                              & Wavenumber Range (\unit{1/\cm})  & Effective Absorption Coefficient, $\kappa$ (\unit{m^{-1}})    \\ \hline
 JP-8 \cite{Suo-Anttila:PCT2009}                     &  -                             & 301.4                                         \\
 Ethanol-Toluene blend \cite{Suo-Anttila:PCT2009}    &  -                             & 680.1                                         \\
 Ethanol \cite{Suo-Anttila:PCT2009}                  &  -                             & 1534.3                                        \\
@@ -1957,7 +1957,7 @@ where $I$ is 1 for cylindrical and 2 for spherical coordinates. Since for $I=0$,
 \label{eq:dx1dcond}
    x_1-x_0 = \sqrt{\frac{ \dt_0 \; k_{\rm s}}{\rho_{\rm s} \, c_{\rm s}}}
 \ee
-where $\dt_0$ is a somewhat arbitrary time scale set to 1. In other words, the Fourier number based on the cell size is assumed of order unity. The user has flexibility in changing both the initial cell size and the degree of stretching.
+where $\dt_0$ is a somewhat arbitrary time scale set to 1~s. In other words, the Fourier number based on the cell size is assumed of order unity. The user has flexibility in changing both the initial cell size and the degree of stretching.
 
 
 \begin{figure}[t]
@@ -1999,7 +1999,7 @@ $k_{{\rm s},i+\frac{1}{2}}$ is the thermal conductivity at the border of the cel
 \begin{equation}
 r_{c,i}^I = \left\{
 \begin{array}{ll} (r_i^2 - r_{i-1}^2)/(2 \, \delta r_i)            & I=1 \quad \hbox{(cylindrical)} \\ [0.1in]
-                   \sqrt{ ( r_i^3 - r_{i-1}^3)/(3 \, \delta r_i) } & I=2 \quad \hbox{(spherical)}
+                   ( r_i^3 - r_{i-1}^3)/(3 \, \delta r_i) & I=2 \quad \hbox{(spherical)}
 \end{array} \right.
 \end{equation}
 The temperatures at the front and back surface of a Cartesian slab (or center of a cylinder or sphere) are determined from the boundary conditions. In any of the coordinate systems, the boundary condition at the front surface, using the Crank-Nicolson scheme, is
@@ -2081,8 +2081,8 @@ To solve Eq.~(\ref{tridiagonal_1}), a tri-diagonal linear solver is used:
 & D_1 = D_1 + B_1 \cdot \hbox{\ct{RFACF2}} \\
 & D_N = D_N + A_N \cdot \hbox{\ct{RFACB2}} \\
 & \\
-& D_i = D_i - \frac{B_i \; A_{i-1}}{D_{i-1}} \quad i = 2, ..., N-1 \\
-& C_i = C_i - \frac{B_i \; C_{i-1}}{D_{i-1}} \quad i = 2, ..., N-1\\
+& D_i = D_i - \frac{B_i \; A_{i-1}}{D_{i-1}} \quad i = 2, ..., N \\
+& C_i = C_i - \frac{B_i \; C_{i-1}}{D_{i-1}} \quad i = 2, ..., N\\
 & \\
 & C_N = \frac{C_N}{D_N} \\
 & \\
@@ -2093,7 +2093,7 @@ To solve Eq.~(\ref{tridiagonal_1}), a tri-diagonal linear solver is used:
 
 Typically, the time step, $\dt$, used by the solid phase solver is some multiple of the time step used by the gas phase solver. By default, the multiple is 2, but the user can select a different value if need be. However, there may be times during the simulation where the solid phase time step must be smaller than the gas phase time step due to potentially large, short-lived excursions of the internal heat source term, $\dq_{\rm s}'''$, which is not included in the implicit Crank-Nicolson scheme. It is simply evaluated at the start of the time step. To remedy this problem, after the heat source term has been evaluated, the maximum temperature change is estimated using an explicit, first order update:
 \begin{equation}
-  \Delta T_{\rm s}^* \equiv \max_{i=1,N} \left| \frac{\dt}{(\rho_{\rm s} c_{\rm s})_i} \left[ \frac{1}{r_{c,i}^I \delta r_i} \left( r_{i}^I k_{i+\frac{1}{2}} \frac{T_{{\rm s},i+1}^n-T_{{\rm s},i}^n)}{\delta r_{i+\frac{1}{2}}} - r_{i-1}^I k_{{\rm s},i+\frac{1}{2}} \frac{T_{{\rm s},i}^n-T_{{\rm s},i-1}^n}{\delta r_{i-\frac{1}{2}}} \right) + \dot{q}_{{\rm s},i}''' \right] \right|
+  \Delta T_{\rm s}^* \equiv \max_{i=1,N} \left| \frac{\dt}{(\rho_{\rm s} c_{\rm s})_i} \left[ \frac{1}{r_{c,i}^I \delta r_i} \left( r_{i}^I k_{i+\frac{1}{2}} \frac{T_{{\rm s},i+1}^n-T_{{\rm s},i}^n}{\delta r_{i+\frac{1}{2}}} - r_{i-1}^I k_{{\rm s},i-\frac{1}{2}} \frac{T_{{\rm s},i}^n-T_{{\rm s},i-1}^n}{\delta r_{i-\frac{1}{2}}} \right) + \dot{q}_{{\rm s},i}''' \right] \right|
 \end{equation}
 If $\Delta T_{\rm s}^*$ exceeds a user-specified threshold, $\Delta T_{\max}$, the time step is reduced below the gas phase time step, $\dt_{\rm gas}$:
 \begin{equation}
@@ -2140,7 +2140,7 @@ The solution of the equation is updated over the course of three gas phase time 
 
 In each of the three steps, the 1-D heat conduction equation is solved in one of the three coordinate directions using the Crank-Nicolson (C-N) scheme described above, except now the implicit update spans three gas phase time steps, $3\, \delta t$. The temperature fields spanning the other two coordinate directions are updated explicitly. The change in temperature due to the implicit C-N update is denoted $\Delta T_{{\rm s},x,i}$, with similar expressions for the $y$ and $z$ updates. The explicit update taken during the two steps for which $T_{{\rm s},x,i}$ is not updated implicitly transfers enthalpy in the $y$ and $z$ directions:
 \be
-    \rho_{{\rm s},i} c_{{\rm s},i} T_{{\rm s},x,i}^{n+1} = \rho_{{\rm s},i} c_{{\rm s},i} T_{{\rm s},x,i}^{n}  +  \frac{1}{2} \left[ \sum_j w_j \rho_{{\rm s},j} c_{{\rm s},j} \Delta T_{{\rm s},y,j} +   \sum_k w_k \rho_{{\rm s},k} c_{{\rm s},k} \Delta T_{{\rm s},z,k}  \right]
+    \rho_{{\rm s},i} c_{{\rm s},i} T_{{\rm s},x,i}^{n+1} = \rho_{{\rm s},i} c_{{\rm s},i} T_{{\rm s},x,i}^{n}  +  \sum_j w_j \rho_{{\rm s},j} c_{{\rm s},j} \Delta T_{{\rm s},y,j} + \sum_k w_k \rho_{{\rm s},k} c_{{\rm s},k} \Delta T_{{\rm s},z,k}
 \ee
 The coefficients, $w_j$ and $w_k$, are the fractions of cell $i$ of the $x$ direction discretization overlapped by cells $j$ and $k$ of the $y$ and $z$ discretizations, respectively.
 
@@ -2173,7 +2173,7 @@ Substituting Eq.~\ref{eqn_imp_Ynp_2} into a Crank-Nicolson expansion of Eq.~(\re
 \label{eqn_imp_dmdt_2}
 \left(\frac{\d m_{\rm p}}{\d t} \right)^{n+\frac{1}{2}} &= -\frac{A_{\rm p,s} h_{\rm m}\rho_{\rm f}}{2} \Big(Y_{\alpha,\ell}^{n+1}+Y_{\alpha,\ell}^n-Y_{\rm \alpha, g}^{n+1}-Y_{\rm \alpha, g}^n \Big) \notag \\[.5em]
 &= -\frac{A_{\rm p,s} h_{\rm m} \rho_{\rm f}}{2} \Big(Y_{\alpha,\ell}^{n+1}+Y_{\alpha,\ell}^n+\frac{\Delta t^n}{\rho_{\rm g} V} (1-Y_{\rm \alpha, g}) \left(\frac{\d m_{\rm p}}{\d t}\right)-2Y_{\rm \alpha, g}^n \Big) \notag \\[.5em]
-&=-\frac{A_{\rm p,s} h_{\rm m} \rho_{\rm f}}{2} \left[\frac{Y^{n+1}_{\alpha,\ell}+Y^n_{\alpha,\ell}-2Y^n_{\rm \alpha, g}}{1+\frac{\Delta t^n A_{\rm p,s} h_{\rm m}(1-Y_{\rm \alpha, g})}{2 \rho_{\rm g} V}}\right]
+&=-\frac{A_{\rm p,s} h_{\rm m} \rho_{\rm f}}{2} \left[\frac{Y^{n+1}_{\alpha,\ell}+Y^n_{\alpha,\ell}-2Y^n_{\rm \alpha, g}}{1+\frac{\Delta t^n A_{\rm p,s} h_{\rm m}\rho_{\rm f}(1-Y_{\rm \alpha, g})}{2 \rho_{\rm g} V}}\right]
 \end{align}
 
 Next, we find an approximation for the droplet surface equilibrium mass fraction $Y_{\alpha,\ell}^{n+1}$ via the expansion
@@ -2218,14 +2218,14 @@ Using (\ref{eqn_dYldY_2}) in (\ref{eqn_Yl_expansion}), subsequently (\ref{eqn_Yl
 \label{eqn_imp_dTgdTx_2}
 \end{eqnarray}
 \begin{equation}
-T_{\rm w}^{n+1} = T_{\rm w}^n-\frac{\Delta t^n A_{\rm p,s} \, h_{\rm w}}{2 m_{\rm w} \, c_{\rm w}} \left[ T_{\rm w}^{n+1}+T_{\rm w}^n-T_{\rm p}^{n+1}-T_{\rm p}^n) \right]
+T_{\rm w}^{n+1} = T_{\rm w}^n-\frac{\Delta t^n A_{\rm p,s} \, h_{\rm w}}{2 m_{\rm w} \, c_{\rm w}} \left[ T_{\rm w}^{n+1}+T_{\rm w}^n-T_{\rm p}^{n+1}-T_{\rm p}^n \right]
 \label{eqn_imp_dTwdTx_2}
 \end{equation}
 
 Finally, the updated cell water vapor mass fraction, $Y^{n+1}_{\rm \alpha, g}$, may be found using (\ref{eqn_Yl_expansion}) in (\ref{eqn_imp_dmdt_2}), and then (\ref{eqn_imp_dmdt_2}) in (\ref{eqn_imp_Ynp_2}).
 \begin{equation}
 \label{eqn_final_Yv}
-Y^{n+1}_{\rm \alpha, g}=Y^n_{\rm \alpha, g}+\frac{\Delta t^n}{\rho V} \frac{A_{\rm p,s} h_{\rm m} \rho_{\rm f}}{2} \left[\frac{2Y_{\alpha,\ell}^n + \left(\frac{\d Y_{\alpha,\ell}}{\d T}\right) (T_{\rm p}^{n+1} - T_{\rm p}^n)-2Y^n_{\rm \alpha, g}}{1+\frac{\Delta t^n A_g h_{\rm m}(1-Y_{\rm \alpha, g})}{2 \rho_{\rm g} V}}\right]
+Y^{n+1}_{\rm \alpha, g}=Y^n_{\rm \alpha, g}+\frac{\Delta t^n (1-Y_{\rm \alpha, g})}{\rho_{\rm g} V} \frac{A_{\rm p,s} h_{\rm m} \rho_{\rm f}}{2} \left[\frac{2Y_{\alpha,\ell}^n + \left(\frac{\d Y_{\alpha,\ell}}{\d T}\right) (T_{\rm p}^{n+1} - T_{\rm p}^n)-2Y^n_{\rm \alpha, g}}{1+\frac{\Delta t^n A_{\rm p,s} h_{\rm m}\rho_{\rm f}(1-Y_{\rm \alpha, g})}{2 \rho_{\rm g} V}}\right]
 \end{equation}
 
 
@@ -2287,7 +2287,7 @@ If the left hand side were to sum to larger than 1, this would mean mass is bein
 For energy conservation, the enthalpy prior to the reaction must equal the enthalpy after the reaction plus the heat of reaction, $H_{\rm r,\alpha \beta}$. This, in fact, defines the heat of reaction at a temperature as the difference in enthalpy between the products and reactants:
 \be
 \sum_{\alpha'=1,\nu_{\alpha',\alpha \beta}<0}^{N_{\rm m}} -\nu_{\alpha',\alpha \beta} h_{\alpha'}(T) \, =
-\sum_{\alpha'=1,\nu_{\alpha',\alpha \beta}>0}^{N_{\rm m}} \nu_{\alpha',\alpha \beta} h_{\alpha'}(T) + H_{\rm r,\alpha \beta}(T)
+\sum_{\alpha'=1,\nu_{\alpha',\alpha \beta}>0}^{N_{\rm m}} \nu_{\alpha',\alpha \beta} h_{\alpha'}(T) - H_{\rm r,\alpha \beta}(T)
 \label{eqn_solid_e_cons}
 \ee
 
@@ -2398,7 +2398,7 @@ h_{\rm r}=\varepsilon\sigma\left(T_{\rm r}+T_{{\rm s}}\right)\left(T_{\rm r}^2+T
 \ee
 where $\varepsilon$ is the surface emissivity, $\sigma$ is the Stefan-Boltzmann constant, $T_{\rm r}$ is the radiative temperature, and $T_{{\rm s}}$ is the surface temperature. The radiative temperature is an effective temperature representative of the energy absorbed at the surface assuming a view factor of 1:
 \be
-T_{\rm r}=\left[\frac{\dq_{\rm r}''}{\varepsilon \sigma}\right]^\of
+T_{\rm r}=\left[\frac{\dq_{\rm r}''}{\sigma}\right]^\of
 \label{eq:tr}
 \ee
 where $\dq_{\rm r}''$ is the incident radiation to the surface.
@@ -2437,9 +2437,9 @@ $\dq_{\rm flame}''$, the delta between burning with the cone on and burning with
     \end{center}
 \end{figure}
 
-A notional fuel molecule was created for each heat of combustion and soot yield that provided an oxygen heat of combustion (EPUMO2) of 13,100~\unit{kJ/kg}. For a 0~\% soot yield, the following was done to obtain fuel chemistry. A heat of combustion of 50~\unit{MJ/kg} implies a fuel like methane and the formula CH$_{3.333}$ provides the desired EPUMO2 at a soot yield of 0~\%. A heat of combustion of 40~\unit{MJ/kg} implies a hydrocarbon like fuel, and the resulting formula is CH$_{0.959}$. For 10, 20 and 30~\unit{MJ/kg} oxygen was added while keeping a C:H ratio of 1:2, resulting in formulas of CH$_{2}$O$_{0.302}$, CH$_{2}$O$_{0.658}$, and CH$_{2}$O$_{1.322}$. The H or O values were varied as needed for the different soot yields to keep an EPUMO2 of 13,100~\unit{kJ/kg}.
+A notional fuel molecule was created for each heat of combustion and soot yield that provided an oxygen heat of combustion (EPUMO2) of 13,100~\unit{kJ/kg}. For a 0~\% soot yield, the following was done to obtain fuel chemistry. A heat of combustion of 50~\unit{MJ/kg} implies a fuel like methane and the formula CH$_{3.333}$ provides the desired EPUMO2 at a soot yield of 0~\%. A heat of combustion of 40~\unit{MJ/kg} implies a hydrocarbon like fuel, and the resulting formula is CH$_{0.959}$. For 30, 20 and 10~\unit{MJ/kg} oxygen was added while keeping a C:H ratio of 1:2, resulting in formulas of CH$_{2}$O$_{0.302}$, CH$_{2}$O$_{0.658}$, and CH$_{2}$O$_{1.322}$. The H or O values were varied as needed for the different soot yields to keep an EPUMO2 of 13,100~\unit{kJ/kg}.
 
-The simulation results were processed to determine $\dq_{\rm flame}''$ and $\Gamma$ for all permutations of the heat of combustion, the radiative fraction, the soot yield, and the HRRPUA. The processed results were interpolated into two four dimensional arrays with one for $\dq_{\rm flame}''$ and one for $\Gamma$. The array dimensions are the heat of combustion in increments of 10~MJ/kg, the soot yield in increments of 1~\%, the HRRPUA in increments of 100~\unit{kW/m^2}, and the radiative fraction in increments of 10~\%. During input processing, FDS uses the gas phase combustion reactions and the surface boundary conditions to determine the mass flux weighted effective heat of combustion and soot yield for all surfaces using the scaling method. This allows for the mass flux due to the HRRPUA to be defined as multiple gas species at fixed ratios. Then for each cone curve provided for a surface, FDS interpolates the $\dq_{\rm flame}''$ and $\Gamma$ arrays to construct a curve of the reference heat flux.
+The simulation results were processed to determine $\dq_{\rm flame}''$ and $\Gamma$ for all permutations of the heat of combustion, the radiative fraction, the soot yield, and the HRRPUA. The processed results were interpolated into two four dimensional arrays with one for $\dq_{\rm flame}''$ and one for $\Gamma$. The array dimensions are the heat of combustion in increments of 10~MJ/kg, the soot yield in increments of 2~\%, the HRRPUA in increments of 200~\unit{kW/m^2}, and the radiative fraction in increments of 10~\%. During input processing, FDS uses the gas phase combustion reactions and the surface boundary conditions to determine the mass flux weighted effective heat of combustion and soot yield for all surfaces using the scaling method. This allows for the mass flux due to the HRRPUA to be defined as multiple gas species at fixed ratios. Then for each cone curve provided for a surface, FDS interpolates the $\dq_{\rm flame}''$ and $\Gamma$ arrays to construct a curve of the reference heat flux.
 
 
 \chapter{Pressure Poisson Equation and Solution Methods}
@@ -2838,11 +2838,12 @@ Notice that this changes the diagonal coefficient of $H_{i,\mathrm{JBAR}}$ (from
 
 Suppose we are on the left side boundary (refer to Fig.~\ref{fig:neumann_bc_fds}).  Then the first cell index is $i=1$ and the ghost cell is $i=0$, for a given $j$.  The normal gradient conditions are imposed by constraining the ghost cell such that
 \begin{equation}
-\left.\frac{\partial H}{\partial x}\right|_{\mathrm{BC},j} = \frac{H_{1,j}-H_{0,j}}{\delta x_0} \quad \Rightarrow \quad H_{0,j} = \left.\frac{\partial H}{\partial x}\right|_{\mathrm{BC},j} \delta x_0 + H_{1,j},
+\left.\frac{\partial H}{\partial x}\right|_{\mathrm{BC},j} = \frac{H_{1,j}-H_{0,j}}{\delta x_0} \quad \Rightarrow \quad H_{0,j} = H_{1,j} - \left.\frac{\partial H}{\partial x}\right|_{\mathrm{BC},j} \delta x_0,
 \end{equation}
 where $\frac{\partial H}{\partial n}|_{\mathrm{BC},j}$ exactly controls the normal component of velocity at the boundary per Eqs.~(\ref{dbc}) and (\ref{dbc2}) in Sec.~\ref{ssub:solid_boundary_conditions}.  In this case, we are considering an external boundary, but later we will see that this same boundary condition can be applied to an internal solid obstruction leading to an unstructured pressure equation.  As can be seen, eliminating the ghost cell adds $1$ to the diagonal coefficient and the RHS is augmented in this case by
 \begin{equation}
-\mathrm{RHS}_{1,j} = b_{1,j} - \left.\frac{\partial H}{\partial x}\right|_{\mathrm{BC},j} \delta x_0 \, A_{W,j}
+\label{eq:neumann_rhs}
+\mathrm{RHS}_{1,j} = b_{1,j} + \left.\frac{\partial H}{\partial x}\right|_{\mathrm{BC},j} \delta x_0 \, A_{W,j}
 \end{equation}
 
 \begin{figure}[h]
@@ -2980,7 +2981,7 @@ where $\frac{\partial H}{\partial n}|_{\mathrm{BC},j}$ exactly controls the norm
 \end{scope}
 
 \end{tikzpicture}
-\caption[Neumann boundary condition using a ghost cell in FDS]{Imposition of a Neumann boundary condition using a ghost cell in FDS. The ghost value is defined to enforce a prescribed normal gradient at the boundary. Elimination of the ghost cell removes one neighbor contribution, resulting in a change of the diagonal entry of the discrete Laplacian from $-4$ to $-3$.  The RHS is augmented per Eq.~(X).}
+\caption[Neumann boundary condition using a ghost cell in FDS]{Imposition of a Neumann boundary condition using a ghost cell in FDS. The ghost value is defined to enforce a prescribed normal gradient at the boundary. Elimination of the ghost cell removes one neighbor contribution, resulting in a change of the diagonal entry of the discrete Laplacian from $-4$ to $-3$.  The RHS is augmented per Eq.~(\ref{eq:neumann_rhs}).}
 \label{fig:neumann_bc_fds}
 \end{figure}
 

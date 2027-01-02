@@ -59,14 +59,14 @@ as described above.
 
 The thermophoretic velocity is computed as
 \be
-u_{\rm th} = \frac{K_{\rm th} \nu}{T_{\rm g}} \; \frac{\d T}{\d x}
+u_{\rm th} = -\frac{K_{\rm th} \nu}{T_{\rm g}} \; \frac{\d T}{\d x}
 \ee
 This requires the wall temperature gradient, which is only resolved in a DNS simulation.
 For an LES simulation, the temperature gradient is computed from the wall heat transfer coefficient.
 \be
 \frac{\d T}{\d x} = \frac{h \left( T_{\rm g} - T_{\rm w} \right)}{k_{\rm g}}
 \ee
-$K_{\rm th}$ is the thermophoretic velocity coefficient and is calculated using the following correlation~\cite{Brock:1}
+$K_{\rm th}$ is the thermophoretic velocity coefficient and is calculated using the following correlation~\cite{Brock:1} (with slip constants from Talbot et al., 1980)
 \be
 K_{\rm th} = \frac{2 \, C_{\rm s} \left(\alpha + C_{\rm t} \; \text{Kn} \right) \; \text{Cn}}{\left(1 + 3 \, C_{\rm m} \; \text{Kn} \right) \left(1 + 2 \, \alpha + 2 \, C_{\rm t} \, \text{Kn} \right) }
 \ee
@@ -109,7 +109,7 @@ s = \left( \frac{m_{max}}{m_{min}} \right) ^{1/M} \; , \; m_i =s \; m_{i-1} \; ,
 \ee
 Using this binning, the agglomeration equation becomes:
 \be
-\frac{\d N_i}{\d t} = \sum_{k=1}^{M} \sum_{j=k}^{M} \left( 1- \frac{1}{2} \delta_{j,k} \right) \eta \Phi(j,k) N_j N_k - N_i \sum_{k=1}^M \Phi(j,k) N_k - R_i + S_i
+\frac{\d N_i}{\d t} = \sum_{k=1}^{M} \sum_{j=k}^{M} \left( 1- \frac{1}{2} \delta_{j,k} \right) \eta \Phi(j,k) N_j N_k - N_i \sum_{k=1}^M \Phi(i,k) N_k - R_i + S_i
 \ee
 where $\eta$, shown below, is a function for apportioning the new particle mass, $m_{j+k}=x_j+x_k$, between adjacent particle bins.
 \be
@@ -130,7 +130,7 @@ where Fu is the Fuchs factor and B is the particle mobility.
 \be
 {\rm B}(m) = \frac {\rm Cn}{6 \pi \mu r_m}
 \ee
-\be \frac{1}{{\rm Fu}(m,\omega)} = \left( \epsilon_s \frac{r_m + r_{\omega}}{k_{\rm b} T \left({\rm B}(m) + {\rm B}(\omega) \right)} \sqrt {\frac{8 k_{\rm b} T}{\pi} \left(\frac{1}{m}+\frac{1}{\omega} \right)} \right)^{-1} +
+\be \frac{1}{{\rm Fu}(m,\omega)} = \left( \epsilon_s \frac{r_m + r_{\omega}}{4 k_{\rm b} T \left({\rm B}(m) + {\rm B}(\omega) \right)} \sqrt {\frac{8 k_{\rm b} T}{\pi} \left(\frac{1}{m}+\frac{1}{\omega} \right)} \right)^{-1} +
 \left( 1+\frac{2 \sqrt{(\tilde{a}_m^2+\tilde{a}_{\omega}^2)}}{r_m+r_{\omega}} \right)^{-1}
 \ee
 \be
@@ -141,7 +141,7 @@ a_m= {\rm B} (m) \sqrt{ \frac{2 k_{\rm b} T m} {\pi}}
 \ee
 Gravitational agglomeration results from heavier particle falling onto larger particles. The efficiency of these collisions are governed by a sticking factor, $\epsilon_{\rm S}$ assumed to be one, and a collision efficiency, $\epsilon_{\rm PK}$~\cite{NRC:VICTORIA}
 \be
-\Phi_{\rm Gr} (m,\omega) = \epsilon_{\rm S} \epsilon_{\rm PK}(m,\omega) \left(r_m+r_{\omega} \right)^2 \left| u_g(m)-u_g(\omega) \right|
+\Phi_{\rm Gr} (m,\omega) = \pi \, \epsilon_{\rm S} \epsilon_{\rm PK}(m,\omega) \left(r_m+r_{\omega} \right)^2 \left| u_g(m)-u_g(\omega) \right|
 \ee
 \be
 \epsilon_{\rm PK}(m,\omega) = \frac {{\rm min} \left(r_m,r_{\omega} \right)^2}{2 \left( r_m+r_{\omega} \right)^2}
@@ -174,7 +174,7 @@ The removal efficiency is given by the product sum of an interception efficiency
 \epsilon_{in,vis} = \left(1+\frac{r_a}{r_p} \right)^2 \left(1-\frac{3}{2 \left(1+\frac{r_a}{r_p} \right)}+\frac{1}{2 \left(1+\frac{r_a}{r_p} \right)^3} \right)
 \ee
 \be
-\epsilon_{in,pot} = \left(1+\frac{r_a}{r_p} \right)^2 - \left(1+\frac{r_a}{r_p} \right)
+\epsilon_{in,pot} = \left(1+\frac{r_a}{r_p} \right)^2 - \frac{1}{1+\frac{r_a}{r_p}}
 \ee
 \be
 \epsilon_{im,vis} = \left\{ \begin{array}{ll}

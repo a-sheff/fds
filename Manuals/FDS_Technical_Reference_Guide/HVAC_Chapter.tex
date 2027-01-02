@@ -56,15 +56,15 @@ Since the two models are not fully coupled, the extrapolated pressure is an esti
 
 The extrapolated pressure for a compartment can be determined by using Eq.~(\ref{concon2}) and correcting the integral over velocity for the current solution of
 all interdependent HVAC flows into or out of an FDS pressure zone:
-\be \tilde{p}^n_i  = p^{n-1}_i+\left(\frac{\d p^{n-1}_i}{\d t} + \frac{{\sum_j u^{n}_j A^{n-1}_j} - {\sum_j u^{n+1}_j A^n_j}}{\int_{\Omega_m} P \, \d V}\right)\Delta t^n = \tilde{p}^{*\,n}_i - \frac{\Delta t^n \sum_j u^{n+1}_j A^n_j}{\int_{\Omega_m} P \, \d V}
+\be \tilde{p}^n_i  = p^{n-1}_i+\left(\frac{\d p^{n-1}_i}{\d t} + \frac{-\sum_{j\in i} s_{ij} u^{n}_j A^{n-1}_j + \sum_{j\in i} s_{ij} u^{n+1}_j A^n_j}{\int_{\Omega_{m(i)}} P \, \d V}\right)\Delta t^n = \tilde{p}^{*\,n}_i + \frac{\Delta t^n \sum_{j\in i} s_{ij} u^{n+1}_j A^n_j}{\int_{\Omega_{m(i)}} P \, \d V}
    \label{HVACextrapolatedpressure} \ee
 If the summation term for the velocities being predicted in this time step is removed from Eq.~(\ref{HVACextrapolatedpressure}) and placed on the left hand side of Eq.~(\ref{HVACdiscretemomentum}) and the remaining terms of Eq.~(\ref{HVACextrapolatedpressure}) are placed on the right hand side we obtain the following:
 \begin{align}
    u^{n+1}_j \left( 1+\frac{\Delta t^n K_j}{2 L_j} \left| u^{n-}_j+u^{n+}_j \right| \right) &-
-    \frac{\Delta {t^n}^2}{\rho_j L_j} \frac{{\sum_{j\in i} u^{n+1}_j A^n_j}-{\sum_{j\in k} u^{n+1}_j A^n_j}}{{\int_{\Omega_m} P \, \d V}}= \nonumber \\
+    \frac{(\Delta t^n)^2}{\rho_j L_j} \left( \frac{\sum_{l\in i} s_{il} u^{n+1}_l A^n_l}{\int_{\Omega_{m(i)}} P \, \d V} - \frac{\sum_{l\in k} s_{kl} u^{n+1}_l A^n_l}{\int_{\Omega_{m(k)}} P \, \d V} \right) = \nonumber \\
   & u^{n}_j+ \frac{\Delta t^n}{\rho_j L_j}
   \left(\tilde{p}^{*\,n}_i-\tilde{p}^{*\,n}_k +  (\rho g \Delta z)_j + \Delta p_j \right) +
-  \frac{\Delta t^n K_j}{2 L_j}\left|u^{n+}_j\right| \left|u^{n-}_j\right| \label{HVACfullexpansion}
+  \frac{\Delta t^n K_j}{2 L_j}\left|u^{n+}_j\right| u^{n-}_j \label{HVACfullexpansion}
 \end{align}
 If node $i$ or node $k$ for duct $j$ in Eq.~(\ref{HVACfullexpansion}) is an internal duct node, then extrapolated pressures are not computed and the actual node pressure is solved for.
 Applying Eq.~(\ref{HVACfullexpansion}) to each duct results in a linear set of equations.
@@ -138,11 +138,11 @@ For more details see the FDS User's Guide~\cite{FDS_Users_Guide}.
 Prior to updating the HVAC solution, the inlet conditions at each duct node are determined by summing the mass and energy of the gas cells next to duct node and averaging the pressure.  The total mass and energy along with the average pressure are then used to determine the average temperature.
 
 
-\be \bar{\rho}_i = \frac{\sum\limits_{j} \rho_j \, A_j}{\sum\limits_{j} A_j}  \quad ; \quad
-    \bar{Y}_{\alpha,i} = \frac{\sum\limits_{j} Y_{\alpha,j} \, \rho_j \, A_j}{\sum\limits_{j} \rho_j \, A_j}  \quad ; \quad
+\be \bar{\rho}_i = \frac{\sum\limits_{j} A_j}{\sum\limits_{j} A_j / \rho_j}  \quad ; \quad
+    \bar{Y}_{\alpha,i} = \frac{\sum\limits_{j} Y_{\alpha,j} \, A_j}{\sum\limits_{j} A_j}  \quad ; \quad
     \bar{P}_i = \frac{\sum\limits_{j} P_j \, A_j}{\sum\limits_{j} A_j}  \ee
-\be \bar{h}_i =  \frac{\sum\limits_{j} \rho_j \, A_j \, c_p(T_j,Y_j)}{\sum\limits_{j}  \rho_j \, A_j} \quad ; \quad
-    \bar{T}_i = \frac{\bar{h}_i}{ c_p (\bar{T}_i,\bar{Y}_i)} \ee
+\be \bar{h}_i =  \frac{\sum\limits_{j} A_j \, h(T_j,Y_j)}{\sum\limits_{j} A_j} \quad ; \quad
+    h(\bar{T}_i,\bar{Y}_i) = \bar{h}_i \ee
 where $i$ is a duct node and $j$ are the gas cells adjacent to the node.
 
 \subsection{Boundary Conditions for the FDS Hydrodynamic Solver}
@@ -200,9 +200,9 @@ A challenge in fire simulation is that the system curve is a function of the pre
 \section{Duct Transport Delay}
 \label{sec:duct_transport}
 
-In its default mode of operation, the HVAC solver does not account for mass storage in ducts. That is over a time step any mass and energy entering a duct, leaves the duct. An optional submodel can be invoked to account for this transport delay. This submodel divides a duct into cells of equal length $\Delta x$ and solves a one dimensional advection equations for mass and energy transport in the duct~\cite{Ralph:3}. In the discretization, temperature, specific heat, species mass fractions, and density are stored at cell centers. The velocity in duct is taken as the value obtained from the solution of Eq.~(\ref{HVACmass}) through Eq.~(\ref{HVACmomentum}). An explicit Runge-Kutta method is used with a Godunov upwinding scheme. Diffusive transport is ignored as this is generally a minor effect in an HVAC system. The species mass and energy conservation equations for updating cell $c$ in duct $j$ from timestep $n$ to $n+1$ are:
+In its default mode of operation, the HVAC solver does not account for mass storage in ducts. That is over a time step any mass and energy entering a duct, leaves the duct. An optional submodel can be invoked to account for this transport delay. This submodel divides a duct into cells of equal length $\Delta x$ and solves a one dimensional advection equations for mass and energy transport in the duct~\cite{Ralph:3}. In the discretization, temperature, specific heat, species mass fractions, and density are stored at cell centers. The velocity in duct is taken as the value obtained from the solution of Eq.~(\ref{HVACmass}) through Eq.~(\ref{HVACmomentum}). An explicit Euler method is used with a Godunov upwinding scheme. Diffusive transport is ignored as this is generally a minor effect in an HVAC system. The species mass and energy conservation equations for updating cell $c$ in duct $j$ from timestep $n$ to $n+1$ are:
 
-\be (\rho \, Y_{\alpha})_c^{n+1}=  \rho_j \, u_j^n - \frac{\Delta t}{\Delta x} \, (\rho \, u)_j^n left(Y_{\alpha ,c}^n - Y_{\alpha ,c-1}^n ) \ee  
-\be (\rho \, h)_c^{n+1}=  \rho_j \, u_j^n - \frac{\Delta t}{\Delta x} \, (\rho \, u)_j^n left(h_c^n - h_{c-1}^n ) \ee  
+\be (\rho \, Y_{\alpha})_c^{n+1}=  (\rho \, Y_{\alpha})_c^n - \frac{\Delta t}{\Delta x} \, (\rho \, u)_j^n \left(Y_{\alpha ,c}^n - Y_{\alpha ,c-1}^n \right) \ee  
+\be (\rho \, h)_c^{n+1}=  (\rho \, h)_c^n - \frac{\Delta t}{\Delta x} \, (\rho \, u)_j^n \left(h_c^n - h_{c-1}^n \right) \ee  
 
-Updating duct conditions begins at the upwind duct node and marches over the duct length to the downwind duct node. Cell temperatures are extracted from the cell enthalpy $h_c$. This solution is done over groups of ducts that form a duct network basis. A duct network is a set of ducts and nodes that are interconnected via a flow path through HVAC components. The time step $\Delta t$ is taken as the minimum of the current simulation time step and the minimum value of $\frac{\Delta x_j}{2 u_j}$ over all ducts in the network. In the summation terms in Eq.~(\ref{HVACmass}) and Eq.~(\ref{HVACenergy}), the mass flow and enthalpy flow into a node from a discretized duct are obtained by integrating those flows using the values in the last cell over each time step taken.
+Updating duct conditions begins at the upwind duct node and marches over the duct length to the downwind duct node. Cell temperatures are extracted from the cell enthalpy $h_c$. This solution is done over groups of ducts that form a duct network basis. A duct network is a set of ducts and nodes that are interconnected via a flow path through HVAC components. The time step $\Delta t$ is taken as the minimum of the current simulation time step and the minimum value of $\frac{\Delta x_j}{2 |u_j|}\min\!\left(1, \frac{\min_c \rho_c}{\rho_j}\right)$ over all ducts in the network. In the summation terms in Eq.~(\ref{HVACmass}) and Eq.~(\ref{HVACenergy}), the mass flow and enthalpy flow into a node from a discretized duct are obtained by integrating those flows using the values in the last cell over each time step taken.
