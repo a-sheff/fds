@@ -1,0 +1,59 @@
+&HEAD CHID='fss_ext_geom_restart_gpyro', TITLE='External solid plugin test: WALL + GEOM CFACE, two materials, and exact RESTART' /
+
+&MESH IJK=10,8,8, XB=0.0,1.0,0.0,0.8,0.0,0.8 /
+&TIME T_END=10.0, DT=0.2 /
+&DUMP DT_RESTART=5.0, DT_DEVC=0.2, DT_HRR=0.2 /
+&MISC TMPA=20.0 /
+&RADI RADIATION=T, NUMBER_RADIATION_ANGLES=50 /
+
+&REAC FUEL='METHANE', SOOT_YIELD=0.01 /
+
+&SURF ID='GPYRO_A',
+      EMISSIVITY=0.9,
+      EXTERNAL_FLUX=65.0,
+      EXTERNAL_SOLID_LIB='/Users/alexshefferman/Developer/FDS Development/UNTRACKED_e205_gpyro_plugin/libgpyro_porous_plugin.dylib',
+      EXTERNAL_SOLID_CONFIG='/Users/alexshefferman/Developer/FDS Development/UNTRACKED_e205_gpyro_plugin/gpyro_mat_a.cfg',
+      COLOR='BROWN' /
+
+&SURF ID='GPYRO_B',
+      EMISSIVITY=0.8,
+      EXTERNAL_FLUX=65.0,
+      EXTERNAL_SOLID_LIB='/Users/alexshefferman/Developer/FDS Development/UNTRACKED_e205_gpyro_plugin/libgpyro_porous_plugin.dylib',
+      EXTERNAL_SOLID_CONFIG='/Users/alexshefferman/Developer/FDS Development/UNTRACKED_e205_gpyro_plugin/gpyro_mat_b.cfg',
+      COLOR='SANDY BROWN' /
+
+&VENT MB='XMIN', SURF_ID='OPEN' /
+&VENT MB='XMAX', SURF_ID='OPEN' /
+&VENT MB='YMIN', SURF_ID='OPEN' /
+&VENT MB='YMAX', SURF_ID='OPEN' /
+&VENT MB='ZMAX', SURF_ID='OPEN' /
+
+&VENT XB=0.1,0.3,0.2,0.6,0.0,0.0, SURF_ID='GPYRO_A' /
+&VENT XB=0.7,0.9,0.2,0.6,0.0,0.0, SURF_ID='GPYRO_B' /
+
+&GEOM ID='WEDGE_A', SURF_ID='GPYRO_A','INERT',
+      VERTS=0.35,0.20,0.00,
+            0.65,0.20,0.00,
+            0.65,0.60,0.00,
+            0.35,0.60,0.00,
+            0.35,0.20,0.25,
+            0.35,0.60,0.25,
+      FACES=1,4,3,2,
+            1,3,2,2,
+            1,5,6,2,
+            1,6,4,2,
+            1,2,5,2,
+            4,6,3,2,
+            2,3,6,1,
+            2,6,5,1 /
+
+&DEVC XYZ=0.2,0.4,0.0, IOR=3, QUANTITY='WALL TEMPERATURE', ID='TW_WALL_A' /
+&DEVC XYZ=0.2,0.4,0.0, IOR=3, QUANTITY='MASS FLUX', SPEC_ID='METHANE', ID='MF_WALL_A' /
+&DEVC XYZ=0.8,0.4,0.0, IOR=3, QUANTITY='WALL TEMPERATURE', ID='TW_WALL_B' /
+&DEVC XYZ=0.8,0.4,0.0, IOR=3, QUANTITY='MASS FLUX', SPEC_ID='METHANE', ID='MF_WALL_B' /
+&DEVC XYZ=0.50,0.40,0.125, IOR=3, QUANTITY='WALL TEMPERATURE', ID='TW_CFACE_A' /
+&DEVC XYZ=0.50,0.40,0.125, IOR=3, QUANTITY='MASS FLUX', SPEC_ID='METHANE', ID='MF_CFACE_A' /
+&DEVC XYZ=0.50,0.40,0.125, IOR=3, QUANTITY='RADIATIVE HEAT FLUX', ID='QRAD_CFACE_A' /
+&DEVC XB=0.0,1.0,0.0,0.8,0.0,0.8, QUANTITY='HRRPUV', SPATIAL_STATISTIC='VOLUME INTEGRAL', ID='HRR_TOTAL' /
+
+&TAIL /
