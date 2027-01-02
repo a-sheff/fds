@@ -872,6 +872,7 @@ TYPE SURFACE_TYPE
    REAL(EB) :: T_IGN                                   !< Specified ignition time (s)
    REAL(EB) :: SURFACE_DENSITY                         !< Mass per unit area (kg/m2)
    REAL(EB) :: E_COEFFICIENT                           !< Defines decay of fire as a function of delivered density
+   REAL(EB) :: E_DECAY_RATE                            !< Opt-in dry-out suppression recovery rate (1/s)
    REAL(EB) :: TEXTURE_WIDTH                           !< Smokeview parameter for scaling the width of a texture map
    REAL(EB) :: TEXTURE_HEIGHT                          !< Smokeview parameter for scaling the height of a texture map
    REAL(EB) :: THICKNESS                               !< Total surface thickness (m)
