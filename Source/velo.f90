@@ -2314,16 +2314,26 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
             IF (.NOT.SF%SPECIFIED_TANGENTIAL_VELOCITY .AND. .NOT.SYNTHETIC_EDDY_METHOD .AND. .NOT.HVAC_TANGENTIAL) THEN
 
                IF (SF%WALL_OF_WIND) THEN
+                  IF (ABS(SF%T_IGN-T_BEGIN)<=SPACING(SF%T_IGN) .AND. SF%RAMP(TIME_VELO)%INDEX>=1) THEN
+                     TSI = T
+                  ELSE
+                     TSI = T - SF%T_IGN
+                  ENDIF
+                  IF (TSI < 0._EB) THEN
+                     RAMP_T = 0._EB
+                  ELSE
+                     RAMP_T = EVALUATE_RAMP(TSI,SF%RAMP(TIME_VELO)%INDEX,TAU=SF%RAMP(TIME_VELO)%TAU)
+                  ENDIF
                   SELECT CASE(IEC)
                      CASE(1)
-                        IF (ICD==1) VEL_T = W_WIND(KK)
-                        IF (ICD==2) VEL_T = V_WIND(KK)
+                        IF (ICD==1) VEL_T = (1._EB - RAMP_T)*W_WIND(KK)
+                        IF (ICD==2) VEL_T = (1._EB - RAMP_T)*V_WIND(KK)
                      CASE(2)
-                        IF (ICD==1) VEL_T = U_WIND(KK)
-                        IF (ICD==2) VEL_T = W_WIND(KK)
+                        IF (ICD==1) VEL_T = (1._EB - RAMP_T)*U_WIND(KK)
+                        IF (ICD==2) VEL_T = (1._EB - RAMP_T)*W_WIND(KK)
                      CASE(3)
-                        IF (ICD==1) VEL_T = V_WIND(KK)
-                        IF (ICD==2) VEL_T = U_WIND(KK)
+                        IF (ICD==1) VEL_T = (1._EB - RAMP_T)*V_WIND(KK)
+                        IF (ICD==2) VEL_T = (1._EB - RAMP_T)*U_WIND(KK)
                   END SELECT
                ELSE
                   VEL_T = 0._EB

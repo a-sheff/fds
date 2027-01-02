@@ -32,7 +32,6 @@ INTEGER, PARAMETER :: CVODE_SOLVER=3             !< Flag for COMBUSTION_ODE_SOLV
 
 INTEGER, PARAMETER :: EXTINCTION_1=1             !< Flag for EXTINCT_MOD (EXTINCTION MODEL 1)
 INTEGER, PARAMETER :: EXTINCTION_2=2             !< Flag for EXTINCT_MOD (EXTINCTION MODEL 2)
-INTEGER, PARAMETER :: EXTINCTION_3=3             !< Flag for EXTINCT_MOD (EXTINCTION MODEL 3: CFT-free autoignition 2-zone)
 
 INTEGER, PARAMETER :: NO_TURB_MODEL=0            !< Flag for TURB_MODEL: No turbulence model (DNS)
 INTEGER, PARAMETER :: CONSMAG=1                  !< Flag for TURB_MODEL: Constant Smagorinsky turbulence model
@@ -473,9 +472,6 @@ REAL(EB) :: DZZ_CLIP                                  !< Value for processing DZ
 
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: MWR_Z,RSQ_MW_Z
 CHARACTER(LABEL_LENGTH) :: EXTINCTION_MODEL='null'
-REAL(EB) :: AUTOIGNITION_A=-1._EB                   !< Autoignition pre-exponential factor (m^3/(kmol*s*K**n_T))
-REAL(EB) :: AUTOIGNITION_E=-1._EB                   !< Autoignition activation energy (J/kmol)
-REAL(EB) :: AUTOIGNITION_N_T=0._EB                  !< Autoignition temperature exponent
 
 ! Radiation parameters
 
