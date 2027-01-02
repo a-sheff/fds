@@ -35,11 +35,12 @@ INTEGER, INTENT(IN) :: NM
 REAL(EB), INTENT(IN) :: T,DT
 REAL(EB), POINTER, DIMENSION(:,:,:) :: KDTDX,KDTDY,KDTDZ,DP,KP,CP, &
           RHO_D,H_RHO_D_DZDX,H_RHO_D_DZDY,H_RHO_D_DZDZ,RTRM, &
-          U_DOT_DEL_RHO_H_S,U_DOT_DEL_RHO_Z,RHO_D_TURB,R_H_G
+          U_DOT_DEL_RHO_H_S,U_DOT_DEL_RHO_Z,RHO_D_TURB,R_H_G,RPR_T_FAC
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: RHO_D_DZDX,RHO_D_DZDY,RHO_D_DZDZ
 REAL(EB), POINTER, DIMENSION(:,:) :: PBAR_P
 REAL(EB) :: DELKDELT,VC,VC1,DTDX,DTDY,DTDZ,TNOW,DZDX,DZDY,DZDZ,TMP_G,DIV_DIFF_HEAT_FLUX,H_S,XHAT,ZHAT,TT,Q_Z,&
-            D_Z_TEMP,D_Z_N(0:I_MAX_TEMP),RHO_D_DZDN_GET(1:N_TRACKED_SPECIES),UN_P,TMP_F_GAS,R_PFCT,RHO_D_DZDN
+            D_Z_TEMP,D_Z_N(0:I_MAX_TEMP),RHO_D_DZDN_GET(1:N_TRACKED_SPECIES),UN_P,TMP_F_GAS,R_PFCT,RHO_D_DZDN,&
+            DRHODX,DRHODY,DRHODZ,DUDX,DVDY,DWDZ,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY,N2_BUOY,S2_SHEAR,RI_G
 INTEGER :: IW,N,I,J,K,IPZ,N_ZZ_MAX,ICF
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 TYPE(SPECIES_MIXTURE_TYPE), POINTER :: SM
@@ -110,6 +111,58 @@ RHO_D_DZDZ => SWORK3
 
 IF (CHECK_VN) D_Z_MAX = 0._EB
 
+! Optional buoyancy / gradient-Richardson-number modulation of turbulent Pr_t and Sc_t (stored in WORK8)
+
+IF (DYNAMIC_PR_T .AND. SIM_MODE/=DNS_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+   RPR_T_FAC => WORK8
+   RPR_T_FAC = 1._EB
+   !$OMP PARALLEL DO PRIVATE(I,J,K,DRHODX,DRHODY,DRHODZ,DUDX,DVDY,DWDZ,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY, &
+   !$OMP N2_BUOY,S2_SHEAR,RI_G) SCHEDULE(STATIC)
+   DO K=1,KBAR
+      DO J=1,JBAR
+         DO I=1,IBAR
+            IF (CELL(CELL_INDEX(I,J,K))%SOLID) CYCLE
+            DRHODX = 0.5_EB*((RHOP(I+1,J,K)-RHOP(I,J,K))*RDXN(I) + (RHOP(I,J,K)-RHOP(I-1,J,K))*RDXN(I-1))
+            DRHODY = 0.5_EB*((RHOP(I,J+1,K)-RHOP(I,J,K))*RDYN(J) + (RHOP(I,J,K)-RHOP(I,J-1,K))*RDYN(J-1))
+            DRHODZ = 0.5_EB*(((RHOP(I,J,K+1)-RHO_0(K+1))-(RHOP(I,J,K)-RHO_0(K)))*RDZN(K) + &
+                             ((RHOP(I,J,K)-RHO_0(K))-(RHOP(I,J,K-1)-RHO_0(K-1)))*RDZN(K-1))
+            N2_BUOY = (GVEC(1)*DRHODX + GVEC(2)*DRHODY + GVEC(3)*DRHODZ)/RHOP(I,J,K)
+            IF (ABS(N2_BUOY)<=TWENTY_EPSILON_EB) THEN
+               RPR_T_FAC(I,J,K) = 1._EB
+            ELSE
+               DUDX = RDX(I)*(UU(I,J,K)-UU(I-1,J,K))
+               DVDY = RDY(J)*(VV(I,J,K)-VV(I,J-1,K))
+               DWDZ = RDZ(K)*(WW(I,J,K)-WW(I,J,K-1))
+               DUDY = 0.25_EB*RDY(J)*(UU(I,J+1,K)-UU(I,J-1,K)+UU(I-1,J+1,K)-UU(I-1,J-1,K))
+               DUDZ = 0.25_EB*RDZ(K)*(UU(I,J,K+1)-UU(I,J,K-1)+UU(I-1,J,K+1)-UU(I-1,J,K-1))
+               DVDX = 0.25_EB*RDX(I)*(VV(I+1,J,K)-VV(I-1,J,K)+VV(I+1,J-1,K)-VV(I-1,J-1,K))
+               DVDZ = 0.25_EB*RDZ(K)*(VV(I,J,K+1)-VV(I,J,K-1)+VV(I,J-1,K+1)-VV(I,J-1,K-1))
+               DWDX = 0.25_EB*RDX(I)*(WW(I+1,J,K)-WW(I-1,J,K)+WW(I+1,J,K-1)-WW(I-1,J,K-1))
+               DWDY = 0.25_EB*RDY(J)*(WW(I,J+1,K)-WW(I,J-1,K)+WW(I,J+1,K-1)-WW(I,J-1,K-1))
+               S2_SHEAR = 2._EB*(DUDX**2 + DVDY**2 + DWDZ**2) + &
+                          (DUDY+DVDX)**2 + (DUDZ+DWDX)**2 + (DVDZ+DWDY)**2
+               IF (ABS(N2_BUOY)>=10._EB*S2_SHEAR) THEN
+                  RI_G = SIGN(10._EB,N2_BUOY)
+               ELSE
+                  RI_G = N2_BUOY/S2_SHEAR
+               ENDIF
+               IF (RI_G>=0._EB) THEN
+                  RPR_T_FAC(I,J,K) = MAX(0.25_EB,1._EB/(1._EB + 1.6_EB*RI_G))
+               ELSE
+                  RPR_T_FAC(I,J,K) = MIN(2._EB,1._EB - 1.6_EB*RI_G)
+               ENDIF
+            ENDIF
+         ENDDO
+      ENDDO
+   ENDDO
+   !$OMP END PARALLEL DO
+   DO IW=1,N_EXTERNAL_WALL_CELLS
+      WC => WALL(IW)
+      BC => BOUNDARY_COORD(WC%BC_INDEX)
+      RPR_T_FAC(BC%II,BC%JJ,BC%KK) = RPR_T_FAC(BC%IIG,BC%JJG,BC%KKG)
+   ENDDO
+ENDIF
+
 ! Add species diffusion terms to divergence expression and compute diffusion term for species equations
 
 SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
@@ -119,9 +172,17 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
    IF (SIM_MODE/=DNS_MODE) THEN
       IF (SIM_MODE==LES_MODE) THEN
          RHO_D_TURB => WORK9
-         RHO_D_TURB = MAX(0._EB,MU-MU_DNS)*RSC_T
+         IF (DYNAMIC_PR_T .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+            RHO_D_TURB = MAX(0._EB,MU-MU_DNS)*RSC_T*RPR_T_FAC
+         ELSE
+            RHO_D_TURB = MAX(0._EB,MU-MU_DNS)*RSC_T
+         ENDIF
       ELSE
-         RHO_D = MAX(0._EB,MU)*RSC_T
+         IF (DYNAMIC_PR_T .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+            RHO_D = (MU_DNS + MAX(0._EB,MU-MU_DNS)*RPR_T_FAC)*RSC_T
+         ELSE
+            RHO_D = MAX(0._EB,MU)*RSC_T
+         ENDIF
       ENDIF
    ENDIF
 
@@ -552,10 +613,18 @@ K_DNS_OR_LES: IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
    DEALLOCATE(ZZ_GET)
 
    IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
-      IF(.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
-         KP = KP + MAX(0._EB,(MU-MU_DNS))*CP*RPR_T
+      IF (DYNAMIC_PR_T) THEN
+         IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+            KP = KP + MAX(0._EB,(MU-MU_DNS))*CP*RPR_T*RPR_T_FAC
+         ELSE
+            KP = KP + MAX(0._EB,(MU-MU_DNS))*CPOPR*RPR_T_FAC
+         ENDIF
       ELSE
-         KP = KP + MAX(0._EB,(MU-MU_DNS))*CPOPR
+         IF (.NOT.CONSTANT_SPECIFIC_HEAT_RATIO) THEN
+            KP = KP + MAX(0._EB,(MU-MU_DNS))*CP*RPR_T
+         ELSE
+            KP = KP + MAX(0._EB,(MU-MU_DNS))*CPOPR
+         ENDIF
       ENDIF
    ENDIF
 
@@ -571,7 +640,11 @@ K_DNS_OR_LES: IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
 ELSE K_DNS_OR_LES
 
    ! normal VLES mode
-   KP = MU*CPOPR
+   IF (DYNAMIC_PR_T .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+      KP = (MU_DNS + MAX(0._EB,MU-MU_DNS)*RPR_T_FAC)*CPOPR
+   ELSE
+      KP = MU*CPOPR
+   ENDIF
 
 ENDIF K_DNS_OR_LES
 

@@ -214,6 +214,7 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
       ! A. W. Vreman. An eddy-viscosity subgrid-scale model for turbulent shear flow: Algebraic theory and applications.
       ! Phys. Fluids, 16(10):3670-3681, 2004.
 
+      !$OMP PARALLEL DO PRIVATE(I,J,K,DUDX,DVDY,DWDZ,DUDY,DUDZ,DVDX,DVDZ,DWDX,DWDY,A_IJ,AA,II,JJ,B_IJ,BB,NU_EDDY) SCHEDULE(STATIC)
       DO K=1,KBAR
          DO J=1,JBAR
             DO I=1,IBAR
@@ -263,6 +264,7 @@ SELECT_TURB: SELECT CASE (TURB_MODEL)
             ENDDO
          ENDDO
       ENDDO
+      !$OMP END PARALLEL DO
 
    CASE (WALE) SELECT_TURB
 
