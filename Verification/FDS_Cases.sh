@@ -224,6 +224,7 @@ $QFDS -d Controls time_shrink_test.fds
 # fi
 # sbatch --partition=$QUEUE $FIREMODELS/fds/Verification/Controls/ext_heartbeat_std_curve_slurm.sh
 # $QFDS -d Controls ext_heartbeat_std_curve.fds
+$QFDS -d Controls rm07b_device_exp_integrators.fds
 
 $QFDS -d Detectors aspiration_detector.fds
 $QFDS -p 8 -d Detectors beam_detector.fds
@@ -380,6 +381,7 @@ $QFDS -d Heat_Transfer SFPE_Case_9.fds
 $QFDS -d Heat_Transfer SFPE_Case_13.fds
 $QFDS -p 8 -d Heat_Transfer SFPE_Case_16.fds
 $QFDS -d Heat_Transfer thermocouple_time_constant.fds
+$QFDS -d Heat_Transfer rm08_local_prandtl_htc.fds
 
 $QFDS -d HVAC ashrae7_fixed_flow.fds
 $QFDS -d HVAC ashrae7_quadratic.fds
@@ -422,6 +424,7 @@ $QFDS -d HVAC leak_test_4.fds
 $QFDS -d HVAC leak_geom.fds
 $QFDS -d HVAC HVAC_leak_exponent.fds
 $QFDS -p 8 -d HVAC HVAC_leak_exponent_2.fds
+$QFDS -d HVAC rm07a_hvac_laminar_poiseuille.fds
 
 $QFDS -d Miscellaneous layer_1mesh.fds
 $QFDS -p 3 -d Miscellaneous layer_4mesh.fds
@@ -683,6 +686,7 @@ $QFDS -d Radiation volumetric_heat_source_wide_band.fds
 $QFDS -d Radiation wall_internal_radiation.fds
 $QFDS -d Radiation net_rad_1000_cgeom.fds
 $QFDS -d Radiation net_rad_1000_obst.fds
+$QFDS -d Radiation rm02_mist_delta_eddington.fds
 
 $QFDS -p 4 -d Restart device_restart_a.fds
 $QFDS -p 4 -d Restart device_restart_base_case.fds
@@ -762,6 +766,7 @@ $QFDS -p 8 -d Species mass_balance_reac.fds
 $QFDS -d Species mass_balance_reac_2.fds
 $QFDS -p 3 -d Species favre_test.fds
 $QFDS -p 4 -d Species 1_step_2_step_compare.fds
+$QFDS -d Species rm06_dns_diffusivity_5bar.fds
 
 $QFDS -d Sprinklers_and_Sprays activate_sprinklers.fds
 $QFDS -d Sprinklers_and_Sprays adiabatic_surf_temp_spray.fds
@@ -941,6 +946,7 @@ $QFDS -d Turbulence sem_reynolds_stress.fds
 $QFDS -d Turbulence sem_eddy_shape.fds
 $QFDS -d Turbulence sem_eddy_motion.fds
 $QFDS -d Turbulence ramp_prof_u_z.fds
+$QFDS -d Turbulence rm05_wall_crossover.fds
 
 $QFDS -d WUI Bova_1a.fds
 $QFDS -d WUI Bova_1b.fds
@@ -997,3 +1003,4 @@ $QFDS -d WUI tree_shapes.fds
 $QFDS -p 6 -d WUI vegetation_absorb.fds
 $QFDS -d WUI vegetation_drag_1.fds
 $QFDS -d WUI vegetation_drag_2.fds
+$QFDS -d WUI rm09_vege_lset_waf.fds

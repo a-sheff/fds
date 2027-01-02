@@ -2230,6 +2230,19 @@ As seen in the left side of Fig.~\ref{fig_heated_channel}, the velocity profile 
 \end{figure}
 
 
+\subsection{Smooth-Wall Momentum and Thermal Crossover}
+\label{rm05_wall_crossover}
+
+In \ct{rm05_wall_crossover}, a periodic channel flow with constant body-force acceleration sweeps a heated smooth wall (\ct{HEAT_TRANSFER_MODEL='LOGLAW'}, $T_{\rm w} = 100$~\unit{\degreeCelsius}) across the buffer-layer transition $y^+ \in [7, 15]$. Model predictions for the convective heat transfer coefficient $h_c = \rho c_p u_\tau / T^+$ are compared in Fig.~\ref{fig:rm05_wall_crossover} against the continuous Kader thermal wall function across the smooth-wall crossover.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm05_wall_crossover}
+\caption[Smooth-wall thermal wall-function crossover (\ct{rm05_wall_crossover})]{Model predictions and continuous Kader thermal wall-function reference for the convective heat transfer coefficient across the buffer-layer crossover in \ct{rm05_wall_crossover}.}
+\label{fig:rm05_wall_crossover}
+\end{figure}
+
+
 \section{Forced Convection Flat Plate Boundary Layer}
 \label{sec:forced_conv_flat_plate}
 
@@ -2277,6 +2290,19 @@ In order to make a comparison with the local correlation we need to scale the FD
       \multicolumn{2}{c}{\includegraphics[height=2.2in]{SCRIPT_FIGURES/forced_conv_flat_plate_u10}}
    \end{tabular*}
    \caption[Nusselt correlation local turbulent flat plate]{\label{fig_forced_conv_flat_plate} FDS results for local Nusselt number in turbulent boundary layer flow over a flat plate.  Clockwise from top-left the flow velocity increases from 0.1 m/s to 10 m/s.  Dashed lines indicate local Nusselt number based on $2L/(\delta n)$, where $L=1$ m is the convective length scale and $\delta n$ is the wall-normal grid resolution.}
+\end{figure}
+
+
+\subsection{Local Film Prandtl Number in Forced Convection}
+\label{rm08_local_prandtl_htc}
+
+In \ct{rm08_local_prandtl_htc}, a uniform $2.0$~m/s stream of a custom gas with $\mathrm{Pr}_{\rm g} = c_{p,{\rm g}}\mu_{\rm g}/k_{\rm g} = 4.0$ ($c_p = 1.0$~\unit{kJ/(kg.K)}, $\mu = 2\times 10^{-5}$~\unit{Pa.s}, $k = 0.005$~\unit{W/(m.K)}) flows past a $1.0$~m heated free-slip plate ($T_{\rm w} = 120$~\unit{\degreeCelsius}). Model predictions for the wall convective heat transfer coefficient are compared in Fig.~\ref{fig:rm08_local_prandtl_htc} against the analytical forced-convection correlation $h_c = 0.0296\,(k/L)\,\mathrm{Re}_L^{4/5}\,\mathrm{Pr}_{\rm g}^{1/3}$.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm08_local_prandtl_htc}
+\caption[Local gas-film Prandtl number forced convection (\ct{rm08_local_prandtl_htc})]{Model predictions and analytical forced-convection heat transfer coefficient for a $\mathrm{Pr}_{\rm g} = 4.0$ gas in \ct{rm08_local_prandtl_htc}.}
+\label{fig:rm08_local_prandtl_htc}
 \end{figure}
 
 
@@ -3217,6 +3243,19 @@ Each of these faces takes its position and its normal from the cut cell in the g
 
 \newpage
 
+\section{Pressure Scaling of Binary Molecular Diffusivity}
+\label{rm06_dns_diffusivity_5bar}
+
+In \ct{rm06_dns_diffusivity_5bar}, a one-dimensional DNS helium--nitrogen diffusion domain is simulated at elevated ambient pressure $p_\infty = 500$~kPa ($5$~bar) and $T = 20$~\unit{\degreeCelsius}. By Chapman--Enskog kinetic theory, binary molecular diffusivity scales inversely with pressure, $D_{AB}(T, p_\infty) = D_{AB}(T, 100~\text{kPa}) / (p_\infty / 100~\text{kPa}) = 1.3679\times 10^{-5}$~\unit{m^2/s}. Model predictions are compared with the analytical diffusivity in Fig.~\ref{fig:rm06_dns_diffusivity_5bar}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm06_dns_diffusivity_5bar}
+\caption[Binary molecular diffusivity pressure scaling (\ct{rm06_dns_diffusivity_5bar})]{Model predictions and Chapman--Enskog analytical binary diffusivity of helium in nitrogen at $500$~kPa in \ct{rm06_dns_diffusivity_5bar}.}
+\label{fig:rm06_dns_diffusivity_5bar}
+\end{figure}
+
+
 \section{Embedded Meshes}
 
 In most FDS simulations, multiple meshes are positioned adjacent to each other to allow two-way communication. However, in some special circumstances, meshes can overlap. This section has a few examples.
@@ -3675,6 +3714,19 @@ This case also demonstrates the finite convergence rate of the radiation calcula
 \end{figure}
 
 
+\section{Water Mist Delta-Eddington Scattering}
+\label{rm02_mist_delta_eddington}
+
+In \ct{rm02_mist_delta_eddington}, a monodisperse suspension of $50$~\unit{\micro m} water droplets attenuates thermal radiation from a $1000$~\unit{\degreeCelsius} blackbody boundary. Using the Mie asymmetry factor $g = \text{GQSC}/Q_{\rm sca}$ in the $\delta$-Eddington transport approximation, the effective isotropic scattering efficiency is $Q_{\rm sca}^* = (1 - g)Q_{\rm sca}$. Model predictions for $Q_{\rm sca}^*$ and $Q_{\rm abs}$ are compared against the analytical Mie $\delta$-Eddington values in Fig.~\ref{fig:rm02_mist_delta_eddington}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm02_mist_delta_eddington}
+\caption[Water mist $\delta$-Eddington scattering efficiencies (\ct{rm02_mist_delta_eddington})]{Model predictions and analytical Mie $\delta$-Eddington effective scattering and absorption efficiencies for $50$~\unit{\micro m} water mist in \ct{rm02_mist_delta_eddington}.}
+\label{fig:rm02_mist_delta_eddington}
+\end{figure}
+
+
 \section{Radiation Attenuation by Non-Scattering Particles}
 \label{radiation_gas-veg_consistency}
 \label{radiation_gas-veg_consistency_gas}
@@ -3741,6 +3793,19 @@ Figure~\ref{TC_heating_plot} displays the thermocouple response compared to the 
 \label{TC_heating_plot}
 \end{figure}
 
+
+
+\subsection{Exponential Integrators for Stiff Device Lag Equations}
+\label{rm07b_device_exp_integrators}
+
+In \ct{rm07b_device_exp_integrators}, a fast-response thermal link ($\text{RTI} = 0.5$~\unit{(m.s)^{1/2}}), a Cleary smoke chamber, and a fine-wire thermocouple are exposed to a uniform $200$~\unit{\degreeCelsius}, $4.0$~m/s gas stream with a fixed time step $\Delta t = 0.5$~s. Under constant gas conditions, the exact link temperature follows $T_{\rm l}(t) = T_{\rm g} - (T_{\rm g} - T_0)\exp(-t\sqrt{u}/\text{RTI})$. Model predictions are compared with the analytical solution in Fig.~\ref{fig:rm07b_device_exp_integrators}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm07b_device_exp_integrators}
+\caption[Stiff thermal link exponential integration (\ct{rm07b_device_exp_integrators})]{Model predictions and analytical link temperature response for a fast-response link integrated at $\Delta t = 0.5$~s in \ct{rm07b_device_exp_integrators}.}
+\label{fig:rm07b_device_exp_integrators}
+\end{figure}
 
 
 \section{Radiation and Thermocouples}
@@ -7319,6 +7384,19 @@ These two cases use the same geometry as in Sec.~\ref{HVAC_flow_loss}. However, 
 
 
 
+\subsection{Laminar Duct Friction}
+\label{rm07a_hvac_laminar_poiseuille}
+
+In \ct{rm07a_hvac_laminar_poiseuille}, a fan drives low-velocity laminar airflow ($\mathrm{Re}_D \approx 508 < 2300$) through a smooth circular duct of diameter $D = 0.1$~m and length $L = 20.0$~m. In the laminar regime, the Darcy friction factor obeys the exact Hagen--Poiseuille law $f = 64/\mathrm{Re}_D$, yielding an equivalent duct loss factor $K = f L / D$. Model predictions are compared with the analytical Hagen--Poiseuille loss factor in Fig.~\ref{fig:rm07a_hvac_laminar_poiseuille}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm07a_hvac_laminar_poiseuille}
+\caption[HVAC laminar Hagen--Poiseuille duct friction (\ct{rm07a_hvac_laminar_poiseuille})]{Model predictions and analytical Hagen--Poiseuille duct loss factor $(64/\mathrm{Re}_D)(L/D)$ in \ct{rm07a_hvac_laminar_poiseuille}.}
+\label{fig:rm07a_hvac_laminar_poiseuille}
+\end{figure}
+
+
 \section{HVAC Mass Conservation}
 \label{HVAC_mass_conservation}
 
@@ -7860,6 +7938,19 @@ The expected and predicted fronts, using the same domains and fuel parameters as
  \caption[Level set fire front vector error]{Relative error between FDS and the vector model. FDS spread rates are obtained from arrival times at devices placed \qty{4}{\meter} from the ignition point at compass angle increments of \qty{45}{\degree}.}
 \label{fig:level_set_vector_error}
 \end{figure}
+
+\subsection{Level Set Limiter and Wind Adjustment Factor Guard}
+\label{rm09_vege_lset_waf}
+
+In \ct{rm09_vege_lset_waf}, a circular ignition region spreads across a uniform tall fuel bed (\ct{LEVEL_SET_MODE=1}, $R_0 = 0.05$~m/s, \ct{VEG_LSET_HT=20.0}~m) under a $5.0$~m/s wind. For fuel heights exceeding $13.3$~m, the wind adjustment factor is capped at unity while the level set flux limiter applies second-order TVD minmod advection when the gas-phase limiter index exceeds three. Model predictions for the crosswind flank fire arrival time are shown in Fig.~\ref{fig:rm09_vege_lset_waf}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm09_vege_lset_waf}
+\caption[Level set limiter and wind adjustment factor guard (\ct{rm09_vege_lset_waf})]{Model predictions for the flank fire arrival time in a tall-fuel level set spread simulation in \ct{rm09_vege_lset_waf}.}
+\label{fig:rm09_vege_lset_waf}
+\end{figure}
+
 
 \subsection{Custom Wind Function}
 \label{LS_wind_ramp}
