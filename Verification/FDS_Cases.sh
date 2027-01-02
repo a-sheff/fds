@@ -19,6 +19,8 @@ $QFDS -d Aerosols propane_flame_deposition_none.fds
 $QFDS -d Aerosols propane_flame_deposition_thermophoretic.fds
 $QFDS -d Aerosols propane_flame_deposition_turbulent.fds
 $QFDS -d Aerosols soot_oxidation_wall.fds
+$QFDS -d Aerosols rm04_soot_scrubbing_galilean.fds
+$QFDS -d Aerosols soot_agglom_tol_overflow.fds
 
 $QFDS -p 16 -d Atmospheric_Effects atmospheric_boundary_layer_1.fds
 $QFDS -p 16 -d Atmospheric_Effects atmospheric_boundary_layer_2.fds
@@ -203,6 +205,7 @@ $QFDS -d Complex_Geometry geom_tmp_gas_front.fds
 $QFDS -p 3 -d Complex_Geometry geom_wall_refinement_interface.fds
 $QFDS -p 3 -d Complex_Geometry geom_sealed_space_hot_plate.fds
 $QFDS -p 3 -d Complex_Geometry geom_refinement_edge_isothermal.fds
+$QFDS -p 2 -d Complex_Geometry geom_periodic7_multibox.fds
 
 $QFDS -d Controls activate_vents.fds
 $QFDS -d Controls bi_dir.fds
@@ -696,6 +699,10 @@ $QFDS -d Restart clocks_restart_base_case.fds
 $QFDS -p 4 -d Restart restart_ulmat_a.fds
 $QFDS -p 8 -d Restart csvf_restart_a.fds
 $QFDS -p 4 -d Restart poiseuille_pid_force_restart_a.fds
+$QFDS -d Restart restart_zone_hvac_dpstar_a.fds
+$QFDS -d Restart restart_zone_hvac_dpstar_base_case.fds
+$QFDS -d Restart ccib_restart_thin_baffle_a.fds
+$QFDS -d Restart ccib_restart_thin_baffle_base_case.fds
 
 $QFDS -d Species burke_schumann.fds
 $QFDS -d Species FED_FIC.fds
@@ -816,6 +823,7 @@ $QFDS -d Sprinklers_and_Sprays screen_drag_1.fds
 $QFDS -d Sprinklers_and_Sprays screen_drag_2.fds
 $QFDS -d Sprinklers_and_Sprays porous_media.fds
 $QFDS -d Sprinklers_and_Sprays water_evap_1_const_gamma.fds
+$QFDS -d Sprinklers_and_Sprays rm03_part_film_hheat_blowing.fds
 
 $QFDS -d Scalar_Analytical_Solution pulsating_FL0_16.fds
 $QFDS -d Scalar_Analytical_Solution pulsating_FL0_32.fds

@@ -8,3 +8,5 @@ $QFDS -d Restart clocks_restart_b.fds
 $QFDS -p 4 -d Restart restart_ulmat_b.fds
 $QFDS -p 8 -d Restart csvf_restart_b.fds
 $QFDS -p 4 -d Restart poiseuille_pid_force_restart_b.fds
+$QFDS -d Restart restart_zone_hvac_dpstar_b.fds
+$QFDS -d Restart ccib_restart_thin_baffle_b.fds

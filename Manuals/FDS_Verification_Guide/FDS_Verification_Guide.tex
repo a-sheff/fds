@@ -3395,6 +3395,18 @@ FDS has a feature with which users can stop and restart simulations. When a simu
 \label{device_restart_fig}
 \end{figure}
 
+\subsection{Pressurized Zone and HVAC Restart}
+\label{restart_zone_hvac_dpstar}
+
+In \ct{Restart/restart_zone_hvac_dpstar_base_case.fds}, a leaky 0.8~m cubic compartment with a 300~\unit{\degreeCelsius} heated floor vent is coupled to ambient air through inlet and exhaust HVAC ducts. The simulation \ct{Restart/restart_zone_hvac_dpstar_a.fds} writes a restart file at 0.30~s, and \ct{Restart/restart_zone_hvac_dpstar_b.fds} resumes the calculation to 0.50~s using \ct{RESTART_CHID}. Model predictions of compartment gauge pressure from the uninterrupted and restarted simulations are compared in Fig.~\ref{fig:restart_zone_hvac_dpstar}.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/restart_zone_hvac_dpstar}
+\caption[The \ct{restart_zone_hvac_dpstar} test case]{Compartment center gauge pressure for the uninterrupted and restarted pressurized-zone HVAC simulations.}
+\label{fig:restart_zone_hvac_dpstar}
+\end{figure}
+
 \section{The Time Shrink Feature}
 \label{time_shrink_test}
 
@@ -5022,6 +5034,18 @@ In the second case three pairs of small (3~mm by 3~mm) vents are placed on oppos
     \label{fig:agglomeration_2}
 \end{figure}
 
+\subsubsection{Multi-Bin Agglomeration with Empty Initial Bins}
+\label{soot_agglom_tol_overflow}
+
+The case \ct{Aerosols/soot_agglom_tol_overflow.fds} initializes a three-bin aerosol species with mass fraction $1.0\times 10^{-5}$ in the first size bin and zero initial concentration in the upper two bins inside an adiabatic, free-slip 1~cm cube. Gravitational, thermophoretic, and turbulent deposition are disabled so that total aerosol mass is conserved as coagulation populates the initially empty bins over 0.20~s. Model predictions of total and per-bin mass fractions are compared against total mass conservation in Fig.~\ref{fig:soot_agglom_tol_overflow}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/soot_agglom_tol_overflow}
+\caption[The \ct{soot_agglom_tol_overflow} test case]{Time evolution of total and per-bin aerosol mass fractions for a three-bin coagulation case initialized with empty upper bins.}
+\label{fig:soot_agglom_tol_overflow}
+\end{figure}
+
 
 \subsection{Scrubbing}
 \label{aerosol_scrubbing}
@@ -5035,6 +5059,18 @@ This verification case tests the scrubbing of aerosols by droplet. The case cons
     \end{tabular}
     \caption[Gas phase soot mass fractions the \ct{aerosol_scrubbing} cases]{Time evolution of soot mass fraction in the gas for the \ct{aerosol_scrubbing} case.}
     \label{fig:scrubbing}
+\end{figure}
+
+\subsubsection{Galilean-Invariant Brownian Scrubbing}
+\label{rm04_soot_scrubbing_galilean}
+
+The case \ct{Aerosols/rm04_soot_scrubbing_galilean.fds} verifies Brownian aerosol scrubbing in the zero-slip co-flowing limit inside a 0.4~m periodic cube. Water droplets of diameter 100~$\mu$m and weight factor $1.0\times 10^{6}$ travel at $u_p = 1.0$~\unit{m/s} in a saturated water-vapor stream moving at $u_g = 1.0$~\unit{m/s} containing 20~nm soot aerosol at initial mass fraction $1.0\times 10^{-4}$. With zero relative velocity, the scavenging decay rate reduces to the stagnant Maxwell diffusion limit $k = 4\pi R_d D_s n_d$, where $D_s$ is the Cunningham-corrected Stokes-Einstein diffusivity. Model predictions of the soot mass fraction are compared with the analytical exponential decay in Fig.~\ref{fig:rm04_soot_scrubbing_galilean}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm04_soot_scrubbing_galilean}
+\caption[The \ct{rm04_soot_scrubbing_galilean} test case]{Time evolution of soot mass fraction for co-flowing 100~$\mu$m droplets scavenging 20~nm soot in the stagnant Brownian diffusion limit.}
+\label{fig:rm04_soot_scrubbing_galilean}
 \end{figure}
 
 
@@ -7240,6 +7276,20 @@ This test case is a modified version of \ct{cascade} (see FDS User's Guide \cite
 \label{cascadempi_image}
 \end{figure}
 
+\FloatBarrier
+
+\subsection{Surface-Film Thermal Blowing Correction}
+\label{rm03_part_film_hheat_blowing}
+
+The case \ct{Sprinklers_and_Sprays/rm03_part_film_hheat_blowing.fds} considers a 1.0~m cube initially filled with dry air at 400~\unit{\degreeCelsius} above a floor maintained at 98~\unit{\degreeCelsius} with a convective heat transfer coefficient of 50~\unit{W/(m^2.K)}. Water droplets of diameter 500~$\mu$m are initialized near the floor at 98~\unit{\degreeCelsius} and form a surface film that evaporates under strong Stefan blowing, reducing the film convective heat transfer coefficient by the Spalding factor $\ln(1 + B_M)/B_M$. Model predictions of the volume-averaged water vapor mass fraction over 2.0~s are shown in Fig.~\ref{fig:rm03_part_film_hheat_blowing}.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm03_part_film_hheat_blowing}
+\caption[The \ct{rm03_part_film_hheat_blowing} test case]{Volume-averaged water vapor mass fraction during evaporation of a 98~\unit{\degreeCelsius} surface water film in 400~\unit{\degreeCelsius} air.}
+\label{fig:rm03_part_film_hheat_blowing}
+\end{figure}
+
 
 \FloatBarrier
 
@@ -8705,6 +8755,30 @@ In this test, a \ct{GEOM} cube is heated from below by a surface at a fixed temp
 \includegraphics[height=2.2in]{../FDS_Verification_Guide/SCRIPT_FIGURES/geom_restart.pdf}
 \caption[The \ct{geom_restart} test case]{Test of restart functionality for complex geometry.}
 \label{fig:geom_restart}
+\end{figure}
+
+\subsection{Immersed-Boundary Cut-Cell Restart}
+\label{ccib_restart_thin_baffle}
+
+The case \ct{Restart/ccib_restart_thin_baffle_base_case.fds} simulates a 400~\unit{\degreeCelsius} upward jet beneath a thin immersed-boundary (\ct{GEOM}) horizontal baffle inside a 0.8~m cube using \ct{CC_IBM=.TRUE.}. The calculation \ct{Restart/ccib_restart_thin_baffle_a.fds} writes a restart file at 0.16~s, and \ct{Restart/ccib_restart_thin_baffle_b.fds} resumes the calculation to 0.30~s using \ct{RESTART_CHID}. Model predictions of gas temperature beneath the baffle are compared between the uninterrupted and restarted runs in Fig.~\ref{fig:ccib_restart_thin_baffle}.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/ccib_restart_thin_baffle}
+\caption[The \ct{ccib_restart_thin_baffle} test case]{Gas temperature beneath a thin immersed-boundary baffle for the uninterrupted and restarted \ct{CC_IBM} simulations.}
+\label{fig:ccib_restart_thin_baffle}
+\end{figure}
+
+\subsection{Multi-Box Regular Cut-Faces with Manufactured Solution}
+\label{geom_periodic7_multibox}
+
+The case \ct{Complex_Geometry/geom_periodic7_multibox.fds} combines two meshes, three grid-aligned \ct{GEOM} boxes (including an overlapping corner pair), and the variable-density manufactured solution (\ct{PERIODIC_TEST=7}) under \ct{CC_IBM=.TRUE.}. Model predictions of the fluid-domain total gas mass integral are compared against the analytical initial density integral in Fig.~\ref{fig:geom_periodic7_multibox}.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_periodic7_multibox}
+\caption[The \ct{geom_periodic7_multibox} test case]{Fluid-domain gas mass integral for the multi-mesh, multi-box \ct{PERIODIC_TEST=7} immersed-boundary test case.}
+\label{fig:geom_periodic7_multibox}
 \end{figure}
 
 \fi
