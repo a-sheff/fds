@@ -1355,7 +1355,7 @@ TYPE CFACE_TYPE
    REAL(EB) :: DUNDT=0._EB
    REAL(EB) :: RSUM_G=0._EB              !< \f$ R_0 \sum_\alpha Z_\alpha/W_\alpha \f$ in first gas phase cell
    REAL(EB) :: MU_G=0.1_EB               !< Viscosity, \f$ \mu \f$, in adjacent gas phase cell
-   REAL(EB) :: PRES_BXN                  !< Pressure H boundary condition for this CFACE (used in unstructured solvers).
+   REAL(EB) :: PRES_BXN=0._EB            !< Pressure H boundary condition for this CFACE (used in unstructured solvers).
 END TYPE CFACE_TYPE
 
 ! Cartesian Cells Cut-Cells data structure:
@@ -1600,6 +1600,7 @@ TYPE CC_RCFACE_TYPE
    INTEGER,  DIMENSION(1:2,1:2)                    ::                JDH !< Index matrix for H Poisson matrix coefficients.
    INTEGER,  DIMENSION(MAX_DIM+1,LOW_IND:HIGH_IND) ::          CELL_LIST !< Cell type/location of connected cells. [RC_TYPE I J K ]
    INTEGER,  ALLOCATABLE, DIMENSION(:,:)           ::             NOMICF !< OMESH face info for mesh boundary RC face.
+   REAL(EB)                                        ::      VEL_STORE=0._EB !< Pre-corrector normal velocity for projection.
 END TYPE CC_RCFACE_TYPE
 
 !> \brief Data types used in cut-cell blocking.
