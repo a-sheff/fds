@@ -1898,7 +1898,7 @@ KINETICS_SELECT: SELECT CASE(KINETICS)
                      CALL GET_MOLECULAR_WEIGHT(ZZ_TMP,MW)
                      MOLPCM3 = RHO_0/MW*0.001_EB ! mol/cm^3
                   ENDIF
-                  DZ_F0(I) = DZ_F0(I)*EXP(RN%DELTA_G(MIN(I_MAX_TEMP,NINT(TMP_0)))/TMP_0)*MOLPCM3**RN%C0_EXP
+                  DZ_F0(I) = DZ_F0(I)*EXP(RN%DELTA_G(MIN(I_MAX_TEMP,NINT(TMP_0)))/TMP_0)*(P_STP/(R0*TMP_0)*1.E-3_EB)**RN%C0_EXP
                ENDIF
             ENDIF
             DZ_F = DZ_F0(I)
