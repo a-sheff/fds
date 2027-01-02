@@ -87,6 +87,7 @@ add_executable(fds
     Source/ctrl.f90
     Source/hvac.f90
     Source/mass.f90
+    Source/wall_foster_impedance.f90
     Source/wall.f90
     Source/fire.f90
     Source/velo.f90
