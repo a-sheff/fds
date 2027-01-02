@@ -39,7 +39,8 @@ REAL(EB), POINTER, DIMENSION(:,:,:) :: KDTDX,KDTDY,KDTDZ,DP,KP,CP, &
 REAL(EB), POINTER, DIMENSION(:,:,:,:) :: RHO_D_DZDX,RHO_D_DZDY,RHO_D_DZDZ
 REAL(EB), POINTER, DIMENSION(:,:) :: PBAR_P
 REAL(EB) :: DELKDELT,VC,VC1,DTDX,DTDY,DTDZ,TNOW,DZDX,DZDY,DZDZ,TMP_G,DIV_DIFF_HEAT_FLUX,H_S,XHAT,ZHAT,TT,Q_Z,&
-            D_Z_TEMP,D_Z_N(0:I_MAX_TEMP),RHO_D_DZDN_GET(1:N_TRACKED_SPECIES),UN_P,TMP_F_GAS,R_PFCT,RHO_D_DZDN
+            D_Z_TEMP,D_Z_N(0:I_MAX_TEMP),RHO_D_DZDN_GET(1:N_TRACKED_SPECIES),UN_P,TMP_F_GAS,R_PFCT,RHO_D_DZDN,&
+            DX_OWN,DX_OTH,RHO_D_OWN,RHO_D_OTH,K_OWN,K_OTH,FLUX_DENOM
 INTEGER :: IW,N,I,J,K,IPZ,N_ZZ_MAX,ICF
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 TYPE(SPECIES_MIXTURE_TYPE), POINTER :: SM
@@ -188,7 +189,7 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
 
       ! Store rho*D_n grad Z_n at OPEN boundaries, flux match at INTERPOLATED boundaries, zero out otherwise
 
-      !$OMP PARALLEL DO PRIVATE(IW,WC,BC,B1,EWC) SCHEDULE(GUIDED)
+      !$OMP PARALLEL DO PRIVATE(IW,WC,BC,B1,EWC,DX_OWN,DX_OTH,RHO_D_OWN,RHO_D_OTH,FLUX_DENOM) SCHEDULE(GUIDED)
       WALL_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
          WC => WALL(IW)
          IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE WALL_LOOP
@@ -207,7 +208,7 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
             CASE(OPEN_BOUNDARY,INTERPOLATED_BOUNDARY)
                B1 => BOUNDARY_PROP1(WC%B1_INDEX)
                EWC => EXTERNAL_WALL(IW)
-               IF (EWC%NIC>1) THEN
+               IF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY .AND. EWC%NIC>1) THEN
                   ! overwrite coarse mesh diffusive flux with fine mesh average (flux matched) computed in wall_bc
                   SELECT CASE(BC%IOR)
                      CASE( 1); RHO_D_DZDX(BC%IIG-1,BC%JJG  ,BC%KKG  ,N) =  B1%RHO_D_DZDN_F(N)
@@ -218,6 +219,50 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
                      CASE(-3); RHO_D_DZDZ(BC%IIG  ,BC%JJG  ,BC%KKG  ,N) = -B1%RHO_D_DZDN_F(N)
                   END SELECT
                ELSE
+                  IF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY .AND. EWC%NOM>0 .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+                     RHO_D_OWN = RHO_D(BC%IIG,BC%JJG,BC%KKG)
+                     RHO_D_OTH = RHO_D(BC%II ,BC%JJ ,BC%KK )
+                     SELECT CASE(ABS(BC%IOR))
+                        CASE(1)
+                           DX_OWN = DX(BC%IIG) ; DX_OTH = MESHES(EWC%NOM)%DX(EWC%IIO_MIN)
+                        CASE(2)
+                           DX_OWN = DY(BC%JJG) ; DX_OTH = MESHES(EWC%NOM)%DY(EWC%JJO_MIN)
+                        CASE(3)
+                           DX_OWN = DZ(BC%KKG) ; DX_OTH = MESHES(EWC%NOM)%DZ(EWC%KKO_MIN)
+                     END SELECT
+                     IF (RHO_D_OWN>TWO_EPSILON_EB .AND. RHO_D_OTH>TWO_EPSILON_EB) THEN
+                        FLUX_DENOM = 0.5_EB*(DX_OWN/RHO_D_OWN + DX_OTH/RHO_D_OTH)
+                        SELECT CASE(BC%IOR)
+                           CASE( 1)
+                              RHO_D_DZDX(BC%IIG-1,BC%JJG  ,BC%KKG  ,N) = &
+                                 (ZZP(BC%IIG,BC%JJG,BC%KKG,N)-ZZP(BC%II,BC%JJ,BC%KK,N))/FLUX_DENOM
+                           CASE(-1)
+                              RHO_D_DZDX(BC%IIG  ,BC%JJG  ,BC%KKG  ,N) = &
+                                 (ZZP(BC%II,BC%JJ,BC%KK,N)-ZZP(BC%IIG,BC%JJG,BC%KKG,N))/FLUX_DENOM
+                           CASE( 2)
+                              RHO_D_DZDY(BC%IIG  ,BC%JJG-1,BC%KKG  ,N) = &
+                                 (ZZP(BC%IIG,BC%JJG,BC%KKG,N)-ZZP(BC%II,BC%JJ,BC%KK,N))/FLUX_DENOM
+                           CASE(-2)
+                              RHO_D_DZDY(BC%IIG  ,BC%JJG  ,BC%KKG  ,N) = &
+                                 (ZZP(BC%II,BC%JJ,BC%KK,N)-ZZP(BC%IIG,BC%JJG,BC%KKG,N))/FLUX_DENOM
+                           CASE( 3)
+                              RHO_D_DZDZ(BC%IIG  ,BC%JJG  ,BC%KKG-1,N) = &
+                                 (ZZP(BC%IIG,BC%JJG,BC%KKG,N)-ZZP(BC%II,BC%JJ,BC%KK,N))/FLUX_DENOM
+                           CASE(-3)
+                              RHO_D_DZDZ(BC%IIG  ,BC%JJG  ,BC%KKG  ,N) = &
+                                 (ZZP(BC%II,BC%JJ,BC%KK,N)-ZZP(BC%IIG,BC%JJG,BC%KKG,N))/FLUX_DENOM
+                        END SELECT
+                     ELSE
+                        SELECT CASE(BC%IOR)
+                           CASE( 1); RHO_D_DZDX(BC%IIG-1,BC%JJG  ,BC%KKG  ,N) = 0._EB
+                           CASE(-1); RHO_D_DZDX(BC%IIG  ,BC%JJG  ,BC%KKG  ,N) = 0._EB
+                           CASE( 2); RHO_D_DZDY(BC%IIG  ,BC%JJG-1,BC%KKG  ,N) = 0._EB
+                           CASE(-2); RHO_D_DZDY(BC%IIG  ,BC%JJG  ,BC%KKG  ,N) = 0._EB
+                           CASE( 3); RHO_D_DZDZ(BC%IIG  ,BC%JJG  ,BC%KKG-1,N) = 0._EB
+                           CASE(-3); RHO_D_DZDZ(BC%IIG  ,BC%JJG  ,BC%KKG  ,N) = 0._EB
+                        END SELECT
+                     ENDIF
+                  ENDIF
                   ! store computed flux for output
                   SELECT CASE(BC%IOR)
                      CASE( 1); B1%RHO_D_DZDN_F(N) =  RHO_D_DZDX(BC%IIG-1,BC%JJG  ,BC%KKG  ,N)
@@ -614,8 +659,44 @@ IF (TENSOR_DIFFUSIVITY) CALL TENSOR_DIFFUSIVITY_MODEL(NM)
 
 CORRECTION_LOOP: DO IW=1,N_EXTERNAL_WALL_CELLS+N_INTERNAL_WALL_CELLS
    WC => WALL(IW)
-   IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY .OR. WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) CYCLE CORRECTION_LOOP
+   IF (WC%BOUNDARY_TYPE==NULL_BOUNDARY) CYCLE CORRECTION_LOOP
    BC => BOUNDARY_COORD(WC%BC_INDEX)
+   IF (WC%BOUNDARY_TYPE==INTERPOLATED_BOUNDARY) THEN
+      EWC => EXTERNAL_WALL(IW)
+      IF (EWC%NOM>0 .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
+         K_OWN = KP(BC%IIG,BC%JJG,BC%KKG)
+         K_OTH = KP(BC%II ,BC%JJ ,BC%KK )
+         SELECT CASE(ABS(BC%IOR))
+            CASE(1)
+               DX_OWN = DX(BC%IIG) ; DX_OTH = MESHES(EWC%NOM)%DX(EWC%IIO_MIN)
+            CASE(2)
+               DX_OWN = DY(BC%JJG) ; DX_OTH = MESHES(EWC%NOM)%DY(EWC%JJO_MIN)
+            CASE(3)
+               DX_OWN = DZ(BC%KKG) ; DX_OTH = MESHES(EWC%NOM)%DZ(EWC%KKO_MIN)
+         END SELECT
+         IF (K_OWN>TWO_EPSILON_EB .AND. K_OTH>TWO_EPSILON_EB) THEN
+            FLUX_DENOM = 0.5_EB*(DX_OWN/K_OWN + DX_OTH/K_OTH)
+            SELECT CASE(BC%IOR)
+               CASE( 1); KDTDX(BC%II  ,BC%JJ  ,BC%KK  ) = (TMP(BC%IIG,BC%JJG,BC%KKG)-TMP(BC%II,BC%JJ,BC%KK))/FLUX_DENOM
+               CASE(-1); KDTDX(BC%II-1,BC%JJ  ,BC%KK  ) = (TMP(BC%II,BC%JJ,BC%KK)-TMP(BC%IIG,BC%JJG,BC%KKG))/FLUX_DENOM
+               CASE( 2); KDTDY(BC%II  ,BC%JJ  ,BC%KK  ) = (TMP(BC%IIG,BC%JJG,BC%KKG)-TMP(BC%II,BC%JJ,BC%KK))/FLUX_DENOM
+               CASE(-2); KDTDY(BC%II  ,BC%JJ-1,BC%KK  ) = (TMP(BC%II,BC%JJ,BC%KK)-TMP(BC%IIG,BC%JJG,BC%KKG))/FLUX_DENOM
+               CASE( 3); KDTDZ(BC%II  ,BC%JJ  ,BC%KK  ) = (TMP(BC%IIG,BC%JJG,BC%KKG)-TMP(BC%II,BC%JJ,BC%KK))/FLUX_DENOM
+               CASE(-3); KDTDZ(BC%II  ,BC%JJ  ,BC%KK-1) = (TMP(BC%II,BC%JJ,BC%KK)-TMP(BC%IIG,BC%JJG,BC%KKG))/FLUX_DENOM
+            END SELECT
+         ELSE
+            SELECT CASE(BC%IOR)
+               CASE( 1); KDTDX(BC%II  ,BC%JJ  ,BC%KK  ) = 0._EB
+               CASE(-1); KDTDX(BC%II-1,BC%JJ  ,BC%KK  ) = 0._EB
+               CASE( 2); KDTDY(BC%II  ,BC%JJ  ,BC%KK  ) = 0._EB
+               CASE(-2); KDTDY(BC%II  ,BC%JJ-1,BC%KK  ) = 0._EB
+               CASE( 3); KDTDZ(BC%II  ,BC%JJ  ,BC%KK  ) = 0._EB
+               CASE(-3); KDTDZ(BC%II  ,BC%JJ  ,BC%KK-1) = 0._EB
+            END SELECT
+         ENDIF
+      ENDIF
+      CYCLE CORRECTION_LOOP
+   ENDIF
    B1 => BOUNDARY_PROP1(WC%B1_INDEX)
    IF (WC%BOUNDARY_TYPE==OPEN_BOUNDARY) THEN
       B1%K_G = 0.5_EB*(KP(BC%IIG,BC%JJG,BC%KKG)+KP(BC%II,BC%JJ,BC%KK))
