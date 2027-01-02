@@ -3821,6 +3821,18 @@ The comparison of FDS and the exact solution is shown in Fig.~\ref{radiation_gas
 \label{radiation_gas_panel_plot}
 \end{figure}
 
+\section{Optically Thin WSGG Radiation}
+\label{radi_optically_thin_wsgg}
+
+This verification case evaluates the weighted-sum-of-gray-gases (\ct{WSGG_MODEL=.TRUE.}) radiation solver in the optically thin limit (\ct{OPTICALLY_THIN=.TRUE.}). A 1~m cubic adiabatic enclosure filled with air containing 5~\% CO$_2$ and 5~\% H$_2$O by mass includes a central 0.5~m cubic volumetric heat source of 500~\unit{kW/m^3}. Figure~\ref{fig:radi_optically_thin_wsgg} compares the model predictions of volume-averaged integrated radiant intensity and radiative heat flux against the optically thin reference solution.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/radi_optically_thin_wsgg}
+\caption[Optically thin WSGG radiation verification]{Model predictions of volume-averaged integrated intensity and radiative heat flux for \ct{radi_optically_thin_wsgg}.}
+\label{fig:radi_optically_thin_wsgg}
+\end{figure}
+
 \section{Radiation in Angled Geometry}
 \label{net_rad_1000}
 
@@ -4716,7 +4728,17 @@ This verification case checks that single-step and two-step simple chemistry res
    \label{fig:1_step_2_step}
 \end{figure}
 
+\section{Two-Step Simple Chemistry Near-Zero Water Stoichiometry}
+\label{read_rn2_nu_h2o_2step}
 
+This verification case exercises the two-step simple chemistry stoichiometry initialization (\ct{N_SIMPLE_CHEMISTRY_REACTIONS=2}) for a nitrogen-bearing fuel ($\mathrm{C_1 H_1 N_{1.1}}$ with \ct{HCN_YIELD=0.95072576137136411}) where the second-step water stoichiometric coefficient approaches zero within machine precision. Model predictions of mean gas temperature in the adiabatic enclosure are compared with the initial ambient state in Fig.~\ref{fig:read_rn2_nu_h2o_2step}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/read_rn2_nu_h2o_2step}
+\caption[Two-step simple chemistry near-zero water stoichiometry]{Model predictions of mean gas temperature for \ct{read_rn2_nu_h2o_2step}.}
+\label{fig:read_rn2_nu_h2o_2step}
+\end{figure}
 
 \section{Fractional Effective Dose (FED) and Fractional Irritant Concentration (FIC) ) }
 
@@ -4914,6 +4936,17 @@ Fig.~\ref{fig:smoke_detector} shows a comparison of the analytical and simulated
 \label{fig:smoke_detector}
 \end{figure}
 
+\subsection{Aspiration Detector with Mixed Smoke Species}
+\label{dump_aspiration_mixed_spec}
+
+This verification case evaluates the aspiration smoke detector model when sampling ports draw distinct smoke species with different mass extinction coefficients ($K_{\rm m,A} = 1000$~\unit{m^2/kg} and $K_{\rm m,B} = 10\,000$~\unit{m^2/kg}) at equal volumetric flow rates and mass fractions ($Y = 0.001$). Two identical aspiration detectors (\ct{ASP_AB} and \ct{ASP_BA}) list the two sampling ports in opposite orders to verify input-order invariance against the exact flow-weighted Beer--Lambert obscuration, $100\,(1 - \mathrm{e}^{-\alpha_{\rm mix}})$ where $\alpha_{\rm mix} = \frac{1}{2}(K_{\rm m,A}\rho_{\rm A} + K_{\rm m,B}\rho_{\rm B})$. Model predictions are compared with the analytical solution in Fig.~\ref{fig:dump_aspiration_mixed_spec}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/dump_aspiration_mixed_spec}
+\caption[Mixed-species aspiration detector verification]{Model predictions of obscuration for \ct{ASP_AB} and \ct{ASP_BA} compared with the analytical Beer--Lambert value in \ct{dump_aspiration_mixed_spec}.}
+\label{fig:dump_aspiration_mixed_spec}
+\end{figure}
 
 \section{Aerosol Behavior}
 \subsection{Gravitational Deposition}
@@ -5022,6 +5055,17 @@ In the second case three pairs of small (3~mm by 3~mm) vents are placed on oppos
     \label{fig:agglomeration_2}
 \end{figure}
 
+\subsection{Free-Molecular Aerosol Agglomeration Kernels}
+\label{soot_agglom_kernels}
+
+This verification case evaluates two-bin Brownian self-agglomeration and bin-to-bin coagulation in the free-molecular/transition regime ($D \in [10, 100]$~nm, $Y_{1,0} = 10^{-5}$~\unit{kg/kg}) with gravitational, thermophoretic, and turbulent deposition disabled. Model predictions of the bin 1, bin 2, and total aerosol mass fractions are compared against the coupled two-bin Smoluchowski ordinary differential equation solution incorporating the Fuchs free-molecular factor ($1/4$) and self-collision factor ($1/2$) in Fig.~\ref{fig:soot_agglom_kernels}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/soot_agglom_kernels}
+\caption[Free-molecular two-bin aerosol agglomeration]{Model predictions of bin 1, bin 2, and total aerosol mass fractions compared with the coupled Smoluchowski ODE solution in \ct{soot_agglom_kernels}.}
+\label{fig:soot_agglom_kernels}
+\end{figure}
 
 \subsection{Scrubbing}
 \label{aerosol_scrubbing}
@@ -5069,6 +5113,18 @@ This pair of verification cases test the condensation and evaporation of water v
     \end{tabular}
     \caption[Results of the \ct{condensation_1} (top) and \ct{condensation_2} (bottom) cases]{Temperature change (left) and pressure change (right) due to the evaporation (top) and condensation (bottom) of water vapor for the \ct{condensation_1} (top) and \ct{condensation_2} (bottom) cases.}
     \label{fig:condensation_gas}
+\end{figure}
+
+\subsection{Gas-Phase Water Vapor Condensation Rate}
+\label{fire_condensation_rho_g}
+
+This verification case evaluates the transient mass-transfer-limited gas-phase condensation rate of supersaturated water vapor ($Y_{\mathrm{H_2O},0} = 0.05$, $T_0 = 20$~\unit{\degreeCelsius}, $d_{\rm p} = 200$~\unit{\micro m}) in an adiabatic 1~m$^3$ enclosure with gravitational settling, deposition, and radiation disabled. Model predictions of condensed water mass fraction are compared with the reference solution in Fig.~\ref{fig:fire_condensation_rho_g}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/fire_condensation_rho_g}
+\caption[Gas-phase water vapor condensation rate]{Model predictions of condensed water mass fraction compared with the reference solution in \ct{fire_condensation_rho_g}.}
+\label{fig:fire_condensation_rho_g}
 \end{figure}
 
 \subsection{Condensation and Evaporation in the Solid Phase}
@@ -7596,6 +7652,20 @@ The second case involves a steel enclosure with four localized leaks, two near t
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/HVAC_leak_exponent_2}
 \caption[The \ct{HVAC_leak_exponent} cases]{(Left) Leakage velocities resulting from varying \ct{LEAK_PRESSURE_EXPONENT} and \ct{LEAK_REFERENCE_PRESSURE}. (Right) Volume flow versus pressure for a leaking steel enclosure.}
 \label{leak_exponent_fig}
+\end{figure}
+
+\FloatBarrier
+
+\section{HVAC Buoyancy Without Atmospheric Stratification}
+\label{hvac_buoyancy_no_strat}
+
+This verification case evaluates the vertical HVAC duct buoyancy head when ambient stratification is disabled (\ct{STRATIFICATION=.FALSE.}). A 3~m vertical duct connects floor and ceiling HVAC vents in an open domain above a 200~\unit{\degreeCelsius} heated floor. Model predictions of duct velocity are compared with the unstratified buoyancy reference solution in Fig.~\ref{fig:hvac_buoyancy_no_strat}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/hvac_buoyancy_no_strat}
+\caption[HVAC vertical duct buoyancy without stratification]{Model predictions of duct velocity compared with the reference solution in \ct{hvac_buoyancy_no_strat}.}
+\label{fig:hvac_buoyancy_no_strat}
 \end{figure}
 
 \FloatBarrier

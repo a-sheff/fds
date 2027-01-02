@@ -19,6 +19,7 @@ $QFDS -d Aerosols propane_flame_deposition_none.fds
 $QFDS -d Aerosols propane_flame_deposition_thermophoretic.fds
 $QFDS -d Aerosols propane_flame_deposition_turbulent.fds
 $QFDS -d Aerosols soot_oxidation_wall.fds
+$QFDS -d Aerosols soot_agglom_kernels.fds
 
 $QFDS -p 16 -d Atmospheric_Effects atmospheric_boundary_layer_1.fds
 $QFDS -p 16 -d Atmospheric_Effects atmospheric_boundary_layer_2.fds
@@ -77,6 +78,7 @@ $QFDS -d Chemistry EDC_OneCFDStep_Methane_grimech30_taumix0p00001.fds
 
 $QFDS -p 24 -d Chemistry EDC_load_bal_methane_smooke_serial.fds
 $QFDS -p 24 -d Chemistry EDC_load_bal_methane_smooke_parallel.fds
+$QFDS -d Chemistry read_rn2_nu_h2o_2step.fds
 
 $QFDS -d Complex_Geometry geom_channel.fds
 $QFDS -d Complex_Geometry geom_channel2.fds
@@ -230,6 +232,7 @@ $QFDS -p 8 -d Detectors beam_detector.fds
 $QFDS -d Detectors objects_dynamic.fds
 $QFDS -d Detectors objects_static.fds
 $QFDS -d Detectors smoke_detector.fds
+$QFDS -d Detectors dump_aspiration_mixed_spec.fds
 
 $QFDS -d Energy_Budget energy_budget_adiabatic_walls.fds
 $QFDS -d Energy_Budget energy_budget_adiabatic_two_fuels.fds
@@ -422,6 +425,7 @@ $QFDS -d HVAC leak_test_4.fds
 $QFDS -d HVAC leak_geom.fds
 $QFDS -d HVAC HVAC_leak_exponent.fds
 $QFDS -p 8 -d HVAC HVAC_leak_exponent_2.fds
+$QFDS -d HVAC hvac_buoyancy_no_strat.fds
 
 $QFDS -d Miscellaneous layer_1mesh.fds
 $QFDS -p 3 -d Miscellaneous layer_4mesh.fds
@@ -683,6 +687,7 @@ $QFDS -d Radiation volumetric_heat_source_wide_band.fds
 $QFDS -d Radiation wall_internal_radiation.fds
 $QFDS -d Radiation net_rad_1000_cgeom.fds
 $QFDS -d Radiation net_rad_1000_obst.fds
+$QFDS -d Radiation radi_optically_thin_wsgg.fds
 
 $QFDS -p 4 -d Restart device_restart_a.fds
 $QFDS -p 4 -d Restart device_restart_base_case.fds
@@ -762,6 +767,7 @@ $QFDS -p 8 -d Species mass_balance_reac.fds
 $QFDS -d Species mass_balance_reac_2.fds
 $QFDS -p 3 -d Species favre_test.fds
 $QFDS -p 4 -d Species 1_step_2_step_compare.fds
+$QFDS -d Species fire_condensation_rho_g.fds
 
 $QFDS -d Sprinklers_and_Sprays activate_sprinklers.fds
 $QFDS -d Sprinklers_and_Sprays adiabatic_surf_temp_spray.fds
