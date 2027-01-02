@@ -199,7 +199,7 @@ ALLOCATE(M%LS_WORK2(0:IBAR,0:JBAR))    ; CALL ChkMemErr('VEGE:LEVEL SET','LS_WOR
 ! LIMITER_LS=3 MINMOD
 
 LIMITER_LS = I_FLUX_LIMITER
-IF (LIMITER_LS > 3) LIMITER_LS = 1
+IF (LIMITER_LS > 3) LIMITER_LS = 3
 
 ! Flux terms
 
@@ -385,7 +385,7 @@ DO JJG=1,JBAR
 
       ! Wind at midflame height (UMF). From Andrews 2012, USDA FS Gen Tech Rep. RMRS-GTR-266 (with added SI conversion)
       IF (SF%VEG_LSET_WIND_HEIGHT<0._EB) &
-         UMF_TMP = 1.83_EB / LOG((20.0_EB + 1.18_EB * SF%VEG_LSET_HT) /(0.43_EB * SF%VEG_LSET_HT))  ! Bova et al., Eq. A2
+         UMF_TMP = MIN(1._EB, 1.83_EB / LOG((20.0_EB + 1.18_EB * SF%VEG_LSET_HT) / (0.43_EB * SF%VEG_LSET_HT)))  ! Bova Eq. A2
 
       ! Wind at midflame height (m/s), used for the spread rate and for output
 
