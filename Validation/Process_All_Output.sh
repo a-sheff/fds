@@ -84,6 +84,7 @@ FIREMODELS=../..
 # There should exist a line entry for every directory in the Validation directory of the fds repository.
 # If the case is under development, simply comment out the line below.
 
+PROCESS Aalto_Spruce_Timber
 PROCESS Aalto_Woods
 PROCESS Arup_Tunnel
 PROCESS ATF_Corridors
@@ -119,6 +120,7 @@ PROCESS FM_Parallel_Panels
 PROCESS FM_SNL
 PROCESS FM_Vertical_Wall_Flames
 PROCESS Frankman_Vegetation
+PROCESS Frayssinhes_Wood
 PROCESS Hamins_Gas_Burners
 PROCESS Harrison_Spill_Plumes
 PROCESS Heated_Channel_Flow
@@ -146,6 +148,8 @@ PROCESS NIST_Douglas_Firs
 PROCESS NIST_E119_Compartment
 PROCESS NIST_FSE_2008
 PROCESS NIST_He_2009
+PROCESS NIST_NCSTAR_Bare_Steel
+PROCESS NIST_NCSTAR_Protected_Steel
 PROCESS NIST_NRC
 PROCESS NIST_NRC_Corner_Effects
 PROCESS NIST_NRC_OLIVE-Fire
@@ -162,6 +166,7 @@ PROCESS NRCC_Facade
 PROCESS NRCC_Smoke_Tower
 PROCESS NRL_HAI
 PROCESS OMP_Scaling_Tests
+PROCESS Park_Wood_Spheres
 PROCESS Phoenix_LNG_Fires
 PROCESS Pool_Fires
 PROCESS PRISME
@@ -204,6 +209,7 @@ PROCESS Vettori_Flat_Ceiling
 PROCESS Vettori_Sloped_Ceiling
 PROCESS VTT
 PROCESS VTT_Sprays
+PROCESS Wainman_Kirby
 PROCESS Wasson_Impinging_Plumes
 PROCESS Waterloo_Methanol
 PROCESS WTC

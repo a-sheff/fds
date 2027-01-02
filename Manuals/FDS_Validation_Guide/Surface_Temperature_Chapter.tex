@@ -989,6 +989,59 @@ Figure~\ref{NIST_E119_Compartment_Plates} displays the plate thermometer tempera
 
 \clearpage
 
+\subsection{NIST NCSTAR Bare Steel}
+
+Figures~\ref{NIST_NCSTAR_Bare_Steel_Col_Bar} and~\ref{NIST_NCSTAR_Bare_Steel_Truss} compare experimental measurements and model predictions of internal steel temperatures in NIST NCSTAR~1-5B Experiment~1~\cite{NIST_NCSTAR_1-5B} for the unprotected three-dimensional finite-element members (\ct{Bar~1}, hollow box column flanges, and \ct{Truss~B} chords).
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Bar_1} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Column_Upper} \\
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Column_Mid} &
+\end{tabular*}
+\caption[NIST NCSTAR bare steel bar and column temperatures]{Measured and predicted steel temperatures for \ct{Bar~1} (top left), upper column flanges (top right), and mid-height column flanges (bottom left) in NIST NCSTAR~1-5B Experiment~1.}
+\label{NIST_NCSTAR_Bare_Steel_Col_Bar}
+\end{figure}
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Truss_B_Upper} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Truss_B_Lower}
+\end{tabular*}
+\caption[NIST NCSTAR bare steel Truss B temperatures]{Measured and predicted steel temperatures for the upper (left) and lower (right) chords of \ct{Truss~B} in NIST NCSTAR~1-5B Experiment~1.}
+\label{NIST_NCSTAR_Bare_Steel_Truss}
+\end{figure}
+
+\clearpage
+
+\subsection{NIST NCSTAR Protected Steel}
+
+Figures~\ref{NIST_NCSTAR_Protected_Steel_Core} and~\ref{NIST_NCSTAR_Protected_Steel_SFRM} compare experimental measurements and model predictions of steel core and outer SFRM surface temperatures in NIST NCSTAR~1-5B Experiment~4~\cite{NIST_NCSTAR_1-5B,NIST_NCSTAR_1-6A}.
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Bar_1_Steel} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Column_Upper_Steel} \\
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Truss_B_Upper_Steel} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Truss_B_Lower_Steel}
+\end{tabular*}
+\caption[NIST NCSTAR protected steel core temperatures]{Measured and predicted steel core temperatures beneath SFRM insulation for \ct{Bar~1} (top left), upper column flanges (top right), \ct{Truss~B} upper chord (bottom left), and \ct{Truss~B} lower chord (bottom right) in NIST NCSTAR~1-5B Experiment~4.}
+\label{NIST_NCSTAR_Protected_Steel_Core}
+\end{figure}
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Bar_1_Insulation} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Column_Upper_Insulation} \\
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Truss_B_Upper_Insulation} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Truss_B_Lower_Insulation}
+\end{tabular*}
+\caption[NIST NCSTAR protected steel SFRM surface temperatures]{Measured and predicted outer SFRM insulation surface temperatures for \ct{Bar~1} (top left), upper column flanges (top right), \ct{Truss~B} upper chord (bottom left), and \ct{Truss~B} lower chord (bottom right) in NIST NCSTAR~1-5B Experiment~4.}
+\label{NIST_NCSTAR_Protected_Steel_SFRM}
+\end{figure}
+
+\clearpage
+
 \subsection{NIST/NRC Experiments}
 
 Electrical cables of various types (power and control), and configurations (horizontal or vertical; in tray or free-hanging), were installed in the test compartment. For each of the four cable targets considered, measurements of the local gas temperature, surface temperature, radiative heat flux, and total heat flux are available.  The following pages display comparisons of surface temperature for Control Cable B, Horizontal Cable Tray D, Power Cable F, and Vertical Cable Tray G. For the bundled cables within horizontal and vertical trays (Targets D and G), FDS assumes them to be rectangular slabs of thickness comparable to the diameter of the individual cables. For the free-hanging cables B and F, FDS assumes them to be cylinders of uniform composition.
@@ -2046,6 +2099,62 @@ For the PRISME Door experiments, the temperatures of surrogate cables were predi
 \label{PRISME_HW_Cable_Room_2}
 \end{figure}
 
+
+\clearpage
+
+\subsection{Frayssinhes Wood Experiments}
+
+Figure~\ref{Frayssinhes_Wood_Plots} compares measured and predicted internal temperatures in the green Douglas fir cylinder heated in a $60.0$~\unit{\degreeCelsius} bath over $30$~h.
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Frayssinhes_Wood/Frayssinhes_Core_Mid} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Frayssinhes_Wood/Frayssinhes_Shallow_Outer}
+\end{tabular*}
+\caption[Frayssinhes wood cylinder internal temperatures]{Measured and predicted internal temperatures in the green Douglas fir cylinder at core and mid-depth locations (left) and shallow and outer locations (right).}
+\label{Frayssinhes_Wood_Plots}
+\end{figure}
+
+\clearpage
+
+\subsection{Park Wood Spheres Experiments}
+
+Figures~\ref{Park_Wood_Spheres_Temp_Plots} and~\ref{Park_Wood_Spheres_Mass_Plots} compare experimental measurements and model predictions of internal temperatures and normalized solid mass fractions for the $25.4$~mm maple wood spheres at furnace temperatures of $688$, $783$, and $879$~K.
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Park_Wood_Spheres/Park_Sphere_688K_Temp} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Park_Wood_Spheres/Park_Sphere_783K_Temp} \\
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Park_Wood_Spheres/Park_Sphere_879K_Temp} &
+\end{tabular*}
+\caption[Park wood sphere temperature histories]{Measured and predicted surface, mid-radius, and center temperatures for $25.4$~mm maple wood spheres exposed to furnace temperatures of 688~K (top left), 783~K (top right), and 879~K (bottom left).}
+\label{Park_Wood_Spheres_Temp_Plots}
+\end{figure}
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Park_Wood_Spheres/Park_Sphere_688K_Mass} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Park_Wood_Spheres/Park_Sphere_783K_Mass} \\
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Park_Wood_Spheres/Park_Sphere_879K_Mass} &
+\end{tabular*}
+\caption[Park wood sphere normalized solid mass]{Measured and predicted normalized solid mass fractions for $25.4$~mm maple wood spheres exposed to furnace temperatures of 688~K (top left), 783~K (top right), and 879~K (bottom left).}
+\label{Park_Wood_Spheres_Mass_Plots}
+\end{figure}
+
+\clearpage
+
+\subsection{Wainman and Kirby Steel Experiments}
+
+Figure~\ref{Wainman_Kirby_Plots} compares measured and predicted structural steel temperatures for the four-sided unprotected column (DS80) and the three-sided unprotected beam supporting a dense concrete slab (DS89).
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Wainman_Kirby/Wainman_Kirby_DS80} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/Wainman_Kirby/Wainman_Kirby_DS89}
+\end{tabular*}
+\caption[Wainman and Kirby structural steel temperatures]{Measured and predicted flange and web temperatures for unprotected structural steel members in BS~476 furnace experiments DS80 (left) and DS89 (right).}
+\label{Wainman_Kirby_Plots}
+\end{figure}
 
 \clearpage
 
