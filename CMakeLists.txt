@@ -38,6 +38,7 @@ add_executable(fds
     Source/gsmv.f90
     Source/smvv.f90
     Source/rcal.f90
+    Source/fsk_radcal.f90
     Source/turb.f90
     Source/soot.f90
     Source/pois.f90
