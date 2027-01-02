@@ -3578,7 +3578,12 @@ REAL(EB) :: H1 !< Sensible enthalpy (J/kg/K)
 REAL(EB) :: H2 !< Sensible enthalpy (J/kg/K)
 REAL(EB) :: H_D_OLD !< Particle enthalpy (J) at the start of a sub time step
 REAL(EB) :: H_G_OLD !< Gas enthalpy (J) at the start of a sub time step
+REAL(EB) :: B_T !< Thermal Spalding blowing number for surface film
+REAL(EB) :: C_GAS_DROP !< Specific heat of vapor species at film temperature (J/kg/K)
+REAL(EB) :: C_GAS_FILM !< Specific heat of gas mixture at film temperature (J/kg/K)
 REAL(EB) :: H_HEAT !< Convection heat transfer coefficient between the particle and the gas (W/m2/K)
+REAL(EB) :: LEWIS !< Film Lewis number
+REAL(EB) :: THETA !< Sazhin Lewis-number exponent for thermal blowing number
 REAL(EB) :: H_L !< Enthalpy of the particle (J)
 REAL(EB) :: H_MASS !< Mass transfer coefficient (m/s)
 REAL(EB) :: H_NEW  !< Total gas and particle enthalpy (J) at the end of a sub time step
@@ -4091,6 +4096,27 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                   RE_L     = RHO_G*VEL*LENGTH/MU_FILM
                   CALL FORCED_CONVECTION_MODEL(NUSSELT,RE_L,PR_FILM**ONTH,SURF_CARTESIAN)
                   H_HEAT   = NUSSELT*K_FILM/LENGTH
+                  IF (Y_DROP > Y_GAS .AND. LP_B1%B_NUMBER > TWENTY_EPSILON_EB) THEN
+                     SELECT CASE(LPC%EVAP_MODEL)
+                        CASE(RM_B)
+                           H_HEAT = H_HEAT*LOG(1._EB+LP_B1%B_NUMBER)/LP_B1%B_NUMBER
+                        CASE(RM_LEWIS_B,RM_FL_LEWIS_B)
+                           LEWIS = K_FILM / (RHO_FILM * D_FILM * CP_FILM)
+                           ZZ_GET2(1:N_TRACKED_SPECIES) = 0._EB
+                           ZZ_GET2(Z_INDEX) = 1._EB
+                           CALL GET_SPECIFIC_HEAT(ZZ_GET2,C_GAS_DROP,TMP_FILM)
+                           CALL GET_SPECIFIC_HEAT(ZZ_GET,C_GAS_FILM,TMP_FILM)
+                           THETA = C_GAS_DROP/C_GAS_FILM/LEWIS
+                           B_T = (1._EB+LP_B1%B_NUMBER)**THETA - 1._EB
+                           IF (B_T > TWENTY_EPSILON_EB) THEN
+                              IF (LPC%EVAP_MODEL==RM_LEWIS_B) THEN
+                                 H_HEAT = H_HEAT*LOG(1._EB+B_T)/B_T
+                              ELSE
+                                 H_HEAT = H_HEAT*LOG(1._EB+B_T)/(B_T*F_B(B_T))
+                              ENDIF
+                           ENDIF
+                     END SELECT
+                  ENDIF
 
                   ! Compute mass transfer coefficient
 
