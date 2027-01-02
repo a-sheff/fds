@@ -372,7 +372,8 @@ SPEC_LOOP: DO NS=1,N_AGGLOMERATION_SPECIES
 
                N3 = N1 + N2
                N3 = N3 + N0
-               TOL = MAXVAL((N0-N3)/(N0+TINY_EB))
+               TOL = MAXVAL((N0(1:N_PARTICLE_BINS(NS)) - N3(1:N_PARTICLE_BINS(NS))) / &
+                            MAX(N0(1:N_PARTICLE_BINS(NS)), MIN_AGGLOMERATION))
                IF (TOL > 0.3_EB) THEN
                   DT_SUBSTEP = DT_SUBSTEP * 0.3_EB/ TOL
                ELSE
