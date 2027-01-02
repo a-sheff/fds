@@ -5,142 +5,152 @@
 \chapter{Nomenclature}
 \label{nomenclature}
 
-\begin{tabbing}
-$A_{\rm p,c}$ \hspace{1in}\= droplet/particle cross sectional area \\
-$A_{\rm p,s}$ \hspace{1in}\= droplet/particle surface area \\
-$A_{\alpha\beta}$         \> pre-exponential factor for solid phase Arrhenius reaction \\
-B                       \> emission source term; particle mobility \\
-$C$                       \> sprinkler C-factor; coefficient of natural convection \\
-$C_{\rm d}$               \> drag coefficient \\
-$C_{\rm m}$               \> momentum accommodation coefficient \\
-Cn                        \> Cunningham slip correction factor \\
-$C_{\rm s}$               \> Smagorinsky constant (LES); thermal slip coefficient  \\
-$C_{\rm t}$               \> thermal accommodation coefficient \\
-$c$                       \> solid material specific heat; speed of light in vacuum \\
-$c_p$                     \> constant-pressure specific heat \\
-$D$                       \> droplet/particle diameter   \\
-$D_{\alpha}$              \> diffusion coefficient \\
-$D_{\rm v,0.5}$           \> median volumetric droplet diameter \\
-$E$                       \> activation energy \\
-Fu                        \> Fuchs factor \\
-$\bof_{\rm b}$            \> external force vector (excluding gravity) \\
-$g$                       \> acceleration of gravity \\
-$\bg$                     \> gravity vector, normally $(0,0,-g)$ \\
-$\cH$                      \> total pressure divided by the density (Bernoulli integral)\\
-$H_{{\rm r},\alpha\beta}$ \> heat of reaction for a solid phase reaction     \\
-$h$                       \> heat transfer coefficient; mass transfer coefficient; enthalpy; Planck constant      \\
-$h_{\rm s,\alpha}$        \> sensible enthalpy of species $\alpha$   \\
-$I$                       \> radiation intensity per unit of solid angle     \\
-$I_{\rm b}$               \> radiation blackbody intensity per unit of solid angle  \\
-$I_{b,\rm \la}$           \> spectral radiation blackbody intensity as function of wavelength per unit of solid angle  \\
-$I_{b,\rm \om}$           \> spectral radiation blackbody intensity as function of wavenumber per unit of solid angle  \\
-$k$                       \> thermal conductivity; suppression decay factor \\
-$k_{\rm B}$               \> Boltzmann constant                             \\
-Kn                        \> Knudsen number \\
-$K_{\rm th}$              \> thermophoretic velocity coefficient \\
-$L$                       \> characteristic length; surface thickness \\
-$\dm_{{\rm b},\alpha}'''$ \> mass production rate per unit volume of species $\alpha$ by evaporating droplets/particles \\
-$\dm_\alpha'''$           \> mass production rate per unit volume of species $\alpha$ by chemical reactions \\
-$\dm_{\rm w}''$           \> water mass flux  \\
-$m_{\rm w}''$             \> water mass per unit area \\
-$n_{\rm s}$               \> partial reaction order for solid \\
-$n_{\rm O_2}$             \> partial reaction order for oxygen \\
-$\NU$                     \> Nusselt number \\
-$\PR$                     \> Prandtl number \\
-$p$                       \> pressure \\
-$\bp_0$                   \> atmospheric pressure profile \\
-$\bp_m$                   \> background pressure of $m$th pressure zone \\
-$\tp$                     \> pressure perturbation \\
-$\dbq''$                  \> heat flux vector \\
-$\dq'''$                  \> heat release rate per unit volume \\
-$\dq_{\rm r}''$           \> radiative heat flux \\
-$\dq_{\rm c}''$           \> convective heat flux \\
-$\dQ$                     \> total heat release rate \\
-$\dQ^*$                   \> fire Froude number \\
-$\R$                      \> universal gas constant \\
-Re                        \> Reynolds number \\
-$r_{\rm p}$               \> particle/droplet radius \\
-$r_{\alpha\beta}$         \> solid phase reaction rate \\
-RTI                       \> Response Time Index of a sprinkler \\
-$\bs$                     \> unit vector in direction of radiation intensity \\
-$\SC$                     \> Schmidt number \\
-$\SH$                     \> Sherwood number \\
-$S_\alpha$                \> solid component production rate \\
-$T$                       \> temperature \\
-$t$                       \> time           \\
-$U$                       \> integrated radiant intensity; optical pathlength \\
-$\bu=(u,v,w)$             \> velocity vector  \\
-$W_\alpha$                \> molecular weight of gas species $\alpha$ \\
-$\bW$                     \> molecular weight of the gas mixture \\
-$\WE$                     \> Weber number \\
-$\bx=(x,y,z)$             \> position vector  \\
-$X_\alpha$                \> volume fraction of species $\alpha$   \\
-$Y_\alpha$                \> mass fraction of species $\alpha$   \\
-$\bar{Y}_\alpha$          \> mean mass fraction of species $\alpha$   \\
-$\hat{Y}_\alpha$          \> mass fraction of species $\alpha$ in mixed zone of a computation cell \\
-$Y_\OTWO^\infty$          \> mass fraction of oxygen in the ambient   \\
-$Y_{\rm F}$               \> mass fraction of fuel   \\
-$y_{\rm s}$               \> soot yield \\
-$Z_\alpha$                \> species mixture $\alpha$   \\
-\hspace{0.1in}            \> \\
-{\bf Greek Letters}       \> \\
-\hspace{0.1in}            \> \\
-$\alpha$                  \> ratio of gas conductivity to the particle conductivity; integrated band intensity \\
-$\gamma$                  \> ratio of specific heats; Rosin-Rammler exponent; spectral fine structure parameter of narrow band \\
-$\Delta$                  \> LES filter width \\
-$\Delta h$                \> heat of combustion \\
-$\Delta h_\OTWO$          \> energy released per unit mass oxygen consumed \\
-$\Delta h_{\rm f,\alpha}^0$ \> heat of formation of species $\alpha$ \\
-$\Delta h_{\rm g}$        \> heat of gasification \\
-$\delta$                  \> film thickness; scaling factor of thickness and density \\
-$\epsilon$                \> dissipation rate; emissivity; agglomeration factor \\
-$\eta$                    \> agglomeration apportioning factor \\
-$\kappa$                  \> absorption coefficient; von Karman constant \\
-$\lambda$                 \> mean free path of gas molecules; wavelength of thermal radiation\\
-$\mu$                     \> dynamic viscosity \\
-$\nu$                     \> frequency of the thermal radiation \\
-$\nu_\alpha$              \> stoichiometric coefficient, species $\alpha$ \\
-$\nu_{\rm s}$             \> yield of solid residue in solid phase reaction \\
-$\nu_{\rm g,\gamma}$      \> yield of gaseous species $\gamma$ in solid phase reaction \\
-$\rho$                    \> density \\
-$\bar{\tau}_{\om}$        \> mean spectral transmissivity of a narrow band centered in $\om$ \\
-$\btau_{ij}$              \> viscous stress tensor \\
-$\Phi$                    \> agglomeration kernel \\
-$\phi$                    \> porosity \\
-$\chi$, $C_{\rm s}$       \> shape factor \\
-$\chi_{\rm r}$            \> radiative loss fraction \\
-$\sigma$                  \> Stefan-Boltzmann constant; constant in droplet size distribution; surface tension \\
-$\sigma_{\rm p}$          \> particle scattering coefficient \\
-$\sigma_{\rm s}$          \> scattering coefficient \\
-$\tau^+$                  \> dimensionless stopping distance \\
-$\om$                     \> wavenumber of thermal radiation \\
-$\bo=(\omx,\omy,\omz)$    \> vorticity vector \\
-$\Omega$                  \> solid angle \\
-\hspace{0.1in}            \> \\
-{\bf Subscripts}          \> \\
-\hspace{0.1in}            \> \\
-0                         \> initial value \\
-a                         \> air \\
-b                         \> bulk phase property; boiling \\
-B                         \> Brownian \\
-c                         \> convective \\
-d                         \> drag \\
-e                         \> effective properties \\
-g                         \> gas \\
-$ijk$                     \> gas phase cell indices \\
-n                         \> band properties \\
-p                         \> particle/droplet \\
-PK                        \> collision efficiency \\
-$p$                       \> pressure \\
-r                         \> radiative \\
-s                         \> solid; sensible; soot\\
-S                         \> sticking factor \\
-w                         \> wall \\
-$\alpha$                  \> gas species index \\
-$\beta$                   \> index of reaction \\
-$\la$                     \> wavelength \\
-$\om$                     \> wavenumber \\
-\end{tabbing}
+\begin{longtable}{@{}lp{3.7in}l@{}}
+\toprule
+\textbf{Symbol} & \textbf{Description} & \textbf{SI Units} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Symbol} & \textbf{Description} & \textbf{SI Units} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+$A_{\rm p,c}$             & droplet/particle cross sectional area & \unit{m^2} \\
+$A_{\rm p,s}$             & droplet/particle surface area & \unit{m^2} \\
+$A_{\alpha\beta}$         & pre-exponential factor for solid phase Arrhenius reaction & \unit{s^{-1}} \\
+$B$                       & emission source term; particle mobility & \unit{W/(m^3.sr)}; \unit{s/kg} \\
+$C$                       & sprinkler C-factor; coefficient of natural convection & \unit{(m/s)^{1/2}}; --- \\
+$C_{\rm d}$               & drag coefficient & --- \\
+$C_{\rm m}$               & momentum accommodation coefficient & --- \\
+$\text{Cn}$               & Cunningham slip correction factor & --- \\
+$C_{\rm s}$               & Smagorinsky constant (LES); thermal slip coefficient & --- \\
+$C_{\rm t}$               & thermal accommodation coefficient & --- \\
+$c$                       & solid material specific heat; speed of light in vacuum & \unit{J/(kg.K)}; \unit{m/s} \\
+$c_p$                     & constant-pressure specific heat & \unit{J/(kg.K)} \\
+$D$                       & droplet/particle diameter & \unit{m} \\
+$D_{\alpha}$              & diffusion coefficient & \unit{m^2/s} \\
+$D_{\rm v,0.5}$           & median volumetric droplet diameter & \unit{m} \\
+$E$                       & activation energy & \unit{J/mol} \\
+$\text{Fu}$               & Fuchs factor & --- \\
+$\bof_{\rm b}$            & external force vector (excluding gravity) & \unit{N/m^3} \\
+$g$                       & acceleration of gravity & \unit{m/s^2} \\
+$\bg$                     & gravity vector, normally $(0,0,-g)$ & \unit{m/s^2} \\
+$\cH$                     & total pressure divided by the density (Bernoulli integral) & \unit{m^2/s^2} \\
+$H_{{\rm r},\alpha\beta}$ & heat of reaction for a solid phase reaction & \unit{J/kg} \\
+$h$                       & heat transfer coefficient; mass transfer coefficient; enthalpy; Planck constant & \unit{W/(m^2.K)}; \unit{m/s}; \unit{J/kg}; \unit{J.s} \\
+$h_{\rm s,\alpha}$        & sensible enthalpy of species $\alpha$ & \unit{J/kg} \\
+$I$                       & radiation intensity per unit of solid angle & \unit{W/(m^2.sr)} \\
+$I_{\rm b}$               & radiation blackbody intensity per unit of solid angle & \unit{W/(m^2.sr)} \\
+$I_{b,\rm \la}$           & spectral radiation blackbody intensity as function of wavelength per unit of solid angle & \unit{W/(m^3.sr)} \\
+$I_{b,\rm \om}$           & spectral radiation blackbody intensity as function of wavenumber per unit of solid angle & \unit{W/(m.sr)} \\
+$k$                       & thermal conductivity; suppression decay factor & \unit{W/(m.K)}; \unit{m^2/(kg.s)} \\
+$k_{\rm B}$               & Boltzmann constant & \unit{J/K} \\
+$\text{Kn}$               & Knudsen number & --- \\
+$K_{\rm th}$              & thermophoretic velocity coefficient & --- \\
+$L$                       & characteristic length; surface thickness & \unit{m} \\
+$\dm_{{\rm b},\alpha}'''$ & mass production rate per unit volume of species $\alpha$ by evaporating droplets/particles & \unit{kg/(m^3.s)} \\
+$\dm_\alpha'''$           & mass production rate per unit volume of species $\alpha$ by chemical reactions & \unit{kg/(m^3.s)} \\
+$\dm_{\rm w}''$           & water mass flux & \unit{kg/(m^2.s)} \\
+$m_{\rm w}''$             & water mass per unit area & \unit{kg/m^2} \\
+$n_{\rm s}$               & partial reaction order for solid & --- \\
+$n_{\rm O_2}$             & partial reaction order for oxygen & --- \\
+$\NU$                     & Nusselt number & --- \\
+$\PR$                     & Prandtl number & --- \\
+$p$                       & pressure & \unit{Pa} \\
+$\bp_0$                   & atmospheric pressure profile & \unit{Pa} \\
+$\bp_m$                   & background pressure of $m$th pressure zone & \unit{Pa} \\
+$\tp$                     & pressure perturbation & \unit{Pa} \\
+$\dbq''$                  & heat flux vector & \unit{W/m^2} \\
+$\dq'''$                  & heat release rate per unit volume & \unit{W/m^3} \\
+$\dq_{\rm r}''$           & radiative heat flux & \unit{W/m^2} \\
+$\dq_{\rm c}''$           & convective heat flux & \unit{W/m^2} \\
+$\dQ$                     & total heat release rate & \unit{W} \\
+$\dQ^*$                   & fire Froude number & --- \\
+$\R$                      & universal gas constant & \unit{J/(mol.K)} \\
+$\text{Re}$               & Reynolds number & --- \\
+$r_{\rm p}$               & particle/droplet radius & \unit{m} \\
+$r_{\alpha\beta}$         & solid phase reaction rate & \unit{s^{-1}} \\
+$\text{RTI}$              & Response Time Index of a sprinkler & \unit{(m.s)^{1/2}} \\
+$\bs$                     & unit vector in direction of radiation intensity & --- \\
+$\SC$                     & Schmidt number & --- \\
+$\SH$                     & Sherwood number & --- \\
+$S_\alpha$                & solid component production rate & \unit{s^{-1}} \\
+$T$                       & temperature & \unit{K} \\
+$t$                       & time & \unit{s} \\
+$U$                       & integrated radiant intensity; optical pathlength & \unit{W/m^2}; \unit{Pa.m} \\
+$\bu=(u,v,w)$             & velocity vector & \unit{m/s} \\
+$W_\alpha$                & molecular weight of gas species $\alpha$ & \unit{kg/mol} \\
+$\bW$                     & molecular weight of the gas mixture & \unit{kg/mol} \\
+$\WE$                     & Weber number & --- \\
+$\bx=(x,y,z)$             & position vector & \unit{m} \\
+$X_\alpha$                & volume fraction of species $\alpha$ & --- \\
+$Y_\alpha$                & mass fraction of species $\alpha$ & --- \\
+$\bar{Y}_\alpha$          & mean mass fraction of species $\alpha$ & --- \\
+$\hat{Y}_\alpha$          & mass fraction of species $\alpha$ in mixed zone of a computation cell & --- \\
+$Y_\OTWO^\infty$          & mass fraction of oxygen in the ambient & --- \\
+$Y_{\rm F}$               & mass fraction of fuel & --- \\
+$y_{\rm s}$               & soot yield & --- \\
+$Z_\alpha$                & species mixture $\alpha$ & --- \\
+\midrule
+\multicolumn{3}{@{}l@{}}{\textbf{Greek Letters}} \\
+\midrule
+$\alpha$                  & ratio of gas conductivity to the particle conductivity; integrated band intensity & ---; \unit{m^{-2}.Pa^{-1}} \\
+$\gamma$                  & ratio of specific heats; Rosin-Rammler exponent; spectral fine structure parameter of narrow band & ---; ---; \unit{Pa^{-1}} \\
+$\Delta$                  & LES filter width & \unit{m} \\
+$\Delta h$                & heat of combustion & \unit{J/kg} \\
+$\Delta h_\OTWO$          & energy released per unit mass oxygen consumed & \unit{J/kg} \\
+$\Delta h_{\rm f,\alpha}^0$ & heat of formation of species $\alpha$ & \unit{J/kg} \\
+$\Delta h_{\rm g}$        & heat of gasification & \unit{J/kg} \\
+$\delta$                  & film thickness; scaling factor of thickness and density & \unit{m}; --- \\
+$\epsilon$                & dissipation rate; emissivity; agglomeration factor & \unit{m^2/s^3}; ---; --- \\
+$\eta$                    & agglomeration apportioning factor & --- \\
+$\kappa$                  & absorption coefficient; von K\'arm\'an constant & \unit{m^{-1}}; --- \\
+$\lambda$                 & mean free path of gas molecules; wavelength of thermal radiation & \unit{m} \\
+$\mu$                     & dynamic viscosity & \unit{Pa.s} \\
+$\nu$                     & frequency of the thermal radiation; kinematic viscosity & \unit{Hz}; \unit{m^2/s} \\
+$\nu_\alpha$              & stoichiometric coefficient, species $\alpha$ & --- \\
+$\nu_{\rm s}$             & yield of solid residue in solid phase reaction & --- \\
+$\nu_{\rm g,\gamma}$      & yield of gaseous species $\gamma$ in solid phase reaction & --- \\
+$\rho$                    & density & \unit{kg/m^3} \\
+$\bar{\tau}_{\om}$        & mean spectral transmissivity of a narrow band centered in $\om$ & --- \\
+$\btau_{ij}$              & viscous stress tensor & \unit{Pa} \\
+$\Phi$                    & agglomeration kernel & \unit{m^3/s} \\
+$\phi$                    & porosity & --- \\
+$\chi$, $\chi_{\rm d}$    & shape factor & --- \\
+$\chi_{\rm r}$            & radiative loss fraction & --- \\
+$\sigma$                  & Stefan-Boltzmann constant; constant in droplet size distribution; surface tension & \unit{W/(m^2.K^4)}; ---; \unit{N/m} \\
+$\sigma_{\rm p}$          & particle scattering coefficient & \unit{m^{-1}} \\
+$\sigma_{\rm s}$          & scattering coefficient & \unit{m^{-1}} \\
+$\tau^+$                  & dimensionless stopping distance & --- \\
+$\om$                     & wavenumber of thermal radiation & \unit{m^{-1}} \\
+$\bo=(\omx,\omy,\omz)$    & vorticity vector & \unit{s^{-1}} \\
+$\Omega$                  & solid angle & \unit{sr} \\
+\midrule
+\multicolumn{3}{@{}l@{}}{\textbf{Subscripts}} \\
+\midrule
+0                         & initial or ambient reference value & \\
+a                         & air & \\
+b                         & bulk phase property; boiling & \\
+B                         & Brownian & \\
+c                         & convective & \\
+d                         & drag & \\
+e                         & effective properties & \\
+g                         & gas & \\
+$ijk$                     & gas phase cell indices & \\
+n                         & band properties & \\
+p                         & particle/droplet & \\
+PK                        & collision efficiency & \\
+$p$                       & pressure & \\
+r                         & radiative & \\
+s                         & solid; sensible; soot & \\
+S                         & sticking factor & \\
+w                         & wall & \\
+$\alpha$                  & gas species index & \\
+$\beta$                   & index of reaction & \\
+$\la$                     & wavelength & \\
+$\om$                     & wavenumber & \\
+\end{longtable}
 
 
 
