@@ -1607,7 +1607,7 @@ TYPE CFACE_TYPE
    REAL(EB) :: DUNDT=0._EB
    REAL(EB) :: RSUM_G=0._EB              !< \f$ R_0 \sum_\alpha Z_\alpha/W_\alpha \f$ in first gas phase cell
    REAL(EB) :: MU_G=0.1_EB               !< Viscosity, \f$ \mu \f$, in adjacent gas phase cell
-   REAL(EB) :: PRES_BXN                  !< Pressure H boundary condition for this CFACE (used in unstructured solvers).
+   REAL(EB) :: PRES_BXN=0._EB            !< Pressure H boundary condition for this CFACE (used in unstructured solvers).
 END TYPE CFACE_TYPE
 
 ! Cartesian Cells Cut-Cells data structure:
