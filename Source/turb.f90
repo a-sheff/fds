@@ -1168,7 +1168,7 @@ REAL(EB), PARAMETER :: S0=1._EB,S1=5.83_EB,S2=30._EB ! approx piece-wise functio
 REAL(EB), PARAMETER :: EPS=1.E-10_EB
 INTEGER, PARAMETER :: LAMINAR_SMOOTH=1,TURBULENT_SMOOTH=2,TURBULENT_ROUGH=3
 
-REAL(EB) :: U,Y_CELL_CENTER,TAU_W,BTILDE,DELTA_NU,S_PLUS,DUDY,DY,RKAPPA,ROUGHNESS_SHIFT
+REAL(EB) :: U,Y_CELL_CENTER,TAU_W,BTILDE,DELTA_NU,S_PLUS,DUDY,DY,RKAPPA,ROUGHNESS_SHIFT,RE_Y,PSI
 INTEGER :: ITER,BOUNDARY_LAYER_CODE
 
 ! References:
@@ -1193,54 +1193,77 @@ BOUNDARY_LAYER_CODE = LAMINAR_SMOOTH
 
 LES_IF: IF (SIM_MODE/=DNS_MODE .AND. ABS(U)>TWO_EPSILON_EB) THEN
 
-   ! NOTE: 2 iterations converges TAU_W to roughly 5 % residual error
-   !       3 iterations converges TAU_W to roughly 1 % residual error
+   IF (S <= TWO_EPSILON_EB) THEN
 
-   DO ITER=1,3
-
-      S_PLUS = S/(DELTA_NU+EPS) ! roughness in viscous units
-
-      IF (S_PLUS < S0) THEN
-         ! smooth wall
+      ! Smooth wall: closed-form viscous sublayer or 2-step Newton log layer (zero SQRT in log layer)
+      RE_Y = ABS(U)*Y_CELL_CENTER/(NU+EPS)
+      IF (RE_Y >= Y_WERNER_WENGLE**2) THEN
+         Y_PLUS = MAX(Y_WERNER_WENGLE,RE_Y/(RKAPPA*LOG(RE_Y)))
+         DO ITER=1,2
+            PSI = RKAPPA*LOG(Y_PLUS) + B
+            Y_PLUS = (Y_PLUS*RKAPPA + RE_Y)/(PSI + RKAPPA)
+         ENDDO
+         U_TAU = Y_PLUS*NU/Y_CELL_CENTER
+         TAU_W = U_TAU**2
+         DELTA_NU = NU/(U_TAU+EPS)
          Y_PLUS = Y_CELL_CENTER/(DELTA_NU+EPS)
-         IF (Y_PLUS < Y_WERNER_WENGLE) THEN
-            ! viscous sublayer
-            TAU_W = ( U/Y_PLUS )**2
-            U_TAU = SQRT(TAU_W)
-            DUDY = ABS(U)/Y_CELL_CENTER
-            BOUNDARY_LAYER_CODE = LAMINAR_SMOOTH
-         ELSE
-            ! log layer
-            TAU_W = ( U/(RKAPPA*LOG(Y_PLUS)+B) )**2
-            U_TAU = SQRT(TAU_W)
-            DUDY = U_TAU*RKAPPA/Y_CELL_CENTER
-            BOUNDARY_LAYER_CODE = TURBULENT_SMOOTH
-         ENDIF
-      ELSE
-         ! rough wall
-         IF (S_PLUS < S1) THEN
-            BTILDE = B + RKAPPA*LOG(S_PLUS) ! Pope (2000) p. 297, Eq. (7.122)
-         ELSE IF (S_PLUS < S2) THEN
-            BTILDE = BTILDE_MAX ! approximation from Fig. 7.24, Pope (2000) p. 297
-         ELSE
-            BTILDE = BTILDE_ROUGH ! fully rough
-         ENDIF
-         Y_PLUS = Y_CELL_CENTER/S
-         ! The shifted profile vanishes at the wall; in the fully rough limit the shift is Z_0.
-         IF (S_PLUS<S2) THEN
-            ROUGHNESS_SHIFT = S*EXP(-VON_KARMAN_CONSTANT*BTILDE)
-         ELSE
-            ROUGHNESS_SHIFT = S/ROUGHNESS_Z0_RATIO
-         ENDIF
-         TAU_W = ( U/(RKAPPA*SHIFTED_LOG(Y_CELL_CENTER/ROUGHNESS_SHIFT)) )**2
-         U_TAU = SQRT(TAU_W)
-         DUDY = U_TAU*RKAPPA/(Y_CELL_CENTER+ROUGHNESS_SHIFT)
-         BOUNDARY_LAYER_CODE = TURBULENT_ROUGH
+         DUDY = U_TAU*RKAPPA/Y_CELL_CENTER
+         BOUNDARY_LAYER_CODE = TURBULENT_SMOOTH
       ENDIF
 
-      DELTA_NU = NU/(U_TAU+EPS)
+   ELSE
 
-   ENDDO
+      ! Rough wall: preserve 3-iteration piecewise shifted log-law solver
+      ! NOTE: 2 iterations converges TAU_W to roughly 5 % residual error
+      !       3 iterations converges TAU_W to roughly 1 % residual error
+
+      DO ITER=1,3
+
+         S_PLUS = S/(DELTA_NU+EPS) ! roughness in viscous units
+
+         IF (S_PLUS < S0) THEN
+            ! smooth wall
+            Y_PLUS = Y_CELL_CENTER/(DELTA_NU+EPS)
+            IF (Y_PLUS < Y_WERNER_WENGLE) THEN
+               ! viscous sublayer
+               TAU_W = ( U/Y_PLUS )**2
+               U_TAU = SQRT(TAU_W)
+               DUDY = ABS(U)/Y_CELL_CENTER
+               BOUNDARY_LAYER_CODE = LAMINAR_SMOOTH
+            ELSE
+               ! log layer
+               TAU_W = ( U/(RKAPPA*LOG(Y_PLUS)+B) )**2
+               U_TAU = SQRT(TAU_W)
+               DUDY = U_TAU*RKAPPA/Y_CELL_CENTER
+               BOUNDARY_LAYER_CODE = TURBULENT_SMOOTH
+            ENDIF
+         ELSE
+            ! rough wall
+            IF (S_PLUS < S1) THEN
+               BTILDE = B + RKAPPA*LOG(S_PLUS) ! Pope (2000) p. 297, Eq. (7.122)
+            ELSE IF (S_PLUS < S2) THEN
+               BTILDE = BTILDE_MAX ! approximation from Fig. 7.24, Pope (2000) p. 297
+            ELSE
+               BTILDE = BTILDE_ROUGH ! fully rough
+            ENDIF
+            Y_PLUS = Y_CELL_CENTER/S
+            ! The shifted profile vanishes at the wall; in the fully rough limit the shift is Z_0.
+            IF (S_PLUS<S2) THEN
+               ROUGHNESS_SHIFT = S*EXP(-VON_KARMAN_CONSTANT*BTILDE)
+            ELSE
+               ROUGHNESS_SHIFT = S/ROUGHNESS_Z0_RATIO
+            ENDIF
+            TAU_W = ( U/(RKAPPA*SHIFTED_LOG(Y_CELL_CENTER/ROUGHNESS_SHIFT)) )**2
+            U_TAU = SQRT(TAU_W)
+            DUDY = U_TAU*RKAPPA/(Y_CELL_CENTER+ROUGHNESS_SHIFT)
+            BOUNDARY_LAYER_CODE = TURBULENT_ROUGH
+         ENDIF
+
+         DELTA_NU = NU/(U_TAU+EPS)
+
+      ENDDO
+
+   ENDIF
 
    ! NOTE: SLIP_FACTOR is no longer used to compute the wall stress, see VELOCITY_BC.
    ! The stress is taken directly from U_TAU. SLIP_FACTOR is, however, still used to
