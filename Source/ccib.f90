@@ -13233,7 +13233,7 @@ END SUBROUTINE CC_RCEDGE_TAU_OMG
 
 SUBROUTINE CC_EDGE_TAU_OMG
 
-REAL(EB) :: VEL_T,VEL_GHOST,MUA,UUP(2),UUM(2),DRAG_FACTOR,HT_SCALE_FACTOR,VEG_HT
+REAL(EB) :: VEL_T,VEL_GHOST,MUA,UUP(2),UUM(2),DRAG_FACTOR,HT_SCALE_FACTOR,VEG_HT,TMP_FACE,ZZ_GET(1:N_TRACKED_SPECIES)
 INTEGER  :: IEP,JEP,KEP,SURF_INDEX,ITMP,SKIP_FCT,NPE_LIST_START,NPE_LIST_COUNT,IRCEDG,IRC,JRC,KRC,&
             N_SOLID_CELLS_ON_EDGE,IOR,IVL,IIGM,IIGP,JJGM,JJGP,KKGM,KKGP,ICMM,ICMP,ICPM,ICPP,VELOCITY_BC_INDEX
 LOGICAL :: ALTERED_GRADIENT(-2:2),CORNER_EDGE
@@ -13377,8 +13377,15 @@ ORIENTATION_LOOP: DO IS=1,3
             ! Compute TAUV_EP, OMEV_EP, MU_FC, DXN_STRM_UB, VEL_GAS:
             SKIP_FCT = 1
             IF (FAXIS==JAXIS) THEN
-               ITMP = MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF,JJF+1,KKF))))
-               MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               TMP_FACE = 0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF,JJF+1,KKF))
+               IF (N_TRACKED_SPECIES>1) THEN
+                  ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(IIF,JJF,KKF,1:N_TRACKED_SPECIES) + &
+                                                        ZZP(IIF,JJF+1,KKF,1:N_TRACKED_SPECIES))
+                  CALL GET_VISCOSITY(ZZ_GET,MU_FACE,TMP_FACE)
+               ELSE
+                  ITMP = MIN(I_MAX_TEMP,NINT(TMP_FACE))
+                  MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               ENDIF
                RHO_FACE = 0.5_EB*(  RHOP(IIF,JJF,KKF)+  RHOP(IIF,JJF+1,KKF))
                MUA = 0.5_EB*(MU(IIF,JJF,KKF) + MU(IIF,JJF+1,KKF))
 
@@ -13399,8 +13406,15 @@ ORIENTATION_LOOP: DO IS=1,3
                IEP=II; JEP=JJ; KEP=KK+SKIP_FCT*I_SGN
 
             ELSE ! IF(FAXIS==KAXIS) THEN
-               ITMP = MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF,JJF,KKF+1))))
-               MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               TMP_FACE = 0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF,JJF,KKF+1))
+               IF (N_TRACKED_SPECIES>1) THEN
+                  ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(IIF,JJF,KKF,1:N_TRACKED_SPECIES) + &
+                                                        ZZP(IIF,JJF,KKF+1,1:N_TRACKED_SPECIES))
+                  CALL GET_VISCOSITY(ZZ_GET,MU_FACE,TMP_FACE)
+               ELSE
+                  ITMP = MIN(I_MAX_TEMP,NINT(TMP_FACE))
+                  MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               ENDIF
                RHO_FACE = 0.5_EB*(  RHOP(IIF,JJF,KKF)+  RHOP(IIF,JJF,KKF+1))
                MUA = 0.5_EB*(MU(IIF,JJF,KKF) + MU(IIF,JJF,KKF+1))
 
@@ -13489,8 +13503,15 @@ ORIENTATION_LOOP: DO IS=1,3
             ! Compute TAUV_EP, OMEV_EP, MU_FC, DXN_STRM_UB, VEL_GAS:
             SKIP_FCT = 1
             IF (FAXIS==KAXIS) THEN
-               ITMP = MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF,JJF,KKF+1))))
-               MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               TMP_FACE = 0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF,JJF,KKF+1))
+               IF (N_TRACKED_SPECIES>1) THEN
+                  ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(IIF,JJF,KKF,1:N_TRACKED_SPECIES) + &
+                                                        ZZP(IIF,JJF,KKF+1,1:N_TRACKED_SPECIES))
+                  CALL GET_VISCOSITY(ZZ_GET,MU_FACE,TMP_FACE)
+               ELSE
+                  ITMP = MIN(I_MAX_TEMP,NINT(TMP_FACE))
+                  MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               ENDIF
                RHO_FACE = 0.5_EB*(  RHOP(IIF,JJF,KKF)+  RHOP(IIF,JJF,KKF+1))
                MUA = 0.5_EB*(MU(IIF,JJF,KKF) +  MU(IIF,JJF,KKF+1))
 
@@ -13511,8 +13532,15 @@ ORIENTATION_LOOP: DO IS=1,3
                IEP=II+SKIP_FCT*I_SGN; JEP=JJ; KEP=KK
 
             ELSE ! IF(FAXIS==IAXIS) THEN
-               ITMP = MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF+1,JJF,KKF))))
-               MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               TMP_FACE = 0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF+1,JJF,KKF))
+               IF (N_TRACKED_SPECIES>1) THEN
+                  ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(IIF,JJF,KKF,1:N_TRACKED_SPECIES) + &
+                                                        ZZP(IIF+1,JJF,KKF,1:N_TRACKED_SPECIES))
+                  CALL GET_VISCOSITY(ZZ_GET,MU_FACE,TMP_FACE)
+               ELSE
+                  ITMP = MIN(I_MAX_TEMP,NINT(TMP_FACE))
+                  MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               ENDIF
                RHO_FACE = 0.5_EB*(  RHOP(IIF,JJF,KKF)+  RHOP(IIF+1,JJF,KKF))
                MUA = 0.5_EB*(MU(IIF,JJF,KKF) +  MU(IIF+1,JJF,KKF))
 
@@ -13609,8 +13637,15 @@ ORIENTATION_LOOP: DO IS=1,3
             ! Compute TAUV_EP, OMEV_EP, MU_FC, DXN_STRM_UB, VEL_GAS:
             SKIP_FCT = 1
             IF (FAXIS==IAXIS) THEN
-               ITMP = MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF+1,JJF,KKF))))
-               MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               TMP_FACE = 0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF+1,JJF,KKF))
+               IF (N_TRACKED_SPECIES>1) THEN
+                  ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(IIF,JJF,KKF,1:N_TRACKED_SPECIES) + &
+                                                        ZZP(IIF+1,JJF,KKF,1:N_TRACKED_SPECIES))
+                  CALL GET_VISCOSITY(ZZ_GET,MU_FACE,TMP_FACE)
+               ELSE
+                  ITMP = MIN(I_MAX_TEMP,NINT(TMP_FACE))
+                  MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               ENDIF
                RHO_FACE = 0.5_EB*(  RHOP(IIF,JJF,KKF)+  RHOP(IIF+1,JJF,KKF))
                MUA = 0.5_EB*(MU(IIF,JJF,KKF) +  MU(IIF+1,JJF,KKF))
 
@@ -13631,8 +13666,15 @@ ORIENTATION_LOOP: DO IS=1,3
                IEP=II; JEP=JJ+SKIP_FCT*I_SGN; KEP=KK
 
             ELSE ! IF(FAXIS==JAXIS) THEN
-               ITMP = MIN(I_MAX_TEMP,NINT(0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF,JJF+1,KKF))))
-               MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               TMP_FACE = 0.5_EB*(TMP(IIF,JJF,KKF)+TMP(IIF,JJF+1,KKF))
+               IF (N_TRACKED_SPECIES>1) THEN
+                  ZZ_GET(1:N_TRACKED_SPECIES) = 0.5_EB*(ZZP(IIF,JJF,KKF,1:N_TRACKED_SPECIES) + &
+                                                        ZZP(IIF,JJF+1,KKF,1:N_TRACKED_SPECIES))
+                  CALL GET_VISCOSITY(ZZ_GET,MU_FACE,TMP_FACE)
+               ELSE
+                  ITMP = MIN(I_MAX_TEMP,NINT(TMP_FACE))
+                  MU_FACE = MU_RSQMW_Z(ITMP,1)/RSQ_MW_Z(1)
+               ENDIF
                RHO_FACE = 0.5_EB*(  RHOP(IIF,JJF,KKF)+  RHOP(IIF,JJF+1,KKF))
                MUA = 0.5_EB*(MU(IIF,JJF,KKF) +  MU(IIF,JJF+1,KKF))
 
