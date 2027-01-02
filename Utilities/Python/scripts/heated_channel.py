@@ -114,18 +114,25 @@ for i in range(4):
         up = 0.5 * (u1 + u2) / u_tau
         fdsplotlib.plot_to_fig(x_data=zp, y_data=up, marker_style='ksq-', data_label='FDS', figure_handle=fig1)
 
-    if i == 0:
-        err[i] = abs(np.mean(Tp) - np.nanmean(Tp_mean_Pr0p10)) / np.nanmean(Tp_mean_Pr0p10)
-    elif i == 1:
-        err[i] = abs(np.mean(Tp) - np.nanmean(Tp_mean_Pr0p71)) / np.nanmean(Tp_mean_Pr0p71)
-    elif i == 2:
-        err[i] = abs(np.mean(up) - np.nanmean(up_mean)) / np.nanmean(up_mean)
-    elif i == 3:
-        err[i] = abs(np.mean(Tp) - np.nanmean(Tp_mean_Pr2p00)) / np.nanmean(Tp_mean_Pr2p00)
+    def rel_l2_interp(z_fds, f_fds, z_dns, f_dns):
+        mask = ~np.isnan(z_dns) & ~np.isnan(f_dns)
+        f_ref = np.interp(z_fds, z_dns[mask], f_dns[mask])
+        return np.linalg.norm(f_fds - f_ref) / np.linalg.norm(f_ref)
 
-    if err[i] > 1:
-        print('Python Warning: heated_channel case ' + str(i+1) + ' out of tolerance')
+    if i == 0:
+        err[i] = rel_l2_interp(zp, Tp, yp_Tp_mean, Tp_mean_Pr0p10)
+    elif i == 1:
+        err[i] = rel_l2_interp(zp, Tp, yp_Tp_mean, Tp_mean_Pr0p71)
+    elif i == 2:
+        err[i] = rel_l2_interp(zp, up, yp_up_mean, up_mean)
+    elif i == 3:
+        err[i] = rel_l2_interp(zp, Tp, yp_Tp_mean, Tp_mean_Pr2p00)
+
+    if err[i] > 0.10:
+        print(f'Python Warning: heated_channel case {i+1} out of tolerance (rel L2 error = {err[i]:.4f})')
 
 fig1.savefig(pltdir + 'heated_channel_uplus.pdf', format='pdf')
 fig2.savefig(pltdir + 'heated_channel_Tplus.pdf', format='pdf')
+plt.close(fig1)
+plt.close(fig2)
 

@@ -282,6 +282,12 @@ N = np.array(N)
 dz = L / N
 error = np.abs(f - 24.0 / Re)
 
+if error[len(error)-1] > 1.e-4:
+    print('Python Warning: Error in poiseuille_N64_mu025 is out of tolerance. e_f = ', error[len(error)-1])
+poiseuille_order = np.log(error[-2] / error[-1]) / np.log(2.0)
+if poiseuille_order < 1.8:
+    print('Python Warning: Convergence order in poiseuille_mu025 is out of tolerance. p = ', poiseuille_order)
+
 fig = fdsplotlib.plot_to_fig(x_data=dz, y_data=error, marker_style='b*-', data_label='FDS',
                              x_min=0.01, x_max=0.2, y_min=5e-5, y_max=0.01,
                              plot_type='loglog',
@@ -482,6 +488,9 @@ for i in range(len(cases)):
     err10 = abs((f_save[i] - f_fds_save[0, i]) / f_save[i])
     err20 = abs((f_save[i] - f_fds_save[1, i]) / f_save[i])
     max_error[i] = max(err10, err20) * 100
+
+if np.max(max_error) > 15.0:
+    print('Python Warning: Error in tunnel_pressure_drop is out of tolerance. max_error = ', np.max(max_error))
 
 # write friction factors to latex
 

@@ -40,6 +40,7 @@ print("random_walk_soln...");                    safe_run("./scripts/random_walk
 print('rms_cov_corr...');                        safe_run("./scripts/rms_cov_corr.py")
 print('vegetation_absorb...');                   safe_run("./scripts/vegetation_absorb.py")
 print('water_evap_1_const_gamma...');            safe_run("./scripts/water_evap_1_const_gamma.py")
+print('yplus...');                               safe_run("./scripts/yplus.py")
 
 # Dataplot and scatplot options
 
@@ -136,7 +137,6 @@ print("turb_model...");                     safe_run("./scripts/turb_model.py")
 print("vort2d...");                         safe_run("./scripts/vort2d.py")
 print("wall_internal_radiation...");        safe_run("./scripts/wall_internal_radiation.py")
 print("wall_model_rough...");               safe_run("./scripts/wall_model_rough.py", ["--results", "../../Verification/Turbulence"])
-print("yplus...");                          safe_run("./scripts/yplus.py")
 print('impinging_jet...');                  safe_run("./scripts/impinging_jet.py")
 print('htc_forced...');                     safe_run("./scripts/htc_forced.py")
 print('nat_conv_hot_plate...');             safe_run("./scripts/nat_conv_hot_plate.py")

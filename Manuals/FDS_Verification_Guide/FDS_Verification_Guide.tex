@@ -2154,6 +2154,7 @@ In this test series, the 2-D FDS domain is set 10 m in length and 1 m in height.
 
 
 \section{Near-Wall Grid Resolution}
+\label{yplus}
 
 \subsubsection{Abbas Jaber, NIST SURF student}
 
@@ -8691,6 +8692,21 @@ In the case \ct{geom_sealed_space_hot_plate}, a \ct{GEOM} plate 4~mm thick, incl
    \includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_sealed_space_hot_plate}
    \caption[The \ct{geom_sealed_space_hot_plate} test case]{Change of the pressure in a sealed space behind a plate that is hot on its outer side.}
    \label{fig:geom_sealed_space_hot_plate}
+\end{figure}
+
+\subsection{Heat and Mass Flux from a Cut-Cell Sphere}
+\label{ccibm_sphere_heat_flux}
+\label{ccibm_sphere_mass_flux}
+
+Two verification cases evaluate integral energy and species mass conservation across cut-cell immersed boundaries on a sphere of radius 1.0~m (\ct{GEOM}, \ct{N_LEVELS=3}) centered in a sealed 2.8~m cubic enclosure with adiabatic exterior walls, 16 grid cells in each coordinate direction, and the unstructured \ct{ULMAT HYPRE} pressure solver over 5.0~s. In \ct{ccibm_sphere_heat_flux}, thermal radiation is disabled and a convective heat flux of 10~\unit{kW/m^2} is prescribed on the sphere surface with the default 1~s ramp; the time integral of the surface-integrated convective heat flux is compared with the relative volume integral of gas-phase internal energy. In \ct{ccibm_sphere_mass_flux}, thermal radiation and ambient stratification are disabled and a tracer species with propane properties is injected from the sphere surface at a mass flux of 0.1~\unit{kg/(m^2.s)} with the default 1~s ramp; the time integral of the surface-integrated wall mass flux is compared with the volume-integrated tracer gas mass. Model predictions for both cases are shown in Fig.~\ref{fig:ccibm_sphere_flux}.
+
+\begin{figure}[ht]
+   \begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+      \includegraphics[width=3.2in]{SCRIPT_FIGURES/ccibm_sphere_heat_flux} &
+      \includegraphics[width=3.2in]{SCRIPT_FIGURES/ccibm_sphere_mass_flux}
+   \end{tabular*}
+   \caption[Cut-cell sphere heat and mass flux conservation]{Integrated surface convective heat flux compared with gas internal energy change for \ct{ccibm_sphere_heat_flux} (left), and integrated surface tracer mass flux compared with gas tracer mass for \ct{ccibm_sphere_mass_flux} (right).}
+   \label{fig:ccibm_sphere_flux}
 \end{figure}
 
 \FloatBarrier
