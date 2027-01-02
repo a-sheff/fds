@@ -7592,7 +7592,7 @@ REAL(EB),INTENT(IN) :: T
 
 ! Local Variables:
 INTEGER :: IND1,IND2,ICC,JCC,I,J,K
-REAL(EB):: PREDFCT,U_CAVG,V_CAVG,W_CAVG,K_G
+REAL(EB):: PREDFCT,U_CAVG,V_CAVG,W_CAVG,U_NORM_CF,K_G
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UP,VP,WP
 TYPE(CFACE_TYPE),          POINTER :: CFA
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -7644,8 +7644,11 @@ CASE(CC_FTYPE_CFGAS) ! Cut-cell -> use value from CUT_CELL data struct:
 
    CALL GET_UVWGAS_CFACE(U_CAVG,V_CAVG,W_CAVG,IND1,IND2,UP,VP,WP,PREDFCT,NM)
 
-   ! U_TANG use the norm of CC centroid area averaged velocity:
-   B1%U_TANG = SQRT( U_CAVG**2 + V_CAVG**2 + W_CAVG**2 )
+   ! Project CC centroid area-averaged velocity onto the wall tangent plane: u_t = u - (u . n) n
+   U_NORM_CF = U_CAVG*BC%NVEC(IAXIS) + V_CAVG*BC%NVEC(JAXIS) + W_CAVG*BC%NVEC(KAXIS)
+   B1%U_TANG = SQRT( (U_CAVG - U_NORM_CF*BC%NVEC(IAXIS))**2 + &
+                     (V_CAVG - U_NORM_CF*BC%NVEC(JAXIS))**2 + &
+                     (W_CAVG - U_NORM_CF*BC%NVEC(KAXIS))**2 )
 
 END SELECT
 
@@ -10199,11 +10202,11 @@ END SUBROUTINE CC_DIFFUSIVE_HEAT_FLUXES
 SUBROUTINE CC_CONDUCTION_HEAT_FLUX
 ! k grad(T) on gas faces and wall heat flux on wall faces, one walk each.
 ! The flux is added to the CV here. Nothing else reads a stored conduction flux.
-! A regular gas face divides by DX, DY or DZ. Cut and RC faces keep the face spacing.
+! A regular gas face uses RDXN, RDYN or RDZN (matching divg.f90 on stretched grids). Cut and RC faces keep the face spacing.
 
 INTEGER :: AX,IRC,ICF,JCF,ICFA,IW,ILO,JLO,KLO,IHI,JHI,KHI,II,JJ,KK
 INTEGER :: IIG,JJG,KKG,IOR,ISIDE,ICC,JCC,IG,IGL,IGH
-REAL(EB) :: KPV(-1:0),FD,DTDN,DL,KP_GAS,AF,X1F
+REAL(EB) :: KPV(-1:0),FD,DTDN,RDL,KP_GAS,AF,X1F
 REAL(EB), ALLOCATABLE :: KG(:)
 LOGICAL :: WALL_BC
 TYPE(WALL_TYPE), POINTER :: WC
@@ -10251,9 +10254,9 @@ DO IF_=1,FV%FACE%N_INT
       KLO = FV%FACE%IJK_FACE(KAXIS,IF_)
       IHI = ILO; JHI = JLO; KHI = KLO
       SELECT CASE(AX)
-      CASE(IAXIS); IHI = ILO+1; DL = DX(ILO)
-      CASE(JAXIS); JHI = JLO+1; DL = DY(JLO)
-      CASE(KAXIS); KHI = KLO+1; DL = DZ(KLO)
+      CASE(IAXIS); IHI = ILO+1; RDL = RDXN(ILO)
+      CASE(JAXIS); JHI = JLO+1; RDL = RDYN(JLO)
+      CASE(KAXIS); KHI = KLO+1; RDL = RDZN(KLO)
       END SELECT
       TMPV(-1) = TMP(ILO,JLO,KLO)
       TMPV(0)  = TMP(IHI,JHI,KHI)
@@ -10261,7 +10264,7 @@ DO IF_=1,FV%FACE%N_INT
       IF (FV%FACE%NVEC(AX,IF_)<0._EB) THEN; IG=IGL; IGL=IGH; IGH=IG; ENDIF
       CALL K_OF(KG,IGL,ILO,JLO,KLO,TMPV(-1),KPV(-1))
       CALL K_OF(KG,IGH,IHI,JHI,KHI,TMPV(0),KPV(0))
-      FD = 0.5_EB*(KPV(-1)+KPV(0))*(TMPV(0)-TMPV(-1))/DL
+      FD = 0.5_EB*(KPV(-1)+KPV(0))*(TMPV(0)-TMPV(-1))*RDL
       CALL CC_FV_ADD_CONDUCTION_FACE(NM,IF_,FV%FACE%NVEC(AX,IF_)*FD)
    CASE(CC_FTYPE_RCGAS)
       IRC = FV%FACE%SRC_IRC(IF_)
