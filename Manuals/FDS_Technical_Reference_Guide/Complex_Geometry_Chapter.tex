@@ -257,7 +257,7 @@ In case a Dirichlet boundary condition is specified in boundary face $k=1$ the n
    \frac{\partial Y_\alpha}{\partial n} |_{k=1}=\frac{Y_{Ec1} - Y_{\alpha c1}}{h} 
 \end{equation}
 %
-where the value of $Y_{Ec1}$ is the cell value, and $h$ is taken as half the cell volume divided by surface boundary area on the cell. Note that, as discussed later in Sec.~\ref{sec:exscl}, when small cells are linked to neighboring cells these quantities refer to the control volume of linked cells.
+where the value of $Y_{Ec1}$ is the cell value, and by default $h = \Delta n / 2$ is computed from twice the normal distance between the cut-face centroid $\mathbf{x}_f$ and the linked control-volume centroid $\mathbf{x}_c$, $\Delta n = 2 (\mathbf{x}_c - \mathbf{x}_f) \cdot \hat{\mathbf{n}}_f$, floored to bound explicit diffusive stiffness and capped by the bounding-box projection of the linked control volume along $|\hat{\mathbf{n}}_f|$. An alternative formulation setting $h$ to half the linked control-volume divided by the boundary surface area is also available in the solver. Note that, as discussed later in Sec.~\ref{sec:exscl}, when small cells are linked to neighboring cells these quantities refer to the control volume of linked cells.
 
 
 \subsection{Cut-Cell Discretization of Advective Term}
@@ -328,6 +328,7 @@ We use a simple and robust procedure to address this problem. Within the scheme 
 Alternatively, if after a number of cell numbering iterations (default 2) an unlinked small cell persists in the mesh, this small cell is blocked and its corresponding Cartesian cell tagged as solid. % Default 2 link numbering iterations.
 
 \section{Momentum Time Marching and Immersed Boundaries}
+\label{sec:cc_mom}
 
 \subsection{Momentum-Pressure Coupling}
 
@@ -459,7 +460,7 @@ For each Cartesian face containing IB and RC edges, shear stress components are 
     \item For each RC edge compute the gas finite difference estimation of the cross velocity derivatives $\partial u_i/\partial x_j$ and $\partial u_j/\partial x_i$. In Fig.~\ref{Fig:STMgraphs}b, $\frac{\partial u}{\partial y} \simeq 2 \frac{u_E-u_F}{\Delta_y + \Delta_{RC}}$, where $u_E=u_{i,j+1,k}$ and $u_F$ is the cut-face velocity, and $\frac{\partial v}{\partial x} \simeq \frac{v_{i+1,j,k}-v_{i,j,k}}{\Delta_x}$. Note that the distance to the wall $\Delta_{RC}$ is being used to compute the finite difference in the cut-face and $y$ direction. Also interpolating the dynamic viscosity to the RC edge, estimate $\mu_{RC} \frac{\partial u}{\partial y}$ and $\mu_{RC} \frac{\partial v}{\partial x}$. \label{point1}
      \item Focusing in the face containing IB and RC edges, define point UB at a distance $\Delta y/2$ from the boundary B. Obtain velocity component $u_{UB}$ at location UB by linear interpolation of $u_E$ and $u_F$ in the $y$ direction.
      \item Using the wall function compute $\partial u/\partial y$ and $\mu_w \partial u/\partial y$ at boundary point B. Note that the input into the wall function routine is the velocity component $u_{UB}$ a distance $\Delta_y/2$ along the Cartesian direction $y$. We are using the wall model in a direction other than the wall normal direction. 
-     \item The external edge EP is defined as: Take EP to be the RC edge if $\Delta_{IB} <= \Delta y/2$, use edge out in the Cartesian direction (i,j+1,k) otherwise. Compute $\partial u/\partial y$ and $\mu \partial u/\partial y$ at EP.
+     \item The external edge EP is taken directly to be the RC edge by default (\ct{THRES_FCT_EP} $= -1 < 0$). When a non-negative threshold $\theta_{\rm EP} \ge 0$ is enabled, EP is taken as the RC edge if $\Delta_{IB} \le \theta_{\rm EP} \Delta y$, and as the outer edge $(i,j+1,k)$ otherwise. Compute $\partial u/\partial y$ and $\mu \partial u/\partial y$ at EP.
      \item Linearly extrapolate $\partial u/\partial y$ and $\mu \partial u/\partial y$ to IB edge from boundary B and EP values.
      \item If EP is the outer edge to RC, linearly interpolate $\partial u/\partial y$ and $\mu \partial u/\partial y$ to RC from EP and B values. To allow for $u_F$ feedback on the computation of this quantity we average the interpolated $\partial u/\partial y$ and $\mu \partial u/\partial y$ with the value computed in point~\ref{point1}.
 \end{enumerate}

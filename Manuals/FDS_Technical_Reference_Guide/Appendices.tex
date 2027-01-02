@@ -2093,7 +2093,7 @@ To solve Eq.~(\ref{tridiagonal_1}), a tri-diagonal linear solver is used:
 
 Typically, the time step, $\dt$, used by the solid phase solver is some multiple of the time step used by the gas phase solver. By default, the multiple is 2, but the user can select a different value if need be. However, there may be times during the simulation where the solid phase time step must be smaller than the gas phase time step due to potentially large, short-lived excursions of the internal heat source term, $\dq_{\rm s}'''$, which is not included in the implicit Crank-Nicolson scheme. It is simply evaluated at the start of the time step. To remedy this problem, after the heat source term has been evaluated, the maximum temperature change is estimated using an explicit, first order update:
 \begin{equation}
-  \Delta T_{\rm s}^* \equiv \max_{i=1,N} \left| \frac{\dt}{(\rho_{\rm s} c_{\rm s})_i} \left[ \frac{1}{r_{c,i}^I \delta r_i} \left( r_{i}^I k_{i+\frac{1}{2}} \frac{T_{{\rm s},i+1}^n-T_{{\rm s},i}^n)}{\delta r_{i+\frac{1}{2}}} - r_{i-1}^I k_{{\rm s},i+\frac{1}{2}} \frac{T_{{\rm s},i}^n-T_{{\rm s},i-1}^n}{\delta r_{i-\frac{1}{2}}} \right) + \dot{q}_{{\rm s},i}''' \right] \right|
+  \Delta T_{\rm s}^* \equiv \max_{i=1,N} \left| \frac{\dt}{(\rho_{\rm s} c_{\rm s})_i} \left[ \frac{1}{r_{c,i}^I \delta r_i} \left( r_{i}^I k_{{\rm s},i+\frac{1}{2}} \frac{T_{{\rm s},i+1}^n-T_{{\rm s},i}^n}{\delta r_{i+\frac{1}{2}}} - r_{i-1}^I k_{{\rm s},i-\frac{1}{2}} \frac{T_{{\rm s},i}^n-T_{{\rm s},i-1}^n}{\delta r_{i-\frac{1}{2}}} \right) + \dot{q}_{{\rm s},i}''' \right] \right|
 \end{equation}
 If $\Delta T_{\rm s}^*$ exceeds a user-specified threshold, $\Delta T_{\max}$, the time step is reduced below the gas phase time step, $\dt_{\rm gas}$:
 \begin{equation}
@@ -2842,6 +2842,7 @@ Suppose we are on the left side boundary (refer to Fig.~\ref{fig:neumann_bc_fds}
 \end{equation}
 where $\frac{\partial H}{\partial n}|_{\mathrm{BC},j}$ exactly controls the normal component of velocity at the boundary per Eqs.~(\ref{dbc}) and (\ref{dbc2}) in Sec.~\ref{ssub:solid_boundary_conditions}.  In this case, we are considering an external boundary, but later we will see that this same boundary condition can be applied to an internal solid obstruction leading to an unstructured pressure equation.  As can be seen, eliminating the ghost cell adds $1$ to the diagonal coefficient and the RHS is augmented in this case by
 \begin{equation}
+\label{eq:neumann_rhs}
 \mathrm{RHS}_{1,j} = b_{1,j} - \left.\frac{\partial H}{\partial x}\right|_{\mathrm{BC},j} \delta x_0 \, A_{W,j}
 \end{equation}
 
@@ -2980,7 +2981,7 @@ where $\frac{\partial H}{\partial n}|_{\mathrm{BC},j}$ exactly controls the norm
 \end{scope}
 
 \end{tikzpicture}
-\caption[Neumann boundary condition using a ghost cell in FDS]{Imposition of a Neumann boundary condition using a ghost cell in FDS. The ghost value is defined to enforce a prescribed normal gradient at the boundary. Elimination of the ghost cell removes one neighbor contribution, resulting in a change of the diagonal entry of the discrete Laplacian from $-4$ to $-3$.  The RHS is augmented per Eq.~(X).}
+\caption[Neumann boundary condition using a ghost cell in FDS]{Imposition of a Neumann boundary condition using a ghost cell in FDS. The ghost value is defined to enforce a prescribed normal gradient at the boundary. Elimination of the ghost cell removes one neighbor contribution, resulting in a change of the diagonal entry of the discrete Laplacian from $-4$ to $-3$. The RHS is augmented per Eq.~(\ref{eq:neumann_rhs}).}
 \label{fig:neumann_bc_fds}
 \end{figure}
 

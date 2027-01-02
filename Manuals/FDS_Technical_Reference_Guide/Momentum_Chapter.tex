@@ -510,16 +510,16 @@ Next, the value of $\cH$ is specified at the mesh boundary:
 \be {\mathtt{BXF(J,K)}} \equiv \cH_{I+\ha,jk}^{n,k} = \frac{\cH_{I,jk}^{n,k-1} + \cH_{I+1,jk}^{n,k-1} }{2} + \frac{\dx}{4\, \dt} \left( u_{I,jk}^{*,k-1}-u_{I,jk}^{*} \right)
 \label{HbcE}
 \ee
-The superscript $k$ is an iterative index. We use the interface value of $\cH$ from the previous iteration to estimate its value at the current. The term, $u_{I,jk}^{*,k-1}$, is a first-order estimate of the desired normal velocity component at the next time step, $u_I^{*}$. The purpose of the second term on the right hand side of Eq.~(\ref{HbcE}) is demonstrated by summing Eq.~(\ref{Fspec}) and Eq.~(\ref{HbcE}) which leads to:
+The superscript $k$ is an iterative index. We use the interface value of $\cH$ from the previous iteration to estimate its value at the current. The term, $u_{I,jk}^{*,k-1}$, is a first-order estimate of the desired normal velocity component at the next time step, $u_I^{*}$. The purpose of the second term on the right hand side of Eq.~(\ref{HbcE}) is demonstrated by substituting Eq.~(\ref{HbcE}) into the velocity update, which leads to:
 \be
-u_{I,jk}^{*} = u_{I,jk}^n + \frac{u_{I,jk}^{*,k-1}-u_{I,jk}^{*}}{2} - \dt \left( F_{x,I,jk}^{n,k} + \frac{ \cH_{I+\ha,jk}^{n,k} - \cH_{I,jk}^{n,k-1} }{ \dx/2} \right)
+u_{I,jk}^{*,k} = u_{I,jk}^n - \frac{u_{I,jk}^{*,k-1}-u_{I,jk}^{*}}{2} - \dt \left( F_{x,I,jk}^{n,k} + \frac{ (\cH_{I,jk}^{n,k-1} + \cH_{I+1,jk}^{n,k-1})/2 - \cH_{I,jk}^{n,k} }{ \dx/2} \right)
 \label{uIE}
 \ee
 Very loosely, this converges according to
 \be
 \left| u_{I,jk}^{*,k}-u_{I,jk}^{*} \right| \approx \left| \frac{u_{I,jk}^{*,k-1}-u_{I,jk}^{*}}{2} \right|
 \ee
-This iterative process continues until $\left| u_{I,jk}^{*,k} - u_{I,jk}^{*} \right|$ falls below a specified tolerance. By default, the tolerance is $\dx/2$. For the corrector step, this procedure is the same, except the boundary condition for the pressure term is:
+This iterative process continues until $\left| u_{I,jk}^{*,k} - u_{I,jk}^{*} \right|$ falls below a specified tolerance. By default, the velocity tolerance is $0.5\,\Delta_{\rm c}$, where $\Delta_{\rm c}$ is the characteristic cell size of the mesh. For the corrector step, this procedure is the same, except the boundary condition for the pressure term is:
 \be
 {\mathtt{BXF(J,K)}} \equiv \cH_{I+\ha,jk}^{*,k} = \frac{\cH_{I,jk}^{*,k-1} + \cH_{I+1,jk}^{*,k-1} }{2} + \frac{\dx}{2\, \dt} \left( u_{I,jk}^{n+1,k-1}-u_{I,jk}^{n+1} \right)
 \ee
@@ -556,7 +556,7 @@ The purpose of the second term on the right hand side of Eq.~(\ref{Hbc}) is seen
 \be
    u_{I,jk}^{*,m} = \bar{u}_{I,jk}^n - \frac{u_{I,jk}^{*,m-1}-u_{0,jk}^{*,m-1}}{2} - \dt \left( F_{x,I,jk}^{n} + \frac{ (\cH_{I,jk}^{m-1}+\cH_{1,jk}^{m-1})/2 - \cH_{I,jk}^{m} }{ \dx/2} \right) \label{uI}
 \ee
-The extra term on the right hand side drives $u_{I,jk}^{*,m}$ halfway toward $u_{0,jk}^{*,m}$, and vice versa. This iterative process continues until $\left| u_{I,jk}^{*,m} - u_{0,jk}^{*,m} \right|$ falls below a specified tolerance. By default, the tolerance is $\dx/2$.
+The extra term on the right hand side drives $u_{I,jk}^{*,m}$ halfway toward $u_{0,jk}^{*,m}$, and vice versa. This iterative process continues until $\left| u_{I,jk}^{*,m} - u_{0,jk}^{*,m} \right|$ falls below a specified tolerance. By default, the tolerance is $0.5\,\Delta_{\rm c}$, where $\Delta_{\rm c}$ is the mesh characteristic cell size.
 
 For the corrector phase of the time step, the procedure is the same, except the boundary condition for the pressure term is:
 \be
@@ -620,11 +620,11 @@ Note that for both stages, the normal components of velocity at the interface ar
 
 \item Check the convergence criteria. The default velocity tolerance is
    \be
-      \left| u_I^* - u_0^* \right| < 0.5 \, \delta x
+      \left| u_I^* - u_0^* \right| < 0.5 \, \Delta_{\rm c}
    \ee
-    and the default convergence criteria for the pressure, $p=\rho(\cH-|\bu|^2/2)$, is derived by taking the divergence of Eq.~(\ref{momeq}) and separating out the baroclinic pressure terms:
+    where $\Delta_{\rm c}$ is the characteristic cell size of the mesh, and the default convergence criteria for the pressure, $p=\rho(\cH-|\bu|^2/2)$, is derived by taking the divergence of Eq.~(\ref{momeq}) and separating out the baroclinic pressure terms:
    \be
-       \left| \nabla \cdot (p^k-p^{k-1}) \nabla (1/\rho) \right| \equiv \left| \nabla \cdot \left( \frac{\partial \bu}{\partial t} + \bF_{\rm A} +  \nabla \frac{|\bu|^2}{2} + \frac{1}{\rho} \nabla p^k \right)  \right| < 20/\dx^2
+       \left| \nabla \cdot (p^k-p^{k-1}) \nabla (1/\rho) \right| \equiv \left| \nabla \cdot \left( \frac{\partial \bu}{\partial t} + \bF_{\rm A} +  \nabla \frac{|\bu|^2}{2} + \frac{1}{\rho} \nabla p^k \right)  \right| < \frac{20}{\min(1\;\text{m},\,\Delta_{\rm c})^2}
    \ee
    If the criteria are not met, return to Step~\ref{step3}.
 \end{enumerate}
@@ -696,7 +696,7 @@ The classical rough-wall log law presented in Pope \cite{Pope:2000} is
 \label{eqn_roughwallloglaw}
 u^+ = \frac{1}{\kappa} \ln \left(\frac{y}{s}\right) + \tilde{B}(s^+)
 \end{equation}
-where $s^+ = s/\delta_\nu$ is the roughness length in viscous units and $s$ is the dimensional roughness. Here $y$ is the wall-normal distance from the wall to the velocity sampling point, not a global coordinate direction. Define the local wall-normal sampling width as $\Delta n=2y$. For a Cartesian wall, $\Delta n$ equals the wall-normal cell width; for a cut face, it is determined from the local velocity sampling distance. Figure~\ref{fig:wall_model_sampling} illustrates these distances.  The parameter $\tilde{B}$ varies with $s^+$ but attains a constant value $B_2=8.5$ in the fully rough limit.  In FDS, we implement $\tilde{B}$ as the following piece-wise function:
+where $s^+ = s/\delta_\nu$ is the roughness length in viscous units and $s$ is the dimensional roughness. Here $y$ is the wall-normal distance from the wall to the velocity sampling point, not a global coordinate direction. Define the local wall-normal sampling width as $\Delta n=2y$. For a Cartesian wall, $\Delta n$ equals the wall-normal cell width; for a cut face (\ct{CFACE}), thermal and aerosol deposition closures evaluate the wall model at the normal centroid projection distance $y=\Delta n/2$, whereas the Cartesian-edge momentum stress transfer method (Sec.~\ref{sec:cc_mom}) evaluates the wall model along one-dimensional Cartesian edge rays at distance $\Delta x_j/2$. Figure~\ref{fig:wall_model_sampling} illustrates these distances.  The parameter $\tilde{B}$ varies with $s^+$ but attains a constant value $B_2=8.5$ in the fully rough limit.  In FDS, we implement $\tilde{B}$ as the following piece-wise function:
 \begin{equation}
 \tilde{B} = \left\{ \begin{array}{lll} B + (1/\kappa)\ln(s^+)  & \mbox{for} &          s^+ < 5.83 \\
                                        \tilde{B}_{\rm max}     & \mbox{for} & 5.83 \le s^+ < 30.0 \\
@@ -817,7 +817,7 @@ where the strain rate, $|S|$, is defined in Eq.~(\ref{constant_coef_LES}).
 \subsection{Open Boundaries (General, Wind)}
 \label{sec:opentang}
 
-An open boundary is where the fluid is allowed to enter or exit the computational domain based on local pressure gradients, like at an open window or door of a building. Typically, the gradients of the tangential components of velocity are set to zero at an open boundary. That is, the ``ghost cell'' values of the tangential velocity components are set equal to their values in the first grid cell. However, if the user specifies a wind field $(u_\infty(z,t),v_\infty(z,t))$, then the tangential components of velocity are set to their respective far-field values at all inflow boundaries. At outflow boundaries, the standard zero-gradient condition is applied.
+An open boundary is where the fluid is allowed to enter or exit the computational domain based on local pressure gradients, like at an open window or door of a building. Typically, the gradients of the tangential components of velocity are set to zero at an open boundary. That is, the ``ghost cell'' values of the tangential velocity components are set equal to their values in the first grid cell. However, if the user specifies an atmospheric wind field $(u_\infty(z,t),v_\infty(z,t))$ on an upwind open boundary, then the tangential components of velocity are set to their respective far-field values at inflow boundaries. On standard open boundaries without upwind wind forcing, and at outflow boundaries, the homogeneous Neumann (zero-gradient) condition is applied.
 
 \subsection{Mesh Boundaries}
 

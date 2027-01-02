@@ -14,9 +14,9 @@ By default, FDS assumes that soot is transported just like all other gaseous spe
 However, there is an option to treat any gas phase species as an aerosol that can be deposited on surfaces. Aerosol deposition is determined by applying an empirical deposition velocity to aerosols near surfaces. There are a number of phenomena that cause deposition: thermophoresis (where temperature gradients push the aerosol toward or away from the surface), gravitational settling, diffusive deposition (where the aerosols move along the boundary layer concentration
 gradient), and turbulent deposition (essentially impact deposition due to a turbulent boundary layer). Other phenomena, such as electrical fields, can also result in deposition but are not considered in FDS due to their relatively small contribution in compartment fire scenarios.
 
-The total aerosol deposition velocity to surfaces, $u_{\rm dep}$, is determined by assuming the deposition phenomena are independent, computing a deposition velocity for each mechanism, and then summing them~\cite{Bixler:1}
+The total aerosol deposition velocity to surfaces, $u_{\rm dep}$, is determined by assuming the deposition phenomena are independent, computing a deposition velocity for each mechanism, adding any surface-normal flow velocity $u_{\rm w}$ (negative for blowing away from the wall), and flooring the net velocity at zero~\cite{Bixler:1}:
 \be
-u_{\rm dep} = u_{\rm g}+u_{\rm th}+u_{\rm dt}
+u_{\rm dep} = \max\left( 0,\; u_{\rm g}+u_{\rm th}+u_{\rm dt}+u_{\rm w} \right)
 \ee
 where $u_{\rm g}$ is the gravitational settling velocity (for cells near upward-facing surfaces), $u_{\rm th}$ is the thermophoretic velocity, and $u_{\rm dt}$ is the combined diffusion-turbulence velocity. If the aerosol is located in a gas-phase cell adjacent to a wall, then the aerosol (represented by the subscript $\alpha$) is removed from the gas-phase and deposited onto the surface by imposing the following boundary condition
 \be
@@ -33,7 +33,7 @@ The gravitational settling velocity is given by~\cite{Davies_Charles}
 \be
 u_{\rm g} = g m_{\rm a} \frac{\text{Cn}}{6 \pi \, \chi_{\rm d} \, \mu \, r_{\rm a}}
 \ee
-where $m_{\rm a}$ is the particle mass, $\chi_{\rm d}$ is a shape factor, $\mu$ is the dynamic viscosity of air,
+where $m_{\rm a}$ is the particle mass, $\chi_{\rm d}$ is a shape factor (set to $\chi_{\rm d}=1$ for spherical particles in FDS), $\mu$ is the gas dynamic viscosity evaluated at the film temperature $T_{\rm f} = \ha (T_{\rm g} + T_{\rm w})$,
 $r_a$ is the particle radius, and Cn is the Cunningham slip correction factor given by~\cite{Davies_Charles}
 \be
 \text{Cn} = 1 + 1.257 \; \text{Kn} + 0.4 \; \text{Kn} \; \mathrm{e}^{-1.1/\text{Kn}}
@@ -62,9 +62,9 @@ The thermophoretic velocity is computed as
 u_{\rm th} = \frac{K_{\rm th} \nu}{T_{\rm g}} \; \frac{\d T}{\d x}
 \ee
 This requires the wall temperature gradient, which is only resolved in a DNS simulation.
-For an LES simulation, the temperature gradient is computed from the wall heat transfer coefficient.
+For an LES simulation, the temperature gradient is computed from the convective wall heat flux $\dot{q}_{\rm c}''$ (falling back to $h (T_{\rm g} - T_{\rm w})$ when $\dot{q}_{\rm c}'' = 0$), with gas dynamic viscosity and thermal conductivity $k_{\rm g}$ evaluated at the film temperature $T_{\rm f} = \ha (T_{\rm g} + T_{\rm w})$:
 \be
-\frac{\d T}{\d x} = \frac{h \left( T_{\rm g} - T_{\rm w} \right)}{k_{\rm g}}
+\frac{\d T}{\d x} = \frac{\dot{q}_{\rm c}''}{k_{\rm g}}
 \ee
 $K_{\rm th}$ is the thermophoretic velocity coefficient and is calculated using the following correlation~\cite{Brock:1}
 \be

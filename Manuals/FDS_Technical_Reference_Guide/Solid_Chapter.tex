@@ -145,10 +145,9 @@ Sphere       & 2        & 0.6     & 0     & 0.5    &                \\ \hline
 \end{center}
 \end{table}
 
-To avoid the artificial dissipation caused by averaging velocity components in a diverging flow, the impinging jet heat transfer model uses the staggered cell's maximum velocity components to define the velocity scale in the Reynolds number, but otherwise uses the forced convection Nusselt correlation with slightly modified default constants, $C_1 = 0.55$ and $n=0.8$.  As with the forced convection model, custom coefficients may be used, as discussed in the FDS User Guide \cite{FDS_Users_Guide}.  If the impinging jet model is implemented by the user, $\NU_{\rm impinge}$ gets added to the list of max arguments in Eq.~(\ref{q_con}).
-
+For an impinging jet, the heat transfer model evaluates a spatially decaying Gaussian Nusselt correlation centered at the user-specified impingement point $\mathbf{x}_0$ (\ct{XYZ}), using a peak heat transfer coefficient $h_0$ (\ct{HEAT_TRANSFER_COEFFICIENT}) and Gaussian spread $\sigma$ (\ct{HEAT_TRANSFER_COEFFICIENT_SIGMA}). If the impinging jet model is selected by the user, $\NU_{\rm impinge}$ is added to the list of max arguments in Eq.~(\ref{q_con}):
 \be
-   \NU_{\rm impinge} = C_0 + \left( C_1 \, \RE_{\rm imp}^n - C_2 \right) \, \PR^m  \quad ; \quad \RE_{\rm imp} = \frac{\rho U_{\rm imp} L}{\mu}  \quad ; \quad m=1/3
+   \NU_{\rm impinge} = \frac{h_0 L}{k_{\rm g}} \exp\!\left[ -\frac{1}{2} \left( \frac{|\mathbf{x} - \mathbf{x}_0|}{\sigma} \right)^2 \right]
 \ee
 
 
@@ -168,7 +167,7 @@ where $T_{\rm g}$ is the first off-wall gas-phase cell temperature.  The model p
 \label{eqn_t_visclayer} T^+ &= \mbox{Pr}\;y^+                            && \mbox{for} \quad y^+ \le 11.81 \\
 \label{eqn_t_loglaw}    T^+ &= \frac{\mbox{Pr}_t}{\kappa} \ln y^+ + B_T  && \mbox{for} \quad y^+ \ge 11.81
 \end{align}
-where Pr and Pr$_{\rm t}$ are the molecular and turbulent Prandtl numbers  (Pr$_t=0.5$ by default in FDS), and $\kappa = 0.41$ is the von K\'arm\'an constant.  The temperature scale, $T_{\tau}$, is defined by
+where Pr and Pr$_{\rm t}$ are the molecular and turbulent Prandtl numbers (Pr$_t=0.5$ by default in FDS), and $\kappa = 0.41$ is the von K\'arm\'an constant. Switching directly between Eqs.~(\ref{eqn_t_visclayer}) and~(\ref{eqn_t_loglaw}) at the smooth-wall velocity match point $y^+ = 11.81$ introduces a small jump in $T^+$ when $\mbox{Pr} \ne 1$. The temperature scale, $T_{\tau}$, is defined by
 \begin{equation}
 \label{eqn_friction_temperature}
 T_{\tau} \equiv \frac{\dot{q}_{\rm c}''}{{\rho}{c_p}{u_{\tau}}}
@@ -197,6 +196,15 @@ The convective heat transfer coefficient ($h$) is obtained from the definition o
 \label{eqn_h_model}
 h = \frac{\dot{q}_{\rm c}''}{(T_{\rm g} - T_{\rm w})}= \frac{{\rho}{c_p}{u_{\tau}}}{T^+}
 \end{align}
+
+\subsubsection{Transpiration (Blowing) Correction}
+
+When the optional transpiration correction (\ct{BLOWING=.TRUE.}) is enabled on a non-boundary-fuel surface in LES mode, the convective heat transfer coefficient is adjusted for wall-normal mass transfer using the Ackermann film-theory factor:
+\begin{equation}
+\label{eqn_h_blowing}
+h_{\rm blow} = h \, \frac{\Phi}{\mathrm{e}^{\Phi} - 1} \quad ; \quad \Phi = \frac{1}{h} \sum_{\alpha} \dot{m}_{\alpha}'' \, c_{p,\alpha}(T_{\rm f})
+\end{equation}
+where $\dot{m}_{\alpha}''$ is the surface mass flux of species $\alpha$ and $c_{p,\alpha}(T_{\rm f})$ is evaluated at the film temperature $T_{\rm f} = \ha (T_{\rm g} + T_{\rm w})$. For $\Phi > 100$, $h_{\rm blow}$ is set to zero, and as $\Phi \to 0$, $h_{\rm blow} \to h$.
 
 
 \subsection{Component-Averaged Thermal Properties}
