@@ -4103,10 +4103,10 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                         CASE(RM_NO_B)
                            H_MASS   = SHERWOOD*D_FILM/LENGTH
                         CASE(RM_B,RM_LEWIS_B) !Sazhin M0 - M1
-                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/LP_B1%B_NUMBER
+                           H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/(Y_DROP-Y_GAS)
                         CASE(RM_FL_LEWIS_B) !Sazhin M2
                            H_MASS   = SHERWOOD*D_FILM/LENGTH*LOG(1._EB+LP_B1%B_NUMBER)/ &
-                                     (LP_B1%B_NUMBER*F_B(LP_B1%B_NUMBER))
+                                     ((Y_DROP-Y_GAS)*F_B(LP_B1%B_NUMBER))
                      END SELECT
                   ENDIF
 
