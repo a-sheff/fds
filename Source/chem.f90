@@ -477,8 +477,8 @@ REACTION_LOOP: DO I=1,N_REACTIONS
          IF (abs(DBIDC(NS)) > 0._EB) THEN
             DO NS1=1,RN%N_SMIX_FR
                DCVEC2 = R_F*RN%NU_NN(RN%NU_INDEX(NS1))
-               JMAT(NS,(YP2ZZ(RN%NU_INDEX(NS1)))) = &
-                   JMAT(NS,(YP2ZZ(RN%NU_INDEX(NS1))))+ DCVEC2 * DBIDC(NS) 
+               JMAT(NS,RN%NU_INDEX(NS1)) = &
+                   JMAT(NS,RN%NU_INDEX(NS1)) + DCVEC2 * DBIDC(NS)
             ENDDO
          ENDIF      
       ENDDO   
