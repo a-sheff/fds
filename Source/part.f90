@@ -1920,8 +1920,10 @@ TYPE(CFACE_TYPE), POINTER :: CFA_OLD,CFA_NEW
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC,CFA_OLD_BC,CFA_NEW_BC
 REAL(EB), PARAMETER :: ONTHHALF=0.5_EB**ONTH, B_1=1.7321_EB
-LOGICAL :: TEST_POS, BOUNCE_CF, IN_CFACE, SLIDE_CF, EXT_CFACE
-INTEGER :: DIND, MADD(3,3)
+LOGICAL :: TEST_POS, BOUNCE_CF, IN_CFACE, SLIDE_CF, EXT_CFACE, RAY_HIT_CF
+INTEGER :: DIND, MADD(3,3), II_CC, JJ_CC, KK_CC
+INTEGER :: ICF_CAND, ICF_HIT, INDCF_CAND, INDCF_HIT, II_HIT, JJ_HIT, KK_HIT
+REAL(EB) :: DP_VEC(3), DOT_DIR, D0_CF, D1_CF, S_CF, S_HIT_MIN, X_HIT, Y_HIT, Z_HIT, VN_CF
 INTEGER, PARAMETER :: EYE3(1:3,1:3)=RESHAPE( (/1,0,0, 0,1,0, 0,0,1 /), (/3,3/) )
 
 ! Zero out max particle velocity if CFL number is to be bound by particle speed.
@@ -2071,8 +2073,100 @@ PARTICLE_LOOP: DO IP=1,NLP
          ICF_OLD   = LP%CFACE_INDEX; ICF_NEW   = 0
          INDCF     = CCVAR(BC%IIG,BC%JJG,BC%KKG,CC_IDCF)
          BOUNCE_CF = .TRUE.
+         RAY_HIT_CF = .FALSE.
+         ICF_HIT   = 0
 
-         IF ( INDCF < 1 ) THEN
+         ! Segment-vs-CFACE impact check prevents fast droplets from tunneling through thin sub-grid GEOM plates
+         IF (ICF_OLD == 0 .AND. LP%WALL_INDEX == 0) THEN
+            DP_VEC = (/ BC%X - X_OLD, BC%Y - Y_OLD, BC%Z - Z_OLD /)
+            IF (DOT_PRODUCT(DP_VEC,DP_VEC) > TWENTY_EPSILON_EB**2) THEN
+               S_HIT_MIN = 2._EB
+               DO KK_CC = MAX(1,MIN(KKG_OLD,BC%KKG)), MIN(KBAR,MAX(KKG_OLD,BC%KKG))
+                  DO JJ_CC = MAX(1,MIN(JJG_OLD,BC%JJG)), MIN(JBAR,MAX(JJG_OLD,BC%JJG))
+                     DO II_CC = MAX(1,MIN(IIG_OLD,BC%IIG)), MIN(IBAR,MAX(IIG_OLD,BC%IIG))
+                        IF (CELL(CELL_INDEX(II_CC,JJ_CC,KK_CC))%EXTERIOR) CYCLE
+                        INDCF_CAND = CCVAR(II_CC,JJ_CC,KK_CC,CC_IDCF)
+                        IF (INDCF_CAND < 1) CYCLE
+                        IF (CELL(CELL_INDEX(CUT_FACE(INDCF_CAND)%IJK(1), &
+                                            CUT_FACE(INDCF_CAND)%IJK(2), &
+                                            CUT_FACE(INDCF_CAND)%IJK(3)))%EXTERIOR) CYCLE
+                        DO IFACE=1,CUT_FACE(INDCF_CAND)%NFACE
+                           ICF_CAND = CUT_FACE(INDCF_CAND)%CFACE_INDEX(IFACE)
+                           IF (ICF_CAND <= 0) CYCLE
+                           CFA_NEW => CFACE(ICF_CAND)
+                           IF (CFA_NEW%BOUNDARY_TYPE /= SOLID_BOUNDARY) CYCLE
+                           CFA_NEW_BC => BOUNDARY_COORD(CFA_NEW%BC_INDEX)
+                           DOT_DIR = DOT_PRODUCT(DP_VEC,CFA_NEW_BC%NVEC)
+                           IF (DOT_DIR >= -TWENTY_EPSILON_EB) CYCLE
+                           D0_CF = (X_OLD - CFA_NEW_BC%X)*CFA_NEW_BC%NVEC(1) + &
+                                   (Y_OLD - CFA_NEW_BC%Y)*CFA_NEW_BC%NVEC(2) + &
+                                   (Z_OLD - CFA_NEW_BC%Z)*CFA_NEW_BC%NVEC(3)
+                           D1_CF = D0_CF + DOT_DIR
+                           IF (D0_CF >= -1.E-6_EB .AND. D1_CF <= 1.E-6_EB) THEN
+                              S_CF = MAX(0._EB, MIN(1._EB, D0_CF / (-DOT_DIR)))
+                              IF (S_CF < S_HIT_MIN) THEN
+                                 X_TRY = X_OLD + S_CF*DP_VEC(1)
+                                 Y_TRY = Y_OLD + S_CF*DP_VEC(2)
+                                 Z_TRY = Z_OLD + S_CF*DP_VEC(3)
+                                 CALL POINT_IN_CFACE(NM,X_TRY,Y_TRY,Z_TRY,ICF_CAND,IN_CFACE)
+                                 IF (IN_CFACE) THEN
+                                    S_HIT_MIN = S_CF
+                                    ICF_HIT   = ICF_CAND
+                                    INDCF_HIT = INDCF_CAND
+                                    X_HIT     = X_TRY
+                                    Y_HIT     = Y_TRY
+                                    Z_HIT     = Z_TRY
+                                    II_HIT    = CUT_FACE(INDCF_CAND)%IJK(1)
+                                    JJ_HIT    = CUT_FACE(INDCF_CAND)%IJK(2)
+                                    KK_HIT    = CUT_FACE(INDCF_CAND)%IJK(3)
+                                 ENDIF
+                              ENDIF
+                           ENDIF
+                        ENDDO
+                     ENDDO
+                  ENDDO
+               ENDDO
+               IF (ICF_HIT > 0) THEN
+                  CFA_NEW => CFACE(ICF_HIT)
+                  CFA_NEW_BC => BOUNDARY_COORD(CFA_NEW%BC_INDEX)
+                  DOT_NVECNEW_GVEC = DOT_PRODUCT(CFA_NEW_BC%NVEC,GVEC/(NORM2(GVEC)+TWENTY_EPSILON_EB))
+                  DIST = TWENTY_EPSILON_EB
+                  IF (SURFACE(CFA_NEW%SURF_INDEX)%ALLOW_UNDERSIDE_PARTICLES) DIST = 1._EB
+                  IF (DOT_NVECNEW_GVEC <= DIST .AND. .NOT.LPC%SOLID_PARTICLE) THEN
+                     RAY_HIT_CF = .TRUE.
+                     INDCF  = INDCF_HIT
+                     ICF_NEW = ICF_HIT
+                     BC%X   = X_HIT
+                     BC%Y   = Y_HIT
+                     BC%Z   = Z_HIT
+                     BC%IIG = II_HIT
+                     BC%JJG = JJ_HIT
+                     BC%KKG = KK_HIT
+                     BC%II  = II_HIT
+                     BC%JJ  = JJ_HIT
+                     BC%KK  = KK_HIT
+                  ELSE
+                     BC%X   = X_HIT + 1.E-5_EB*CFA_NEW_BC%NVEC(1)
+                     BC%Y   = Y_HIT + 1.E-5_EB*CFA_NEW_BC%NVEC(2)
+                     BC%Z   = Z_HIT + 1.E-5_EB*CFA_NEW_BC%NVEC(3)
+                     CALL GET_IJK(BC%X,BC%Y,BC%Z,NM,XI,YJ,ZK,BC%IIG,BC%JJG,BC%KKG)
+                     BC%II  = BC%IIG
+                     BC%JJ  = BC%JJG
+                     BC%KK  = BC%KKG
+                     VN_CF  = LP%U*CFA_NEW_BC%NVEC(1) + LP%V*CFA_NEW_BC%NVEC(2) + LP%W*CFA_NEW_BC%NVEC(3)
+                     IF (VN_CF < 0._EB) THEN
+                        LP%U = LP%U - VN_CF*CFA_NEW_BC%NVEC(1)
+                        LP%V = LP%V - VN_CF*CFA_NEW_BC%NVEC(2)
+                        LP%W = LP%W - VN_CF*CFA_NEW_BC%NVEC(3)
+                     ENDIF
+                     INDCF     = 0
+                     BOUNCE_CF = .FALSE.
+                  ENDIF
+               ENDIF
+            ENDIF
+         ENDIF
+
+         IF ( INDCF < 1 .AND. .NOT.RAY_HIT_CF ) THEN
             PARTICLE_POSITION_IF: IF (CCVAR(BC%IIG,BC%JJG,BC%KKG,CC_CGSC)==CC_SOLID) THEN
                ! Kinematics of a surface particle moving on Horizontal GEOM surface and passing to CC_SOLID cell.
                ! Bounce back on random direction, maintaining CFACE_INDEX:
@@ -2147,36 +2241,38 @@ PARTICLE_LOOP: DO IP=1,NLP
                IF(ICF_OLD>0) LP%CFACE_INDEX = EXTERNAL_CFACE; CYCLE PARTICLE_LOOP
             ENDIF
 
-            ICF_MIN = 0
-            ! First test same slope faces:
-            IF(ICF_OLD>0) THEN
-               CFA_OLD    => CFACE(ICF_OLD); CFA_OLD_BC => BOUNDARY_COORD(CFA_OLD%BC_INDEX)
-               DO IFACE=1,CUT_FACE(INDCF)%NFACE
-                  ICF_NEW = CUT_FACE(INDCF)%CFACE_INDEX(IFACE)
-                  CFA_NEW => CFACE(ICF_NEW); CFA_NEW_BC => BOUNDARY_COORD(CFA_NEW%BC_INDEX)
-                  IF(DOT_PRODUCT(CFA_OLD_BC%NVEC,CFA_NEW_BC%NVEC)<=0.99_EB) CYCLE
-                  CALL POINT_IN_CFACE(NM,BC%X,BC%Y,BC%Z,ICF_NEW,IN_CFACE);
-                  IF(IN_CFACE) THEN; ICF_MIN = ICF_NEW; EXIT; ENDIF
-               ENDDO
+            IF (.NOT.RAY_HIT_CF) THEN
+               ICF_MIN = 0
+               ! First test same slope faces:
+               IF(ICF_OLD>0) THEN
+                  CFA_OLD    => CFACE(ICF_OLD); CFA_OLD_BC => BOUNDARY_COORD(CFA_OLD%BC_INDEX)
+                  DO IFACE=1,CUT_FACE(INDCF)%NFACE
+                     ICF_NEW = CUT_FACE(INDCF)%CFACE_INDEX(IFACE)
+                     CFA_NEW => CFACE(ICF_NEW); CFA_NEW_BC => BOUNDARY_COORD(CFA_NEW%BC_INDEX)
+                     IF(DOT_PRODUCT(CFA_OLD_BC%NVEC,CFA_NEW_BC%NVEC)<=0.99_EB) CYCLE
+                     CALL POINT_IN_CFACE(NM,BC%X,BC%Y,BC%Z,ICF_NEW,IN_CFACE);
+                     IF(IN_CFACE) THEN; ICF_MIN = ICF_NEW; EXIT; ENDIF
+                  ENDDO
+               ENDIF
+               ! Other Faces:
+               IF(ICF_MIN==0) THEN
+                  DIST_MIN = 1.E6_EB;
+                  DO IFACE=1,CUT_FACE(INDCF)%NFACE  ! Loop through CFACEs and find the one closest to the particle
+                     ICF_NEW = CUT_FACE(INDCF)%CFACE_INDEX(IFACE)
+                     CALL POINT_IN_CFACE(NM,BC%X,BC%Y,BC%Z,ICF_NEW,IN_CFACE);
+                     IF(IN_CFACE) THEN
+                        ICF_MIN = ICF_NEW; EXIT
+                     ENDIF
+                     CFA_NEW => CFACE(ICF_NEW); CFA_NEW_BC => BOUNDARY_COORD(CFA_NEW%BC_INDEX)
+                     DIST = (BC%X-CFA_NEW_BC%X)**2 + (BC%Y-CFA_NEW_BC%Y)**2 + (BC%Z-CFA_NEW_BC%Z)**2
+                     IF (DIST<DIST_MIN) THEN
+                        DIST_MIN = DIST
+                        ICF_MIN = ICF_NEW
+                     ENDIF
+                  ENDDO
+               ENDIF
+               ICF_NEW = ICF_MIN
             ENDIF
-            ! Other Faces:
-            IF(ICF_MIN==0) THEN
-               DIST_MIN = 1.E6_EB;
-               DO IFACE=1,CUT_FACE(INDCF)%NFACE  ! Loop through CFACEs and find the one closest to the particle
-                  ICF_NEW = CUT_FACE(INDCF)%CFACE_INDEX(IFACE)
-                  CALL POINT_IN_CFACE(NM,BC%X,BC%Y,BC%Z,ICF_NEW,IN_CFACE);
-                  IF(IN_CFACE) THEN
-                     ICF_MIN = ICF_NEW; EXIT
-                  ENDIF
-                  CFA_NEW => CFACE(ICF_NEW); CFA_NEW_BC => BOUNDARY_COORD(CFA_NEW%BC_INDEX)
-                  DIST = (BC%X-CFA_NEW_BC%X)**2 + (BC%Y-CFA_NEW_BC%Y)**2 + (BC%Z-CFA_NEW_BC%Z)**2
-                  IF (DIST<DIST_MIN) THEN
-                     DIST_MIN = DIST
-                     ICF_MIN = ICF_NEW
-                  ENDIF
-               ENDDO
-            ENDIF
-            ICF_NEW = ICF_MIN
 
             ! Now test case of ICF_NEW same as previous CFACE_INDEX and it's normal opposite to GVEC:
             IF (ICF_OLD>0 .AND. ICF_NEW>0) THEN
@@ -2331,7 +2427,8 @@ PARTICLE_LOOP: DO IP=1,NLP
 
                P_VECTOR = (/BC%X-CFA_NEW_BC%X, BC%Y-CFA_NEW_BC%Y, BC%Z-CFA_NEW_BC%Z/) ! NEW CFACE to particle position vector.
                PVEC_L   = NORM2(P_VECTOR)
-               TEST_POS = .FALSE.; IF (ICF_OLD == 0) TEST_POS = DOT_PRODUCT(CFA_NEW_BC%NVEC,P_VECTOR) > TWENTY_EPSILON_EB
+               TEST_POS = .FALSE.
+               IF (ICF_OLD == 0 .AND. .NOT.RAY_HIT_CF) TEST_POS = DOT_PRODUCT(CFA_NEW_BC%NVEC,P_VECTOR) > TWENTY_EPSILON_EB
                DIST = TWENTY_EPSILON_EB; IF (SURFACE(CFACE(ICF_NEW)%SURF_INDEX)%ALLOW_UNDERSIDE_PARTICLES) DIST = 1._EB
                CFACE_ATTACH : IF (DOT_NVECNEW_GVEC>DIST .OR. TEST_POS) THEN
 
@@ -3555,6 +3652,7 @@ USE PHYSICAL_FUNCTIONS, ONLY : GET_FILM_PROPERTIES, GET_MASS_FRACTION,GET_AVERAG
 USE MATH_FUNCTIONS, ONLY: INTERPOLATE1D_UNIFORM,F_B
 USE COMP_FUNCTIONS, ONLY: SHUTDOWN
 USE OUTPUT_DATA, ONLY: M_DOT,Q_DOT
+USE SOLID_FEA_ROUTINES, ONLY: GET_CFACE_FEA_MCBAR
 
 REAL(EB), INTENT(IN) :: T,DT
 INTEGER, INTENT(IN) :: NM
@@ -3673,6 +3771,7 @@ REAL(EB) :: A_COL(3) !< Gas temperature terms in LHS of solution
 REAL(EB) :: B_COL(3) !< Particle temperatre terms in LHS of solution
 REAL(EB) :: C_COL(3) !< Wall temperature terms in LHS of solution
 REAL(EB) :: D_VEC(3) !< RHS of solution
+REAL(EB) :: UN_GAS_CF,COS_G_CF
 INTEGER :: IP,II,JJ,KK,IW,ICF,N_LPC,ITMP,ITMP2,Y_INDEX,Z_INDEX,Z_INDEX_A(1),I_BOIL,I_MELT,NMAT
 INTEGER :: ARRAY_CASE !< Heat transfer conditions 1=gas only, 2=isothermal wall present, 3=1D wall present
 INTEGER(1), ALLOCATABLE, DIMENSION(:) :: PART_WARNING !< Tracks WARNING messages
@@ -3684,7 +3783,7 @@ TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
 TYPE(BOUNDARY_ONE_D_TYPE), POINTER :: ONE_D
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: LP_B1,B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2
-TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
+TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC,CFA_BC_PMET
 TYPE (SURFACE_TYPE), POINTER :: SF
 TYPE (SPECIES_TYPE), POINTER :: SS
 TYPE (WALL_TYPE), POINTER :: WC
@@ -3946,14 +4045,20 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
             W2 = 0.5_EB*(W(II,JJ,KK)+W(II,JJ,KK-1))
 
             SOLID_OR_GAS_PHASE_1: IF (BC%IOR/=0 .AND. (LP%WALL_INDEX>0 .OR. LP%CFACE_INDEX>0) .AND. .NOT. SF_FIXED) THEN
-               SELECT CASE(ABS(BC%IOR))
-                  CASE(1)
-                     VEL = SQRT(V2**2+W2**2)
-                  CASE(2)
-                     VEL = SQRT(U2**2+W2**2)
-                  CASE(3)
-                     VEL = SQRT(U2**2+V2**2)
-               END SELECT
+               IF (LP%CFACE_INDEX > 0) THEN
+                  CFA_BC_PMET => BOUNDARY_COORD(CFA%BC_INDEX)
+                  UN_GAS_CF = U2*CFA_BC_PMET%NVEC(1) + V2*CFA_BC_PMET%NVEC(2) + W2*CFA_BC_PMET%NVEC(3)
+                  VEL = SQRT(MAX(0._EB, U2**2 + V2**2 + W2**2 - UN_GAS_CF**2))
+               ELSE
+                  SELECT CASE(ABS(BC%IOR))
+                     CASE(1)
+                        VEL = SQRT(V2**2+W2**2)
+                     CASE(2)
+                        VEL = SQRT(U2**2+W2**2)
+                     CASE(3)
+                        VEL = SQRT(U2**2+V2**2)
+                  END SELECT
+               ENDIF
                IF (B2%WORK2>0._EB) THEN
                   A_DROP = M_DROP/(B2%WORK2*LPC%DENSITY)  ! WORK2 is the computed liquid film layer depth
                ELSE
@@ -4048,13 +4153,19 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
                   ! Compute mcbar = rho_w a_w cp_w dx_w for first wall cell for limiting convective heat transfer
 
                   IF (SF%THERMAL_BC_INDEX==THERMALLY_THICK) THEN
-                     RHOCBAR = 0._EB
-                     ITMP = MIN(I_MAX_TEMP,NINT(TMP_WALL))
-                     DO NMAT=1,SF%N_MATL
-                        IF (ONE_D%MATL_COMP(NMAT)%RHO(1)<=TWENTY_EPSILON_EB) CYCLE
-                        RHOCBAR = RHOCBAR + ONE_D%MATL_COMP(NMAT)%RHO(1)*MATERIAL(SF%MATL_INDEX(NMAT))%C_S(ITMP)
-                     ENDDO
-                     MCBAR = RHOCBAR*B1%AREA*(ONE_D%X(1)-ONE_D%X(0))
+                     MCBAR = -1._EB
+                     IF (LP%CFACE_INDEX>0) CALL GET_CFACE_FEA_MCBAR(NM,LP%CFACE_INDEX,TMP_WALL,MCBAR)
+                     IF (MCBAR <= TWENTY_EPSILON_EB) THEN
+                        IF ((LP%WALL_INDEX>0 .AND. WC%OD_INDEX>0) .OR. (LP%CFACE_INDEX>0 .AND. CFA%OD_INDEX>0)) THEN
+                           RHOCBAR = 0._EB
+                           ITMP = MIN(I_MAX_TEMP,NINT(TMP_WALL))
+                           DO NMAT=1,SF%N_MATL
+                              IF (ONE_D%MATL_COMP(NMAT)%RHO(1)<=TWENTY_EPSILON_EB) CYCLE
+                              RHOCBAR = RHOCBAR + ONE_D%MATL_COMP(NMAT)%RHO(1)*MATERIAL(SF%MATL_INDEX(NMAT))%C_S(ITMP)
+                           ENDDO
+                           MCBAR = RHOCBAR*B1%AREA*(ONE_D%X(1)-ONE_D%X(0))
+                        ENDIF
+                     ENDIF
                      ARRAY_CASE = 3
                      IF (MCBAR <= TWENTY_EPSILON_EB) THEN
                         MCBAR = -1._EB
@@ -4071,10 +4182,16 @@ SPECIES_LOOP: DO Z_INDEX = 1,N_TRACKED_SPECIES
 
                   IF (LPC%HEAT_TRANSFER_COEFFICIENT_SOLID<0._EB .AND. ARRAY_CASE>1) THEN
                      LENGTH = 1._EB
-                     SELECT CASE(ABS(BC%IOR))
-                        CASE(0:2) ;  VEL_LIQUID = LPC%VERTICAL_VELOCITY
-                        CASE(3)   ;  VEL_LIQUID = LPC%HORIZONTAL_VELOCITY
-                     END SELECT
+                     IF (LP%CFACE_INDEX > 0) THEN
+                        CFA_BC_PMET => BOUNDARY_COORD(CFA%BC_INDEX)
+                        COS_G_CF = ABS(DOT_PRODUCT(CFA_BC_PMET%NVEC,GVEC)/MAX(TWENTY_EPSILON_EB,NORM2(GVEC)))
+                        VEL_LIQUID = LPC%HORIZONTAL_VELOCITY*COS_G_CF**2 + LPC%VERTICAL_VELOCITY*MAX(0._EB,1._EB-COS_G_CF**2)
+                     ELSE
+                        SELECT CASE(ABS(BC%IOR))
+                           CASE(0:2) ;  VEL_LIQUID = LPC%VERTICAL_VELOCITY
+                           CASE(3)   ;  VEL_LIQUID = LPC%HORIZONTAL_VELOCITY
+                        END SELECT
+                     ENDIF
                      RE_LIQUID = SS%DENSITY_LIQUID*VEL_LIQUID*LENGTH/SS%MU_LIQUID
                      CALL FORCED_CONVECTION_MODEL(NUSSELT_LIQUID,RE_LIQUID,SS%PR_LIQUID**ONTH,SURF_CARTESIAN)
                      H_WALL = MAX(100._EB,NUSSELT_LIQUID*SS%K_LIQUID/LENGTH)
