@@ -7592,7 +7592,7 @@ REAL(EB),INTENT(IN) :: T
 
 ! Local Variables:
 INTEGER :: IND1,IND2,ICC,JCC,I,J,K
-REAL(EB):: PREDFCT,U_CAVG,V_CAVG,W_CAVG,K_G
+REAL(EB):: PREDFCT,U_CAVG,V_CAVG,W_CAVG,K_G,U_DOT_N,U_T_VEC(3)
 REAL(EB), POINTER, DIMENSION(:,:,:) :: UP,VP,WP
 TYPE(CFACE_TYPE),          POINTER :: CFA
 TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
@@ -7644,8 +7644,12 @@ CASE(CC_FTYPE_CFGAS) ! Cut-cell -> use value from CUT_CELL data struct:
 
    CALL GET_UVWGAS_CFACE(U_CAVG,V_CAVG,W_CAVG,IND1,IND2,UP,VP,WP,PREDFCT,NM)
 
-   ! U_TANG use the norm of CC centroid area averaged velocity:
-   B1%U_TANG = SQRT( U_CAVG**2 + V_CAVG**2 + W_CAVG**2 )
+   ! Project out the surface-normal velocity component so normal blowing/suction does not inflate U_TANG:
+   U_DOT_N = U_CAVG*BC%NVEC(1) + V_CAVG*BC%NVEC(2) + W_CAVG*BC%NVEC(3)
+   U_T_VEC(1) = U_CAVG - U_DOT_N*BC%NVEC(1)
+   U_T_VEC(2) = V_CAVG - U_DOT_N*BC%NVEC(2)
+   U_T_VEC(3) = W_CAVG - U_DOT_N*BC%NVEC(3)
+   B1%U_TANG = NORM2(U_T_VEC)
 
 END SELECT
 
