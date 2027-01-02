@@ -13392,7 +13392,6 @@ ORIENTATION_LOOP: DO IS=1,3
                   UE     = VV(IIF,JJF,KKF+I_SGN)
                ENDIF
                UB     = VEL_T
-               VEL_GAS  = 2._EB/(DF+DE)*((DE/2._EB+DF)*UF-DF/2._EB*UE) - 2._EB/(DF+DE)*(UF-UE)*(DXN_STRM_UB/2._EB)
 
                DEL_EP = DXX(2) - ABS(XB_IB)
                IF( DEL_EP < THRES_FCT_EP*DXX(2) ) THEN; SKIP_FCT = 2; DEL_EP = DEL_EP + DXX(2); ENDIF
@@ -13414,7 +13413,6 @@ ORIENTATION_LOOP: DO IS=1,3
                   UE     = WW(IIF,JJF+I_SGN,KKF)
                ENDIF
                UB     = VEL_T
-               VEL_GAS  = 2._EB/(DF+DE)*((DE/2._EB+DF)*UF-DF/2._EB*UE) - 2._EB/(DF+DE)*(UF-UE)*(DXN_STRM_UB/2._EB)
 
                DEL_EP = DXX(1) - ABS(XB_IB)
                IF( DEL_EP < THRES_FCT_EP*DXX(1) ) THEN; SKIP_FCT = 2; DEL_EP = DEL_EP + DXX(1); ENDIF
@@ -13504,7 +13502,6 @@ ORIENTATION_LOOP: DO IS=1,3
                   UE     = WW(IIF+I_SGN,JJF,KKF)
                ENDIF
                UB     = VEL_T
-               VEL_GAS  = 2._EB/(DF+DE)*((DE/2._EB+DF)*UF-DF/2._EB*UE) - 2._EB/(DF+DE)*(UF-UE)*(DXN_STRM_UB/2._EB)
 
                DEL_EP = DXX(2) - ABS(XB_IB)
                IF( DEL_EP < THRES_FCT_EP*DXX(2) ) THEN; SKIP_FCT = 2; DEL_EP = DEL_EP + DXX(2); ENDIF
@@ -13526,7 +13523,6 @@ ORIENTATION_LOOP: DO IS=1,3
                   UE     = UU(IIF,JJF,KKF+I_SGN)
                ENDIF
                UB     = VEL_T
-               VEL_GAS  = 2._EB/(DF+DE)*((DE/2._EB+DF)*UF-DF/2._EB*UE) - 2._EB/(DF+DE)*(UF-UE)*(DXN_STRM_UB/2._EB)
 
                DEL_EP = DXX(1) - ABS(XB_IB)
                IF( DEL_EP < THRES_FCT_EP*DXX(1) ) THEN; SKIP_FCT = 2; DEL_EP = DEL_EP + DXX(1); ENDIF
@@ -13624,7 +13620,6 @@ ORIENTATION_LOOP: DO IS=1,3
                   UE     = UU(IIF,JJF+I_SGN,KKF)
                ENDIF
                UB     = VEL_T
-               VEL_GAS  = 2._EB/(DF+DE)*((DE/2._EB+DF)*UF-DF/2._EB*UE) - 2._EB/(DF+DE)*(UF-UE)*(DXN_STRM_UB/2._EB)
 
                DEL_EP = DXX(2) - ABS(XB_IB)
                IF( DEL_EP < THRES_FCT_EP*DXX(2) ) THEN; SKIP_FCT = 2; DEL_EP = DEL_EP + DXX(2); ENDIF
@@ -13646,7 +13641,6 @@ ORIENTATION_LOOP: DO IS=1,3
                   UE     = VV(IIF+I_SGN,JJF,KKF)
                ENDIF
                UB     = VEL_T
-               VEL_GAS  = 2._EB/(DF+DE)*((DE/2._EB+DF)*UF-DF/2._EB*UE) - 2._EB/(DF+DE)*(UF-UE)*(DXN_STRM_UB/2._EB)
 
                DEL_EP = DXX(1) - ABS(XB_IB)
                IF( DEL_EP < THRES_FCT_EP*DXX(1) ) THEN; SKIP_FCT = 2; DEL_EP = DEL_EP + DXX(1); ENDIF
@@ -13755,16 +13749,21 @@ ORIENTATION_LOOP: DO IS=1,3
             END SELECT
             IF (N_SOLID_CELLS_ON_EDGE==1) CORNER_EDGE=.TRUE.
 
-            NU = MU_FACE/RHO_FACE
-            CALL WALL_MODEL(SLIP_FACTOR,U_TAU,Y_PLUS,NU,SF%ROUGHNESS,DXN_STRM_UB,VEL_GAS-VEL_T)
-            ! Finally OMEGA, TAU:
-            ! SLIP_COEF = -1, no slip,   VEL_GHOST = 2*VEL_T - VEL_GAS
-            ! SLIP_COEF =  0, half slip, VEL_GHOST = VEL_T
-            ! SLIP_COEF =  1, free slip, VEL_GHOST = VEL_GAS
-            IF (CORNER_EDGE) SLIP_FACTOR = 0 ! corner (done to match VELOCITY_BC)
-            VEL_GHOST = VEL_T + SLIP_FACTOR*(VEL_GAS-VEL_T)
-            DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/(2._EB*DXN_STRM_UB)
-            MU_DUIDXJ(ICD_SGN) = RHO_FACE*U_TAU**2 * SIGN(1._EB,DUIDXJ(ICD_SGN))
+            IF (CORNER_EDGE) THEN
+               VEL_GHOST = 2._EB*VEL_T - VEL_GAS
+               DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/(2._EB*DXN_STRM_UB)
+               MU_DUIDXJ(ICD_SGN) = MUA*DUIDXJ(ICD_SGN)
+            ELSE
+               NU = MU_FACE/RHO_FACE
+               CALL WALL_MODEL(SLIP_FACTOR,U_TAU,Y_PLUS,NU,SF%ROUGHNESS,DXN_STRM_UB,VEL_GAS-VEL_T)
+               ! Finally OMEGA, TAU:
+               ! SLIP_COEF = -1, no slip,   VEL_GHOST = 2*VEL_T - VEL_GAS
+               ! SLIP_COEF =  0, half slip, VEL_GHOST = VEL_T
+               ! SLIP_COEF =  1, free slip, VEL_GHOST = VEL_GAS
+               VEL_GHOST = VEL_T + SLIP_FACTOR*(VEL_GAS-VEL_T)
+               DUIDXJ(ICD_SGN) = I_SGN*(VEL_GAS-VEL_GHOST)/(2._EB*DXN_STRM_UB)
+               MU_DUIDXJ(ICD_SGN) = RHO_FACE*U_TAU**2 * SIGN(1._EB,DUIDXJ(ICD_SGN))
+            ENDIF
             ALTERED_GRADIENT(ICD_SGN) = .TRUE.
          CASE (BOUNDARY_FUEL_MODEL_BC)
             U1_T = 0._EB; U2_T = 0._EB
