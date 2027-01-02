@@ -176,6 +176,7 @@ TYPE (LAGRANGIAN_PARTICLE_CLASS_TYPE), DIMENSION(:), ALLOCATABLE, TARGET :: LAGR
 TYPE MATL_COMP_TYPE
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: MASS_FRACTION  !< (1:N_LAYERS) Mass Fraction
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: RHO            !< (1:NWP) Solid density (kg/m3)
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: RHO_REF        !< (1:NWP) Cumulative generated reference density (kg/m3_init)
 END TYPE MATL_COMP_TYPE
 
 !> \brief Radiation intensity at a boundary for a given wavelength band
@@ -259,10 +260,9 @@ TYPE BOUNDARY_ONE_D_TYPE
    LOGICAL, ALLOCATABLE, DIMENSION(:) :: HT3D_LAYER           !< (1:N_LAYERS) Indicator that layer in 3D
    LOGICAL :: INTERNAL_RADIATION=.FALSE.                      !< Indicator that internal radiation transport done in solid
    LOGICAL :: HAS_HEAT_SOURCE=.FALSE.                         !< True if any layer carries non-zero HEAT_SOURCE
-   LOGICAL :: HAS_THERMAL_RUNAWAY=.FALSE.                     !< True if any material enables self-heating thermal runaway
-   LOGICAL :: HAS_CONVERSION_KINETICS=.FALSE.                 !< True if any material uses initial-volume n_s kinetics
-   REAL(EB) :: RUNAWAY_FRACTION=0._EB                         !< Thickness-weighted thermal runaway progress in [0,1]
-   REAL(EB), ALLOCATABLE, DIMENSION(:) :: RUNAWAY_ALPHA       !< (1:N_CELLS_MAX) Per-node runaway progress [0,1]
+   LOGICAL :: HAS_CONVERSION_KINETICS=.FALSE.                 !< True if any material uses cumulative-mass conversion kinetics
+   REAL(EB) :: SPYRO_XI_SELF=0._EB                            !< Normalized S-Pyro fuel conversion contributed by this face [0,1]
+   REAL(EB) :: SPYRO_XI_NEXT=0._EB                            !< Staged S-Pyro conversion for EXPOSED backing sync
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: SHRINK_JAC          !< (1:N_CELLS_MAX) Node shrinkage Jacobian dx/dx0
 
    TYPE(MATL_COMP_TYPE), ALLOCATABLE, DIMENSION(:) :: MATL_COMP !< (1:%N_MATL) Material component
@@ -345,9 +345,12 @@ TYPE BOUNDARY_PROP1_TYPE
    REAL(EB) :: Q_LEAK=0._EB          !< Heat production of leaking gas (W/m3)
    REAL(EB) :: VEL_ERR_NEW=0._EB     !< Velocity mismatch at mesh or solid boundary (m/s)
    REAL(EB) :: INT_FTP=0._EB         !< Flux time product integral (kJ/m2)^FTP_N
+   REAL(EB) :: SPYRO_XI=0._EB        !< Total normalized S-Pyro fuel conversion [0,1]
+   REAL(EB) :: SPYRO_T_SCALE=0._EB   !< Effective S-Pyro equivalent cone time (s)
 
    LOGICAL :: BURNAWAY=.FALSE.       !< Indicater if cell can burn away when fuel is exhausted
    LOGICAL :: LAYER_REMOVED=.FALSE.  !< Indicator that at least one layer has been removed during the time step
+   LOGICAL :: SPYRO_Q_INIT=.FALSE.   !< True once Q_IN_SMOOTH has been seeded after ignition
 
 END TYPE BOUNDARY_PROP1_TYPE
 
@@ -806,13 +809,7 @@ TYPE MATERIAL_TYPE
    REAL(EB) :: CONDUCTIVITY_ORTHO(3) = -1._EB             !< Directional HT3D conductivities (W/m/K)
    REAL(EB) :: K_ORTHO_RATIO(3) = 1._EB                   !< Ratios k_x,k_y,k_z / k_base
    LOGICAL :: ORTHOTROPIC = .FALSE.                       !< True if CONDUCTIVITY_ORTHO is active
-   LOGICAL :: CONVERSION_KINETICS = .FALSE.               !< True to use initial-volume n_s kinetics when shrinking
-   LOGICAL :: THERMAL_RUNAWAY = .FALSE.                   !< True to enable temperature-latched exothermic runaway
-   REAL(EB) :: RUNAWAY_TEMPERATURE = 1.E9_EB              !< Runaway onset temperature (K)
-   REAL(EB) :: RUNAWAY_ENERGY = 0._EB                     !< Total runaway exothermic energy (J/kg)
-   REAL(EB) :: RUNAWAY_DURATION = 10._EB                  !< Runaway release duration (s)
-   REAL(EB) :: RUNAWAY_VENT_FRACTION = 0._EB              !< Fraction of runaway energy diverted to vent gas
-   INTEGER :: RUNAWAY_SPEC_INDEX = 0                      !< Tracked species index for runaway vent gas
+   LOGICAL :: CONVERSION_KINETICS = .FALSE.               !< True to use cumulative-mass conversion n_s kinetics
    INTEGER :: N_REACTIONS                               !< Number of solid phase reactions
    INTEGER :: PROP_INDEX=-1
    INTEGER :: I_RAMP_K_S=-1                             !< Index of conductivity RAMP
@@ -982,6 +979,10 @@ TYPE SURFACE_TYPE
    INTEGER, ALLOCATABLE, DIMENSION(:) :: HRRPUA_INT_INDEX   !< Index for Spyro integrated TIME_HEAT arrays
    INTEGER, ALLOCATABLE, DIMENSION(:) :: QREF_INDEX         !< Index for Spyro reference heat flux arrays
    INTEGER, ALLOCATABLE, DIMENSION(:) :: E2T_INDEX          !< Index for Spyro integrated TIME_HEAT to time arrays
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: XI2ETA_INDEX       !< Index for S-Pyro conversion-to-efficiency ramps
+   INTEGER, ALLOCATABLE, DIMENSION(:) :: XI2T_INDEX         !< Index for S-Pyro conversion-to-time ramps
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: SPYRO_THR_REF     !< Total reference heat release per unit area (J/m2)
+   REAL(EB) :: REFERENCE_BACKING_EFFUSIVITY=92._EB          !< Cone backing thermal effusivity (W*s^0.5/m2/K)
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: THICK2QREF       !< Map of refernce flux and thicknesses
    INTEGER, ALLOCATABLE, DIMENSION(:,:) :: LAYER_CHILD_INDEX !< Indices of the unique materials for each layer
    INTEGER, ALLOCATABLE, DIMENSION(:) :: RAMP_IHS_INDEX     !< Index to internal heat source ramp
@@ -1011,8 +1012,10 @@ TYPE SURFACE_TYPE
    CHARACTER(250) :: EXTERNAL_SOLID_LIB='null'    !< Path to external solid-phase plugin shared library
    CHARACTER(250) :: EXTERNAL_SOLID_CONFIG='null' !< Path to optional external solid-phase plugin config file
    LOGICAL :: EXTERNAL_SOLID=.FALSE.              !< True if surface delegates solid solve to external plugin
-   LOGICAL :: HAS_THERMAL_RUNAWAY=.FALSE.         !< True if any material on surface has THERMAL_RUNAWAY
    LOGICAL :: HAS_CONVERSION_KINETICS=.FALSE.     !< True if any material on surface has CONVERSION_KINETICS
+   LOGICAL :: SPYRO_BIOT_SCALING=.FALSE.          !< Apply Fourier/Biot and backing-effusivity scaling for S-Pyro
+   LOGICAL :: SPYRO_CONVERSION_MODE=.FALSE.       !< Use monotone normalized conversion-space xi in [0,1] for S-Pyro
+   LOGICAL :: TRANSPIRATION_COOLING=.FALSE.       !< Apply local-driving-temperature Spalding transpiration cooling
    LOGICAL :: BURN_AWAY,ADIABATIC,USER_DEFINED=.TRUE., &
               FREE_SLIP=.FALSE.,NO_SLIP=.FALSE.,SPECIFIED_NORMAL_VELOCITY=.FALSE.,SPECIFIED_TANGENTIAL_VELOCITY=.FALSE., &
               SPECIFIED_NORMAL_GRADIENT=.FALSE.,CONVERT_VOLUME_TO_MASS=.FALSE.,&
@@ -1033,6 +1036,7 @@ TYPE SURFACE_TYPE
    LOGICAL :: ALLOW_UNDERSIDE_PARTICLES=.FALSE.      !< Allow droplets to move along downward facing surfaces
    LOGICAL :: ALLOW_SURFACE_PARTICLES=.TRUE.         !< Allow particles to live on a solid surface
    LOGICAL :: SKIP_INRAD = .FALSE.                   !< Only apply external flux to a surface
+   LOGICAL :: WALL_OF_WIND = .FALSE.                 !< Ramp normal velocity from ambient wind (U0,V0,W0)
    INTEGER :: GEOMETRY,BACKING,PROFILE,HEAT_TRANSFER_MODEL=0,NEAR_WALL_TURB_MODEL=5
    CHARACTER(LABEL_LENGTH) :: PART_ID
    CHARACTER(LABEL_LENGTH) :: ID,TEXTURE_MAP,LEAK_PATH_ID(2)

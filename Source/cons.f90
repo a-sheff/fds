@@ -32,6 +32,7 @@ INTEGER, PARAMETER :: CVODE_SOLVER=3             !< Flag for COMBUSTION_ODE_SOLV
 
 INTEGER, PARAMETER :: EXTINCTION_1=1             !< Flag for EXTINCT_MOD (EXTINCTION MODEL 1)
 INTEGER, PARAMETER :: EXTINCTION_2=2             !< Flag for EXTINCT_MOD (EXTINCTION MODEL 2)
+INTEGER, PARAMETER :: EXTINCTION_3=3             !< Flag for EXTINCT_MOD (EXTINCTION MODEL 3: CFT-free autoignition 2-zone)
 
 INTEGER, PARAMETER :: NO_TURB_MODEL=0            !< Flag for TURB_MODEL: No turbulence model (DNS)
 INTEGER, PARAMETER :: CONSMAG=1                  !< Flag for TURB_MODEL: Constant Smagorinsky turbulence model
@@ -472,6 +473,9 @@ REAL(EB) :: DZZ_CLIP                                  !< Value for processing DZ
 
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: MWR_Z,RSQ_MW_Z
 CHARACTER(LABEL_LENGTH) :: EXTINCTION_MODEL='null'
+REAL(EB) :: AUTOIGNITION_A=-1._EB                   !< Autoignition pre-exponential factor (m^3/(kmol*s*K**n_T))
+REAL(EB) :: AUTOIGNITION_E=-1._EB                   !< Autoignition activation energy (J/kmol)
+REAL(EB) :: AUTOIGNITION_N_T=0._EB                  !< Autoignition temperature exponent
 
 ! Radiation parameters
 
@@ -480,7 +484,6 @@ LOGICAL, ALLOCATABLE, DIMENSION(:) :: RADIATION_COMPLETED  !< Indicates that the
 LOGICAL :: RANDOM_ROTATION=.TRUE.                           !< If TRUE, randomly rotate solid angles each full RTE solve
                                                             !< (default, except for 2D and cylindrical cases)
 LOGICAL :: QUASI_RANDOM_ROTATION=.FALSE.                    !< If TRUE, use deterministic 3D Kronecker angle rotation
-INTEGER :: ANGLE_ROTATION_COUNTER=0                         !< Deterministic rotation step counter for QMC rotation
 LOGICAL :: RADIATION_AVERAGE=.FALSE.                        !< Apply filtered sources and matched boundary fluxes
                                                             !< (default with RANDOM_ROTATION)
 CHARACTER(100) :: RADIATION_AVERAGE_OFF_REASON=''           !< Why the running average is off (written to the .out file)
@@ -670,8 +673,7 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: NU_SOOT_OX
 
 ! Agglomeration model
 
-LOGICAL :: AGGLOMERATION = .TRUE.,SOOT_OXIDATION=.FALSE.,MECHANISTIC_SOOT=.FALSE.
-INTEGER :: C2H2_SMIX_INDEX=0,O2_SMIX_INDEX=0,H2_SMIX_INDEX=0,CO_SMIX_INDEX=0,OH_SMIX_INDEX=0,H_SMIX_INDEX=0,SOOT_SMIX_INDEX=0
+LOGICAL :: AGGLOMERATION = .TRUE.,SOOT_OXIDATION=.FALSE.
 INTEGER :: N_AGGLOMERATION_SPECIES=0
 INTEGER, ALLOCATABLE, DIMENSION(:) :: N_PARTICLE_BINS,AGGLOMERATION_SPEC_INDEX,AGGLOMERATION_SMIX_INDEX
 REAL(EB) :: NUCLEATION_SITES=1.E7_EB !1E7 is 10 nucleation sites per cm^3
@@ -680,7 +682,7 @@ REAL(EB), ALLOCATABLE, DIMENSION(:) :: MIN_PARTICLE_DIAMETER,MAX_PARTICLE_DIAMET
 ! Number of initial value, pressure zone, and multiplier derived types
 
 INTEGER :: N_INIT,N_ZONE,N_MULT,N_MOVE
-INTEGER, ALLOCATABLE, DIMENSION(:,:) :: CONNECTED_ZONES
+INTEGER, ALLOCATABLE, DIMENSION(:) :: ZONE_PARENT
 REAL(EB) :: MINIMUM_ZONE_VOLUME=0._EB
 REAL(EB) :: PRESSURE_RELAX_TIME=1._EB
 
@@ -917,8 +919,10 @@ INTEGER :: NCO
 INTEGER :: UIIDIM
 INTEGER :: NLAMBDAT               !< Number of wavelength subdivisions
 
+LOGICAL :: FSK_MODEL              !< Full-Spectrum k-distribution model
 LOGICAL :: WIDE_BAND_MODEL        !< Non-gray gas, wide band model
 LOGICAL :: WSGG_MODEL             !< Weighted Sum of Gray Gas model
+INTEGER :: NUMBER_FSK_POINTS      !< Number of FSK quadrature points (4 or 6)
 
 END MODULE RADCONS
 
@@ -944,6 +948,7 @@ LOGICAL  :: EQUIV_RATIO_CHECK = .FALSE.
 REAL(EB) :: MIN_EQUIV_RATIO=0.1_EB
 REAL(EB) :: MAX_EQUIV_RATIO=20.0_EB
 LOGICAL  :: DO_CHEM_LOAD_BALANCE = .FALSE.
+LOGICAL  :: CHECK_CVODE_JACOBIAN = .FALSE.
 INTEGER  :: MAX_CVODE_SUBSTEPS=100000
 INTEGER  :: CVODE_MAX_TRY=4
 INTEGER  :: CVODE_ORDER=0

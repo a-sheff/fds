@@ -1821,7 +1821,7 @@ INTEGER, INTENT(IN) :: NM
 LOGICAL, INTENT(IN) :: APPLY_TO_ESTIMATED_VARIABLES
 REAL(EB) :: MUA,TSI,WGT,T_NOW,RAMP_T,OMW,MU_WALL,RHO_WALL,SLIP_COEF,VEL_T, &
             UUP(2),UUM(2),DXX(2),MU_DUIDXJ(-2:2),DUIDXJ(-2:2),PROFILE_FACTOR,VEL_GAS,VEL_GHOST, &
-            MU_DUIDXJ_USE(2),DUIDXJ_USE(2),VEL_EDDY,U_TAU,Y_PLUS,U_NORM,VEL_N_BLOW, &
+            MU_DUIDXJ_USE(2),DUIDXJ_USE(2),VEL_EDDY,U_TAU,Y_PLUS,U_NORM,VEL_N_BLOW,PE_BLOW,W_BLOW, &
             DRAG_FACTOR,HT_SCALE_FACTOR,VEG_HT,VEL_N,UN_OTHER
 INTEGER :: NOM(2),IIO(2),JJO(2),KKO(2),IE,IIOO,JJOO,KKOO,II,JJ,KK,IEC,IOR,IW,IWM,IWP,ICMM,ICMP,ICPM,ICPP,ICD,ICDO,IVL,I_SGN, &
            VELOCITY_BC_INDEX,IIGM,JJGM,KKGM,IIGP,JJGP,KKGP,SURF_INDEXM,SURF_INDEXP,ITMP,ICD_SGN,ICDO_SGN, &
@@ -2313,7 +2313,21 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
 
             IF (.NOT.SF%SPECIFIED_TANGENTIAL_VELOCITY .AND. .NOT.SYNTHETIC_EDDY_METHOD .AND. .NOT.HVAC_TANGENTIAL) THEN
 
-               VEL_T = 0._EB
+               IF (SF%WALL_OF_WIND) THEN
+                  SELECT CASE(IEC)
+                     CASE(1)
+                        IF (ICD==1) VEL_T = W_WIND(KK)
+                        IF (ICD==2) VEL_T = V_WIND(KK)
+                     CASE(2)
+                        IF (ICD==1) VEL_T = U_WIND(KK)
+                        IF (ICD==2) VEL_T = W_WIND(KK)
+                     CASE(3)
+                        IF (ICD==1) VEL_T = V_WIND(KK)
+                        IF (ICD==2) VEL_T = U_WIND(KK)
+                  END SELECT
+               ELSE
+                  VEL_T = 0._EB
+               ENDIF
 
             ELSEIF (HVAC_TANGENTIAL) THEN
 
@@ -2407,7 +2421,11 @@ EDGE_LOOP: DO IE=1,EDGE_COUNT(NM)
                      ELSE
                         VEL_N_BLOW = -0.5_EB*(WCM_B1%U_NORMAL + WCP_B1%U_NORMAL)
                      ENDIF
-                     IF (VEL_N_BLOW > TWENTY_EPSILON_EB) DUIDXJ(ICD_SGN) = I_SGN*2._EB*(VEL_GAS-VEL_T)/DXX(ICD)
+                     IF (VEL_N_BLOW > TWENTY_EPSILON_EB) THEN
+                        PE_BLOW = RHO_WALL*VEL_N_BLOW*DXX(ICD)/MAX(MUA,TWENTY_EPSILON_EB)
+                        W_BLOW  = PE_BLOW/(2._EB + PE_BLOW)
+                        DUIDXJ(ICD_SGN) = (1._EB - W_BLOW)*DUIDXJ(ICD_SGN) + W_BLOW*I_SGN*2._EB*(VEL_GAS-VEL_T)/DXX(ICD)
+                     ENDIF
                   ENDIF
                   ALTERED_GRADIENT(ICD_SGN) = .TRUE.
 
