@@ -2636,10 +2636,10 @@ SPEC_LOOP: DO NS = 1, N_TRACKED_SPECIES
             Y_1 = ZZ_INTERIM(I,J,K,NS)
             IF (Y_GAS < Y_CLOUD) THEN
                ZZ_INTERIM(I,J,K,NS) = ZZ_INTERIM(I,J,K,NS) + &
-                                      MIN(Y_N-Y_GAS,H_MASS*N_PART*4._EB*PI*(0.5_EB*SM%MEAN_DIAMETER)**2*B_NUMBER*DT/RHO_G)
+                                      MIN(Y_N-Y_GAS,H_MASS*N_PART*4._EB*PI*(0.5_EB*SM%MEAN_DIAMETER)**2*B_NUMBER*DT)
             ELSE
                ZZ_INTERIM(I,J,K,NS) = ZZ_INTERIM(I,J,K,NS) - &
-                                      MIN(Y_GAS-Y_N,H_MASS*N_PART*4._EB*PI*(0.5_EB*SM%MEAN_DIAMETER)**2*B_NUMBER*DT/RHO_G)
+                                      MIN(Y_GAS-Y_N,H_MASS*N_PART*4._EB*PI*(0.5_EB*SM%MEAN_DIAMETER)**2*B_NUMBER*DT)
             ENDIF
             Y_2 = ZZ_INTERIM(I,J,K,NS)
             ZZ_INTERIM(I,J,K,Z_COND_INDEX) = ZZ_INTERIM(I,J,K,Z_COND_INDEX)-(Y_2-Y_1)
