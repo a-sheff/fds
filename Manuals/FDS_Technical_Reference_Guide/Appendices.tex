@@ -1022,7 +1022,7 @@ J &=
 \end{align}
 
 \subsection*{Calculation of $\frac{\partial \boldsymbol{\dot{\hat{C}}_A}}{\mathbf{\partial \hat{C}}}$}
-Here, $\dot{\hat{C}}_{k,A} = \dot{\omega}_{k}$. This term can be be calculated using Eq. \ref{eq:Jac1st} detailed in Section \ref{chem_source_term}.
+Here, $\dot{\hat{C}}_{k,A} = \dot{\omega}_{k}$. This term can be calculated using Eq. \ref{eq:Jac1st} detailed in Section \ref{chem_source_term}.
 
 \subsection*{Calculation of $\frac{\partial \boldsymbol{\dot{\hat{C}}_B}}{\mathbf{\partial \hat{C}}}$}
 
@@ -1067,7 +1067,7 @@ Now calculate each of the individual terms of the second line.
 \begin{align}\label{eq:JacCAT}
 \frac{\partial {\dot{\hat{C}}_{k,A}}}{\partial \hat{T}} = \frac{\partial \dot{\omega}_k}{\partial \hat{T}}
 \end{align}
-This term can be be calculated using Eq. \ref{eq:Jac2nd} detailed in Section \ref{chem_source_term}.
+This term can be calculated using Eq. \ref{eq:Jac2nd} detailed in Section \ref{chem_source_term}.
 
 
 
@@ -1096,7 +1096,7 @@ It can be shown that $\frac{\partial \hat{W}}{\partial \hat{T}} = \frac{\partial
 \begin{align}\label{eq:JacTAC}
 \frac{\partial {\dot{\hat{T}}_{k,A}}}{\partial \hat{C}_{l}} = \frac{\partial}{\partial \hat{C}_{l}} \left( -\frac{1}{\hat{\rho} \hat{c}_p} \sum{\hat{h}_j W_j \dot{\omega}_j }\right)
 \end{align}
-This term can be be calculated using Eq. \ref{eq:Jac3rd} detailed in Section \ref{chem_source_term}.
+This term can be calculated using Eq. \ref{eq:Jac3rd} detailed in Section \ref{chem_source_term}.
 
 \subsection*{Calculation of $\frac{\partial \dot{\hat{T}}_B}{\mathbf{\partial \hat{C}}}$}
 \begin{align}\label{eq:JacTBC}
@@ -1109,7 +1109,7 @@ The relation $\frac{\partial \hat{c}_p}{\partial \hat{C}_{l}} = - \frac{W_l}{\ha
 \begin{align}\label{eq:JacTAT}
 \frac{\partial {\dot{\hat{T}}_{k,A}}}{\partial \hat{T}} = \frac{\partial}{\partial \hat{T}} \left( -\frac{1}{\hat{\rho} \hat{c}_p} \sum{\hat{h}_j W_j \dot{\omega}_j }\right)
 \end{align}
-This term can be be calculated using Eq. \ref{eq:Jac4th} detailed in Section \ref{chem_source_term}.
+This term can be calculated using Eq. \ref{eq:Jac4th} detailed in Section \ref{chem_source_term}.
 
 \subsection*{Calculation of $\frac{\partial \dot{\hat{T}}_B}{\partial \hat{T}}$}
 
@@ -2278,7 +2278,7 @@ Mass conservation for reaction $\beta$ for solid material $\alpha$ is given by:
 where $N_{\rm m}$ is the number of all types of substances in FDS (solid, gas, or particle) that the reaction produces and $\nu_{\alpha',\alpha \beta}$ is the yield of $\alpha'$ in the reaction where $\alpha'$ could be a new material, a gas, or a type of Lagrangian particle. In FDS input processing, the yield of the original material, $\nu_{\alpha,\alpha \beta}$, is taken as -1, and the prior equation written in terms of the yields as specified in an input file becomes:
 \be
 \sum_{\alpha'=1,\alpha' \neq \alpha}^{N_{\rm m}} \nu_{\alpha',\alpha \beta} = 1
-\label {eq:solid_nusum} \ee
+\label{eq:solid_nusum} \ee
 
 If the left hand side were to sum to larger than 1, this would mean mass is being created. This is not permitted and will result in an error message. If the left hand side sums to less than 1, this would mean mass is being destroyed. This, however, only leads to a warning message. Loosing mass is allowed to represent phenomena where mass is lost from the solid but the user does not wish to track what happens to that mass in the domain.
 
@@ -2310,7 +2310,7 @@ In this equation $h_{\alpha,{\rm ref}}$ is the enthalpy at the temperature $T_{\
 \end{description}
 The first two cases are typically expected. The first case is where all materials decomposes into one or more gas species and there is no material residue. The second case is where one or more materials produce one or more residues including the possibility that the residue has a reaction. For example, wood pyrolyzing into a fuel gas plus char where the char reacts with oxygen to produce and ash remnant and CO$_2$. The third case would be where multiple solid materials are reactants in the same reaction. This case, while possible, is not typical for pyrolysis reactions.
 
-If there is a reaction where mass is destroyed (the LHS of Eq.~\eqref{eq:solid_nusum} is less than 1), this approach must be modified. An assumption must be made about the destroyed mass so that the reaction $\nu$ values balance. In this case, if a reaction looses mass, FDS assumes that the lost mass has the same temperature dependent specific heat as the original material. FDS then adds a virtual material for that product which is included in the solution vector. The virtual material is not tracked outside of determining reference enthalpies.
+If there is a reaction where mass is destroyed (the LHS of Eq.~\eqref{eq:solid_nusum} is less than 1), this approach must be modified. An assumption must be made about the destroyed mass so that the reaction $\nu$ values balance. In this case, if a reaction loses mass, FDS assumes that the lost mass has the same temperature dependent specific heat as the original material. FDS then adds a virtual material for that product which is included in the solution vector. The virtual material is not tracked outside of determining reference enthalpies.
 
 Once the reference enthalpies are known, the heat of reaction at a specific temperature can be determined by applying Eq.~(\ref{eqn_solid_e_cons}) at that temperature and solving for the heat of reaction.
 

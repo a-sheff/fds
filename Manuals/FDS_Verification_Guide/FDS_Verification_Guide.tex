@@ -7290,7 +7290,7 @@ where $f(z,t)$ is the particle number density at lateral distance $z$ from the s
 
 The pressure drop due to steady flow in a duct is given by
 \be
-\Delta p = \frac{K \rho \, u^2}{2}  \label {HVAC_steady_state}
+\Delta p = \frac{K \rho \, u^2}{2}  \label{HVAC_steady_state}
 \ee
 where $K$ is the loss coefficient for the duct, $\rho$ is the gas density, and $u$ is the mean velocity. In this example, a duct is split at a tee joint into two ducts. All ducts have the same cross sectional area.  The primary duct is assigned a constant flow rate of 0.3~\unit{m^3/s}.  The other two ducts are assigned loss coefficients of 4 and 16 and outlets at the same elevation.  From Eq.~(\ref{HVAC_steady_state}), it can be shown that since the two branch ducts have the same pressure at their outlets, the steady-state velocities in the three ducts should be 3~m/s, 2~m/s, and 1~m/s.  FDS results are shown in Fig.~\ref{fig_HVAC_loss}.
 

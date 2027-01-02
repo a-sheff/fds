@@ -147,7 +147,7 @@ Whether the flow is isothermal or not, satisfying Eq.~(\ref{eq:rho_mw}) is requi
 The following algorithm computes flux-limited species face densities for multi-component mixtures with variable molecular weights and preserves the equation of state, Eq.~(\ref{eq:rho_mw}), at cell faces.  For simplicity, the following considers a 1-D domain with cell face between cells $i$ and $i+1$.
 \begin{enumerate}
 \item Compute flux limited face values as usual, $\overline{(\rho Z_\alpha)}^{FL}_{i+1/2}$, for $\alpha=1..N_s$.
-\item Also, for each face, determine the {\tt maxloc} of the flux-limited $\overline{(\rho Z_\alpha)}^{FL}_{i+1/2}$ (the most abundant species on the face) and call it $\gamma$.  We will absorb the error into this species.
+\item Also, for each face, determine the \texttt{maxloc} of the flux-limited $\overline{(\rho Z_\alpha)}^{FL}_{i+1/2}$ (the most abundant species on the face) and call it $\gamma$.  We will absorb the error into this species.
 \item For each cell, compute $\displaystyle \frac{\rho}{\overline{W}}$ from Eq.~(\ref{eq:rho_mw}).
 \item For each cell face, compute $\displaystyle \overline{\left(\frac{\rho}{\overline{W}}\right)}^{FL}_{i+1/2}$.
 \item Last, determine the face component density for $\gamma$ as
@@ -436,7 +436,7 @@ The constant, $\tau$, is a characteristic time for the pressure to come into equ
 come into equilibrium very rapidly, but air movements associated with rapid changes in pressure can cause numerical instabilities.
 
 
-{\bf Note:} Because of the low Mach number assumption, FDS should not be used for rapid discharge of pressure vessels.
+\textbf{Note:} Because of the low Mach number assumption, FDS should not be used for rapid discharge of pressure vessels.
 
 
 

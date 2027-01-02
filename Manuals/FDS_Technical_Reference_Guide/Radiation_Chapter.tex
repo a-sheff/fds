@@ -402,8 +402,8 @@ is more diffusive in non-axial directions than axial.
 Second, the treatment of the mirror boundaries becomes very simple, as
 will be shown later. Third,
 it avoids so called
-``overhang'' situations, where $\bs\cdot {\bf i}$, $\bs\cdot {\bf j}$
-or $\bs\cdot {\bf k}$ changes sign inside
+``overhang'' situations, where $\bs\cdot \mathbf{i}$, $\bs\cdot \mathbf{j}$
+or $\bs\cdot \mathbf{k}$ changes sign inside
 the control angle. These ``overhangs'' would make the resulting system of
 linear equations more complicated.
 
@@ -486,7 +486,7 @@ and the discrete equation becomes
 \ee
 The cell face intensities, $I_m^l$ appearing on the left hand side of (\ref{RTEdiscrete3}) are calculated using a first order
 upwind scheme. Consider, for example, a control angle having a direction vector $\bs$. If the radiation is traveling in the positive
-$x$-direction, i.e., $\bs\cdot {\bf i} \geq 0$, the intensity on the upwind side, $I_{xu}^l$ is assumed to be
+$x$-direction, i.e., $\bs\cdot \mathbf{i} \geq 0$, the intensity on the upwind side, $I_{xu}^l$ is assumed to be
 the intensity in the neighboring cell, $I_{i-1\,jk}^l$, and the intensity on the downwind side is the (unknown) intensity in the cell
 itself $I_{ijk}^l$. The discrete RTE can now be written using the upwind intensities $I^l_{xu}$, $I^l_{yu}$ and $I^l_{zu}$ and $I_{ijk}^l$:
 \begin{align}
@@ -501,13 +501,13 @@ where the $D$-terms on the LHS are integrals (\ref{cellfaceintegral}) evaluated 
 $D_{xu}^l = -D_{xd}^l$ and the equation can be simplified further. In addition, the integrals over the solid angle can be calculated analytically
 \begin{align}
 \label{eq:directional_weights1}
-   D_x^l & = \int_{\Omega^l}(\bs^l\cdot {\bf i}) \, \d\Omega = \int_{\dph}\int_{\dth} (\bs^l\cdot{\bf i}) \sin\theta \; \d \theta \d\phi = \int_{\dph}\int_{\dth} \cos\phi\sin\theta\sin\theta\; \d\theta \d\phi \notag \\
+   D_x^l & = \int_{\Omega^l}(\bs^l\cdot \mathbf{i}) \, \d\Omega = \int_{\dph}\int_{\dth} (\bs^l\cdot\mathbf{i}) \sin\theta \; \d \theta \d\phi = \int_{\dph}\int_{\dth} \cos\phi\sin\theta\sin\theta\; \d\theta \d\phi \notag \\
          & = \frac{1}{2}\left( \sin\phi^+ - \sin\phi^- \right) \left[\Delta\theta - \left(\cos\theta^+\sin\theta^+ - \cos\theta^-\sin\theta^-\right)\right]  \\
 \label{eq:directional_weights2}
-   D_y^l & = \int_{\Omega^l}(\bs^l\cdot {\bf j}) \, \d\Omega  =  \int_{\dph}\int_{\dth} \sin\phi\sin\theta\sin\theta\; \d\theta \d\phi \notag \\
+   D_y^l & = \int_{\Omega^l}(\bs^l\cdot \mathbf{j}) \, \d\Omega  =  \int_{\dph}\int_{\dth} \sin\phi\sin\theta\sin\theta\; \d\theta \d\phi \notag \\
          & = \frac{1}{2}\left( \cos\phi^- - \cos\phi^+ \right) \left[\Delta\theta - \left(\cos\theta^+\sin\theta^+ - \cos\theta^-\sin\theta^-\right)\right]  \\
 \label{eq:directional_weights3}
-   D_z^l & = \int_{\Omega^l}(\bs^l\cdot {\bf k}) \d \Omega = \int_{\dph}\int_{\dth} \cos\theta\sin\theta\;  \d\theta \d\phi \notag \\
+   D_z^l & = \int_{\Omega^l}(\bs^l\cdot \mathbf{k}) \d \Omega = \int_{\dph}\int_{\dth} \cos\theta\sin\theta\;  \d\theta \d\phi \notag \\
          & = \frac{1}{2}\Delta\phi \left[\left(\sin\theta^+\right)^2 - \left(\sin\theta^-\right)^2\right]
 \\
    \delta \Omega^l & = \int_{\Omega^l} \d \Omega = \int_{\dph}\int_{\dth} \sin\theta \; \d\theta \d\phi
@@ -528,7 +528,7 @@ where
   a_{z}^l & = A_z |D_z^l| \\
   b_{ijk}^l & = \kappa_{ijk} \; I_{{\rm b},ijk} \; V_{ijk} \; \delta\Omega^l
 \end{align}
-Here $\bf i$, $\bf j$ and $\bf k$ are the base vectors of the Cartesian coordinate system. $\theta^+$, $\theta^-$, $\phi^+$ and
+Here $\mathbf{i}$, $\mathbf{j}$ and $\mathbf{k}$ are the base vectors of the Cartesian coordinate system. $\theta^+$, $\theta^-$, $\phi^+$ and
 $\phi^-$ are the upper and lower boundaries of the control angle in the polar and azimuthal directions, respectively, and $\Delta\theta =
 \theta^+ - \theta^-$ and $\Delta\phi = \phi^+ - \phi^-$.
 
