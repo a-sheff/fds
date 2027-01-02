@@ -5781,28 +5781,27 @@ IPZ_LOOP : DO IPZ=0,N_ZONE_GLOBMAT
    IF (FDS_ACCEL_CPU_GEOM_MODE() /= 0 .AND. ZSL%NUNKH_LOCAL > 0 .AND. ZSL%NUNKH_TOTAL > 1) THEN
       G_SINGLE_MESH = (LOWER_MESH_INDEX == UPPER_MESH_INDEX)
       G_NM = LOWER_MESH_INDEX
-      IF (G_SINGLE_MESH) THEN
-         ALLOCATE(G_ROW_IJK(3, ZSL%NUNKH_LOCAL)); G_ROW_IJK = 0
+      ALLOCATE(G_ROW_IJK(4, MAX(1, ZSL%NUNKH_LOCAL))); G_ROW_IJK = 0
+      DO G_NM = LOWER_MESH_INDEX, UPPER_MESH_INDEX
          CALL POINT_TO_MESH(G_NM)
          DO G_L = MESHES(G_NM)%H_RPTR(IPZ), MESHES(G_NM)%H_RPTR(IPZ+1) - 1
             G_I = MESHES(G_NM)%H_REG(IAXIS, G_L)
             G_J = MESHES(G_NM)%H_REG(JAXIS, G_L)
             G_K = MESHES(G_NM)%H_REG(KAXIS, G_L)
             G_IROW = CCVAR(G_I, G_J, G_K, UNKH) - ZSL%UNKH_IND(NM_START)
-            IF (G_IROW >= 1 .AND. G_IROW <= ZSL%NUNKH_LOCAL) G_ROW_IJK(:, G_IROW) = (/G_I, G_J, G_K/)
+            IF (G_IROW >= 1 .AND. G_IROW <= ZSL%NUNKH_LOCAL) G_ROW_IJK(:, G_IROW) = (/G_I, G_J, G_K, G_NM/)
          ENDDO
          IF (CC_IBM) THEN
             DO G_L = MESHES(G_NM)%H_CPTR(IPZ), MESHES(G_NM)%H_CPTR(IPZ+1) - 1
                G_ICC = MESHES(G_NM)%H_CUT(G_L)
                DO G_JCC = 1, CUT_CELL(G_ICC)%NCELL
                   G_IROW = CUT_CELL(G_ICC)%UNKH(G_JCC) - ZSL%UNKH_IND(NM_START)
-                  IF (G_IROW >= 1 .AND. G_IROW <= ZSL%NUNKH_LOCAL) G_ROW_IJK(:, G_IROW) = CUT_CELL(G_ICC)%IJK(1:3)
+                  IF (G_IROW >= 1 .AND. G_IROW <= ZSL%NUNKH_LOCAL) G_ROW_IJK(:, G_IROW) = (/CUT_CELL(G_ICC)%IJK(1:3), G_NM/)
                ENDDO
             ENDDO
          ENDIF
-      ELSE
-         ALLOCATE(G_ROW_IJK(3, 1)); G_ROW_IJK = 0
-      ENDIF
+      ENDDO
+      G_NM = LOWER_MESH_INDEX
       CPU_UGLMAT_OK = FDS_ACCEL_CPU_GEOM_UGLMAT_SETUP(IPZ, ZSL, (ZSL%MTYPE==SYMM_INDEFINITE), &
                                                       G_SINGLE_MESH, G_NM, G_ROW_IJK, .FALSE., &
                                                       OPT_COMM=ZSL_COMM(IPZ)%COMM)
@@ -5915,28 +5914,27 @@ IPZ_LOOP : DO IPZ=0,N_ZONE_GLOBMAT
       IF (ZSL%NUNKH_TOTAL > 1) THEN
          G_SINGLE_MESH = (LOWER_MESH_INDEX == UPPER_MESH_INDEX)
          G_NM = LOWER_MESH_INDEX
-         IF (G_SINGLE_MESH) THEN
-            ALLOCATE(G_ROW_IJK(3, ZSL%NUNKH_LOCAL)); G_ROW_IJK = 0
+         ALLOCATE(G_ROW_IJK(4, MAX(1, ZSL%NUNKH_LOCAL))); G_ROW_IJK = 0
+         DO G_NM = LOWER_MESH_INDEX, UPPER_MESH_INDEX
             CALL POINT_TO_MESH(G_NM)
             DO G_L = MESHES(G_NM)%H_RPTR(IPZ), MESHES(G_NM)%H_RPTR(IPZ+1) - 1
                G_I = MESHES(G_NM)%H_REG(IAXIS, G_L)
                G_J = MESHES(G_NM)%H_REG(JAXIS, G_L)
                G_K = MESHES(G_NM)%H_REG(KAXIS, G_L)
                G_IROW = CCVAR(G_I, G_J, G_K, UNKH) - ZSL%UNKH_IND(NM_START)
-               IF (G_IROW >= 1 .AND. G_IROW <= ZSL%NUNKH_LOCAL) G_ROW_IJK(:, G_IROW) = (/G_I, G_J, G_K/)
+               IF (G_IROW >= 1 .AND. G_IROW <= ZSL%NUNKH_LOCAL) G_ROW_IJK(:, G_IROW) = (/G_I, G_J, G_K, G_NM/)
             ENDDO
             IF (CC_IBM) THEN
                DO G_L = MESHES(G_NM)%H_CPTR(IPZ), MESHES(G_NM)%H_CPTR(IPZ+1) - 1
                   G_ICC = MESHES(G_NM)%H_CUT(G_L)
                   DO G_JCC = 1, CUT_CELL(G_ICC)%NCELL
                      G_IROW = CUT_CELL(G_ICC)%UNKH(G_JCC) - ZSL%UNKH_IND(NM_START)
-                     IF (G_IROW >= 1 .AND. G_IROW <= ZSL%NUNKH_LOCAL) G_ROW_IJK(:, G_IROW) = CUT_CELL(G_ICC)%IJK(1:3)
+                     IF (G_IROW >= 1 .AND. G_IROW <= ZSL%NUNKH_LOCAL) G_ROW_IJK(:, G_IROW) = (/CUT_CELL(G_ICC)%IJK(1:3), G_NM/)
                   ENDDO
                ENDDO
             ENDIF
-         ELSE
-            ALLOCATE(G_ROW_IJK(3, 1)); G_ROW_IJK = 0
-         ENDIF
+         ENDDO
+         G_NM = LOWER_MESH_INDEX
          IF (ZSL%NUNKH_LOCAL == ZSL%NUNKH_TOTAL) THEN
             METAL_UGLMAT_OK = APPLE_GEOM_UGLMAT_SETUP(IPZ, ZSL, (ZSL%MTYPE==SYMM_INDEFINITE), &
                                                       (NMESHES == 1 .AND. G_SINGLE_MESH), G_NM, G_ROW_IJK)

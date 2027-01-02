@@ -12,8 +12,6 @@ USE COMP_FUNCTIONS, ONLY: SHUTDOWN
 USE MATH_FUNCTIONS, ONLY: CROSS_PRODUCT, EVALUATE_RAMP
 USE GEOMETRY_FUNCTIONS, ONLY: SEARCH_OTHER_MESHES, TRANSFORM_COORDINATES
 USE MPI_F08
-USE PRES_POLY_PCG, ONLY: POLY_PCG_WS_TYPE, POLY_PCG_WS_FREE, POLY_PRESET_BEST, POLY_PRESET_M9, MAX_POLY_DEG, &
-                         POLY_PCG_SELECT_PRESET, POLY_PCG_BUILD_DIAG, POLY_PCG_SOLVE
 #ifdef WITH_HYPRE
 USE HYPRE_INTERFACE
 #endif
@@ -45,6 +43,18 @@ REAL(EB), PARAMETER :: TRI_QP_BARY(3,3) = RESHAPE((/ 2._EB/3._EB, 1._EB/6._EB, 1
                                                      1._EB/6._EB, 1._EB/6._EB, 2._EB/3._EB /), (/3,3/))
 REAL(EB), PARAMETER :: TRI_QP_WGT(3) = (/ ONTH, ONTH, ONTH /)
 
+! 6-point degree-4 symmetric Dunavant quadrature rule on reference triangle (exact for P2 mass/Robin products)
+REAL(EB), PARAMETER :: DUN6_A1 = 0.816847572980459_EB
+REAL(EB), PARAMETER :: DUN6_B1 = 0.5_EB * (1._EB - DUN6_A1)
+REAL(EB), PARAMETER :: DUN6_W1 = 0.109951743655322_EB
+REAL(EB), PARAMETER :: DUN6_A2 = 0.108103018168070_EB
+REAL(EB), PARAMETER :: DUN6_B2 = 0.5_EB * (1._EB - DUN6_A2)
+REAL(EB), PARAMETER :: DUN6_W2 = 0.223381589678011_EB
+REAL(EB), PARAMETER :: DUN6_BARY(3,6) = RESHAPE( &
+   (/ DUN6_A1,DUN6_B1,DUN6_B1, DUN6_B1,DUN6_A1,DUN6_B1, DUN6_B1,DUN6_B1,DUN6_A1, &
+      DUN6_A2,DUN6_B2,DUN6_B2, DUN6_B2,DUN6_A2,DUN6_B2, DUN6_B2,DUN6_B2,DUN6_A2 /), (/3,6/))
+REAL(EB), PARAMETER :: DUN6_WGT(6) = (/ DUN6_W1,DUN6_W1,DUN6_W1, DUN6_W2,DUN6_W2,DUN6_W2 /)
+
 ! Edge hash table node for P1 -> P2 upgrade and external face extraction
 TYPE FEA_HASH_ENTRY_TYPE
    INTEGER :: K1=0, K2=0, K3=0, VAL=0, AUX=0, NEXT=0
@@ -54,6 +64,7 @@ TYPE FEA_CONTACT_PT_TYPE
    INTEGER :: BODY_A=0, FACE_A=0, BODY_B=0, FACE_B=0
    INTEGER :: N_NPF_A=3, N_NPF_B=3
    INTEGER :: NODE_A(6)=0, NODE_B(6)=0
+   INTEGER :: CSR_AA(6,6)=0, CSR_AB(6,6)=0, CSR_BB(6,6)=0, CSR_BA(6,6)=0
    REAL(EB) :: PSI_A(6)=0._EB, PSI_B(6)=0._EB
    REAL(EB) :: WEIGHT_AREA=0._EB, H_CONTACT=0._EB
 END TYPE FEA_CONTACT_PT_TYPE
@@ -61,6 +72,7 @@ END TYPE FEA_CONTACT_PT_TYPE
 TYPE FEA_CFACE_QPT_TYPE
    INTEGER :: ICF=0, BODY_IDX=0, FACE_IDX=0, N_NPF=3
    INTEGER :: NODE_GIDX(6)=0
+   INTEGER :: BND_DOF_IDX(6)=0, BND_K_IDX(6,6)=0
    REAL(EB) :: PSI(6)=0._EB
    REAL(EB) :: WEIGHT_AREA=0._EB
 END TYPE FEA_CFACE_QPT_TYPE
@@ -85,6 +97,9 @@ TYPE FEA_BODY_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:,:) :: TET_NODES
    REAL(EB), ALLOCATABLE, DIMENSION(:)   :: TET_VOL
    REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: TET_GRAD_P1
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:,:) :: TET_CSR_POS
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:,:) :: P2_KGEO
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:)   :: P2_MCURV, P2_MLUMP_CURV, P2_VOL_LOAD_CURV
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: TET_MATL_SINGLE
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: TET_OWNER_NM
    INTEGER,  ALLOCATABLE, DIMENSION(:)   :: TET_CFACE_NM, TET_CFACE_ICF
@@ -113,9 +128,9 @@ TYPE FEA_CLUSTER_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:) :: BODY_LIST
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: TMP, TMP_OLD
    ! CSR matrix storage
-   INTEGER,  ALLOCATABLE, DIMENSION(:) :: ROW_PTR, COL_IND, DIAG_PTR
-   REAL(EB), ALLOCATABLE, DIMENSION(:) :: VAL_A, RHS, M_LUMP, POLY_DINV_SQRT
-   TYPE(POLY_PCG_WS_TYPE) :: POLY_WS
+   INTEGER,  ALLOCATABLE, DIMENSION(:) :: ROW_PTR, COL_IND, DIAG_PTR, TRANSPOSE_CSR_POS
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: VAL_A, RHS, M_LUMP
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: PCG_DINV, PCG_R, PCG_Z, PCG_P, PCG_AP
    LOGICAL,  ALLOCATABLE, DIMENSION(:) :: IS_DIRICHLET
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: DIRICHLET_TMP
    ! Compact boundary reduction maps (for single MPI_ALLREDUCE per cluster)
@@ -124,11 +139,20 @@ TYPE FEA_CLUSTER_TYPE
    INTEGER,  ALLOCATABLE, DIMENSION(:) :: BND_DOF_POS, DOF_TO_BND
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: BND_K_BUF, BND_F_BUF, BND_DIR_VAL
    INTEGER,  ALLOCATABLE, DIMENSION(:) :: BND_DIR_FLG
+   ! Direct 6-pt Dunavant BNDFACE quadrature for SOLID_PHASE_ONLY single-body clusters
+   LOGICAL :: USE_DIRECT_BNDFACE=.FALSE.
+   INTEGER :: N_DIRECT_BF=0, DIRECT_BF_NPF=3
+   INTEGER,  ALLOCATABLE, DIMENSION(:)     :: DIRECT_BF_SURF
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:)   :: DIRECT_BF_G_NODE, DIRECT_BF_DOF_IDX
+   INTEGER,  ALLOCATABLE, DIMENSION(:,:,:) :: DIRECT_BF_K_IDX
+   REAL(EB), ALLOCATABLE, DIMENSION(:,:)   :: DIRECT_BF_WGT
    ! Mortar contact points between bodies in this cluster
    INTEGER :: N_CONTACT_PTS=0
    TYPE(FEA_CONTACT_PT_TYPE), ALLOCATABLE, DIMENSION(:) :: CONTACT_PTS
 #ifdef WITH_HYPRE
-   LOGICAL :: HYPRE_READY=.FALSE.
+   LOGICAL :: HYPRE_READY=.FALSE., HYPRE_AMG_VALID=.FALSE.
+   INTEGER :: HYPRE_LAST_ITERS=999
+   REAL(EB), ALLOCATABLE, DIMENSION(:) :: HYPRE_DIAG_REF
    INTEGER(KIND=8) :: HYPRE_A=0, HYPRE_B=0, HYPRE_X=0, HYPRE_SOLVER=0, HYPRE_PRECOND=0
 #endif
 END TYPE FEA_CLUSTER_TYPE
@@ -1759,7 +1783,7 @@ REAL(EB), ALLOCATABLE :: XYZ_NEW(:,:)
 TYPE(FEA_HASH_ENTRY_TYPE), ALLOCATABLE :: ENTRIES(:)
 LOGICAL :: FOUND_DUP,ADDED
 REAL(EB) :: A(3),C1(3),C2(3),E1(3),E2(3),NR(3),MID(3),REL(3),R_PROJ,R_A,R_B,R_MID,AX(3),DOT_A
-REAL(EB) :: P_ORIG(3),PROJ_C(3),DIST_C,G_CEN(3),MIN_D2,D2_TMP,G_AREA_SUM
+REAL(EB) :: P_ORIG(3),PROJ_C(3),DIST_C,MIN_D2,G_AREA_SUM
 INTEGER :: GF_BEST,GF,V1,V2,V3,Q_IDX,K_C
 REAL(EB) :: J0_DET,JQ_DET,JMAT(3,3),JINV(3,3),LAM(4),DPSI_DLAM(4,10),DX_DLAM(3,4),LAM_A
 LOGICAL :: CURVE_OK
@@ -1850,18 +1874,35 @@ DO IF_B=1,B%N_BNDFACES
    B%BNDFACE_CEN(:,IF_B) = ONTH * (A + C1 + C2)
    B%TOTAL_AREA = B%TOTAL_AREA + G_AREA_SUM
 
-   ! Match to closest GEOMETRY surface face for SURF_INDEX
+   ! Match to closest GEOMETRY surface face for SURF_INDEX (normal-aligned point-to-triangle distance)
    MIN_D2 = 1.E30_EB
    GF_BEST = 1
-   DO GF=1,G%N_FACES
-      V1 = G%FACES(3*GF-2); V2 = G%FACES(3*GF-1); V3 = G%FACES(3*GF)
-      G_CEN = ONTH * (G%VERTS(3*V1-2:3*V1) + G%VERTS(3*V2-2:3*V2) + G%VERTS(3*V3-2:3*V3))
-      D2_TMP = DOT_PRODUCT(B%BNDFACE_CEN(:,IF_B)-G_CEN, B%BNDFACE_CEN(:,IF_B)-G_CEN)
-      IF (D2_TMP < MIN_D2) THEN
-         MIN_D2 = D2_TMP
-         GF_BEST = GF
-      ENDIF
-   ENDDO
+   MATCH_GF_BLK: BLOCK
+      REAL(EB) :: GV1(3),GV2(3),GV3(3),GN_VEC(3),GN_LEN,Q_CL(3),LAM_CL(3),D2_CL,MIN_D2_ANY
+      INTEGER :: GF_ANY
+      MIN_D2_ANY = 1.E30_EB
+      GF_ANY = 1
+      DO GF=1,G%N_FACES
+         V1 = G%FACES(3*GF-2); V2 = G%FACES(3*GF-1); V3 = G%FACES(3*GF)
+         GV1 = G%VERTS(3*V1-2:3*V1)
+         GV2 = G%VERTS(3*V2-2:3*V2)
+         GV3 = G%VERTS(3*V3-2:3*V3)
+         CALL CLOSEST_PT_ON_TRI(B%BNDFACE_CEN(:,IF_B),GV1,GV2,GV3,Q_CL,LAM_CL,D2_CL)
+         IF (D2_CL < MIN_D2_ANY) THEN
+            MIN_D2_ANY = D2_CL
+            GF_ANY = GF
+         ENDIF
+         CALL CROSS_PRODUCT(GN_VEC, GV2-GV1, GV3-GV1)
+         GN_LEN = NORM2(GN_VEC)
+         IF (GN_LEN > TWENTY_EPSILON_EB) THEN
+            IF (DOT_PRODUCT(NR, GN_VEC/GN_LEN) > 0.5_EB .AND. D2_CL < MIN_D2) THEN
+               MIN_D2 = D2_CL
+               GF_BEST = GF
+            ENDIF
+         ENDIF
+      ENDDO
+      IF (MIN_D2 > 1.E29_EB) GF_BEST = GF_ANY
+   END BLOCK MATCH_GF_BLK
    B%BNDFACE_GFACE(IF_B) = GF_BEST
    B%BNDFACE_SURF(IF_B) = G%SURFS(GF_BEST)
 ENDDO
@@ -1983,17 +2024,66 @@ ELSE
 ENDIF
 DEALLOCATE(BF_LIST,BF_P2)
 
-! 3. Precompute element volumes and P1 gradients
+! 3. Precompute element volumes, P1 gradients, and cached P2 geometric stiffness/mass/load tensors
 ALLOCATE(B%TET_VOL(MAX(1,B%N_TETS)),B%TET_GRAD_P1(3,4,MAX(1,B%N_TETS)))
+IF (B%FEA_ORDER == 2) THEN
+   ALLOCATE(B%P2_KGEO(6,55,MAX(1,B%N_TETS)))
+   B%P2_KGEO = 0._EB
+   IF (B%IS_CURVED) THEN
+      ALLOCATE(B%P2_MCURV(55,MAX(1,B%N_TETS)),B%P2_MLUMP_CURV(10,MAX(1,B%N_TETS)), &
+               B%P2_VOL_LOAD_CURV(10,MAX(1,B%N_TETS)))
+      B%P2_MCURV = 0._EB
+      B%P2_MLUMP_CURV = 0._EB
+      B%P2_VOL_LOAD_CURV = 0._EB
+   ENDIF
+ENDIF
 B%TOTAL_VOLUME = 0._EB
 DO T=1,B%N_TETS
    CALL P1_TET_GEOM(B%XYZ(:,B%TET_NODES(1,T)),B%XYZ(:,B%TET_NODES(2,T)), &
                     B%XYZ(:,B%TET_NODES(3,T)),B%XYZ(:,B%TET_NODES(4,T)), &
                     B%TET_VOL(T),B%TET_GRAD_P1(:,:,T))
-   IF (B%FEA_ORDER == 2 .AND. B%IS_CURVED) THEN
+   IF (B%FEA_ORDER == 2 .AND. .NOT.B%IS_CURVED) THEN
+      STRAIGHT_P2_BLK: BLOCK
+         INTEGER :: AA_G,BB_G,PAIR_G
+         REAL(EB) :: GRAD_Q(3,10),W_Q
+         DO Q_IDX=1,4
+            LAM = TET4_BARY(:,Q_IDX)
+            CALL EVAL_P2_DBASIS_DLAM(LAM,DPSI_DLAM)
+            DX_DLAM = 0._EB
+            DO AA_G=1,10
+               DO K_C=1,4
+                  DX_DLAM(:,K_C) = DX_DLAM(:,K_C) + B%XYZ(:,B%TET_NODES(AA_G,T))*DPSI_DLAM(K_C,AA_G)
+               ENDDO
+            ENDDO
+            DO K_C=1,3
+               JMAT(:,K_C) = DX_DLAM(:,K_C+1) - DX_DLAM(:,1)
+            ENDDO
+            CALL INV3X3(JMAT,JINV,JQ_DET)
+            W_Q = ABS(JQ_DET) / 24._EB
+            DO AA_G=1,10
+               GRAD_Q(:,AA_G) = MATMUL(DPSI_DLAM(2:4,AA_G) - DPSI_DLAM(1,AA_G), JINV)
+            ENDDO
+            PAIR_G = 0
+            DO AA_G=1,10
+               DO BB_G=AA_G,10
+                  PAIR_G = PAIR_G + 1
+                  B%P2_KGEO(1,PAIR_G,T) = B%P2_KGEO(1,PAIR_G,T) + W_Q * GRAD_Q(1,AA_G)*GRAD_Q(1,BB_G)
+                  B%P2_KGEO(2,PAIR_G,T) = B%P2_KGEO(2,PAIR_G,T) + W_Q * GRAD_Q(2,AA_G)*GRAD_Q(2,BB_G)
+                  B%P2_KGEO(3,PAIR_G,T) = B%P2_KGEO(3,PAIR_G,T) + W_Q * GRAD_Q(3,AA_G)*GRAD_Q(3,BB_G)
+                  B%P2_KGEO(4,PAIR_G,T) = B%P2_KGEO(4,PAIR_G,T) + W_Q * &
+                     (GRAD_Q(1,AA_G)*GRAD_Q(2,BB_G) + GRAD_Q(2,AA_G)*GRAD_Q(1,BB_G))
+                  B%P2_KGEO(5,PAIR_G,T) = B%P2_KGEO(5,PAIR_G,T) + W_Q * &
+                     (GRAD_Q(1,AA_G)*GRAD_Q(3,BB_G) + GRAD_Q(3,AA_G)*GRAD_Q(1,BB_G))
+                  B%P2_KGEO(6,PAIR_G,T) = B%P2_KGEO(6,PAIR_G,T) + W_Q * &
+                     (GRAD_Q(2,AA_G)*GRAD_Q(3,BB_G) + GRAD_Q(3,AA_G)*GRAD_Q(2,BB_G))
+               ENDDO
+            ENDDO
+         ENDDO
+      END BLOCK STRAIGHT_P2_BLK
+   ELSEIF (B%FEA_ORDER == 2 .AND. B%IS_CURVED) THEN
       CURVED_VOL_BLK: BLOCK
-         INTEGER :: ID_G,JD_G,KD_G,AA_G
-         REAL(EB) :: U_D,V_D,W_D,VOL_C
+         INTEGER :: ID_G,JD_G,KD_G,AA_G,BB_G,PAIR_G
+         REAL(EB) :: U_D,V_D,W_D,VOL_C,D_VOL,PSI_Q(10),GRAD_Q(3,10),SUM_M,SUM_D,M_DIAG(10)
          VOL_C = 0._EB
          DO ID_G=1,3
             U_D = GL3_X(ID_G)
@@ -2005,6 +2095,7 @@ DO T=1,B%N_TETS
                   LAM(2) = U_D * (1._EB - V_D)
                   LAM(3) = U_D * V_D * (1._EB - W_D)
                   LAM(4) = U_D * V_D * W_D
+                  CALL EVAL_P2_BASIS(LAM,PSI_Q)
                   CALL EVAL_P2_DBASIS_DLAM(LAM,DPSI_DLAM)
                   DX_DLAM = 0._EB
                   DO AA_G=1,10
@@ -2016,9 +2107,48 @@ DO T=1,B%N_TETS
                      JMAT(:,K_C) = DX_DLAM(:,K_C+1) - DX_DLAM(:,1)
                   ENDDO
                   CALL INV3X3(JMAT,JINV,JQ_DET)
-                  VOL_C = VOL_C + ABS(JQ_DET) * GL3_W(ID_G)*GL3_W(JD_G)*GL3_W(KD_G) * U_D*U_D*V_D
+                  D_VOL = ABS(JQ_DET) * GL3_W(ID_G)*GL3_W(JD_G)*GL3_W(KD_G) * U_D*U_D*V_D
+                  VOL_C = VOL_C + D_VOL
+                  DO AA_G=1,10
+                     GRAD_Q(:,AA_G) = MATMUL(DPSI_DLAM(2:4,AA_G) - DPSI_DLAM(1,AA_G), JINV)
+                     B%P2_VOL_LOAD_CURV(AA_G,T) = B%P2_VOL_LOAD_CURV(AA_G,T) + D_VOL * PSI_Q(AA_G)
+                  ENDDO
+                  PAIR_G = 0
+                  DO AA_G=1,10
+                     DO BB_G=AA_G,10
+                        PAIR_G = PAIR_G + 1
+                        B%P2_KGEO(1,PAIR_G,T) = B%P2_KGEO(1,PAIR_G,T) + D_VOL * GRAD_Q(1,AA_G)*GRAD_Q(1,BB_G)
+                        B%P2_KGEO(2,PAIR_G,T) = B%P2_KGEO(2,PAIR_G,T) + D_VOL * GRAD_Q(2,AA_G)*GRAD_Q(2,BB_G)
+                        B%P2_KGEO(3,PAIR_G,T) = B%P2_KGEO(3,PAIR_G,T) + D_VOL * GRAD_Q(3,AA_G)*GRAD_Q(3,BB_G)
+                        B%P2_KGEO(4,PAIR_G,T) = B%P2_KGEO(4,PAIR_G,T) + D_VOL * &
+                           (GRAD_Q(1,AA_G)*GRAD_Q(2,BB_G) + GRAD_Q(2,AA_G)*GRAD_Q(1,BB_G))
+                        B%P2_KGEO(5,PAIR_G,T) = B%P2_KGEO(5,PAIR_G,T) + D_VOL * &
+                           (GRAD_Q(1,AA_G)*GRAD_Q(3,BB_G) + GRAD_Q(3,AA_G)*GRAD_Q(1,BB_G))
+                        B%P2_KGEO(6,PAIR_G,T) = B%P2_KGEO(6,PAIR_G,T) + D_VOL * &
+                           (GRAD_Q(2,AA_G)*GRAD_Q(3,BB_G) + GRAD_Q(3,AA_G)*GRAD_Q(2,BB_G))
+                        B%P2_MCURV(PAIR_G,T) = B%P2_MCURV(PAIR_G,T) + D_VOL * PSI_Q(AA_G) * PSI_Q(BB_G)
+                     ENDDO
+                  ENDDO
                ENDDO
             ENDDO
+         ENDDO
+         SUM_M = 0._EB
+         SUM_D = 0._EB
+         PAIR_G = 0
+         DO AA_G=1,10
+            DO BB_G=AA_G,10
+               PAIR_G = PAIR_G + 1
+               IF (AA_G == BB_G) THEN
+                  M_DIAG(AA_G) = B%P2_MCURV(PAIR_G,T)
+                  SUM_D = SUM_D + M_DIAG(AA_G)
+                  SUM_M = SUM_M + B%P2_MCURV(PAIR_G,T)
+               ELSE
+                  SUM_M = SUM_M + 2._EB * B%P2_MCURV(PAIR_G,T)
+               ENDIF
+            ENDDO
+         ENDDO
+         DO AA_G=1,10
+            B%P2_MLUMP_CURV(AA_G,T) = M_DIAG(AA_G) * (SUM_M / MAX(TWENTY_EPSILON_EB, SUM_D))
          ENDDO
          B%TET_VOL(T) = VOL_C
       END BLOCK CURVED_VOL_BLK
@@ -2411,9 +2541,16 @@ DO R=1,N_DOFS
 ENDDO
 C%NNZ = NNZ_TOT
 ALLOCATE(C%COL_IND(NNZ_TOT),C%VAL_A(NNZ_TOT),C%RHS(N_DOFS),C%M_LUMP(N_DOFS), &
-         C%POLY_DINV_SQRT(N_DOFS),C%IS_DIRICHLET(N_DOFS),C%DIRICHLET_TMP(N_DOFS))
+         C%PCG_DINV(N_DOFS),C%PCG_R(N_DOFS),C%PCG_Z(N_DOFS),C%PCG_P(N_DOFS),C%PCG_AP(N_DOFS), &
+         C%TRANSPOSE_CSR_POS(NNZ_TOT),C%IS_DIRICHLET(N_DOFS),C%DIRICHLET_TMP(N_DOFS))
 C%VAL_A = 0._EB
 C%RHS = 0._EB
+C%PCG_DINV = 1._EB
+C%PCG_R = 0._EB
+C%PCG_Z = 0._EB
+C%PCG_P = 0._EB
+C%PCG_AP = 0._EB
+C%TRANSPOSE_CSR_POS = 0
 C%IS_DIRICHLET = .FALSE.
 C%DIRICHLET_TMP = TMPA
 
@@ -2446,6 +2583,13 @@ DO R=1,N_DOFS
    ENDDO
 ENDDO
 DEALLOCATE(HEAD,NEXT,COL_TMP,ROW_CNT,SRT)
+
+! Precompute transpose CSR lookup slots for O(1) symmetric Dirichlet elimination
+DO R=1,N_DOFS
+   DO J=C%ROW_PTR(R),C%ROW_PTR(R+1)-1
+      C%TRANSPOSE_CSR_POS(J) = CSR_FIND(C,C%COL_IND(J),R)
+   ENDDO
+ENDDO
 
 CONTAINS
 
@@ -2881,6 +3025,48 @@ DO IC=1,N_FEA_CLUSTERS
       ENDDO
    ENDIF
    CALL BUILD_CLUSTER_CSR(C)
+   ! Precompute static CSR slots for tet element assembly and mortar contact pairs
+   DO I=1,C%N_BODIES
+      B => FEA_BODIES(C%BODY_LIST(I))
+      OFF_CUR = B%NODE_OFFSET
+      ALLOCATE(B%TET_CSR_POS(B%N_NODES_PER_TET,B%N_NODES_PER_TET,MAX(1,B%N_TETS)))
+      B%TET_CSR_POS = 0
+      DO T=1,B%N_TETS
+         DO II=1,B%N_NODES_PER_TET
+            DO JJ=1,B%N_NODES_PER_TET
+               B%TET_CSR_POS(II,JJ,T) = CSR_FIND(C,OFF_CUR+B%TET_NODES(II,T),OFF_CUR+B%TET_NODES(JJ,T))
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDDO
+   DO NB_CNT=1,C%N_CONTACT_PTS
+      BA => FEA_BODIES(C%CONTACT_PTS(NB_CNT)%BODY_A)
+      BB => FEA_BODIES(C%CONTACT_PTS(NB_CNT)%BODY_B)
+      DO II=1,C%CONTACT_PTS(NB_CNT)%N_NPF_A
+         DO JJ=1,C%CONTACT_PTS(NB_CNT)%N_NPF_A
+            C%CONTACT_PTS(NB_CNT)%CSR_AA(II,JJ) = CSR_FIND(C, &
+               BA%NODE_OFFSET+C%CONTACT_PTS(NB_CNT)%NODE_A(II), &
+               BA%NODE_OFFSET+C%CONTACT_PTS(NB_CNT)%NODE_A(JJ))
+         ENDDO
+         DO JJ=1,C%CONTACT_PTS(NB_CNT)%N_NPF_B
+            C%CONTACT_PTS(NB_CNT)%CSR_AB(II,JJ) = CSR_FIND(C, &
+               BA%NODE_OFFSET+C%CONTACT_PTS(NB_CNT)%NODE_A(II), &
+               BB%NODE_OFFSET+C%CONTACT_PTS(NB_CNT)%NODE_B(JJ))
+         ENDDO
+      ENDDO
+      DO II=1,C%CONTACT_PTS(NB_CNT)%N_NPF_B
+         DO JJ=1,C%CONTACT_PTS(NB_CNT)%N_NPF_B
+            C%CONTACT_PTS(NB_CNT)%CSR_BB(II,JJ) = CSR_FIND(C, &
+               BB%NODE_OFFSET+C%CONTACT_PTS(NB_CNT)%NODE_B(II), &
+               BB%NODE_OFFSET+C%CONTACT_PTS(NB_CNT)%NODE_B(JJ))
+         ENDDO
+         DO JJ=1,C%CONTACT_PTS(NB_CNT)%N_NPF_A
+            C%CONTACT_PTS(NB_CNT)%CSR_BA(II,JJ) = CSR_FIND(C, &
+               BB%NODE_OFFSET+C%CONTACT_PTS(NB_CNT)%NODE_B(II), &
+               BA%NODE_OFFSET+C%CONTACT_PTS(NB_CNT)%NODE_A(JJ))
+         ENDDO
+      ENDDO
+   ENDDO
    ALLOCATE(C%TMP(C%N_DOFS),C%TMP_OLD(C%N_DOFS))
    DO I=1,C%N_BODIES
       B => FEA_BODIES(C%BODY_LIST(I))
@@ -3196,18 +3382,110 @@ DO IB=1,N_FEA_BODIES
    IF (NOM+IIO+JJO+KKO+ITRI < 0) RETURN
 ENDDO
 
-! 5. Build compact boundary CSR / DOF reduction index lists per cluster
+! 5. Determine direct 6-pt Dunavant BNDFACE eligibility and build compact boundary CSR / DOF reduction lists
 DO IC=1,N_FEA_CLUSTERS
    C => FEA_CLUSTERS(IC)
+   DIRECT_CHECK_BLK: BLOCK
+      LOGICAL :: CAN_DIRECT,HAS_LINING_CL,BC_OK
+      INTEGER :: F_D,SF_IDX_D,N_LOC_BF,IDX_BF,Q_D,K_D,L_D
+      REAL(EB) :: LAM_D(3),DPSI_D(3,6),DX_XI(3),DX_ETA(3),CROSS_D(3),X_F(3,6),J_SURF
+      CAN_DIRECT = SOLID_PHASE_ONLY .AND. (.NOT.LIQUID_DROPLETS) .AND. (C%N_BODIES == 1) .AND. (C%N_CONTACT_PTS == 0)
+      HAS_LINING_CL = .FALSE.
+      DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+         MF => MESH_FEA_CFACE(NM)
+         DO I=1,MF%N_CFACE
+            IF (MF%IS_COUPLED(I) .AND. MF%CLUSTER_IDX(I) == IC .AND. MF%IS_LINING(I)) HAS_LINING_CL = .TRUE.
+         ENDDO
+      ENDDO
+      CALL MPI_ALLREDUCE(MPI_IN_PLACE,HAS_LINING_CL,1,MPI_LOGICAL,MPI_LOR,MPI_COMM_WORLD,IERR)
+      IF (HAS_LINING_CL) CAN_DIRECT = .FALSE.
+      IF (CAN_DIRECT) THEN
+         B => FEA_BODIES(C%BODY_LIST(1))
+         IF (B%HAS_REACTIONS) CAN_DIRECT = .FALSE.
+         DO F_D=1,B%N_BNDFACES
+            IF (.NOT.B%BNDFACE_EXPOSED(F_D)) CYCLE
+            SF_IDX_D = B%BNDFACE_SURF(F_D)
+            IF (SF_IDX_D < 1) THEN
+               CAN_DIRECT = .FALSE.
+               EXIT
+            ENDIF
+            SF => SURFACE(SF_IDX_D)
+            BC_OK = SF%ADIABATIC .OR. SF%DIRICHLET_FRONT .OR. &
+                    (SF%THERMAL_BC_INDEX == SPECIFIED_TEMPERATURE .AND. SF%TMP_FRONT > 0._EB) .OR. &
+                    (SF%THERMAL_BC_INDEX == NET_FLUX_BC) .OR. &
+                    (SF%TMP_GAS_FRONT > 0._EB .AND. SF%H_FIXED >= 0._EB .AND. SF%EXTERNAL_FLUX <= TWENTY_EPSILON_EB)
+            IF (.NOT.BC_OK) THEN
+               CAN_DIRECT = .FALSE.
+               EXIT
+            ENDIF
+         ENDDO
+      ENDIF
+      C%USE_DIRECT_BNDFACE = CAN_DIRECT
+      IF (C%USE_DIRECT_BNDFACE) THEN
+         B => FEA_BODIES(C%BODY_LIST(1))
+         C%DIRECT_BF_NPF = B%N_NODES_PER_FACE
+         N_LOC_BF = 0
+         DO F_D=1,B%N_BNDFACES
+            IF (.NOT.B%BNDFACE_EXPOSED(F_D)) CYCLE
+            IF (MOD(F_D-1, N_MPI_PROCESSES) == MY_RANK) N_LOC_BF = N_LOC_BF + 1
+         ENDDO
+         C%N_DIRECT_BF = N_LOC_BF
+         ALLOCATE(C%DIRECT_BF_SURF(MAX(1,N_LOC_BF)), &
+                  C%DIRECT_BF_G_NODE(6,MAX(1,N_LOC_BF)), &
+                  C%DIRECT_BF_DOF_IDX(6,MAX(1,N_LOC_BF)), &
+                  C%DIRECT_BF_K_IDX(6,6,MAX(1,N_LOC_BF)), &
+                  C%DIRECT_BF_WGT(6,MAX(1,N_LOC_BF)))
+         C%DIRECT_BF_SURF = 0
+         C%DIRECT_BF_G_NODE = 0
+         C%DIRECT_BF_DOF_IDX = 0
+         C%DIRECT_BF_K_IDX = 0
+         C%DIRECT_BF_WGT = 0._EB
+         IDX_BF = 0
+         DO F_D=1,B%N_BNDFACES
+            IF (.NOT.B%BNDFACE_EXPOSED(F_D)) CYCLE
+            IF (MOD(F_D-1, N_MPI_PROCESSES) /= MY_RANK) CYCLE
+            IDX_BF = IDX_BF + 1
+            C%DIRECT_BF_SURF(IDX_BF) = B%BNDFACE_SURF(F_D)
+            C%DIRECT_BF_G_NODE(1:B%N_NODES_PER_FACE,IDX_BF) = B%NODE_OFFSET + B%BNDFACE_NODES(:,F_D)
+            IF (B%FEA_ORDER == 2 .AND. B%IS_CURVED) THEN
+               DO K_D=1,6
+                  X_F(:,K_D) = B%XYZ(:,B%BNDFACE_NODES(K_D,F_D))
+               ENDDO
+               DO Q_D=1,6
+                  LAM_D = DUN6_BARY(:,Q_D)
+                  DPSI_D = 0._EB
+                  DPSI_D(1,1) = 4._EB*LAM_D(1) - 1._EB
+                  DPSI_D(2,2) = 4._EB*LAM_D(2) - 1._EB
+                  DPSI_D(3,3) = 4._EB*LAM_D(3) - 1._EB
+                  DPSI_D(1,4) = 4._EB*LAM_D(2); DPSI_D(2,4) = 4._EB*LAM_D(1)
+                  DPSI_D(2,5) = 4._EB*LAM_D(3); DPSI_D(3,5) = 4._EB*LAM_D(2)
+                  DPSI_D(1,6) = 4._EB*LAM_D(3); DPSI_D(3,6) = 4._EB*LAM_D(1)
+                  DX_XI = 0._EB
+                  DX_ETA = 0._EB
+                  DO L_D=1,6
+                     DX_XI  = DX_XI  + X_F(:,L_D) * (DPSI_D(2,L_D) - DPSI_D(1,L_D))
+                     DX_ETA = DX_ETA + X_F(:,L_D) * (DPSI_D(3,L_D) - DPSI_D(1,L_D))
+                  ENDDO
+                  CALL CROSS_PRODUCT(CROSS_D,DX_XI,DX_ETA)
+                  J_SURF = NORM2(CROSS_D)
+                  C%DIRECT_BF_WGT(Q_D,IDX_BF) = 0.5_EB * DUN6_WGT(Q_D) * J_SURF
+               ENDDO
+            ELSE
+               DO Q_D=1,6
+                  C%DIRECT_BF_WGT(Q_D,IDX_BF) = DUN6_WGT(Q_D) * B%BNDFACE_AREA(F_D)
+               ENDDO
+            ENDIF
+         ENDDO
+      ENDIF
+   END BLOCK DIRECT_CHECK_BLK
+
    ALLOCATE(BND_CSR_MARK(C%NNZ),BND_DOF_MARK(C%N_DOFS))
    BND_CSR_MARK = 0
    BND_DOF_MARK = 0
-   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-      MF => MESH_FEA_CFACE(NM)
-      DO Q_IDX=1,MF%N_QPT
-         IF (FEA_BODIES(MF%QPT(Q_IDX)%BODY_IDX)%CLUSTER_IDX /= IC) CYCLE
-         N_NPF = MF%QPT(Q_IDX)%N_NPF
-         G_NODES(1:N_NPF) = MF%QPT(Q_IDX)%NODE_GIDX(1:N_NPF)
+   IF (C%USE_DIRECT_BNDFACE) THEN
+      N_NPF = C%DIRECT_BF_NPF
+      DO I=1,C%N_DIRECT_BF
+         G_NODES(1:N_NPF) = C%DIRECT_BF_G_NODE(1:N_NPF,I)
          DO II=1,N_NPF
             BND_DOF_MARK(G_NODES(II)) = 1
             DO JJ=1,N_NPF
@@ -3216,7 +3494,23 @@ DO IC=1,N_FEA_CLUSTERS
             ENDDO
          ENDDO
       ENDDO
-   ENDDO
+   ELSE
+      DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+         MF => MESH_FEA_CFACE(NM)
+         DO Q_IDX=1,MF%N_QPT
+            IF (FEA_BODIES(MF%QPT(Q_IDX)%BODY_IDX)%CLUSTER_IDX /= IC) CYCLE
+            N_NPF = MF%QPT(Q_IDX)%N_NPF
+            G_NODES(1:N_NPF) = MF%QPT(Q_IDX)%NODE_GIDX(1:N_NPF)
+            DO II=1,N_NPF
+               BND_DOF_MARK(G_NODES(II)) = 1
+               DO JJ=1,N_NPF
+                  POS_CSR = CSR_FIND(C,G_NODES(II),G_NODES(JJ))
+                  IF (POS_CSR > 0) BND_CSR_MARK(POS_CSR) = 1
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
    CALL MPI_ALLREDUCE(MPI_IN_PLACE,BND_CSR_MARK,C%NNZ,MPI_INTEGER,MPI_MAX,MPI_COMM_WORLD,IERR)
    CALL MPI_ALLREDUCE(MPI_IN_PLACE,BND_DOF_MARK,C%N_DOFS,MPI_INTEGER,MPI_MAX,MPI_COMM_WORLD,IERR)
 
@@ -3244,6 +3538,35 @@ DO IC=1,N_FEA_CLUSTERS
          C%DOF_TO_BND(I) = LOC_DOF
       ENDIF
    ENDDO
+   IF (C%USE_DIRECT_BNDFACE) THEN
+      N_NPF = C%DIRECT_BF_NPF
+      DO I=1,C%N_DIRECT_BF
+         G_NODES(1:N_NPF) = C%DIRECT_BF_G_NODE(1:N_NPF,I)
+         DO II=1,N_NPF
+            C%DIRECT_BF_DOF_IDX(II,I) = C%DOF_TO_BND(G_NODES(II))
+            DO JJ=1,N_NPF
+               POS_CSR = CSR_FIND(C,G_NODES(II),G_NODES(JJ))
+               IF (POS_CSR > 0) C%DIRECT_BF_K_IDX(II,JJ,I) = C%CSR_TO_BND(POS_CSR)
+            ENDDO
+         ENDDO
+      ENDDO
+   ELSE
+      DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+         MF => MESH_FEA_CFACE(NM)
+         DO Q_IDX=1,MF%N_QPT
+            IF (FEA_BODIES(MF%QPT(Q_IDX)%BODY_IDX)%CLUSTER_IDX /= IC) CYCLE
+            N_NPF = MF%QPT(Q_IDX)%N_NPF
+            G_NODES(1:N_NPF) = MF%QPT(Q_IDX)%NODE_GIDX(1:N_NPF)
+            DO II=1,N_NPF
+               MF%QPT(Q_IDX)%BND_DOF_IDX(II) = C%DOF_TO_BND(G_NODES(II))
+               DO JJ=1,N_NPF
+                  POS_CSR = CSR_FIND(C,G_NODES(II),G_NODES(JJ))
+                  IF (POS_CSR > 0) MF%QPT(Q_IDX)%BND_K_IDX(II,JJ) = C%CSR_TO_BND(POS_CSR)
+               ENDDO
+            ENDDO
+         ENDDO
+      ENDDO
+   ENDIF
    DEALLOCATE(BND_CSR_MARK,BND_DOF_MARK)
 ENDDO
 
@@ -3488,12 +3811,11 @@ TYPE(FEA_BODY_TYPE),    INTENT(INOUT) :: B
 TYPE(FEA_CLUSTER_TYPE), INTENT(INOUT) :: C
 REAL(EB), INTENT(IN) :: T_SIM,DT_FEA
 LOGICAL,  INTENT(IN) :: USE_ITER_TMP
-INTEGER :: T,A,BB,POS,OFF,Q_IDX,I,J,K,K_C,NN_E
+INTEGER :: T,A,BB,POS,OFF,NN_E,PAIR
 REAL(EB) :: RHO_CP,K_TENS(3,3),TMP_E,TMP_E_NEW,TMP_E_K,VOL_E,Q_IHS,Q_TOT,RDT,TH,ONE_M_TH
-REAL(EB) :: KE(10,10),ME(10,10),FE(10),M_DIAG(10),G_VEC(3),RHO_CP_N(10)
-REAL(EB) :: LAM(4),PSI(10),DPSI_DLAM(4,10),DX_DLAM(3,4),JMAT(3,3),JINV(3,3),DET,W_Q
-REAL(EB) :: GRAD_X(3,10),D_VOL,U_D,V_D,W_D,SUM_M,SUM_D,KG(3),T_OLD_VEC(10),T_ITER_VEC(10),KT_TMP
-REAL(EB) :: VOL_Q,T_OLD_BAR,T_NEW_BAR
+REAL(EB) :: KE(10,10),ME(10,10),FE(10),RHO_CP_N(10)
+REAL(EB) :: KG(3),T_OLD_VEC(10),T_ITER_VEC(10),KT_TMP
+REAL(EB) :: K11,K22,K33,K12,K13,K23,VAL_KE,VAL_ME,VOL_Q,T_OLD_BAR,T_NEW_BAR
 
 RDT = 1._EB / MAX(TWENTY_EPSILON_EB, DT_FEA)
 TH = C%THETA
@@ -3515,8 +3837,21 @@ DO T=1,B%N_TETS
       ENDIF
    ENDDO
    IF (B%FEA_ORDER == 2) THEN
-      TMP_E     = MAX(TMPMIN, DOT_PRODUCT(P2_LOAD_REF, T_OLD_VEC(1:10)))
-      TMP_E_NEW = MAX(TMPMIN, DOT_PRODUCT(P2_LOAD_REF, T_ITER_VEC(1:10)))
+      IF (B%IS_CURVED) THEN
+         VOL_Q = SUM(B%P2_VOL_LOAD_CURV(1:10,T))
+         IF (VOL_Q > TWENTY_EPSILON_EB) THEN
+            T_OLD_BAR = DOT_PRODUCT(B%P2_VOL_LOAD_CURV(1:10,T), T_OLD_VEC(1:10)) / VOL_Q
+            T_NEW_BAR = DOT_PRODUCT(B%P2_VOL_LOAD_CURV(1:10,T), T_ITER_VEC(1:10)) / VOL_Q
+         ELSE
+            T_OLD_BAR = DOT_PRODUCT(P2_LOAD_REF, T_OLD_VEC(1:10))
+            T_NEW_BAR = DOT_PRODUCT(P2_LOAD_REF, T_ITER_VEC(1:10))
+         ENDIF
+         TMP_E     = MAX(TMPMIN, T_OLD_BAR)
+         TMP_E_NEW = MAX(TMPMIN, T_NEW_BAR)
+      ELSE
+         TMP_E     = MAX(TMPMIN, DOT_PRODUCT(P2_LOAD_REF, T_OLD_VEC(1:10)))
+         TMP_E_NEW = MAX(TMPMIN, DOT_PRODUCT(P2_LOAD_REF, T_ITER_VEC(1:10)))
+      ENDIF
    ELSE
       TMP_E     = 0.25_EB * SUM(T_OLD_VEC(1:4))
       TMP_E_NEW = 0.25_EB * SUM(T_ITER_VEC(1:4))
@@ -3560,35 +3895,24 @@ DO T=1,B%N_TETS
          ENDIF
       ENDDO
    ELSE
-      ! P2 10-node element
-      KE(1:10,1:10) = 0._EB
-      IF (.NOT.B%IS_CURVED) THEN
-         ! Exact 4-point Keast degree-2 stiffness + precomputed exact multinomial mass & Galerkin load
-         DO Q_IDX=1,4
-            LAM = TET4_BARY(:,Q_IDX)
-            CALL EVAL_P2_DBASIS_DLAM(LAM,DPSI_DLAM)
-            DX_DLAM = 0._EB
-            DO A=1,10
-               DO K_C=1,4
-                  DX_DLAM(:,K_C) = DX_DLAM(:,K_C) + B%XYZ(:,B%TET_NODES(A,T))*DPSI_DLAM(K_C,A)
-               ENDDO
-            ENDDO
-            DO K_C=1,3
-               JMAT(:,K_C) = DX_DLAM(:,K_C+1) - DX_DLAM(:,1)
-            ENDDO
-            CALL INV3X3(JMAT,JINV,DET)
-            W_Q = ABS(DET) / 24._EB
-            DO A=1,10
-               G_VEC = MATMUL(DPSI_DLAM(2:4,A) - DPSI_DLAM(1,A), JINV)
-               GRAD_X(:,A) = G_VEC
-            ENDDO
-            DO A=1,10
-               KG = MATMUL(K_TENS, GRAD_X(:,A))
-               DO BB=1,10
-                  KE(A,BB) = KE(A,BB) + W_Q * DOT_PRODUCT(GRAD_X(:,BB), KG)
-               ENDDO
-            ENDDO
+      ! P2 10-node element: 6-FMA contraction of cached symmetric geometric stiffness/mass/load tensors
+      K11 = K_TENS(1,1)
+      K22 = K_TENS(2,2)
+      K33 = K_TENS(3,3)
+      K12 = 0.5_EB * (K_TENS(1,2) + K_TENS(2,1))
+      K13 = 0.5_EB * (K_TENS(1,3) + K_TENS(3,1))
+      K23 = 0.5_EB * (K_TENS(2,3) + K_TENS(3,2))
+      PAIR = 0
+      DO A=1,10
+         DO BB=A,10
+            PAIR = PAIR + 1
+            VAL_KE = K11*B%P2_KGEO(1,PAIR,T) + K22*B%P2_KGEO(2,PAIR,T) + K33*B%P2_KGEO(3,PAIR,T) + &
+                     K12*B%P2_KGEO(4,PAIR,T) + K13*B%P2_KGEO(5,PAIR,T) + K23*B%P2_KGEO(6,PAIR,T)
+            KE(A,BB) = VAL_KE
+            KE(BB,A) = VAL_KE
          ENDDO
+      ENDDO
+      IF (.NOT.B%IS_CURVED) THEN
          FE(1:10) = Q_TOT * VOL_E * P2_LOAD_REF
          IF (C%LUMPED_MASS) THEN
             ME(1:10,1:10) = 0._EB
@@ -3599,100 +3923,204 @@ DO T=1,B%N_TETS
             ME(1:10,1:10) = RHO_CP * VOL_E * P2_MREF
          ENDIF
       ELSE
-         ! Curved isoparametric P2 element: 3x3x3 Duffy Gauss-Legendre rule
-         ME(1:10,1:10) = 0._EB
-         FE(1:10) = 0._EB
-         VOL_Q = 0._EB
-         T_OLD_BAR = 0._EB
-         T_NEW_BAR = 0._EB
-         DO I=1,3
-            U_D = GL3_X(I)
-            DO J=1,3
-               V_D = GL3_X(J)
-               DO K=1,3
-                  W_D = GL3_X(K)
-                  LAM(1) = 1._EB - U_D
-                  LAM(2) = U_D * (1._EB - V_D)
-                  LAM(3) = U_D * V_D * (1._EB - W_D)
-                  LAM(4) = U_D * V_D * W_D
-                  CALL EVAL_P2_BASIS(LAM,PSI)
-                  CALL EVAL_P2_DBASIS_DLAM(LAM,DPSI_DLAM)
-                  DX_DLAM = 0._EB
-                  DO A=1,10
-                     DO K_C=1,4
-                        DX_DLAM(:,K_C) = DX_DLAM(:,K_C) + B%XYZ(:,B%TET_NODES(A,T))*DPSI_DLAM(K_C,A)
-                     ENDDO
-                  ENDDO
-                  DO K_C=1,3
-                     JMAT(:,K_C) = DX_DLAM(:,K_C+1) - DX_DLAM(:,1)
-                  ENDDO
-                  CALL INV3X3(JMAT,JINV,DET)
-                  D_VOL = ABS(DET) * GL3_W(I)*GL3_W(J)*GL3_W(K) * U_D*U_D*V_D
-                  VOL_Q = VOL_Q + D_VOL
-                  T_OLD_BAR = T_OLD_BAR + D_VOL * DOT_PRODUCT(PSI(1:10), T_OLD_VEC(1:10))
-                  T_NEW_BAR = T_NEW_BAR + D_VOL * DOT_PRODUCT(PSI(1:10), T_ITER_VEC(1:10))
-                  DO A=1,10
-                     G_VEC = MATMUL(DPSI_DLAM(2:4,A) - DPSI_DLAM(1,A), JINV)
-                     GRAD_X(:,A) = G_VEC
-                     FE(A) = FE(A) + D_VOL * Q_TOT * PSI(A)
-                  ENDDO
-                  DO A=1,10
-                     KG = MATMUL(K_TENS, GRAD_X(:,A))
-                     DO BB=1,10
-                        KE(A,BB) = KE(A,BB) + D_VOL * DOT_PRODUCT(GRAD_X(:,BB), KG)
-                        ME(A,BB) = ME(A,BB) + D_VOL * PSI(A) * PSI(BB)
-                     ENDDO
-                  ENDDO
-               ENDDO
-            ENDDO
-         ENDDO
+         FE(1:10) = Q_TOT * B%P2_VOL_LOAD_CURV(1:10,T)
          IF (C%LUMPED_MASS) THEN
-            SUM_M = SUM(ME(1:10,1:10))
-            SUM_D = 0._EB
-            DO A=1,10
-               M_DIAG(A) = ME(A,A)
-               SUM_D = SUM_D + ME(A,A)
-            ENDDO
             ME(1:10,1:10) = 0._EB
             DO A=1,10
-               ME(A,A) = M_DIAG(A) * (SUM_M / MAX(TWENTY_EPSILON_EB, SUM_D)) * RHO_CP_N(A)
+               ME(A,A) = RHO_CP_N(A) * B%P2_MLUMP_CURV(A,T)
             ENDDO
          ELSE
-            IF (USE_ITER_TMP .AND. VOL_Q > TWENTY_EPSILON_EB) THEN
-               TMP_E     = MAX(TMPMIN, T_OLD_BAR / VOL_Q)
-               TMP_E_NEW = MAX(TMPMIN, T_NEW_BAR / VOL_Q)
-               CALL EVAL_NODE_SECANT_RHOCP(B,T,TMP_E,TMP_E_NEW,RHO_CP)
-            ENDIF
-            ME(1:10,1:10) = RHO_CP * ME(1:10,1:10)
+            PAIR = 0
+            DO A=1,10
+               DO BB=A,10
+                  PAIR = PAIR + 1
+                  VAL_ME = RHO_CP * B%P2_MCURV(PAIR,T)
+                  ME(A,BB) = VAL_ME
+                  ME(BB,A) = VAL_ME
+               ENDDO
+            ENDDO
          ENDIF
       ENDIF
    ENDIF
 
    DO A=1,NN_E
-      I = OFF + B%TET_NODES(A,T)
       KT_TMP = 0._EB
       DO BB=1,NN_E
-         J = OFF + B%TET_NODES(BB,T)
-         POS = CSR_FIND(C,I,J)
+         POS = B%TET_CSR_POS(A,BB,T)
          IF (POS > 0) C%VAL_A(POS) = C%VAL_A(POS) + RDT*ME(A,BB) + TH*KE(A,BB)
          KT_TMP = KT_TMP + (RDT*ME(A,BB) - ONE_M_TH*KE(A,BB)) * T_OLD_VEC(BB)
       ENDDO
-      C%RHS(I) = C%RHS(I) + KT_TMP + FE(A)
+      C%RHS(OFF + B%TET_NODES(A,T)) = C%RHS(OFF + B%TET_NODES(A,T)) + KT_TMP + FE(A)
    ENDDO
 ENDDO
 
 END SUBROUTINE ASSEMBLE_BODY_VOLUME
 
 
-!> \brief Solve SPD linear system C%VAL_A * C%TMP = C%RHS via l1-guarded Chebyshev polynomial PCG or optional Hypre.
+!> \brief Self-contained l1-Jacobi / pure-Jacobi PCG solver for replicated SPD cluster systems.
+
+SUBROUTINE SOLVE_CLUSTER_PCG(C,TOL,MAX_IT,USE_L1_DIAG,N_ITERS,REL_RES,IERR_PCG)
+
+TYPE(FEA_CLUSTER_TYPE), INTENT(INOUT) :: C
+REAL(EB), INTENT(IN)  :: TOL
+INTEGER,  INTENT(IN)  :: MAX_IT
+LOGICAL,  INTENT(IN)  :: USE_L1_DIAG
+INTEGER,  INTENT(OUT) :: N_ITERS,IERR_PCG
+REAL(EB), INTENT(OUT) :: REL_RES
+INTEGER :: N,I,P,IT,COL
+REAL(EB) :: D_DIAG,OFF_SUM,D_EFF,B_NORM2,R_NORM2,RZ,RZ_OLD,PAP,ALPHA,BETA,SUM_V,THRESH,TMP_REF
+
+N = C%N_DOFS
+N_ITERS = 0
+IERR_PCG = 0
+REL_RES = 0._EB
+
+! Build diagonal preconditioner on active (non-Dirichlet) DOFs
+!$OMP PARALLEL DO PRIVATE(I,P,COL,D_DIAG,OFF_SUM,D_EFF) SCHEDULE(STATIC) IF(N >= 1024)
+DO I=1,N
+   IF (C%IS_DIRICHLET(I)) THEN
+      C%PCG_DINV(I) = 0._EB
+   ELSE
+      D_DIAG = C%VAL_A(C%DIAG_PTR(I))
+      IF (USE_L1_DIAG) THEN
+         OFF_SUM = 0._EB
+         DO P=C%ROW_PTR(I),C%ROW_PTR(I+1)-1
+            COL = C%COL_IND(P)
+            IF (COL /= I .AND. .NOT.C%IS_DIRICHLET(COL)) OFF_SUM = OFF_SUM + ABS(C%VAL_A(P))
+         ENDDO
+         D_EFF = ABS(D_DIAG) + OFF_SUM
+      ELSE
+         D_EFF = ABS(D_DIAG)
+      ENDIF
+      IF (D_EFF > TWENTY_EPSILON_EB) THEN
+         C%PCG_DINV(I) = 1._EB / D_EFF
+      ELSE
+         C%PCG_DINV(I) = 1._EB
+      ENDIF
+   ENDIF
+ENDDO
+!$OMP END PARALLEL DO
+
+! Initial residual r = b - A*x and norm of b
+B_NORM2 = 0._EB
+R_NORM2 = 0._EB
+RZ = 0._EB
+!$OMP PARALLEL DO PRIVATE(I,P,SUM_V) REDUCTION(+:B_NORM2,R_NORM2,RZ) SCHEDULE(STATIC) IF(N >= 1024)
+DO I=1,N
+   IF (C%IS_DIRICHLET(I)) THEN
+      C%PCG_R(I) = 0._EB
+      C%PCG_Z(I) = 0._EB
+      C%PCG_P(I) = 0._EB
+   ELSE
+      SUM_V = 0._EB
+      DO P=C%ROW_PTR(I),C%ROW_PTR(I+1)-1
+         SUM_V = SUM_V + C%VAL_A(P) * C%TMP(C%COL_IND(P))
+      ENDDO
+      C%PCG_R(I) = C%RHS(I) - SUM_V
+      C%PCG_Z(I) = C%PCG_DINV(I) * C%PCG_R(I)
+      C%PCG_P(I) = C%PCG_Z(I)
+      B_NORM2 = B_NORM2 + C%RHS(I)**2
+      R_NORM2 = R_NORM2 + C%PCG_R(I)**2
+      RZ      = RZ      + C%PCG_R(I) * C%PCG_Z(I)
+   ENDIF
+ENDDO
+!$OMP END PARALLEL DO
+
+TMP_REF = SQRT(B_NORM2)
+IF (TMP_REF <= TWENTY_EPSILON_EB) TMP_REF = 1._EB
+REL_RES = SQRT(R_NORM2) / TMP_REF
+THRESH = TOL * TMP_REF
+IF (SQRT(R_NORM2) <= THRESH) RETURN
+
+DO IT=1,MAX_IT
+   N_ITERS = IT
+   PAP = 0._EB
+   !$OMP PARALLEL DO PRIVATE(I,P,SUM_V) REDUCTION(+:PAP) SCHEDULE(STATIC) IF(N >= 1024)
+   DO I=1,N
+      IF (C%IS_DIRICHLET(I)) THEN
+         C%PCG_AP(I) = 0._EB
+      ELSE
+         SUM_V = 0._EB
+         DO P=C%ROW_PTR(I),C%ROW_PTR(I+1)-1
+            SUM_V = SUM_V + C%VAL_A(P) * C%PCG_P(C%COL_IND(P))
+         ENDDO
+         C%PCG_AP(I) = SUM_V
+         PAP = PAP + C%PCG_P(I) * SUM_V
+      ENDIF
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   IF (.NOT.(PAP > 0._EB) .OR. .NOT.(RZ > 0._EB)) THEN
+      IERR_PCG = -1
+      RETURN
+   ENDIF
+   ALPHA = RZ / PAP
+   RZ_OLD = RZ
+   R_NORM2 = 0._EB
+   !$OMP PARALLEL DO PRIVATE(I) REDUCTION(+:R_NORM2) SCHEDULE(STATIC) IF(N >= 1024)
+   DO I=1,N
+      IF (.NOT.C%IS_DIRICHLET(I)) THEN
+         C%TMP(I)   = C%TMP(I)   + ALPHA * C%PCG_P(I)
+         C%PCG_R(I) = C%PCG_R(I) - ALPHA * C%PCG_AP(I)
+         R_NORM2    = R_NORM2    + C%PCG_R(I)**2
+      ENDIF
+   ENDDO
+   !$OMP END PARALLEL DO
+
+   REL_RES = SQRT(R_NORM2) / TMP_REF
+   IF (SQRT(R_NORM2) <= THRESH) THEN
+      ! Verify true residual once to guard against floating-point recursion drift
+      R_NORM2 = 0._EB
+      !$OMP PARALLEL DO PRIVATE(I,P,SUM_V) REDUCTION(+:R_NORM2) SCHEDULE(STATIC) IF(N >= 1024)
+      DO I=1,N
+         IF (.NOT.C%IS_DIRICHLET(I)) THEN
+            SUM_V = 0._EB
+            DO P=C%ROW_PTR(I),C%ROW_PTR(I+1)-1
+               SUM_V = SUM_V + C%VAL_A(P) * C%TMP(C%COL_IND(P))
+            ENDDO
+            C%PCG_R(I) = C%RHS(I) - SUM_V
+            R_NORM2    = R_NORM2    + C%PCG_R(I)**2
+         ENDIF
+      ENDDO
+      !$OMP END PARALLEL DO
+      REL_RES = SQRT(R_NORM2) / TMP_REF
+      IF (SQRT(R_NORM2) <= THRESH) RETURN
+   ENDIF
+
+   RZ = 0._EB
+   !$OMP PARALLEL DO PRIVATE(I) REDUCTION(+:RZ) SCHEDULE(STATIC) IF(N >= 1024)
+   DO I=1,N
+      IF (.NOT.C%IS_DIRICHLET(I)) THEN
+         C%PCG_Z(I) = C%PCG_DINV(I) * C%PCG_R(I)
+         RZ = RZ + C%PCG_R(I) * C%PCG_Z(I)
+      ENDIF
+   ENDDO
+   !$OMP END PARALLEL DO
+   IF (.NOT.(RZ > 0._EB)) THEN
+      IERR_PCG = -1
+      RETURN
+   ENDIF
+   BETA = RZ / RZ_OLD
+   !$OMP PARALLEL DO PRIVATE(I) SCHEDULE(STATIC) IF(N >= 1024)
+   DO I=1,N
+      IF (.NOT.C%IS_DIRICHLET(I)) C%PCG_P(I) = C%PCG_Z(I) + BETA * C%PCG_P(I)
+   ENDDO
+   !$OMP END PARALLEL DO
+ENDDO
+
+IERR_PCG = 1
+
+END SUBROUTINE SOLVE_CLUSTER_PCG
+
+
+!> \brief Solve SPD linear system C%VAL_A * C%TMP = C%RHS via self-contained l1-Jacobi PCG or optional Hypre.
 
 SUBROUTINE SOLVE_CLUSTER_SYSTEM(C)
 
 TYPE(FEA_CLUSTER_TYPE), INTENT(INOUT) :: C
-INTEGER :: N,I,MAX_IT,M_DEG,N_ITERS,N_SPMVS,IERR_PCG
-REAL(EB) :: TOL,OMEGA_L1,REL_RES,CHEB_COEFFS(0:MAX_POLY_DEG)
+INTEGER :: N,I,MAX_IT,N_ITERS,IERR_PCG
+REAL(EB) :: TOL,REL_RES
 REAL(EB), ALLOCATABLE :: TMP_SAVE(:)
-LOGICAL,  ALLOCATABLE :: FREE_MASK(:)
 LOGICAL :: HAS_DIRICHLET,HAS_FREE
 
 N = C%N_DOFS
@@ -3714,48 +4142,22 @@ IF (.NOT.HAS_FREE) THEN
    RETURN
 ENDIF
 
-IF (.NOT.ALLOCATED(C%POLY_DINV_SQRT) .OR. SIZE(C%POLY_DINV_SQRT) < N) THEN
-   IF (ALLOCATED(C%POLY_DINV_SQRT)) DEALLOCATE(C%POLY_DINV_SQRT)
-   ALLOCATE(C%POLY_DINV_SQRT(N))
+IF (.NOT.ALLOCATED(C%PCG_DINV) .OR. SIZE(C%PCG_DINV) < N) THEN
+   IF (ALLOCATED(C%PCG_DINV)) DEALLOCATE(C%PCG_DINV,C%PCG_R,C%PCG_Z,C%PCG_P,C%PCG_AP)
+   ALLOCATE(C%PCG_DINV(N),C%PCG_R(N),C%PCG_Z(N),C%PCG_P(N),C%PCG_AP(N))
 ENDIF
 
-ALLOCATE(TMP_SAVE(N),FREE_MASK(N))
-TMP_SAVE(1:N)  = C%TMP(1:N)
-FREE_MASK(1:N) = .NOT.C%IS_DIRICHLET(1:N)
-
-CALL POLY_PCG_SELECT_PRESET(POLY_PRESET_BEST,M_DEG,OMEGA_L1,CHEB_COEFFS)
-CALL POLY_PCG_BUILD_DIAG(N,C%ROW_PTR,C%COL_IND,C%VAL_A,OMEGA_L1,C%POLY_DINV_SQRT(1:N))
+ALLOCATE(TMP_SAVE(N))
+TMP_SAVE(1:N) = C%TMP(1:N)
 
 MAX_IT = MAX(200, MIN(2000, 4*N))
 TOL = 1.E-11_EB
-CALL POLY_PCG_SOLVE(N,N,N,C%ROW_PTR,C%COL_IND,C%VAL_A,C%POLY_DINV_SQRT(1:N), &
-                    M_DEG,CHEB_COEFFS(0:M_DEG),C%RHS(1:N),C%TMP(1:N), &
-                    TOL,MAX_IT,.FALSE.,.FALSE.,N_ITERS,N_SPMVS,REL_RES,IERR_PCG, &
-                    ACTIVE_MASK=FREE_MASK,WS=C%POLY_WS,DETERMINISTIC_DOTS=(N_MPI_PROCESSES>1))
+CALL SOLVE_CLUSTER_PCG(C,TOL,MAX_IT,.TRUE.,N_ITERS,REL_RES,IERR_PCG)
 
 IF (IERR_PCG /= 0) THEN
    IF (IERR_PCG < 0) C%TMP(1:N) = TMP_SAVE(1:N)
-   CALL POLY_PCG_SELECT_PRESET(POLY_PRESET_M9,M_DEG,OMEGA_L1,CHEB_COEFFS)
-   CALL POLY_PCG_BUILD_DIAG(N,C%ROW_PTR,C%COL_IND,C%VAL_A,OMEGA_L1,C%POLY_DINV_SQRT(1:N))
-   MAX_IT = MAX(400, MIN(4000, 8*N))
-   CALL POLY_PCG_SOLVE(N,N,N,C%ROW_PTR,C%COL_IND,C%VAL_A,C%POLY_DINV_SQRT(1:N), &
-                       M_DEG,CHEB_COEFFS(0:M_DEG),C%RHS(1:N),C%TMP(1:N), &
-                       TOL,MAX_IT,.FALSE.,.FALSE.,N_ITERS,N_SPMVS,REL_RES,IERR_PCG, &
-                       ACTIVE_MASK=FREE_MASK,WS=C%POLY_WS,DETERMINISTIC_DOTS=(N_MPI_PROCESSES>1))
-ENDIF
-
-IF (IERR_PCG /= 0) THEN
-   IF (IERR_PCG < 0) C%TMP(1:N) = TMP_SAVE(1:N)
-   M_DEG = 0
-   OMEGA_L1 = 0._EB
-   CHEB_COEFFS = 0._EB
-   CHEB_COEFFS(0) = 1._EB
-   CALL POLY_PCG_BUILD_DIAG(N,C%ROW_PTR,C%COL_IND,C%VAL_A,OMEGA_L1,C%POLY_DINV_SQRT(1:N))
    MAX_IT = MAX(1000, MIN(10000, 10*N))
-   CALL POLY_PCG_SOLVE(N,N,N,C%ROW_PTR,C%COL_IND,C%VAL_A,C%POLY_DINV_SQRT(1:N), &
-                       M_DEG,CHEB_COEFFS(0:M_DEG),C%RHS(1:N),C%TMP(1:N), &
-                       TOL,MAX_IT,.FALSE.,.FALSE.,N_ITERS,N_SPMVS,REL_RES,IERR_PCG, &
-                       ACTIVE_MASK=FREE_MASK,WS=C%POLY_WS,DETERMINISTIC_DOTS=(N_MPI_PROCESSES>1))
+   CALL SOLVE_CLUSTER_PCG(C,TOL,MAX_IT,.FALSE.,N_ITERS,REL_RES,IERR_PCG)
 ENDIF
 
 IF (IERR_PCG < 0 .OR. .NOT.(REL_RES <= 1._EB)) C%TMP(1:N) = TMP_SAVE(1:N)
@@ -3766,7 +4168,7 @@ IF (HAS_DIRICHLET) THEN
    ENDDO
 ENDIF
 
-DEALLOCATE(TMP_SAVE,FREE_MASK)
+DEALLOCATE(TMP_SAVE)
 
 IF (IERR_PCG < 0 .OR. .NOT.(REL_RES <= 1._EB)) THEN
    IF (MY_RANK == 0) WRITE(LU_ERR,'(A,I0,A,ES12.4)') &
@@ -3781,14 +4183,15 @@ END SUBROUTINE SOLVE_CLUSTER_SYSTEM
 
 
 #ifdef WITH_HYPRE
-!> \brief Solve SPD cluster system via Hypre ParCSR PCG + BoomerAMG on MPI_COMM_SELF (replicated after compact boundary reduce).
+!> \brief Solve SPD cluster system via Hypre ParCSR PCG + BoomerAMG with adaptive setup reuse.
 
 SUBROUTINE SOLVE_CLUSTER_HYPRE(C)
 
 TYPE(FEA_CLUSTER_TYPE), INTENT(INOUT) :: C
 INTEGER :: N,I,NC,IERR,S,E,ROW_ARR(1),NUM_IT
 INTEGER, ALLOCATABLE :: IND(:),CI0(:)
-REAL(EB) :: FIN_REL
+REAL(EB) :: FIN_REL,MAX_REL_DIAG,DIAG_V
+LOGICAL :: DO_SETUP
 
 N = C%N_DOFS
 ALLOCATE(IND(N),CI0(C%NNZ))
@@ -3819,8 +4222,22 @@ IF (.NOT.C%HYPRE_READY) THEN
    CALL HYPRE_BOOMERAMGSETTOL(C%HYPRE_PRECOND,0._EB,IERR)
    CALL HYPRE_BOOMERAMGSETMAXITER(C%HYPRE_PRECOND,1,IERR)
    CALL HYPRE_PARCSRPCGSETPRECOND(C%HYPRE_SOLVER,2,C%HYPRE_PRECOND,IERR)
+   ALLOCATE(C%HYPRE_DIAG_REF(N))
+   C%HYPRE_DIAG_REF = 0._EB
+   C%HYPRE_AMG_VALID = .FALSE.
+   C%HYPRE_LAST_ITERS = 999
    C%HYPRE_READY = .TRUE.
    FEA_HYPRE_USED = .TRUE.
+ENDIF
+
+DO_SETUP = .TRUE.
+IF (C%HYPRE_AMG_VALID .AND. C%HYPRE_LAST_ITERS <= 12) THEN
+   MAX_REL_DIAG = 0._EB
+   DO I=1,N
+      DIAG_V = C%VAL_A(C%DIAG_PTR(I))
+      MAX_REL_DIAG = MAX(MAX_REL_DIAG, ABS(DIAG_V - C%HYPRE_DIAG_REF(I)) / MAX(TWENTY_EPSILON_EB, ABS(C%HYPRE_DIAG_REF(I))))
+   ENDDO
+   IF (MAX_REL_DIAG <= 0.02_EB) DO_SETUP = .FALSE.
 ENDIF
 
 CALL HYPRE_IJMATRIXINITIALIZE(C%HYPRE_A,IERR)
@@ -3842,10 +4259,27 @@ BLOCK
    CALL HYPRE_IJMATRIXGETOBJECT(C%HYPRE_A,PA_OBJ,IERR)
    CALL HYPRE_IJVECTORGETOBJECT(C%HYPRE_B,PB_OBJ,IERR)
    CALL HYPRE_IJVECTORGETOBJECT(C%HYPRE_X,PX_OBJ,IERR)
-   CALL HYPRE_PARCSRPCGSETUP(C%HYPRE_SOLVER,PA_OBJ,PB_OBJ,PX_OBJ,IERR)
+   IF (DO_SETUP) THEN
+      CALL HYPRE_PARCSRPCGSETUP(C%HYPRE_SOLVER,PA_OBJ,PB_OBJ,PX_OBJ,IERR)
+      DO I=1,N
+         C%HYPRE_DIAG_REF(I) = C%VAL_A(C%DIAG_PTR(I))
+      ENDDO
+      C%HYPRE_AMG_VALID = (IERR == 0)
+   ENDIF
    CALL HYPRE_PARCSRPCGSOLVE(C%HYPRE_SOLVER,PA_OBJ,PB_OBJ,PX_OBJ,IERR)
    CALL HYPRE_PARCSRPCGGETNUMITERATIONS(C%HYPRE_SOLVER,NUM_IT,IERR)
    CALL HYPRE_PARCSRPCGGETFINALRELATIVE(C%HYPRE_SOLVER,FIN_REL,IERR)
+   IF (.NOT.DO_SETUP .AND. (IERR /= 0 .OR. FIN_REL > 1.E-8_EB)) THEN
+      CALL HYPRE_PARCSRPCGSETUP(C%HYPRE_SOLVER,PA_OBJ,PB_OBJ,PX_OBJ,IERR)
+      DO I=1,N
+         C%HYPRE_DIAG_REF(I) = C%VAL_A(C%DIAG_PTR(I))
+      ENDDO
+      C%HYPRE_AMG_VALID = (IERR == 0)
+      CALL HYPRE_PARCSRPCGSOLVE(C%HYPRE_SOLVER,PA_OBJ,PB_OBJ,PX_OBJ,IERR)
+      CALL HYPRE_PARCSRPCGGETNUMITERATIONS(C%HYPRE_SOLVER,NUM_IT,IERR)
+      CALL HYPRE_PARCSRPCGGETFINALRELATIVE(C%HYPRE_SOLVER,FIN_REL,IERR)
+   ENDIF
+   C%HYPRE_LAST_ITERS = NUM_IT
 END BLOCK
 CALL HYPRE_IJVECTORGETVALUES(C%HYPRE_X,N,IND,C%TMP,IERR)
 DEALLOCATE(IND,CI0)
@@ -3862,7 +4296,7 @@ REAL(EB), INTENT(IN) :: T
 REAL(EB) :: DT_FEA,H_EFF,Q0,W_A,TSI,T_DIR,T_FC,H_LIN,K_NWP,DX_NWP,H_CONT
 INTEGER :: IC,IB,NM,I,ICF,Q_IDX,N_NPF,II,JJ,POS_CSR,B_POS,D_POS,IERR,CP,NA,NB_N,T_IDX,NWP
 INTEGER :: G_N(6),U_A(6),U_B(6),ROW_I,COL_J,P,POS_T,PICARD_IT,N_PICARD,M_LOC
-REAL(EB) :: PSI_A(6),PSI_B(6),SUM_T,SUM_W,R_VAL,Q0_CFACE,MAX_D_ITER,T_SCALE
+REAL(EB) :: PSI_A(6),PSI_B(6),SUM_T,SUM_T4,SUM_W,R_VAL,Q0_CFACE,MAX_D_ITER,T_SCALE
 REAL(EB), ALLOCATABLE :: VAL_A_BASE(:),RHS_BASE(:),TMP_FC_ITER(:,:),TMP_PREV_ITER(:)
 LOGICAL :: IS_DIR,CLUSTER_NONLINEAR,PICARD_CONV
 TYPE(FEA_CLUSTER_TYPE), POINTER :: C
@@ -3941,21 +4375,21 @@ CLUSTER_LOOP: DO IC=1,N_FEA_CLUSTERS
          H_CONT = (1._EB - C%THETA) * C%CONTACT_PTS(CP)%WEIGHT_AREA * C%CONTACT_PTS(CP)%H_CONTACT
          DO II=1,NA
             DO JJ=1,NA
-               POS_CSR = CSR_FIND(C,U_A(II),U_A(JJ))
+               POS_CSR = C%CONTACT_PTS(CP)%CSR_AA(II,JJ)
                IF (POS_CSR > 0) C%VAL_A(POS_CSR) = C%VAL_A(POS_CSR) + W_A*PSI_A(II)*PSI_A(JJ)
             ENDDO
             DO JJ=1,NB_N
-               POS_CSR = CSR_FIND(C,U_A(II),U_B(JJ))
+               POS_CSR = C%CONTACT_PTS(CP)%CSR_AB(II,JJ)
                IF (POS_CSR > 0) C%VAL_A(POS_CSR) = C%VAL_A(POS_CSR) - W_A*PSI_A(II)*PSI_B(JJ)
             ENDDO
          ENDDO
          DO II=1,NB_N
             DO JJ=1,NB_N
-               POS_CSR = CSR_FIND(C,U_B(II),U_B(JJ))
+               POS_CSR = C%CONTACT_PTS(CP)%CSR_BB(II,JJ)
                IF (POS_CSR > 0) C%VAL_A(POS_CSR) = C%VAL_A(POS_CSR) + W_A*PSI_B(II)*PSI_B(JJ)
             ENDDO
             DO JJ=1,NA
-               POS_CSR = CSR_FIND(C,U_B(II),U_A(JJ))
+               POS_CSR = C%CONTACT_PTS(CP)%CSR_BA(II,JJ)
                IF (POS_CSR > 0) C%VAL_A(POS_CSR) = C%VAL_A(POS_CSR) - W_A*PSI_B(II)*PSI_A(JJ)
             ENDDO
          ENDDO
@@ -4008,21 +4442,21 @@ CLUSTER_LOOP: DO IC=1,N_FEA_CLUSTERS
             H_CONT = (1._EB - C%THETA) * C%CONTACT_PTS(CP)%WEIGHT_AREA * C%CONTACT_PTS(CP)%H_CONTACT
             DO II=1,NA
                DO JJ=1,NA
-                  POS_CSR = CSR_FIND(C,U_A(II),U_A(JJ))
+                  POS_CSR = C%CONTACT_PTS(CP)%CSR_AA(II,JJ)
                   IF (POS_CSR > 0) C%VAL_A(POS_CSR) = C%VAL_A(POS_CSR) + W_A*PSI_A(II)*PSI_A(JJ)
                ENDDO
                DO JJ=1,NB_N
-                  POS_CSR = CSR_FIND(C,U_A(II),U_B(JJ))
+                  POS_CSR = C%CONTACT_PTS(CP)%CSR_AB(II,JJ)
                   IF (POS_CSR > 0) C%VAL_A(POS_CSR) = C%VAL_A(POS_CSR) - W_A*PSI_A(II)*PSI_B(JJ)
                ENDDO
             ENDDO
             DO II=1,NB_N
                DO JJ=1,NB_N
-                  POS_CSR = CSR_FIND(C,U_B(II),U_B(JJ))
+                  POS_CSR = C%CONTACT_PTS(CP)%CSR_BB(II,JJ)
                   IF (POS_CSR > 0) C%VAL_A(POS_CSR) = C%VAL_A(POS_CSR) + W_A*PSI_B(II)*PSI_B(JJ)
                ENDDO
                DO JJ=1,NA
-                  POS_CSR = CSR_FIND(C,U_B(II),U_A(JJ))
+                  POS_CSR = C%CONTACT_PTS(CP)%CSR_BA(II,JJ)
                   IF (POS_CSR > 0) C%VAL_A(POS_CSR) = C%VAL_A(POS_CSR) - W_A*PSI_B(II)*PSI_A(JJ)
                ENDDO
             ENDDO
@@ -4048,94 +4482,178 @@ CLUSTER_LOOP: DO IC=1,N_FEA_CLUSTERS
       C%BND_DIR_FLG = 0
       C%BND_DIR_VAL = 0._EB
 
-      DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-         M => MESHES(NM)
-         MF => MESH_FEA_CFACE(NM)
-         DO I=1,MF%N_CFACE
-            IF (.NOT.MF%IS_COUPLED(I) .OR. MF%CLUSTER_IDX(I) /= IC) CYCLE
-            ICF = M%INTERNAL_CFACE_CELLS_LB + I
-            CFA => M%CFACE(ICF)
-            SF => SURFACE(CFA%SURF_INDEX)
-            B1 => M%BOUNDARY_PROP1(CFA%B1_INDEX)
-            IS_DIR = .FALSE.
-            T_DIR = TMPA
-            H_EFF = 0._EB
-            Q0 = 0._EB
-
-            IF (MF%IS_LINING(I)) THEN
-               ONE_D => M%BOUNDARY_ONE_D(CFA%OD_INDEX)
-               NWP = SUM(ONE_D%N_LAYER_CELLS(1:ONE_D%N_LAYERS))
-               IF (NWP >= 1) THEN
-                  DX_NWP = MAX(1.E-8_EB, ONE_D%X(NWP) - ONE_D%X(NWP-1))
-                  K_NWP = MAX(1.E-6_EB, ONE_D%K_S(NWP))
-                  H_LIN = 2._EB * K_NWP / DX_NWP
-                  H_EFF = H_LIN
-                  Q0 = H_LIN * ONE_D%TMP(NWP)
-               ENDIF
-            ELSEIF (SF%DIRICHLET_FRONT .OR. (SF%THERMAL_BC_INDEX == SPECIFIED_TEMPERATURE .AND. SF%TMP_FRONT > 0._EB)) THEN
-               IS_DIR = .TRUE.
-               IF (ABS(B1%T_IGN - T_BEGIN) <= SPACING(B1%T_IGN) .AND. SF%RAMP(TIME_TEMP)%INDEX >= 1) THEN
-                  TSI = T
+      IF (C%USE_DIRECT_BNDFACE) THEN
+         DIRECT_BC_BLK: BLOCK
+            REAL(EB) :: PSI_D(6),T_G_BF,H_BF,H_CONV,Q_CONV,EMISS_BF,Q_RAD_BF,T_IGN_BF
+            LOGICAL  :: DO_RAD_BF
+            N_NPF = C%DIRECT_BF_NPF
+            B => FEA_BODIES(C%BODY_LIST(1))
+            DO I=1,C%N_DIRECT_BF
+               SF => SURFACE(C%DIRECT_BF_SURF(I))
+               IS_DIR = .FALSE.
+               DO_RAD_BF = .FALSE.
+               T_DIR = TMPA
+               H_CONV = 0._EB
+               Q_CONV = 0._EB
+               EMISS_BF = 0._EB
+               Q_RAD_BF = 0._EB
+               IF (SF%DIRICHLET_FRONT .OR. (SF%THERMAL_BC_INDEX == SPECIFIED_TEMPERATURE .AND. SF%TMP_FRONT > 0._EB)) THEN
+                  IS_DIR = .TRUE.
+                  T_IGN_BF = MAX(T_BEGIN, SF%T_IGN)
+                  IF (ABS(T_IGN_BF - T_BEGIN) <= SPACING(T_IGN_BF) .AND. SF%RAMP(TIME_TEMP)%INDEX >= 1) THEN
+                     TSI = T
+                  ELSE
+                     TSI = T - T_IGN_BF
+                  ENDIF
+                  T_DIR = TMPA + EVALUATE_RAMP(TSI,SF%RAMP(TIME_TEMP)%INDEX,TAU=SF%RAMP(TIME_TEMP)%TAU)*(SF%TMP_FRONT - TMPA)
+               ELSEIF (SF%ADIABATIC) THEN
+                  H_CONV = 0._EB
+                  Q_CONV = 0._EB
+               ELSEIF (SF%THERMAL_BC_INDEX == NET_FLUX_BC) THEN
+                  T_IGN_BF = MAX(T_BEGIN, SF%T_IGN)
+                  IF (ABS(T_IGN_BF - T_BEGIN) <= SPACING(T_IGN_BF) .AND. SF%RAMP(TIME_HEAT)%INDEX >= 1) THEN
+                     TSI = T
+                  ELSE
+                     TSI = T - T_IGN_BF
+                  ENDIF
+                  H_CONV = 0._EB
+                  Q_CONV = -EVALUATE_RAMP(TSI,SF%RAMP(TIME_HEAT)%INDEX,TAU=SF%RAMP(TIME_HEAT)%TAU)*SF%NET_HEAT_FLUX
                ELSE
-                  TSI = T - B1%T_IGN
+                  T_G_BF = TMPA + EVALUATE_RAMP(T-T_BEGIN,SF%RAMP(TIME_TGF)%INDEX)*(SF%TMP_GAS_FRONT-TMPA)
+                  H_BF = SF%H_FIXED
+                  IF (SF%RAMP_H_FIXED_INDEX > 0) H_BF = H_BF * EVALUATE_RAMP(T-T_BEGIN,SF%RAMP_H_FIXED_INDEX)
+                  H_CONV = MAX(0._EB, H_BF)
+                  Q_CONV = H_CONV * T_G_BF
+                  IF (SF%EMISSIVITY_SPECIFIED .OR. B%N_MATL_COMP /= 1) THEN
+                     EMISS_BF = SF%EMISSIVITY
+                  ELSE
+                     EMISS_BF = MATERIAL(B%MATL_COMP_INDEX(1))%EMISSIVITY
+                  ENDIF
+                  IF (RADIATION .AND. EMISS_BF > TWENTY_EPSILON_EB) THEN
+                     DO_RAD_BF = .TRUE.
+                     Q_RAD_BF = EMISS_BF * SIGMA * T_G_BF**4
+                  ENDIF
                ENDIF
-               T_DIR = TMPA + EVALUATE_RAMP(TSI,SF%RAMP(TIME_TEMP)%INDEX,TAU=SF%RAMP(TIME_TEMP)%TAU)*(SF%TMP_FRONT - TMPA)
-            ELSEIF (SF%ADIABATIC) THEN
-               H_EFF = 0._EB
-               Q0 = 0._EB
-            ELSEIF (SF%THERMAL_BC_INDEX == NET_FLUX_BC) THEN
-               IF (ABS(B1%T_IGN - T_BEGIN) <= SPACING(B1%T_IGN) .AND. SF%RAMP(TIME_HEAT)%INDEX >= 1) THEN
-                  TSI = T
-               ELSE
-                  TSI = T - B1%T_IGN
-               ENDIF
-               H_EFF = 0._EB
-               Q0 = -EVALUATE_RAMP(TSI,SF%RAMP(TIME_HEAT)%INDEX,TAU=SF%RAMP(TIME_HEAT)%TAU)*SF%NET_HEAT_FLUX
-            ELSE
-               ! Convective + linearized radiative Robin BC (B1%Q_RAD_IN already includes emissivity!)
-               T_FC = MAX(TMPMIN, TMP_FC_ITER(I,NM))
-               H_EFF = MAX(0._EB, B1%HEAT_TRANS_COEF)
-               Q0 = H_EFF * B1%TMP_G + B1%Q_CONDENSE
-               IF (LIQUID_DROPLETS .AND. N_LP_ARRAY_INDICES > 0 .AND. CFA%B2_INDEX > 0) THEN
-                  B2 => M%BOUNDARY_PROP2(CFA%B2_INDEX)
-                  Q0 = Q0 - SUM(B2%LP_CPUA(1:N_LP_ARRAY_INDICES))
-               ENDIF
-               IF (RADIATION .AND. B1%EMISSIVITY > TWENTY_EPSILON_EB) THEN
-                  H_EFF = H_EFF + 4._EB * B1%EMISSIVITY * SIGMA * T_FC**3
-                  Q0 = Q0 + B1%Q_RAD_IN + 3._EB * B1%EMISSIVITY * SIGMA * T_FC**4
-               ENDIF
-            ENDIF
-
-            DO Q_IDX=MF%QPT_PTR(I),MF%QPT_PTR(I+1)-1
-               N_NPF = MF%QPT(Q_IDX)%N_NPF
-               G_N(1:N_NPF) = MF%QPT(Q_IDX)%NODE_GIDX(1:N_NPF)
-               W_A = MF%QPT(Q_IDX)%WEIGHT_AREA
                IF (IS_DIR) THEN
                   DO II=1,N_NPF
-                     IF (ABS(MF%QPT(Q_IDX)%PSI(II)) <= 1.E-6_EB) CYCLE
-                     D_POS = C%DOF_TO_BND(G_N(II))
+                     D_POS = C%DIRECT_BF_DOF_IDX(II,I)
                      IF (D_POS > 0) THEN
                         C%BND_DIR_FLG(D_POS) = 1
                         C%BND_DIR_VAL(D_POS) = T_DIR
                      ENDIF
                   ENDDO
                ELSE
-                  DO II=1,N_NPF
-                     D_POS = C%DOF_TO_BND(G_N(II))
-                     IF (D_POS > 0) C%BND_F_BUF(D_POS) = C%BND_F_BUF(D_POS) + W_A * Q0 * MF%QPT(Q_IDX)%PSI(II)
-                     DO JJ=1,N_NPF
-                        POS_CSR = CSR_FIND(C,G_N(II),G_N(JJ))
-                        IF (POS_CSR > 0) THEN
-                           B_POS = C%CSR_TO_BND(POS_CSR)
+                  G_N(1:N_NPF) = C%DIRECT_BF_G_NODE(1:N_NPF,I)
+                  DO Q_IDX=1,6
+                     CALL EVAL_TRI_BASIS(N_NPF,DUN6_BARY(:,Q_IDX),PSI_D)
+                     IF (DO_RAD_BF) THEN
+                        T_FC = MAX(TMPMIN, DOT_PRODUCT(PSI_D(1:N_NPF), C%TMP(G_N(1:N_NPF))))
+                        H_EFF = H_CONV + 4._EB * EMISS_BF * SIGMA * T_FC**3
+                        Q0    = Q_CONV + Q_RAD_BF + 3._EB * EMISS_BF * SIGMA * T_FC**4
+                     ELSE
+                        H_EFF = H_CONV
+                        Q0    = Q_CONV
+                     ENDIF
+                     W_A = C%DIRECT_BF_WGT(Q_IDX,I)
+                     DO II=1,N_NPF
+                        D_POS = C%DIRECT_BF_DOF_IDX(II,I)
+                        IF (D_POS > 0) C%BND_F_BUF(D_POS) = C%BND_F_BUF(D_POS) + W_A * Q0 * PSI_D(II)
+                        DO JJ=1,N_NPF
+                           B_POS = C%DIRECT_BF_K_IDX(II,JJ,I)
                            IF (B_POS > 0) C%BND_K_BUF(B_POS) = C%BND_K_BUF(B_POS) + &
-                                          W_A * H_EFF * MF%QPT(Q_IDX)%PSI(II) * MF%QPT(Q_IDX)%PSI(JJ)
-                        ENDIF
+                                          W_A * H_EFF * PSI_D(II) * PSI_D(JJ)
+                        ENDDO
                      ENDDO
                   ENDDO
                ENDIF
             ENDDO
+         END BLOCK DIRECT_BC_BLK
+      ELSE
+         DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+            M => MESHES(NM)
+            MF => MESH_FEA_CFACE(NM)
+            DO I=1,MF%N_CFACE
+               IF (.NOT.MF%IS_COUPLED(I) .OR. MF%CLUSTER_IDX(I) /= IC) CYCLE
+               ICF = M%INTERNAL_CFACE_CELLS_LB + I
+               CFA => M%CFACE(ICF)
+               SF => SURFACE(CFA%SURF_INDEX)
+               B1 => M%BOUNDARY_PROP1(CFA%B1_INDEX)
+               IS_DIR = .FALSE.
+               T_DIR = TMPA
+               H_EFF = 0._EB
+               Q0 = 0._EB
+
+               IF (MF%IS_LINING(I)) THEN
+                  ONE_D => M%BOUNDARY_ONE_D(CFA%OD_INDEX)
+                  NWP = SUM(ONE_D%N_LAYER_CELLS(1:ONE_D%N_LAYERS))
+                  IF (NWP >= 1) THEN
+                     DX_NWP = MAX(1.E-8_EB, ONE_D%X(NWP) - ONE_D%X(NWP-1))
+                     K_NWP = MAX(1.E-6_EB, ONE_D%K_S(NWP))
+                     H_LIN = 2._EB * K_NWP / DX_NWP
+                     H_EFF = H_LIN
+                     Q0 = H_LIN * ONE_D%TMP(NWP)
+                  ENDIF
+               ELSEIF (SF%DIRICHLET_FRONT .OR. (SF%THERMAL_BC_INDEX == SPECIFIED_TEMPERATURE .AND. SF%TMP_FRONT > 0._EB)) THEN
+                  IS_DIR = .TRUE.
+                  IF (ABS(B1%T_IGN - T_BEGIN) <= SPACING(B1%T_IGN) .AND. SF%RAMP(TIME_TEMP)%INDEX >= 1) THEN
+                     TSI = T
+                  ELSE
+                     TSI = T - B1%T_IGN
+                  ENDIF
+                  T_DIR = TMPA + EVALUATE_RAMP(TSI,SF%RAMP(TIME_TEMP)%INDEX,TAU=SF%RAMP(TIME_TEMP)%TAU)*(SF%TMP_FRONT - TMPA)
+               ELSEIF (SF%ADIABATIC) THEN
+                  H_EFF = 0._EB
+                  Q0 = 0._EB
+               ELSEIF (SF%THERMAL_BC_INDEX == NET_FLUX_BC) THEN
+                  IF (ABS(B1%T_IGN - T_BEGIN) <= SPACING(B1%T_IGN) .AND. SF%RAMP(TIME_HEAT)%INDEX >= 1) THEN
+                     TSI = T
+                  ELSE
+                     TSI = T - B1%T_IGN
+                  ENDIF
+                  H_EFF = 0._EB
+                  Q0 = -EVALUATE_RAMP(TSI,SF%RAMP(TIME_HEAT)%INDEX,TAU=SF%RAMP(TIME_HEAT)%TAU)*SF%NET_HEAT_FLUX
+               ELSE
+                  ! Convective + linearized radiative Robin BC (B1%Q_RAD_IN already includes emissivity!)
+                  T_FC = MAX(TMPMIN, TMP_FC_ITER(I,NM))
+                  H_EFF = MAX(0._EB, B1%HEAT_TRANS_COEF)
+                  Q0 = H_EFF * B1%TMP_G + B1%Q_CONDENSE
+                  IF (LIQUID_DROPLETS .AND. N_LP_ARRAY_INDICES > 0 .AND. CFA%B2_INDEX > 0) THEN
+                     B2 => M%BOUNDARY_PROP2(CFA%B2_INDEX)
+                     Q0 = Q0 - SUM(B2%LP_CPUA(1:N_LP_ARRAY_INDICES))
+                  ENDIF
+                  IF (RADIATION .AND. B1%EMISSIVITY > TWENTY_EPSILON_EB) THEN
+                     H_EFF = H_EFF + 4._EB * B1%EMISSIVITY * SIGMA * T_FC**3
+                     Q0 = Q0 + B1%Q_RAD_IN + 3._EB * B1%EMISSIVITY * SIGMA * T_FC**4
+                  ENDIF
+               ENDIF
+
+               DO Q_IDX=MF%QPT_PTR(I),MF%QPT_PTR(I+1)-1
+                  N_NPF = MF%QPT(Q_IDX)%N_NPF
+                  W_A = MF%QPT(Q_IDX)%WEIGHT_AREA
+                  IF (IS_DIR) THEN
+                     DO II=1,N_NPF
+                        IF (ABS(MF%QPT(Q_IDX)%PSI(II)) <= 1.E-6_EB) CYCLE
+                        D_POS = MF%QPT(Q_IDX)%BND_DOF_IDX(II)
+                        IF (D_POS > 0) THEN
+                           C%BND_DIR_FLG(D_POS) = 1
+                           C%BND_DIR_VAL(D_POS) = T_DIR
+                        ENDIF
+                     ENDDO
+                  ELSE
+                     DO II=1,N_NPF
+                        D_POS = MF%QPT(Q_IDX)%BND_DOF_IDX(II)
+                        IF (D_POS > 0) C%BND_F_BUF(D_POS) = C%BND_F_BUF(D_POS) + W_A * Q0 * MF%QPT(Q_IDX)%PSI(II)
+                        DO JJ=1,N_NPF
+                           B_POS = MF%QPT(Q_IDX)%BND_K_IDX(II,JJ)
+                           IF (B_POS > 0) C%BND_K_BUF(B_POS) = C%BND_K_BUF(B_POS) + &
+                                          W_A * H_EFF * MF%QPT(Q_IDX)%PSI(II) * MF%QPT(Q_IDX)%PSI(JJ)
+                        ENDDO
+                     ENDDO
+                  ENDIF
+               ENDDO
+            ENDDO
          ENDDO
-      ENDDO
+      ENDIF
 
       ! Single compact MPI reduction per cluster for all cross-mesh CFACE Robin & Dirichlet data
       IF (C%N_BND_CSR > 0) &
@@ -4168,7 +4686,7 @@ CLUSTER_LOOP: DO IC=1,N_FEA_CLUSTERS
                C%VAL_A(P) = 1._EB
             ELSE
                IF (.NOT.C%IS_DIRICHLET(COL_J)) THEN
-                  POS_T = CSR_FIND(C,COL_J,ROW_I)
+                  POS_T = C%TRANSPOSE_CSR_POS(P)
                   IF (POS_T > 0) THEN
                      C%RHS(COL_J) = C%RHS(COL_J) - C%VAL_A(POS_T)*T_DIR
                      C%VAL_A(POS_T) = 0._EB
@@ -4194,7 +4712,7 @@ CLUSTER_LOOP: DO IC=1,N_FEA_CLUSTERS
          IF (PICARD_CONV) EXIT
       ENDIF
 
-      IF (PICARD_IT < N_PICARD .AND. ALLOCATED(TMP_FC_ITER)) THEN
+      IF (PICARD_IT < N_PICARD .AND. .NOT.C%USE_DIRECT_BNDFACE .AND. ALLOCATED(TMP_FC_ITER)) THEN
          DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             MF => MESH_FEA_CFACE(NM)
             DO I=1,MF%N_CFACE
@@ -4240,11 +4758,13 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       B1 => M%BOUNDARY_PROP1(CFA%B1_INDEX)
       C => FEA_CLUSTERS(MF%CLUSTER_IDX(I))
       SUM_T = 0._EB
+      SUM_T4 = 0._EB
       SUM_W = 0._EB
       DO Q_IDX=MF%QPT_PTR(I),MF%QPT_PTR(I+1)-1
          N_NPF = MF%QPT(Q_IDX)%N_NPF
          R_VAL = DOT_PRODUCT(MF%QPT(Q_IDX)%PSI(1:N_NPF), C%TMP(MF%QPT(Q_IDX)%NODE_GIDX(1:N_NPF)))
          SUM_T = SUM_T + MF%QPT(Q_IDX)%WEIGHT_AREA * R_VAL
+         SUM_T4 = SUM_T4 + MF%QPT(Q_IDX)%WEIGHT_AREA * MAX(TMPMIN, R_VAL)**4
          SUM_W = SUM_W + MF%QPT(Q_IDX)%WEIGHT_AREA
       ENDDO
       IF (SUM_W > TWENTY_EPSILON_EB) THEN
@@ -4271,7 +4791,13 @@ DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
             IF (RADIATION) B1%Q_RAD_OUT = B1%Q_RAD_IN
          ELSE
             B1%Q_CON_F = B1%HEAT_TRANS_COEF * (B1%TMP_G - B1%TMP_F)
-            IF (RADIATION) B1%Q_RAD_OUT = B1%EMISSIVITY * SIGMA * B1%TMP_F**4
+            IF (RADIATION) THEN
+               IF (C%USE_DIRECT_BNDFACE .AND. SUM_W > TWENTY_EPSILON_EB) THEN
+                  B1%Q_RAD_OUT = B1%EMISSIVITY * SIGMA * (SUM_T4 / SUM_W)
+               ELSE
+                  B1%Q_RAD_OUT = B1%EMISSIVITY * SIGMA * B1%TMP_F**4
+               ENDIF
+            ENDIF
          ENDIF
       ENDIF
    ENDDO
@@ -4386,7 +4912,15 @@ DO T=1,B%N_TETS
          M_IDX = B%MATL_COMP_INDEX(M_LOC)
          ML => MATERIAL(M_IDX)
          H_MAT = ML%H(ITMP) + FRAC*(ML%H(ITMP+1)-ML%H(ITMP))
-         H_TOT = H_TOT + W_N(A) * B%TET_VOL(T) * B%TET_RHO_COMP(M_LOC,T) * H_MAT
+         IF (B%FEA_ORDER == 2 .AND. B%IS_CURVED) THEN
+            IF (C%LUMPED_MASS) THEN
+               H_TOT = H_TOT + B%P2_MLUMP_CURV(A,T) * B%TET_RHO_COMP(M_LOC,T) * H_MAT
+            ELSE
+               H_TOT = H_TOT + B%P2_VOL_LOAD_CURV(A,T) * B%TET_RHO_COMP(M_LOC,T) * H_MAT
+            ENDIF
+         ELSE
+            H_TOT = H_TOT + W_N(A) * B%TET_VOL(T) * B%TET_RHO_COMP(M_LOC,T) * H_MAT
+         ENDIF
       ENDDO
    ENDDO
 ENDDO
@@ -4427,7 +4961,15 @@ ENDIF
 SUM_VT = 0._EB
 DO T=1,B%N_TETS
    DO A=1,NN_E
-      SUM_VT = SUM_VT + W_N(A) * B%TET_VOL(T) * C%TMP(OFF + B%TET_NODES(A,T))
+      IF (B%FEA_ORDER == 2 .AND. B%IS_CURVED) THEN
+         IF (C%LUMPED_MASS) THEN
+            SUM_VT = SUM_VT + B%P2_MLUMP_CURV(A,T) * C%TMP(OFF + B%TET_NODES(A,T))
+         ELSE
+            SUM_VT = SUM_VT + B%P2_VOL_LOAD_CURV(A,T) * C%TMP(OFF + B%TET_NODES(A,T))
+         ENDIF
+      ELSE
+         SUM_VT = SUM_VT + W_N(A) * B%TET_VOL(T) * C%TMP(OFF + B%TET_NODES(A,T))
+      ENDIF
    ENDDO
 ENDDO
 T_AVG_K = SUM_VT / MAX(TWENTY_EPSILON_EB, B%TOTAL_VOLUME)
@@ -4708,9 +5250,14 @@ INTEGER :: IERR
 
 IF (ALLOCATED(FEA_CLUSTERS)) THEN
    DO IC=1,SIZE(FEA_CLUSTERS)
-      CALL POLY_PCG_WS_FREE(FEA_CLUSTERS(IC)%POLY_WS)
-      IF (ALLOCATED(FEA_CLUSTERS(IC)%POLY_DINV_SQRT)) DEALLOCATE(FEA_CLUSTERS(IC)%POLY_DINV_SQRT)
+      IF (ALLOCATED(FEA_CLUSTERS(IC)%PCG_DINV)) DEALLOCATE(FEA_CLUSTERS(IC)%PCG_DINV)
+      IF (ALLOCATED(FEA_CLUSTERS(IC)%PCG_R))    DEALLOCATE(FEA_CLUSTERS(IC)%PCG_R)
+      IF (ALLOCATED(FEA_CLUSTERS(IC)%PCG_Z))    DEALLOCATE(FEA_CLUSTERS(IC)%PCG_Z)
+      IF (ALLOCATED(FEA_CLUSTERS(IC)%PCG_P))    DEALLOCATE(FEA_CLUSTERS(IC)%PCG_P)
+      IF (ALLOCATED(FEA_CLUSTERS(IC)%PCG_AP))   DEALLOCATE(FEA_CLUSTERS(IC)%PCG_AP)
 #ifdef WITH_HYPRE
+      IF (ALLOCATED(FEA_CLUSTERS(IC)%HYPRE_DIAG_REF)) DEALLOCATE(FEA_CLUSTERS(IC)%HYPRE_DIAG_REF)
+      FEA_CLUSTERS(IC)%HYPRE_AMG_VALID = .FALSE.
       IF (FEA_CLUSTERS(IC)%HYPRE_READY) THEN
          IF (FEA_CLUSTERS(IC)%HYPRE_SOLVER /= 0_8) THEN
             CALL HYPRE_PARCSRPCGDESTROY(FEA_CLUSTERS(IC)%HYPRE_SOLVER,IERR)

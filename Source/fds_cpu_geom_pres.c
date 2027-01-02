@@ -1274,6 +1274,11 @@ typedef struct {
     double *fft_grid64;       /* [L * M * N] */
     double *fft_r1_64;        /* [n] post-presmooth residual */
 
+    /* Multi-mesh-per-rank block FFT-Schwarz (used when n_fft_blocks > 0) */
+    int     n_fft_blocks;
+    struct CpuFftBlock *fft_blocks;
+    int    *fft_row_to_blk;   /* [n] block ID in [0..n_fft_blocks-1] or -1 */
+
     /* Cut-cell & neighbor Schwarz patch */
     int  n_patch;
     int *patch_rows;          /* [n_patch] sorted row indices */
@@ -1361,6 +1366,72 @@ static void print_slot_stats(const CpuGeomSlot *s) {
             (s->solve_sec * 1e3) / (double)s->solve_calls, s->max_rel_res);
 }
 
+typedef struct CpuFftBlock {
+    int fft_slot, nm;
+    int L, M, N;
+    int lbc, mbc, nbc;
+    int pinned_neumann, has_split_cells;
+    double save[15];
+    double *h;
+    double *grid64;
+    int n_rows;
+    int *rows;
+    int *row_to_cell;
+    double *inv_vol;
+} CpuFftBlock;
+
+typedef struct StagedMultiMesh {
+    int n_blocks;
+    int *nm, *ibar, *jbar, *kbar;
+    double *dxi, *dyi, *dzi;
+    int *lbc, *mbc, *nbc;
+    int *hx_off, *hy_off, *hz_off;
+    int h_len;
+    double *h_buf;
+    int n_loc;
+    int *row_nm_ijk;
+} StagedMultiMesh;
+
+static StagedMultiMesh **g_staged_mm = NULL;
+static int g_staged_mm_cap = 0;
+
+static void free_staged_mm(StagedMultiMesh *mm) {
+    if (!mm) return;
+    free(mm->nm); free(mm->ibar); free(mm->jbar); free(mm->kbar);
+    free(mm->dxi); free(mm->dyi); free(mm->dzi);
+    free(mm->lbc); free(mm->mbc); free(mm->nbc);
+    free(mm->hx_off); free(mm->hy_off); free(mm->hz_off);
+    free(mm->h_buf); free(mm->row_nm_ijk);
+    free(mm);
+}
+
+static StagedMultiMesh *take_staged_mm(int slot_id) {
+    StagedMultiMesh *mm = NULL;
+    geom_lock();
+    if (slot_id >= 0 && slot_id < g_staged_mm_cap && g_staged_mm[slot_id]) {
+        mm = g_staged_mm[slot_id];
+        g_staged_mm[slot_id] = NULL;
+    }
+    geom_unlock();
+    return mm;
+}
+
+static void free_fft_blocks(CpuGeomSlot *s) {
+    if (!s || !s->fft_blocks) return;
+    for (int b = 0; b < s->n_fft_blocks; ++b) {
+        free(s->fft_blocks[b].h);
+        free(s->fft_blocks[b].grid64);
+        free(s->fft_blocks[b].rows);
+        free(s->fft_blocks[b].row_to_cell);
+        free(s->fft_blocks[b].inv_vol);
+    }
+    free(s->fft_blocks);
+    s->fft_blocks = NULL;
+    s->n_fft_blocks = 0;
+    free(s->fft_row_to_blk);
+    s->fft_row_to_blk = NULL;
+}
+
 static void free_cpu_geom_slot(CpuGeomSlot *s) {
     if (!s) return;
     print_slot_stats(s);
@@ -1380,6 +1451,7 @@ static void free_cpu_geom_slot(CpuGeomSlot *s) {
     free(s->fft_inv_vol);
     free(s->fft_grid64);
     free(s->fft_r1_64);
+    free_fft_blocks(s);
     free(s->patch_rows);
     free(s->touch_rows);
     free(s->pblk_bounds);
@@ -2038,6 +2110,466 @@ static int setup_fft_schwarz(
     return 1;
 }
 
+int fds_cpu_geom_stage_multimesh_meta(
+    int slot_id, int n_blocks,
+    const int *nm_arr, const int *ibar_arr, const int *jbar_arr, const int *kbar_arr,
+    const double *dxi_arr, const double *dyi_arr, const double *dzi_arr,
+    const int *lbc_arr, const int *mbc_arr, const int *nbc_arr,
+    const int *hx_off, const int *hy_off, const int *hz_off,
+    int h_len, const double *h_buf,
+    int n_loc, const int *row_nm_ijk)
+{
+    if (slot_id < 0 || n_blocks <= 0 || n_loc <= 0 || !nm_arr || !row_nm_ijk) return 0;
+    StagedMultiMesh *mm = (StagedMultiMesh *)calloc(1, sizeof(StagedMultiMesh));
+    if (!mm) return 0;
+    mm->n_blocks = n_blocks;
+    mm->h_len = (h_len > 0) ? h_len : 1;
+    mm->n_loc = n_loc;
+    mm->nm   = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->ibar = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->jbar = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->kbar = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->dxi  = (double *)malloc((size_t)n_blocks * sizeof(double));
+    mm->dyi  = (double *)malloc((size_t)n_blocks * sizeof(double));
+    mm->dzi  = (double *)malloc((size_t)n_blocks * sizeof(double));
+    mm->lbc  = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->mbc  = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->nbc  = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->hx_off = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->hy_off = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->hz_off = (int *)malloc((size_t)n_blocks * sizeof(int));
+    mm->h_buf  = (double *)malloc((size_t)mm->h_len * sizeof(double));
+    mm->row_nm_ijk = (int *)malloc((size_t)4 * (size_t)n_loc * sizeof(int));
+    if (!mm->nm || !mm->ibar || !mm->jbar || !mm->kbar ||
+        !mm->dxi || !mm->dyi || !mm->dzi || !mm->lbc || !mm->mbc || !mm->nbc ||
+        !mm->hx_off || !mm->hy_off || !mm->hz_off || !mm->h_buf || !mm->row_nm_ijk) {
+        free_staged_mm(mm);
+        return 0;
+    }
+    memcpy(mm->nm, nm_arr, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->ibar, ibar_arr, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->jbar, jbar_arr, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->kbar, kbar_arr, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->dxi, dxi_arr, (size_t)n_blocks * sizeof(double));
+    memcpy(mm->dyi, dyi_arr, (size_t)n_blocks * sizeof(double));
+    memcpy(mm->dzi, dzi_arr, (size_t)n_blocks * sizeof(double));
+    memcpy(mm->lbc, lbc_arr, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->mbc, mbc_arr, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->nbc, nbc_arr, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->hx_off, hx_off, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->hy_off, hy_off, (size_t)n_blocks * sizeof(int));
+    memcpy(mm->hz_off, hz_off, (size_t)n_blocks * sizeof(int));
+    if (h_buf && h_len > 0) memcpy(mm->h_buf, h_buf, (size_t)h_len * sizeof(double));
+    else mm->h_buf[0] = 1.0;
+    memcpy(mm->row_nm_ijk, row_nm_ijk, (size_t)4 * (size_t)n_loc * sizeof(int));
+
+    geom_lock();
+    if (slot_id >= g_staged_mm_cap) {
+        int nc = slot_id + 32;
+        StagedMultiMesh **arr = (StagedMultiMesh **)calloc((size_t)nc, sizeof(StagedMultiMesh *));
+        if (!arr) {
+            geom_unlock();
+            free_staged_mm(mm);
+            return 0;
+        }
+        if (g_staged_mm) {
+            memcpy(arr, g_staged_mm, (size_t)g_staged_mm_cap * sizeof(StagedMultiMesh *));
+            free(g_staged_mm);
+        }
+        g_staged_mm = arr;
+        g_staged_mm_cap = nc;
+    }
+    if (g_staged_mm[slot_id]) free_staged_mm(g_staged_mm[slot_id]);
+    g_staged_mm[slot_id] = mm;
+    geom_unlock();
+    return 1;
+}
+
+static int flip_bc_lo_to_neumann(int bc);
+static int flip_bc_hi_to_neumann(int bc);
+
+static int build_multimesh_fft_schwarz_cpu(
+    CpuGeomSlot *s, const HostCSR *A0, const StagedMultiMesh *mm, int *out_any_floating)
+{
+    if (fds_fft_backend_kind() == 0 || !mm || mm->n_blocks <= 0 || mm->n_loc != s->n) return 0;
+    const int n = s->n;
+    const int nb_mesh = mm->n_blocks;
+
+    int *row_to_blk = (int *)malloc((size_t)n * sizeof(int));
+    int *blk_cnt = (int *)calloc((size_t)nb_mesh, sizeof(int));
+    int *blk_cur = (int *)calloc((size_t)nb_mesh, sizeof(int));
+    CpuFftBlock *blocks = (CpuFftBlock *)calloc((size_t)nb_mesh, sizeof(CpuFftBlock));
+    uint8_t *is_pert = (uint8_t *)calloc((size_t)n, 1);
+    uint8_t *in_patch = (uint8_t *)calloc((size_t)n, 1);
+    uint8_t *next_patch = (uint8_t *)calloc((size_t)n, 1);
+    if (!row_to_blk || !blk_cnt || !blk_cur || !blocks || !is_pert || !in_patch || !next_patch) {
+        free(row_to_blk); free(blk_cnt); free(blk_cur); free(blocks);
+        free(is_pert); free(in_patch); free(next_patch);
+        return 0;
+    }
+    for (int r = 0; r < n; ++r) {
+        int nm_r = mm->row_nm_ijk[4 * r + 3];
+        int found = -1;
+        for (int b = 0; b < nb_mesh; ++b) {
+            if (mm->nm[b] == nm_r) { found = b; break; }
+        }
+        row_to_blk[r] = found;
+        if (found >= 0) blk_cnt[found]++;
+        else is_pert[r] = 1;
+    }
+    for (int b = 0; b < nb_mesh; ++b) {
+        blocks[b].nm = mm->nm[b];
+        blocks[b].fft_slot = mm->nm[b];
+        blocks[b].n_rows = blk_cnt[b];
+        if (blk_cnt[b] <= 0) continue;
+        blocks[b].rows = (int *)malloc((size_t)blk_cnt[b] * sizeof(int));
+        blocks[b].row_to_cell = (int *)malloc((size_t)blk_cnt[b] * sizeof(int));
+        blocks[b].inv_vol = (double *)malloc((size_t)blk_cnt[b] * sizeof(double));
+        if (!blocks[b].rows || !blocks[b].row_to_cell || !blocks[b].inv_vol) goto fail_mm;
+    }
+    for (int r = 0; r < n; ++r) {
+        int b = row_to_blk[r];
+        if (b >= 0) blocks[b].rows[blk_cur[b]++] = r;
+    }
+
+    int any_float = 0;
+    for (int b = 0; b < nb_mesh; ++b) {
+        CpuFftBlock *blk = &blocks[b];
+        if (blk->n_rows <= 0) continue;
+        int ibar = mm->ibar[b], jbar = mm->jbar[b], kbar = mm->kbar[b];
+        int lbc = mm->lbc[b], mbc = mm->mbc[b], nbc = mm->nbc[b];
+        double dxi = mm->dxi[b], dyi = mm->dyi[b], dzi = mm->dzi[b];
+        if (ibar < 3 || jbar < 3 || kbar < 3) goto fail_mm;
+        if (lbc < 0 || lbc > 4 || mbc < 0 || mbc > 4 || nbc < 0 || nbc > 4) goto fail_mm;
+        if (dxi <= 0.0 || dyi <= 0.0 || dzi <= 0.0) goto fail_mm;
+
+        const double *hx_in = (mm->hx_off[b] >= 0 && mm->hx_off[b] + ibar + 2 <= mm->h_len)
+                              ? (mm->h_buf + mm->hx_off[b]) : NULL;
+        const double *hy_in = (mm->hy_off[b] >= 0 && mm->hy_off[b] + jbar + 2 <= mm->h_len)
+                              ? (mm->h_buf + mm->hy_off[b]) : NULL;
+        const double *hz_in = (mm->hz_off[b] >= 0 && mm->hz_off[b] + kbar + 2 <= mm->h_len)
+                              ? (mm->h_buf + mm->hz_off[b]) : NULL;
+
+        /* Flip inter-mesh faces (either off-rank A_offd OR same-rank cross-block A_diag) to Neumann */
+        int lbc_use = lbc, mbc_use = mbc, nbc_use = nbc;
+        if (g_dist_neum) {
+            int f_ext[6] = { 0, 0, 0, 0, 0, 0 };
+            int f_tot[6] = { 0, 0, 0, 0, 0, 0 };
+            for (int q = 0; q < blk->n_rows; ++q) {
+                int r = blk->rows[q];
+                int ix = mm->row_nm_ijk[4 * r + 0];
+                int iy = mm->row_nm_ijk[4 * r + 1];
+                int iz = mm->row_nm_ijk[4 * r + 2];
+                int nbf = (ix == 1) + (ix == ibar) + (iy == 1) + (iy == jbar) + (iz == 1) + (iz == kbar);
+                if (nbf != 1) continue;
+                int f = (ix == 1) ? 0 : ((ix == ibar) ? 1 : ((iy == 1) ? 2 : ((iy == jbar) ? 3 : ((iz == 1) ? 4 : 5))));
+                f_tot[f]++;
+                int has_ext = (s->is_dist && s->offd_rp && s->offd_rp[r + 1] > s->offd_rp[r]) ? 1 : 0;
+                if (!has_ext) {
+                    for (int k = A0->row_ptr[r]; k < A0->row_ptr[r + 1]; ++k) {
+                        int c = A0->col_idx[k];
+                        if (row_to_blk[c] != b) { has_ext = 1; break; }
+                    }
+                }
+                if (has_ext) f_ext[f]++;
+            }
+            if (f_tot[0] > 0 && 2 * f_ext[0] >= f_tot[0]) lbc_use = flip_bc_lo_to_neumann(lbc_use);
+            if (f_tot[1] > 0 && 2 * f_ext[1] >= f_tot[1]) lbc_use = flip_bc_hi_to_neumann(lbc_use);
+            if (f_tot[2] > 0 && 2 * f_ext[2] >= f_tot[2]) mbc_use = flip_bc_lo_to_neumann(mbc_use);
+            if (f_tot[3] > 0 && 2 * f_ext[3] >= f_tot[3]) mbc_use = flip_bc_hi_to_neumann(mbc_use);
+            if (f_tot[4] > 0 && 2 * f_ext[4] >= f_tot[4]) nbc_use = flip_bc_lo_to_neumann(nbc_use);
+            if (f_tot[5] > 0 && 2 * f_ext[5] >= f_tot[5]) nbc_use = flip_bc_hi_to_neumann(nbc_use);
+        }
+
+        int sx = 0, sy = 0, sz = 0;
+        if (hx_in) for (int i = 1; i <= ibar; ++i) if (fabs(hx_in[i] - 1.0) > 1.0e-6) { sx = 1; break; }
+        if (hy_in) for (int j = 1; j <= jbar; ++j) if (fabs(hy_in[j] - 1.0) > 1.0e-6) { sy = 1; break; }
+        if (hz_in) for (int k = 1; k <= kbar; ++k) if (fabs(hz_in[k] - 1.0) > 1.0e-6) { sz = 1; break; }
+        if (sx + sy + sz > 1) goto fail_mm;
+
+        int perm = sy ? 1 : (sz ? 2 : 0);
+        int L, M, N, flbc, fmbc, fnbc;
+        double fdx, fdy, fdz;
+        const double *h_src = NULL;
+        if (perm == 0) {
+            L = ibar; M = jbar; N = kbar; fdx = dxi; fdy = dyi; fdz = dzi;
+            flbc = lbc_use; fmbc = mbc_use; fnbc = nbc_use; h_src = hx_in;
+        } else if (perm == 1) {
+            L = jbar; M = ibar; N = kbar; fdx = dyi; fdy = dxi; fdz = dzi;
+            flbc = mbc_use; fmbc = lbc_use; fnbc = nbc_use; h_src = hy_in;
+        } else {
+            L = kbar; M = jbar; N = ibar; fdx = dzi; fdy = dyi; fdz = dxi;
+            flbc = nbc_use; fmbc = mbc_use; fnbc = lbc_use; h_src = hz_in;
+        }
+        size_t lmn = (size_t)L * (size_t)M * (size_t)N;
+        if (lmn == 0 || lmn > (size_t)INT_MAX) goto fail_mm;
+
+        int *cell_owner = (int *)malloc(lmn * sizeof(int));
+        if (!cell_owner) goto fail_mm;
+        for (size_t c = 0; c < lmn; ++c) cell_owner[c] = -1;
+
+        int valid_rows = 0, has_split = 0, gauge_in_blk = 0;
+        for (int q = 0; q < blk->n_rows; ++q) {
+            int r = blk->rows[q];
+            if (r == s->gauge_row) gauge_in_blk = 1;
+            int ix = mm->row_nm_ijk[4 * r + 0];
+            int iy = mm->row_nm_ijk[4 * r + 1];
+            int iz = mm->row_nm_ijk[4 * r + 2];
+            if (ix >= 1 && ix <= ibar && iy >= 1 && iy <= jbar && iz >= 1 && iz <= kbar) {
+                int cidx;
+                if (perm == 0)      cidx = (ix - 1) + (iy - 1) * L + (iz - 1) * L * M;
+                else if (perm == 1) cidx = (iy - 1) + (ix - 1) * L + (iz - 1) * L * M;
+                else                cidx = (iz - 1) + (iy - 1) * L + (ix - 1) * L * M;
+                blk->row_to_cell[q] = cidx;
+                double dx_r = dxi * (hx_in ? hx_in[ix] : 1.0);
+                double dy_r = dyi * (hy_in ? hy_in[iy] : 1.0);
+                double dz_r = dzi * (hz_in ? hz_in[iz] : 1.0);
+                blk->inv_vol[q] = 1.0 / (dx_r * dy_r * dz_r);
+                if (cell_owner[cidx] == -1) cell_owner[cidx] = r;
+                else { cell_owner[cidx] = -2; has_split = 1; }
+                valid_rows++;
+            } else {
+                blk->row_to_cell[q] = -1;
+                blk->inv_vol[q] = 0.0;
+            }
+        }
+        if ((double)valid_rows < 0.15 * (double)lmn) {
+            free(cell_owner);
+            goto fail_mm;
+        }
+
+        memset(blk->save, 0, sizeof(blk->save));
+        blk->save[1 + 3]  = 0.0;
+        blk->save[2 + 3]  = fdx;
+        blk->save[3 + 3]  = (double)L;
+        blk->save[4 + 3]  = (double)(flbc + 1);
+        blk->save[5 + 3]  = fdy;
+        blk->save[6 + 3]  = (double)M;
+        blk->save[7 + 3]  = (double)(fmbc + 1);
+        blk->save[8 + 3]  = fdz;
+        blk->save[9 + 3]  = (double)N;
+        blk->save[10 + 3] = (double)(fnbc + 1);
+        blk->save[11 + 3] = 0.0;
+
+        blk->h = (double *)malloc((size_t)(L + 2) * sizeof(double));
+        blk->grid64 = (double *)calloc(lmn, sizeof(double));
+        if (!blk->h || !blk->grid64) { free(cell_owner); goto fail_mm; }
+        if (h_src) memcpy(blk->h, h_src, (size_t)(L + 2) * sizeof(double));
+        else for (int i = 0; i < L + 2; ++i) blk->h[i] = 1.0;
+
+        double dummy_pertrb = 0.0;
+        if (!fds_fft_h3czss(blk->fft_slot, NULL, NULL, NULL, NULL, NULL, NULL,
+                            L, M, blk->grid64, &dummy_pertrb, blk->save, blk->h)) {
+            free(cell_owner);
+            goto fail_mm;
+        }
+
+        blk->L = L; blk->M = M; blk->N = N;
+        blk->lbc = flbc; blk->mbc = fmbc; blk->nbc = fnbc;
+        blk->has_split_cells = has_split;
+        blk->pinned_neumann = (gauge_in_blk &&
+                               (flbc == 0 || flbc == 3) &&
+                               (fmbc == 0 || fmbc == 3) &&
+                               (fnbc == 0 || fnbc == 3)) ? 1 : 0;
+        if ((flbc == 0 || flbc == 3) && (fmbc == 0 || fmbc == 3) && (fnbc == 0 || fnbc == 3) && !gauge_in_blk) {
+            any_float = 1;
+        }
+
+        /* Mark perturbed rows (cut-cells, obstacles, inter-mesh faces, BC mismatches) */
+        const int face_dx[6] = {-1, 1, 0, 0, 0, 0};
+        const int face_dy[6] = {0, 0, -1, 1, 0, 0};
+        const int face_dz[6] = {0, 0, 0, 0, -1, 1};
+        for (int q = 0; q < blk->n_rows; ++q) {
+            int r = blk->rows[q];
+            int cidx = blk->row_to_cell[q];
+            if (r == s->gauge_row || cidx < 0 || cell_owner[cidx] != r) {
+                is_pert[r] = 1;
+                continue;
+            }
+            if (s->is_dist && s->offd_rp && s->offd_rp[r + 1] > s->offd_rp[r]) {
+                is_pert[r] = 1;
+                continue;
+            }
+            int ix = mm->row_nm_ijk[4 * r + 0];
+            int iy = mm->row_nm_ijk[4 * r + 1];
+            int iz = mm->row_nm_ijk[4 * r + 2];
+            double dx_i  = dxi * (hx_in ? hx_in[ix]     : 1.0);
+            double dx_im = dxi * (hx_in ? hx_in[ix - 1] : 1.0);
+            double dx_ip = dxi * (hx_in ? hx_in[ix + 1] : 1.0);
+            double dy_j  = dyi * (hy_in ? hy_in[iy]     : 1.0);
+            double dy_jm = dyi * (hy_in ? hy_in[iy - 1] : 1.0);
+            double dy_jp = dyi * (hy_in ? hy_in[iy + 1] : 1.0);
+            double dz_k  = dzi * (hz_in ? hz_in[iz]     : 1.0);
+            double dz_km = dzi * (hz_in ? hz_in[iz - 1] : 1.0);
+            double dz_kp = dzi * (hz_in ? hz_in[iz + 1] : 1.0);
+            const double face_B[6] = {
+                (dy_j * dz_k) / (0.5 * (dx_i + dx_im)),
+                (dy_j * dz_k) / (0.5 * (dx_i + dx_ip)),
+                (dx_i * dz_k) / (0.5 * (dy_j + dy_jm)),
+                (dx_i * dz_k) / (0.5 * (dy_j + dy_jp)),
+                (dx_i * dy_j) / (0.5 * (dz_k + dz_km)),
+                (dx_i * dy_j) / (0.5 * (dz_k + dz_kp))
+            };
+            int exp_nbr[6], n_exp = 0, match = 1;
+            double exp_val[6], exp_diag = 0.0;
+            for (int f = 0; f < 6; ++f) {
+                int nx_i = ix + face_dx[f], ny_i = iy + face_dy[f], nz_i = iz + face_dz[f];
+                int on_lo = (f == 0 && ix == 1) || (f == 2 && iy == 1) || (f == 4 && iz == 1);
+                int on_hi = (f == 1 && ix == ibar) || (f == 3 && iy == jbar) || (f == 5 && iz == kbar);
+                int axis_bc = (f < 2) ? lbc_use : ((f < 4) ? mbc_use : nbc_use);
+                if (on_lo || on_hi) {
+                    if (bc_is_periodic(axis_bc)) {
+                        if (nx_i < 1) nx_i = ibar; else if (nx_i > ibar) nx_i = 1;
+                        if (ny_i < 1) ny_i = jbar; else if (ny_i > jbar) ny_i = 1;
+                        if (nz_i < 1) nz_i = kbar; else if (nz_i > kbar) nz_i = 1;
+                    } else {
+                        if ((on_lo && bc_low_is_dirichlet(axis_bc)) ||
+                            (on_hi && bc_high_is_dirichlet(axis_bc))) exp_diag += 2.0 * face_B[f];
+                        continue;
+                    }
+                }
+                int ncidx;
+                if (perm == 0)      ncidx = (nx_i - 1) + (ny_i - 1) * L + (nz_i - 1) * L * M;
+                else if (perm == 1) ncidx = (ny_i - 1) + (nx_i - 1) * L + (nz_i - 1) * L * M;
+                else                ncidx = (nz_i - 1) + (ny_i - 1) * L + (nx_i - 1) * L * M;
+                int nr = cell_owner[ncidx];
+                if (nr < 0) { match = 0; break; }
+                exp_diag += face_B[f];
+                int merged = 0;
+                for (int e = 0; e < n_exp; ++e) {
+                    if (exp_nbr[e] == nr) { exp_val[e] -= face_B[f]; merged = 1; break; }
+                }
+                if (!merged) { exp_nbr[n_exp] = nr; exp_val[n_exp] = -face_B[f]; n_exp++; }
+            }
+            if (match) {
+                if (A0->row_ptr[r + 1] - A0->row_ptr[r] != n_exp + 1) {
+                    match = 0;
+                } else {
+                    double d_tol = 1.0e-4 * (fabs(exp_diag) + 1.0e-30);
+                    for (int k = A0->row_ptr[r]; k < A0->row_ptr[r + 1]; ++k) {
+                        int c = A0->col_idx[k];
+                        double v = A0->val[k];
+                        if (c == r) {
+                            if (fabs(v - exp_diag) > d_tol) { match = 0; break; }
+                        } else {
+                            int found = 0;
+                            for (int e = 0; e < n_exp; ++e) {
+                                if (exp_nbr[e] == c) {
+                                    if (fabs(v - exp_val[e]) <= 1.0e-4 * (fabs(exp_val[e]) + 1.0e-30)) found = 1;
+                                    break;
+                                }
+                            }
+                            if (!found) { match = 0; break; }
+                        }
+                    }
+                }
+            }
+            if (!match) is_pert[r] = 1;
+        }
+        free(cell_owner);
+    }
+
+    /* Expand union Schwarz patch by g_fft_rings rings in CSR graph */
+    memcpy(in_patch, is_pert, (size_t)n);
+    for (int ring = 0; ring < g_fft_rings; ++ring) {
+        memcpy(next_patch, in_patch, (size_t)n);
+        for (int i = 0; i < n; ++i) {
+            if (!in_patch[i]) continue;
+            for (int k = A0->row_ptr[i]; k < A0->row_ptr[i + 1]; ++k) next_patch[A0->col_idx[k]] = 1;
+        }
+        memcpy(in_patch, next_patch, (size_t)n);
+    }
+    int n_patch = 0;
+    for (int i = 0; i < n; ++i) if (in_patch[i]) n_patch++;
+
+    memcpy(next_patch, in_patch, (size_t)n);
+    for (int i = 0; i < n; ++i) {
+        if (!in_patch[i]) continue;
+        for (int k = A0->row_ptr[i]; k < A0->row_ptr[i + 1]; ++k) next_patch[A0->col_idx[k]] = 1;
+    }
+    int n_touch = 0;
+    for (int i = 0; i < n; ++i) if (next_patch[i]) n_touch++;
+
+    int *patch_rows = (int *)malloc((size_t)(n_patch > 0 ? n_patch : 1) * sizeof(int));
+    int *touch_rows = (int *)malloc((size_t)(n_touch > 0 ? n_touch : 1) * sizeof(int));
+    int *row_to_pblk = (int *)malloc((size_t)n * sizeof(int));
+    double *fft_r1 = (double *)calloc((size_t)n, sizeof(double));
+    if (!patch_rows || !touch_rows || !row_to_pblk || !fft_r1) {
+        free(patch_rows); free(touch_rows); free(row_to_pblk); free(fft_r1);
+        goto fail_mm;
+    }
+    int pp = 0, tp = 0;
+    for (int i = 0; i < n; ++i) {
+        row_to_pblk[i] = -1;
+        if (in_patch[i]) patch_rows[pp++] = i;
+        if (next_patch[i]) touch_rows[tp++] = i;
+    }
+
+    int max_t = 1;
+#ifdef _OPENMP
+    max_t = omp_get_max_threads();
+#endif
+    int npb = 1;
+    if (n_patch >= OMP_MIN_N_SMOOTH && max_t > 1) {
+        npb = max_t;
+        if (n_patch / npb < 2048) npb = n_patch / 2048;
+        if (npb < 1) npb = 1;
+    }
+    int *pblk_bounds = (int *)malloc((size_t)(npb + 1) * sizeof(int));
+    double *patch_dinv_l1 = (double *)malloc((size_t)(n_patch > 0 ? n_patch : 1) * sizeof(double));
+    double *patch_res = (double *)calloc((size_t)(n_patch > 0 ? n_patch : 1), sizeof(double));
+    double *patch_dz  = (double *)calloc((size_t)n, sizeof(double));
+    if (!pblk_bounds || !patch_dinv_l1 || !patch_res || !patch_dz) {
+        free(patch_rows); free(touch_rows); free(row_to_pblk); free(fft_r1);
+        free(pblk_bounds); free(patch_dinv_l1); free(patch_res); free(patch_dz);
+        goto fail_mm;
+    }
+    for (int t = 0; t <= npb; ++t) pblk_bounds[t] = (int)(((int64_t)t * (int64_t)n_patch) / (int64_t)npb);
+    for (int t = 0; t < npb; ++t)
+        for (int p = pblk_bounds[t]; p < pblk_bounds[t + 1]; ++p) row_to_pblk[patch_rows[p]] = t;
+    for (int t = 0; t < npb; ++t) {
+        for (int p = pblk_bounds[t]; p < pblk_bounds[t + 1]; ++p) {
+            int i = patch_rows[p];
+            double d_ii = s->val64[s->diag_pos64[i]], l1_off = 0.0;
+            if (npb > 1) {
+                for (int k = s->rp64[i]; k < s->rp64[i + 1]; ++k) {
+                    int j = s->ci64[k];
+                    if (j != i && row_to_pblk[j] >= 0 && row_to_pblk[j] != t) l1_off += fabs(s->val64[k]);
+                }
+            }
+            patch_dinv_l1[p] = 1.0 / (d_ii + l1_off);
+        }
+    }
+
+    free(blk_cnt); free(blk_cur); free(is_pert); free(in_patch); free(next_patch);
+    s->has_fft_pc = 1;
+    s->n_fft_blocks = nb_mesh;
+    s->fft_blocks = blocks;
+    s->fft_row_to_blk = row_to_blk;
+    s->fft_r1_64 = fft_r1;
+    s->n_patch = n_patch;
+    s->patch_rows = patch_rows;
+    s->n_touch = n_touch;
+    s->touch_rows = touch_rows;
+    s->n_pblocks = npb;
+    s->pblk_bounds = pblk_bounds;
+    s->row_to_pblk = row_to_pblk;
+    s->patch_dinv_l1 = patch_dinv_l1;
+    s->patch_res = patch_res;
+    s->patch_dz = patch_dz;
+    if (out_any_floating) *out_any_floating = any_float;
+    return 1;
+
+fail_mm:
+    for (int b = 0; b < nb_mesh; ++b) {
+        free(blocks[b].h); free(blocks[b].grid64);
+        free(blocks[b].rows); free(blocks[b].row_to_cell); free(blocks[b].inv_vol);
+    }
+    free(blocks); free(row_to_blk); free(blk_cnt); free(blk_cur);
+    free(is_pert); free(in_patch); free(next_patch);
+    return 0;
+}
+
 /* ============================================================================
  * Public Setup Entry Point
  * ============================================================================ */
@@ -2207,11 +2739,20 @@ int fds_cpu_geom_pres_setup(
     A0_view.row_ptr = s->rp64; A0_view.col_idx = s->ci64; A0_view.val = s->val64;
 
     int built = 0;
+    StagedMultiMesh *mm_staged = take_staged_mm(slot_id);
     if (req_mode == CPU_GEOM_SOLVER_POLY_PCG) {
         s->active_mode = CPU_GEOM_SOLVER_POLY_PCG;
         built = 1;
     } else if (req_mode == CPU_GEOM_SOLVER_FFT_PCG) {
-        if (setup_fft_schwarz(s, &A0_view, fft_slot, ibar, jbar, kbar,
+        int mm_float = 0;
+        if (mm_staged) {
+            if (build_multimesh_fft_schwarz_cpu(s, &A0_view, mm_staged, &mm_float)) {
+                s->active_mode = CPU_GEOM_SOLVER_FFT_PCG;
+                built = 1;
+            } else {
+                s->fft_fell_back = 1;
+            }
+        } else if (setup_fft_schwarz(s, &A0_view, fft_slot, ibar, jbar, kbar,
                               dxi, dyi, dzi, lbc, mbc, nbc,
                               hx_in, hy_in, hz_in, row_ijk_in)) {
             s->active_mode = CPU_GEOM_SOLVER_FFT_PCG;
@@ -2220,6 +2761,7 @@ int fds_cpu_geom_pres_setup(
             s->fft_fell_back = 1;
         }
     }
+    free_staged_mm(mm_staged);
 
     if (!built) {
         if (!build_amg_hierarchy(s, &A0_view, s->diag_pos64, avg_diag)) {
@@ -2840,7 +3382,6 @@ static void fft_patch_sgs_post(CpuGeomSlot *s, const double *r64, double *z64) {
 
 static void apply_fft_schwarz_cpu(CpuGeomSlot *s, const double *r64, double *z64) {
     const int n = s->n;
-    const size_t lmn = (size_t)s->fft_L * (size_t)s->fft_M * (size_t)s->fft_N;
 
     /* Step 1: Pre-smooth on cut-cell & 1-ring neighbor patch (from z = 0) */
     if (n >= OMP_MIN_N_VEC) {
@@ -2880,7 +3421,89 @@ static void apply_fft_schwarz_cpu(CpuGeomSlot *s, const double *r64, double *z64
         }
     }
 
-    /* Step 2: Exact FP64 Cartesian bulk solve via fds_fft_backend.c (fds_fft_h3czss) */
+    /* Step 2: Exact FP64 Cartesian bulk solve(s) via fds_fft_backend.c (fds_fft_h3czss) */
+    if (s->n_fft_blocks > 0 && s->fft_blocks) {
+        for (int b = 0; b < s->n_fft_blocks; ++b) {
+            CpuFftBlock *blk = &s->fft_blocks[b];
+            if (blk->n_rows <= 0) continue;
+            size_t lmn_b = (size_t)blk->L * (size_t)blk->M * (size_t)blk->N;
+            double *grid = blk->grid64;
+            if (lmn_b >= (size_t)OMP_MIN_N_VEC) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                for (size_t c = 0; c < lmn_b; ++c) grid[c] = 0.0;
+            } else {
+                memset(grid, 0, lmn_b * sizeof(double));
+            }
+            const int nr = blk->n_rows;
+            const int *rows = blk->rows;
+            const int *r2c = blk->row_to_cell;
+            const double *ivol = blk->inv_vol;
+            if (blk->pinned_neumann) {
+                const int g = s->gauge_row;
+                int g_q = -1;
+                double sum_other = 0.0;
+                for (int q = 0; q < nr; ++q) {
+                    int r = rows[q];
+                    if (r == g) { g_q = q; continue; }
+                    int cidx = r2c[q];
+                    if (cidx >= 0) {
+                        grid[cidx] -= r1[r] * ivol[q];
+                        sum_other += r1[r];
+                    }
+                }
+                int gc = (g_q >= 0) ? r2c[g_q] : -1;
+                if (gc >= 0) grid[gc] -= (-sum_other) * ivol[g_q];
+                double pertrb = 0.0;
+                int ok = fds_fft_h3czss(blk->fft_slot, NULL, NULL, NULL, NULL, NULL, NULL,
+                                        blk->L, blk->M, grid, &pertrb, blk->save, blk->h);
+                if (ok) {
+                    double ug = (gc >= 0) ? grid[gc] : 0.0;
+                    for (int q = 0; q < nr; ++q) {
+                        int r = rows[q];
+                        if (r == g) z64[r] += r1[r] * s->dinv64[r];
+                        else {
+                            int cidx = r2c[q];
+                            if (cidx >= 0) z64[r] += (grid[cidx] - ug);
+                        }
+                    }
+                }
+            } else {
+                if (!blk->has_split_cells && nr >= OMP_MIN_N_VEC) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                    for (int q = 0; q < nr; ++q) {
+                        int cidx = r2c[q];
+                        if (cidx >= 0) grid[cidx] = -r1[rows[q]] * ivol[q];
+                    }
+                } else {
+                    for (int q = 0; q < nr; ++q) {
+                        int cidx = r2c[q];
+                        if (cidx >= 0) grid[cidx] -= r1[rows[q]] * ivol[q];
+                    }
+                }
+                double pertrb = 0.0;
+                int ok = fds_fft_h3czss(blk->fft_slot, NULL, NULL, NULL, NULL, NULL, NULL,
+                                        blk->L, blk->M, grid, &pertrb, blk->save, blk->h);
+                if (ok) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (nr >= OMP_MIN_N_VEC)
+#endif
+                    for (int q = 0; q < nr; ++q) {
+                        int cidx = r2c[q];
+                        if (cidx >= 0) z64[rows[q]] += grid[cidx];
+                    }
+                }
+            }
+        }
+        /* Step 3: Post-smooth on union cut-cell & 1-ring neighbor patch (adjoint SGS) */
+        fft_patch_sgs_post(s, r64, z64);
+        return;
+    }
+
+    const size_t lmn = (size_t)s->fft_L * (size_t)s->fft_M * (size_t)s->fft_N;
     double *grid = s->fft_grid64;
     if (lmn >= (size_t)OMP_MIN_N_VEC) {
 #ifdef _OPENMP
@@ -3965,11 +4588,21 @@ int fds_cpu_geom_pres_dist_setup(
     s->dist_all_fft = 0;
     s->dist_flags_synced = 0;
 
+    StagedMultiMesh *mm_staged = take_staged_mm(slot_id);
     if (req_mode == CPU_GEOM_SOLVER_POLY_PCG) {
         s->active_mode = CPU_GEOM_SOLVER_POLY_PCG;
         built = 1;
     } else if (req_mode == CPU_GEOM_SOLVER_FFT_PCG) {
-        if (setup_fft_schwarz(s, &A0_view, fft_slot, ibar, jbar, kbar,
+        int mm_float = 0;
+        if (mm_staged) {
+            if (build_multimesh_fft_schwarz_cpu(s, &A0_view, mm_staged, &mm_float)) {
+                s->active_mode = CPU_GEOM_SOLVER_FFT_PCG;
+                if (mm_float) s->dist_any_floating = 1;
+                built = 1;
+            } else {
+                s->fft_fell_back = 1;
+            }
+        } else if (setup_fft_schwarz(s, &A0_view, fft_slot, ibar, jbar, kbar,
                               dxi, dyi, dzi, lbc_use, mbc_use, nbc_use,
                               hx_in, hy_in, hz_in, row_ijk_in)) {
             s->active_mode = CPU_GEOM_SOLVER_FFT_PCG;
@@ -3978,6 +4611,7 @@ int fds_cpu_geom_pres_dist_setup(
             s->fft_fell_back = 1;
         }
     }
+    free_staged_mm(mm_staged);
     if (!built) {
         if (!build_amg_hierarchy(s, &A0_view, s->diag_pos64, avg_diag)) {
             free_cpu_geom_slot(s);
@@ -4754,6 +5388,10 @@ int fds_cpu_geom_pres_get_csr_data(int slot_id, int *out_rp, int *out_ci, double
 
 void fds_cpu_geom_pres_free(int slot_id) {
     geom_lock();
+    if (slot_id >= 0 && slot_id < g_staged_mm_cap && g_staged_mm[slot_id]) {
+        free_staged_mm(g_staged_mm[slot_id]);
+        g_staged_mm[slot_id] = NULL;
+    }
     if (slot_id >= 0 && slot_id < g_slot_cap && g_slots[slot_id]) {
         free_cpu_geom_slot(g_slots[slot_id]);
         free(g_slots[slot_id]);
@@ -4764,6 +5402,14 @@ void fds_cpu_geom_pres_free(int slot_id) {
 
 void fds_cpu_geom_pres_shutdown(void) {
     geom_lock();
+    if (g_staged_mm) {
+        for (int i = 0; i < g_staged_mm_cap; ++i) {
+            if (g_staged_mm[i]) free_staged_mm(g_staged_mm[i]);
+        }
+        free(g_staged_mm);
+        g_staged_mm = NULL;
+        g_staged_mm_cap = 0;
+    }
     if (g_slots) {
         for (int i = 0; i < g_slot_cap; ++i) {
             if (g_slots[i]) {
