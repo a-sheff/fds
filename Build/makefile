@@ -268,7 +268,7 @@ obj_metal = metal_solver.o metal_geom_pres.o metal_ext_kernels.o
 objwin_c = fds_fft_backend.obj fds_cpu_geom_pres.obj fds_platform_sys.obj $(OBJ_AIO_WIN_C)
 
 obj_mpi = vers.o prec.o pres_poly_pcg.o cons.o wall_foster_impedance.o aio_mod.o chem.o prop.o devc.o type.o data.o mesh.o diag.o func.o m_apple_gpu.o m_omp_target_gpu.o m_fds_accel.o m_mpi_shm.o gsmv.o smvv.o rcal.o turb.o soot.o \
-          pois.o geom.o ccib.o imkl.o geom_fea.o radi_fsk_quad.o radi.o part.o vege.o ctrl.o hvac.o mass.o \
+          pois.o geom.o ccib.o imkl.o geom_fea.o radi_fsk_quad.o radi.o part_spray_quad.o part.o vege.o ctrl.o hvac.o mass.o \
           wall.o fire.o velo.o pres.o pfft_amrex.o init.o dump_fast.o dump.o read.o divg.o main.o
 
 objwin_mpi = $(obj_mpi:.o=.obj)
@@ -899,7 +899,8 @@ geom.o : gsmv.o func.o prec.o cons.o type.o mesh.o turb.o imkl.o data.o
 ccib.o : gsmv.o func.o prec.o cons.o type.o mesh.o turb.o geom.o
 radi_fsk_quad.o : prec.o cons.o
 radi.o : func.o prec.o cons.o type.o mesh.o rcal.o radi_fsk_quad.o geom.o ccib.o m_apple_gpu.o m_omp_target_gpu.o
-part.o : func.o prec.o cons.o type.o mesh.o devc.o data.o geom.o soot.o ccib.o geom_fea.o m_apple_gpu.o
+part_spray_quad.o : prec.o
+part.o : func.o prec.o cons.o type.o mesh.o devc.o data.o geom.o soot.o ccib.o geom_fea.o m_apple_gpu.o part_spray_quad.o
 vege.o : func.o prec.o cons.o type.o mesh.o geom.o
 ctrl.o : prec.o cons.o type.o mesh.o func.o
 hvac.o : func.o prec.o cons.o type.o mesh.o diag.o ctrl.o data.o geom.o
@@ -953,7 +954,8 @@ geom.obj : gsmv.obj func.obj prec.obj cons.obj type.obj mesh.obj turb.obj imkl.o
 ccib.obj : gsmv.obj func.obj prec.obj cons.obj type.obj mesh.obj turb.obj geom.obj
 radi_fsk_quad.obj : prec.obj cons.obj
 radi.obj : func.obj prec.obj cons.obj type.obj mesh.obj rcal.obj radi_fsk_quad.obj geom.obj ccib.obj m_apple_gpu.obj m_omp_target_gpu.obj
-part.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj data.obj geom.obj soot.obj ccib.obj geom_fea.obj m_apple_gpu.obj
+part_spray_quad.obj : prec.obj
+part.obj : func.obj prec.obj cons.obj type.obj mesh.obj devc.obj data.obj geom.obj soot.obj ccib.obj geom_fea.obj m_apple_gpu.obj part_spray_quad.obj
 vege.obj : func.obj prec.obj cons.obj type.obj mesh.obj geom.obj
 ctrl.obj : prec.obj cons.obj type.obj mesh.obj func.obj
 hvac.obj : func.obj prec.obj cons.obj type.obj mesh.obj diag.obj ctrl.obj data.obj geom.obj

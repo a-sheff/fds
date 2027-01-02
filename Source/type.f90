@@ -157,6 +157,7 @@ TYPE LAGRANGIAN_PARTICLE_CLASS_TYPE
    LOGICAL :: TURBULENT_DISPERSION=.FALSE.           !< Flag indicating if subgrid-scale turbulence is applied
    LOGICAL :: BREAKUP=.FALSE.                        !< Flag indicating if paricles or droplets break-up
    LOGICAL :: CHECK_DISTRIBUTION=.FALSE.             !< Flag indicating if diagnostic output on size distribution is specified
+   LOGICAL :: SPRAY_QUADRATURE=.FALSE.               !< Opt-in Chebyshev SPRAY6/SPRAY8 quadrature for hybrid spray droplets
    LOGICAL :: FUEL=.FALSE.                           !< Flag indicating if droplets evaporate into fuel gas
    LOGICAL :: DUCT_PARTICLE=.FALSE.                  !< Flag indicating if particles can pass through a duct
    LOGICAL :: EMBER_PARTICLE=.FALSE.                 !< Flag indicating if particles can become flying embers

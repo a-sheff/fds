@@ -81,6 +81,7 @@ add_executable(fds
     Source/imkl.f90
     Source/geom_fea.f90
     Source/radi_fsk_quad.f90
+    Source/part_spray_quad.f90
     Source/radi.f90
     Source/part.f90
     Source/vege.f90
