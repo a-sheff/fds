@@ -350,7 +350,7 @@ REAL(EB) :: TAU_CHEM=1.E-5_EB                  !< Smallest reaction mixing time 
 REAL(EB) :: TAU_FLAME=1.E10_EB                 !< Largest reaction mixing time scale (s)
 REAL(EB) :: TURBULENT_FLAME_SPEED=100._EB      !< Flame speed used to set minimum reaction mixing time (m/s)
 REAL(EB) :: SMOKE_ALBEDO=0.3_EB                !< Parmeter used by Smokeview
-REAL(EB) :: Y_WERNER_WENGLE=11.81_EB           !< Limit of y+ in Werner-Wengle model
+REAL(EB) :: Y_WERNER_WENGLE=11.06_EB           !< Limit of y+ in Werner-Wengle model (y+ = ln(y+)/0.41 + 5.2 crossover)
 REAL(EB) :: PARTICLE_CFL_MAX=1.0_EB            !< Upper limit of CFL constraint based on particle velocity
 REAL(EB) :: PARTICLE_CFL_MIN=0.8_EB            !< Lower limit of CFL constraint based on particle velocity
 REAL(EB) :: GRAV=9.80665_EB                    !< Acceleration of gravity (m/s2)
