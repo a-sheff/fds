@@ -150,6 +150,7 @@ TYPE LAGRANGIAN_PARTICLE_CLASS_TYPE
    LOGICAL :: SOLID_PARTICLE=.FALSE.                 !< Flag indicating if particles are solid, not liquid
    LOGICAL :: MONODISPERSE=.FALSE.                   !< Flag indicating if particle size is monodisperse
    LOGICAL :: TURBULENT_DISPERSION=.FALSE.           !< Flag indicating if subgrid-scale turbulence is applied
+   LOGICAL :: DENSE_SPRAY_DRAG=.FALSE.               !< Flag indicating opt-in Beetstra void-fraction dense drag
    LOGICAL :: BREAKUP=.FALSE.                        !< Flag indicating if paricles or droplets break-up
    LOGICAL :: CHECK_DISTRIBUTION=.FALSE.             !< Flag indicating if diagnostic output on size distribution is specified
    LOGICAL :: FUEL=.FALSE.                           !< Flag indicating if droplets evaporate into fuel gas
@@ -412,6 +413,9 @@ TYPE LAGRANGIAN_PARTICLE_TYPE
    REAL(EB) :: U=0._EB             !< \f$ x \f$ velocity component of particle (m/s)
    REAL(EB) :: V=0._EB             !< \f$ y \f$ velocity component of particle (m/s)
    REAL(EB) :: W=0._EB             !< \f$ z \f$ velocity component of particle (m/s)
+   REAL(EB) :: U_TURB=0._EB        !< \f$ x \f$ SGS Langevin eddy velocity component (m/s)
+   REAL(EB) :: V_TURB=0._EB        !< \f$ y \f$ SGS Langevin eddy velocity component (m/s)
+   REAL(EB) :: W_TURB=0._EB        !< \f$ z \f$ SGS Langevin eddy velocity component (m/s)
    REAL(EB) :: PWT=1._EB           !< Weight factor of particle; i.e. the number of real particles it represents
    REAL(EB) :: RE=0._EB            !< Reynolds number based on particle diameter
    REAL(EB) :: MASS=0._EB          !< Particle mass (kg)

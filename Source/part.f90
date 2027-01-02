@@ -2676,7 +2676,9 @@ REAL(EB) :: UBAR,VBAR,WBAR,UREL,VREL,WREL,QREL,RHO_G,TMP_G,MU_FILM, &
             G_LOC(3),DRAG_MAX(3),K_SGS,U_P,KN,M_DOT,&
             EMBER_DENSITY,EMBER_VOLUME,ACCEL_X,ACCEL_Y,ACCEL_Z,&
             LP_FORCE,FACE_VOLS(2,2,2),VEL_G_INT(3),VOL_WGT(2,2,2),&
-            EMBER_PACKING_RATIO,LOCAL_PACKING_RATIO,LPC_GEOM_FACTOR
+            EMBER_PACKING_RATIO,LOCAL_PACKING_RATIO,LPC_GEOM_FACTOR,&
+            DW_X2,DW_Y2,DW_Z2,NU_SGS,TAU_L,THETA_L,ALPHA_L,A0_L,S1_L,C1_L,C2_L,VAR_UBAR,&
+            U_AVG_TURB,V_AVG_TURB,W_AVG_TURB
 REAL(EB) :: WGT(2,2,2,3),VEL_G(2,2,2)
 REAL(EB), POINTER, DIMENSION(:,:,:) :: FV_D
 REAL(EB) :: BETA
@@ -2791,19 +2793,50 @@ B1  => BOUNDARY_PROP1(LP%B1_INDEX)
 ! Massive particles undergoing turbulent dispersion (EXPERIMENTAL, under construction)
 
 IF (LPC%TURBULENT_DISPERSION) THEN
-   ! Built model from ideas in this ref:
-   ! M. Breuer and M. Alletto, Efficient simulation of particle-laden turbulent flows with high mass loadings using LES,
-   ! Int. J. Heat and Fluid Flow, 35:2-12, 2012.
-   ! The basic idea is to add an isotropic turbulent fluctuation to the cell mean velocity components prior to
-   ! computing the drag.
+   ! Exact 3-scalar Ornstein-Uhlenbeck (Langevin) eddy-interaction model with step-averaged eddy velocity
+   ! (Gillespie 1996) matching long-time SGS eddy diffusivity D_t = nu_t / Sc_t independently of DT_P.
    DELTA = LES_FILTER_WIDTH(IIG_OLD,JJG_OLD,KKG_OLD)
-   K_SGS = (MU(IIG_OLD,JJG_OLD,KKG_OLD)/RHO(IIG_OLD,JJG_OLD,KKG_OLD)/C_DEARDORFF/DELTA)**2 ! def of Deardorff eddy viscosity
+   NU_SGS = MU(IIG_OLD,JJG_OLD,KKG_OLD)/RHO(IIG_OLD,JJG_OLD,KKG_OLD)
+   K_SGS = (NU_SGS/(C_DEARDORFF*DELTA))**2
    U_P = SQRT(TWTH*K_SGS)
-   CALL BOX_MULLER(DW_X,DW_Y)
-   CALL BOX_MULLER(DW_Z,DW_X)
-   UBAR = UBAR + U_P*DW_X
-   VBAR = VBAR + U_P*DW_Y
-   WBAR = WBAR + U_P*DW_Z
+   IF (U_P > TWENTY_EPSILON_EB) THEN
+      TAU_L = NU_SGS*RSC_T/(U_P**2)
+      THETA_L = DT_P/TAU_L
+      IF (THETA_L <= 1.E-3_EB) THEN
+         ALPHA_L = 1._EB - THETA_L + 0.5_EB*THETA_L**2 - THETA_L**3/6._EB
+         A0_L = 1._EB - 0.5_EB*THETA_L + THETA_L**2/6._EB
+         S1_L = SQRT(MAX(0._EB,2._EB*THETA_L*(1._EB - THETA_L)))
+         C1_L = SQRT(0.5_EB*THETA_L)*(1._EB - 0.5_EB*THETA_L)
+         C2_L = SQRT(THETA_L/6._EB)
+      ELSE
+         ALPHA_L = EXP(-THETA_L)
+         A0_L = (1._EB - ALPHA_L)/THETA_L
+         S1_L = SQRT(MAX(0._EB,1._EB - ALPHA_L**2))
+         C1_L = (1._EB - ALPHA_L)**2/(THETA_L*S1_L)
+         VAR_UBAR = (2._EB*THETA_L - 3._EB + 4._EB*ALPHA_L - ALPHA_L**2)/THETA_L**2
+         C2_L = SQRT(MAX(0._EB,VAR_UBAR - C1_L**2))
+      ENDIF
+      CALL BOX_MULLER(DW_X,DW_X2)
+      CALL BOX_MULLER(DW_Y,DW_Y2)
+      CALL BOX_MULLER(DW_Z,DW_Z2)
+      U_AVG_TURB = A0_L*LP%U_TURB + U_P*(C1_L*DW_X + C2_L*DW_X2)
+      V_AVG_TURB = A0_L*LP%V_TURB + U_P*(C1_L*DW_Y + C2_L*DW_Y2)
+      W_AVG_TURB = A0_L*LP%W_TURB + U_P*(C1_L*DW_Z + C2_L*DW_Z2)
+      LP%U_TURB  = ALPHA_L*LP%U_TURB + U_P*S1_L*DW_X
+      LP%V_TURB  = ALPHA_L*LP%V_TURB + U_P*S1_L*DW_Y
+      LP%W_TURB  = ALPHA_L*LP%W_TURB + U_P*S1_L*DW_Z
+      IF (TWO_D) THEN
+         V_AVG_TURB = 0._EB
+         LP%V_TURB  = 0._EB
+      ENDIF
+      UBAR = UBAR + U_AVG_TURB
+      VBAR = VBAR + V_AVG_TURB
+      WBAR = WBAR + W_AVG_TURB
+   ELSE
+      LP%U_TURB = 0._EB
+      LP%V_TURB = 0._EB
+      LP%W_TURB = 0._EB
+   ENDIF
 ENDIF
 
 IF (LPC%EMBER_PARTICLE) THEN
@@ -2892,7 +2925,13 @@ DRAG_LAW_SELECT: SELECT CASE (LPC%DRAG_LAW)
          WAKE_VEL=1.0_EB
          IF (LPC%LIQUID_DROPLET) THEN
             DROP_VOL_FRAC = MIN(1._EB,AVG_DROP_DEN(IIG_OLD,JJG_OLD,KKG_OLD,LPC%ARRAY_INDEX)/LPC%DENSITY)
-            IF (DROP_VOL_FRAC > LPC%DENSE_VOLUME_FRACTION) CALL WAKE_REDUCTION(DROP_VOL_FRAC,LP%RE,C_DRAG,WAKE_VEL)
+            IF (DROP_VOL_FRAC > LPC%DENSE_VOLUME_FRACTION) THEN
+               IF (LPC%DENSE_SPRAY_DRAG) THEN
+                  CALL BEETSTRA_DRAG(DROP_VOL_FRAC,LP%RE,C_DRAG)
+               ELSE
+                  CALL WAKE_REDUCTION(DROP_VOL_FRAC,LP%RE,C_DRAG,WAKE_VEL)
+               ENDIF
+            ENDIF
          ENDIF
 
          ! Secondary break-up model
@@ -2931,7 +2970,13 @@ DRAG_LAW_SELECT: SELECT CASE (LPC%DRAG_LAW)
                WAKE_VEL = 1.0_EB
                IF (LPC%LIQUID_DROPLET) THEN
                   DROP_VOL_FRAC = MIN(1._EB,AVG_DROP_DEN(IIG_OLD,JJG_OLD,KKG_OLD,LPC%ARRAY_INDEX)/LPC%DENSITY)
-                  IF (DROP_VOL_FRAC > LPC%DENSE_VOLUME_FRACTION) CALL WAKE_REDUCTION(DROP_VOL_FRAC,LP%RE,C_DRAG,WAKE_VEL)
+                  IF (DROP_VOL_FRAC > LPC%DENSE_VOLUME_FRACTION) THEN
+                     IF (LPC%DENSE_SPRAY_DRAG) THEN
+                        CALL BEETSTRA_DRAG(DROP_VOL_FRAC,LP%RE,C_DRAG)
+                     ELSE
+                        CALL WAKE_REDUCTION(DROP_VOL_FRAC,LP%RE,C_DRAG,WAKE_VEL)
+                     ENDIF
+                  ENDIF
                ENDIF
                ! Change in drag coefficient due to deformation of PARTICLE shape (WE_G > 2)
                WAKE_VEL = WAKE_VEL*QREL
@@ -3269,6 +3314,31 @@ WAKE_VEL = MAX(WAKE_VEL,0.15_EB)
 C_DRAG   = C_DRAG * WAKE_VEL * (1._EB + (RELOD/LODM)*EXP(-RELOD))
 
 END SUBROUTINE WAKE_REDUCTION
+
+
+!> \brief Compute dense-suspension void-fraction drag enhancement (Beetstra, van der Hoef & Kuipers, AIChE J. 53:489-501, 2007)
+
+SUBROUTINE BEETSTRA_DRAG(DROP_VOL_FRAC,RE,C_DRAG)
+
+REAL(EB), INTENT(IN)    :: DROP_VOL_FRAC,RE
+REAL(EB), INTENT(INOUT) :: C_DRAG
+REAL(EB) :: PHI,EPS,RE_S,F_PHI,F_ZERO
+
+PHI  = MIN(MAX(DROP_VOL_FRAC,0._EB),0.64_EB)
+EPS  = 1._EB - PHI
+RE_S = EPS*RE
+F_PHI  = 10._EB*PHI/EPS**2 + EPS**2*(1._EB + 1.5_EB*SQRT(PHI))
+F_ZERO = 1._EB
+IF (RE_S > TWENTY_EPSILON_EB) THEN
+   F_PHI  = F_PHI + (0.413_EB*RE_S/(24._EB*EPS**2))* &
+            (1._EB/EPS + 3._EB*PHI*EPS + 8.4_EB*RE_S**(-0.343_EB))/ &
+            (1._EB + 10._EB**(3._EB*PHI)*RE_S**(-0.5_EB*(1._EB + 4._EB*PHI)))
+   F_ZERO = F_ZERO + (0.413_EB*RE_S/24._EB)*(1._EB + 8.4_EB*RE_S**(-0.343_EB))/ &
+            (1._EB + RE_S**(-0.5_EB))
+ENDIF
+C_DRAG = C_DRAG*(F_PHI/F_ZERO)
+
+END SUBROUTINE BEETSTRA_DRAG
 
 
 !> \brief Compute shape and drag of deformable droplets
