@@ -118,13 +118,9 @@ for q in range(lnx):
    x = x[I]
 
    u_tau = df['u_tau'].values[I]
-   # tau_w = rho * u_tau**2 # Not used for Cf calculation here
-
-   # Column name assumed from MATLAB script: 'u_wall'
    u_wall = df['u_wall'].values[I]
-
-   dx_q = h / nx[q]
-   Cf_fds = visc * u_wall / (0.5 * dx_q) / (0.5 * rho * U_0**2)
+   tau_w = np.sign(u_wall) * rho * u_tau**2
+   Cf_fds = tau_w / (0.5 * rho * U_0**2)
 
    fdsplotlib.plot_to_fig(x_data=x/h, y_data= Cf_fds, marker_style=fds_marker[q],data_markevery=int(len(Cf_fds)/(14+q)),
          figure_handle=fig,
