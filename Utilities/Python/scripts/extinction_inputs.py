@@ -35,5 +35,5 @@ STRING="""
 &DEVC XB=%(xb)s, QUANTITY='MASS FRACTION', STATISTICS='MEAN', SPEC_ID='METHANE', ID='METHANE_%(devc)s' /"""
 
 for i in range(100):
-    print STRING % {'xb':xb[i], 'first_param':first_param[i], 'second_param':second_param[i], 'temp':temp[i], 'devc':devc_numbers[i]}
+    print(STRING % {'xb':xb[i], 'first_param':first_param[i], 'second_param':second_param[i], 'temp':temp[i], 'devc':devc_numbers[i]})
 

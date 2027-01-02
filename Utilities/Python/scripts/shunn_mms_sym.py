@@ -40,13 +40,13 @@ Div_EOS = simplify( (1/r1 -1/r0)*(Dif + Q_z) ) # divergence from EOS
 DD = simplify(Div-Div_EOS) # check EOS divergence formula, DD is zero
 
 # print output to screen
-print 'Div = ' + str(Div)
-print 'Div_EOS = ' + str(Div_EOS)
-print 'Div - Div_EOS = ' + str(DD)
-print 'Q_r = ' + str(Q_r)
-print 'Q_z = ' + str(Q_z)
-print 'Q_u = ' + str(Q_u)
-print 'Q_v = ' + str(Q_v)
+print('Div = ' + str(Div))
+print('Div_EOS = ' + str(Div_EOS))
+print('Div - Div_EOS = ' + str(DD))
+print('Q_r = ' + str(Q_r))
+print('Q_z = ' + str(Q_z))
+print('Q_u = ' + str(Q_u))
+print('Q_v = ' + str(Q_v))
 
 # also write to file
 foo=open('shunn_mms.out','w')

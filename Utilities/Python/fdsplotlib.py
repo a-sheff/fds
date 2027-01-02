@@ -209,7 +209,8 @@ def _compute_metrics_block(
         elif metric_str == "tolerance":
             out = np.nanmax(np.abs(yj - initial_value))
         elif metric_str == "area":
-            out = np.trapz(yj, x_sel) - initial_value
+            _trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
+            out = _trapz(yj, x_sel) - initial_value
         elif metric_str == "end":
             out = yj[-1] - initial_value
         elif metric_str == "start":

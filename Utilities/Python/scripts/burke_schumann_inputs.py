@@ -41,4 +41,4 @@ STRING="""
 &DEVC XB=%(xb)s, QUANTITY='MASS FRACTION', STATISTICS='MEAN', SPEC_ID='NITROGEN', ID='N2_%(devc)s'  /"""
 
 for i in range(15):
-    print STRING % {'xb':xb[i], 'first_param':first_param[i],'devc':devc_numbers[i]}
+    print(STRING % {'xb':xb[i], 'first_param':first_param[i],'devc':devc_numbers[i]})
