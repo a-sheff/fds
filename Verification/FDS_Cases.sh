@@ -376,6 +376,7 @@ $QFDS -d Heat_Transfer geom_ht3d_box_conv_1.fds
 $QFDS -d Heat_Transfer geom_ht3d_box_conv_2.fds
 $QFDS -d Heat_Transfer geom_ht3d_box_conv_3.fds
 $QFDS -d Heat_Transfer geom_ht3d_contact_lining.fds
+$QFDS -d Heat_Transfer geom_ht3d_coupled_energy.fds
 $QFDS -d Heat_Transfer geom_ht3d_cyl_lining.fds
 $QFDS -d Heat_Transfer geom_ht3d_cyl_rot_p2.fds
 $QFDS -d Heat_Transfer geom_ht3d_energy_conservation.fds
@@ -383,6 +384,9 @@ $QFDS -d Heat_Transfer geom_ht3d_multimat_tsf.fds
 $QFDS -p 2 -d Heat_Transfer geom_ht3d_nonlinear_rad.fds
 $QFDS -d Heat_Transfer geom_ht3d_pyrolysis_mass.fds
 $QFDS -d Heat_Transfer geom_ht3d_rotated_ortho.fds
+$QFDS -d Heat_Transfer geom_ht3d_sphere_conv_1.fds
+$QFDS -d Heat_Transfer geom_ht3d_sphere_conv_2.fds
+$QFDS -d Heat_Transfer geom_ht3d_sphere_conv_3.fds
 $QFDS -p 4 -d Heat_Transfer geom_ht3d_sphere_p1.fds
 $QFDS -p 4 -d Heat_Transfer geom_ht3d_sphere_p2.fds
 $QFDS -d Heat_Transfer geom_ht3d_spray_quench.fds
@@ -534,6 +538,9 @@ $QFDS -p 2 -d Pressure_Solver ulmat_2zone.fds
 $QFDS -p 4 -d Pressure_Solver obst_activation_default.fds
 $QFDS -p 4 -d Pressure_Solver obst_activation_ulmat.fds
 $QFDS -p 4 -d Pressure_Solver obst_activation_default_gases.fds
+$QFDS -p 2 -d Pressure_Solver ulmat_hyb_guard_geom.fds
+$QFDS -p 2 -d Pressure_Solver ulmat_hyb_sealed_zone.fds
+$QFDS -p 2 -d Pressure_Solver uglmat_multimesh_fft_pcg.fds
 
 $QFDS -d Pyrolysis anca-couce-fig1_10K.fds
 $QFDS -d Pyrolysis anca-couce-fig1_5K.fds
@@ -741,6 +748,7 @@ $QFDS -p 8 -d Restart csvf_restart_a.fds
 $QFDS -p 4 -d Restart poiseuille_pid_force_restart_a.fds
 $QFDS -p 2 -d Restart restart_hidden_obst_vent_a.fds
 $QFDS -p 2 -d Restart restart_ht3d_biot_runaway_a.fds
+$QFDS -p 2 -d Restart geom_ht3d_ctrl_restart_a.fds
 $QFDS -p 2 -d Restart geom_ht3d_fea_restart_a.fds
 
 $QFDS -d Species burke_schumann.fds

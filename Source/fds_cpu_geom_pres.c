@@ -84,7 +84,7 @@ static const double k_sos_m10_c[11] = {
 #define MAX_AMG_LEVELS           12
 #define AMG_COARSE_STOP_N        128
 #define AMG_COARSE_DIRECT_MAX_N  256
-#define DIST_COARSE_MAX_N        512
+#define DIST_COARSE_MAX_N        1024
 #define FPCG_TRUNC_M             4
 #define OMP_MIN_N_SPMV           16384
 #define OMP_MIN_N_VEC            16384
@@ -157,8 +157,8 @@ static int    g_vcycles         = 1;
 static int    g_amg_sweeps      = 1;
 static int    g_fft_rings       = 1;
 static int    g_fft_sweeps      = 1;
-static int    g_dist_mode       = 2;    /* 0=hybrid V-cycle, 1=additive coarse, 2=fine+seam (auto-coarse if floating) */
-static int    g_dist_seam       = 4;    /* 0=off, 1..4=symmetric L1-hybrid-SGS seam sweeps */
+static int    g_dist_mode       = 0;    /* 0=symmetric BNN 2-level V-cycle, 1=additive coarse, 2=fine+seam */
+static int    g_dist_seam       = 1;    /* 0=off, 1..4=symmetric L1-hybrid-SGS seam sweeps */
 static int    g_dist_neum       = 0;    /* 0=Dirichlet seam FFT (exact A_diag match), 1=Neumann seam FFT */
 static int    g_dist_pcg        = 1;    /* 1=exact linear FP64 PCG when all ranks use FFT-Schwarz (0=FPCG m=4) */
 
@@ -1324,7 +1324,16 @@ typedef struct {
     int    *row_to_gagg;      /* [n] global coarse aggregate ID in [0, N_c-1] or -1 */
     double *coarse_rhs;       /* [N_c] */
     double *coarse_sol;       /* [N_c] */
+    double *coarse_sol2;      /* [N_c] second coarse scratch for symmetric BNN V-cycle */
     CoarseLDLT dist_coarse_ldlt;
+
+    /* Cached sparse aggregate-boundary operator C = A * P_c (zero-halo BNN V-cycle!) */
+    int     has_ap_sparse;
+    int     ap_n_rows;
+    int    *ap_rows;          /* [ap_n_rows] local row indices where (A*P_c) is nonzero */
+    int    *ap_rp;            /* [ap_n_rows + 1] */
+    int    *ap_agg;           /* [ap_nnz] global coarse aggregate ID in [0, N_c-1] */
+    double *ap_val;           /* [ap_nnz] */
 
     /* Telemetry */
     double setup_sec;
@@ -1474,7 +1483,12 @@ static void free_cpu_geom_slot(CpuGeomSlot *s) {
     free(s->row_to_gagg);
     free(s->coarse_rhs);
     free(s->coarse_sol);
+    free(s->coarse_sol2);
     coarse_ldlt_free(&s->dist_coarse_ldlt);
+    free(s->ap_rows);
+    free(s->ap_rp);
+    free(s->ap_agg);
+    free(s->ap_val);
     memset(s, 0, sizeof(*s));
 }
 
@@ -2119,7 +2133,14 @@ int fds_cpu_geom_stage_multimesh_meta(
     int h_len, const double *h_buf,
     int n_loc, const int *row_nm_ijk)
 {
-    if (slot_id < 0 || n_blocks <= 0 || n_loc <= 0 || !nm_arr || !row_nm_ijk) return 0;
+    if (slot_id < 0 || n_blocks <= 0 || n_loc <= 0 ||
+        !nm_arr || !ibar_arr || !jbar_arr || !kbar_arr ||
+        !dxi_arr || !dyi_arr || !dzi_arr || !lbc_arr || !mbc_arr || !nbc_arr ||
+        !hx_off || !hy_off || !hz_off || !row_nm_ijk ||
+        (h_len > 0 && !h_buf) || h_len < 0) return 0;
+    if ((size_t)n_loc > SIZE_MAX / (4u * sizeof(int))) return 0;
+    if ((size_t)n_blocks > SIZE_MAX / sizeof(double)) return 0;
+    if (h_len > 0 && (size_t)h_len > SIZE_MAX / sizeof(double)) return 0;
     StagedMultiMesh *mm = (StagedMultiMesh *)calloc(1, sizeof(StagedMultiMesh));
     if (!mm) return 0;
     mm->n_blocks = n_blocks;
@@ -2594,8 +2615,12 @@ int fds_cpu_geom_pres_setup(
     const int *row_ijk_in)
 {
     (void)nnz_in;
+    StagedMultiMesh *mm_staged = (slot_id >= 0) ? take_staged_mm(slot_id) : NULL;
     int req_mode = fds_cpu_geom_get_solver_mode();
-    if (req_mode == CPU_GEOM_SOLVER_OFF || slot_id < 0 || n <= 1) return 0;
+    if (req_mode == CPU_GEOM_SOLVER_OFF || slot_id < 0 || n <= 1) {
+        free_staged_mm(mm_staged);
+        return 0;
+    }
 
     double t0 = now_sec();
 
@@ -2603,6 +2628,7 @@ int fds_cpu_geom_pres_setup(
     HostCSR A0;
     int *diag_pos0 = NULL;
     if (!host_csr_expand_input(n, csr_flags, row_ptr_in, col_idx_in, val_in, &A0, &diag_pos0)) {
+        free_staged_mm(mm_staged);
         return 0;
     }
 
@@ -2620,6 +2646,7 @@ int fds_cpu_geom_pres_setup(
     } else if (n_pos_diag != n) {
         host_csr_free(&A0);
         free(diag_pos0);
+        free_staged_mm(mm_staged);
         return 0; /* Zero or indefinite diagonal -> safe fallback to HYPRE/PARDISO */
     }
 
@@ -2628,6 +2655,7 @@ int fds_cpu_geom_pres_setup(
     int *act_tmp = (int *)malloc((size_t)n * sizeof(int));
     if (!act_tmp) {
         host_csr_free(&A0); free(diag_pos0);
+        free_staged_mm(mm_staged);
         return 0;
     }
     int n_act = 0;
@@ -2661,6 +2689,7 @@ int fds_cpu_geom_pres_setup(
         if (!arr) {
             geom_unlock();
             host_csr_free(&A0); free(diag_pos0); free(act_tmp);
+            free_staged_mm(mm_staged);
             return 0;
         }
         if (g_slots) {
@@ -2680,6 +2709,7 @@ int fds_cpu_geom_pres_setup(
 
     if (!s) {
         host_csr_free(&A0); free(diag_pos0); free(act_tmp);
+        free_staged_mm(mm_staged);
         return 0;
     }
 
@@ -2720,6 +2750,7 @@ int fds_cpu_geom_pres_setup(
     }
     if (!alloc_ok) {
         free_cpu_geom_slot(s);
+        free_staged_mm(mm_staged);
         return 0;
     }
     for (int i = 0; i < n; ++i) {
@@ -2739,7 +2770,6 @@ int fds_cpu_geom_pres_setup(
     A0_view.row_ptr = s->rp64; A0_view.col_idx = s->ci64; A0_view.val = s->val64;
 
     int built = 0;
-    StagedMultiMesh *mm_staged = take_staged_mm(slot_id);
     if (req_mode == CPU_GEOM_SOLVER_POLY_PCG) {
         s->active_mode = CPU_GEOM_SOLVER_POLY_PCG;
         built = 1;
@@ -2762,6 +2792,7 @@ int fds_cpu_geom_pres_setup(
         }
     }
     free_staged_mm(mm_staged);
+    mm_staged = NULL;
 
     if (!built) {
         if (!build_amg_hierarchy(s, &A0_view, s->diag_pos64, avg_diag)) {
@@ -4137,80 +4168,98 @@ static int build_p0_galerkin(const HostCSR *A, int n_agg, const int *agg, HostCS
     return 1;
 }
 
-/* Build local connected piecewise-constant coarse aggregates (<= target_n_agg) from A_diag */
-static int build_dist_local_aggregates(
+/* Build local connected piecewise-constant coarse aggregates (<= target_n_agg) from A_diag
+   with optional interface/seam-band separation so inter-mesh/inter-rank flux modes stay resolved. */
+static int build_dist_local_subgraph_aggs(
     const HostCSR *A_diag, const int *diag_pos,
-    int gauge_row, int target_n_agg,
+    const uint8_t *mask, int target_n_agg,
     int *out_agg_loc, int *out_n_agg)
 {
     const int n = A_diag->n;
     *out_n_agg = 0;
-    for (int i = 0; i < n; ++i) out_agg_loc[i] = -1;
-    if (n <= 0 || target_n_agg <= 0) return 1;
+    if (target_n_agg <= 0 || n <= 0) return 1;
 
-    /* Copy A_diag into working CSR */
-    HostCSR A_cur;
-    A_cur.n = n; A_cur.m = n; A_cur.nnz = A_diag->nnz;
-    A_cur.row_ptr = (int *)malloc((size_t)(n + 1) * sizeof(int));
-    A_cur.col_idx = (int *)malloc((size_t)(A_diag->nnz > 0 ? A_diag->nnz : 1) * sizeof(int));
-    A_cur.val     = (double *)malloc((size_t)(A_diag->nnz > 0 ? A_diag->nnz : 1) * sizeof(double));
-    int *cur_dpos = (int *)malloc((size_t)n * sizeof(int));
-    int *fine_map = (int *)malloc((size_t)n * sizeof(int));
-    if (!A_cur.row_ptr || !A_cur.col_idx || !A_cur.val || !cur_dpos || !fine_map) {
-        host_csr_free(&A_cur); free(cur_dpos); free(fine_map);
+    int *g2l = (int *)malloc((size_t)n * sizeof(int));
+    if (!g2l) return 0;
+    int m = 0;
+    for (int i = 0; i < n; ++i) {
+        if (mask[i]) g2l[i] = m++;
+        else g2l[i] = -1;
+    }
+    if (m <= 0) { free(g2l); return 1; }
+
+    int *l2g = (int *)malloc((size_t)m * sizeof(int));
+    int *rp = (int *)calloc((size_t)(m + 1), sizeof(int));
+    if (!l2g || !rp) { free(g2l); free(l2g); free(rp); return 0; }
+    size_t nnz = 0;
+    for (int i = 0; i < n; ++i) {
+        int li = g2l[i];
+        if (li < 0) continue;
+        l2g[li] = i;
+        for (int k = A_diag->row_ptr[i]; k < A_diag->row_ptr[i + 1]; ++k) {
+            if (g2l[A_diag->col_idx[k]] >= 0) nnz++;
+        }
+        rp[li + 1] = (int)nnz;
+    }
+    int *ci = (int *)malloc((nnz > 0 ? nnz : 1) * sizeof(int));
+    double *val = (double *)malloc((nnz > 0 ? nnz : 1) * sizeof(double));
+    int *dpos = (int *)malloc((size_t)m * sizeof(int));
+    int *fine_map = (int *)malloc((size_t)m * sizeof(int));
+    if (!ci || !val || !dpos || !fine_map) {
+        free(g2l); free(l2g); free(rp); free(ci); free(val); free(dpos); free(fine_map);
         return 0;
     }
-    memcpy(A_cur.row_ptr, A_diag->row_ptr, (size_t)(n + 1) * sizeof(int));
-    if (A_diag->nnz > 0) {
-        memcpy(A_cur.col_idx, A_diag->col_idx, (size_t)A_diag->nnz * sizeof(int));
-        memcpy(A_cur.val, A_diag->val, (size_t)A_diag->nnz * sizeof(double));
+    size_t cur_p = 0;
+    for (int li = 0; li < m; ++li) {
+        int i = l2g[li];
+        dpos[li] = (int)cur_p;
+        for (int k = A_diag->row_ptr[i]; k < A_diag->row_ptr[i + 1]; ++k) {
+            int lj = g2l[A_diag->col_idx[k]];
+            if (lj >= 0) {
+                ci[cur_p] = lj;
+                val[cur_p] = A_diag->val[k];
+                if (lj == li) dpos[li] = (int)cur_p;
+                cur_p++;
+            }
+        }
+        fine_map[li] = li;
     }
-    memcpy(cur_dpos, diag_pos, (size_t)n * sizeof(int));
-    for (int i = 0; i < n; ++i) {
-        fine_map[i] = (i == gauge_row) ? -1 : i;
-    }
+    (void)diag_pos;
 
-    int cur_n = n;
-    for (int pass = 0; pass < 6 && cur_n > target_n_agg; ++pass) {
+    HostCSR A_cur;
+    A_cur.n = m; A_cur.m = m; A_cur.nnz = (int)nnz;
+    A_cur.row_ptr = rp; A_cur.col_idx = ci; A_cur.val = val;
+    int *cur_dpos = dpos;
+    int cur_n = m;
+
+    for (int pass = 0; pass < 8 && cur_n > target_n_agg; ++pass) {
         double *diag = (double *)malloc((size_t)cur_n * sizeof(double));
         int *agg = (int *)malloc((size_t)cur_n * sizeof(int));
         if (!diag || !agg) {
             free(diag); free(agg);
             host_csr_free(&A_cur); free(cur_dpos); free(fine_map);
+            free(g2l); free(l2g);
             return 0;
         }
         for (int i = 0; i < cur_n; ++i) {
             double d = A_cur.val[cur_dpos[i]];
             diag[i] = (d > 1.0e-30) ? d : 1.0;
         }
-        double theta = (pass < 3) ? 0.08 : 0.0;
+        double theta = (pass < 4) ? 0.08 : 0.0;
         int n_agg = build_sa_aggregates(&A_cur, diag, theta, agg);
         free(diag);
-
-        if (n_agg <= 0 || n_agg >= cur_n) {
-            free(agg);
-            break;
-        }
-        /* Avoid overshooting far below target_n_agg when cur_n is already reasonably small */
-        if (n_agg < target_n_agg / 2 && cur_n <= 4 * target_n_agg) {
-            free(agg);
-            break;
-        }
-        /* Compose fine -> new coarse map */
-        for (int i = 0; i < n; ++i) {
-            int f = fine_map[i];
-            fine_map[i] = (f >= 0 && f < cur_n) ? agg[f] : -1;
+        if (n_agg <= 0 || n_agg >= cur_n) { free(agg); break; }
+        if (n_agg < target_n_agg / 2 && cur_n <= 4 * target_n_agg) { free(agg); break; }
+        for (int li = 0; li < m; ++li) {
+            int f = fine_map[li];
+            fine_map[li] = (f >= 0 && f < cur_n) ? agg[f] : -1;
         }
         HostCSR A_next;
         int *next_dpos = NULL;
         int gok = build_p0_galerkin(&A_cur, n_agg, agg, &A_next, &next_dpos);
         free(agg);
-        host_csr_free(&A_cur);
-        free(cur_dpos);
-        if (!gok) {
-            free(fine_map);
-            return 0;
-        }
+        host_csr_free(&A_cur); free(cur_dpos);
+        if (!gok) { free(fine_map); free(g2l); free(l2g); return 0; }
         A_cur = A_next;
         cur_dpos = next_dpos;
         cur_n = n_agg;
@@ -4219,34 +4268,127 @@ static int build_dist_local_aggregates(
     host_csr_free(&A_cur);
     free(cur_dpos);
 
-    /* Compact active aggregate IDs to contiguous [0 .. n_out-1] and cap to target_n_agg */
     int *remap = (int *)malloc((size_t)(cur_n > 0 ? cur_n : 1) * sizeof(int));
-    if (!remap) { free(fine_map); return 0; }
+    if (!remap) { free(fine_map); free(g2l); free(l2g); return 0; }
     for (int a = 0; a < cur_n; ++a) remap[a] = -1;
     int n_out = 0;
-    for (int i = 0; i < n; ++i) {
-        int a = fine_map[i];
+    for (int li = 0; li < m; ++li) {
+        int a = fine_map[li];
         if (a >= 0 && a < cur_n) {
             if (remap[a] < 0) remap[a] = n_out++;
-            out_agg_loc[i] = remap[a];
-        } else {
-            out_agg_loc[i] = -1;
+            fine_map[li] = remap[a];
         }
     }
     free(remap);
-    free(fine_map);
-
-    /* Safety fold if disconnected islands still exceeded target_n_agg */
     if (n_out > target_n_agg && target_n_agg > 0) {
-        for (int i = 0; i < n; ++i) {
-            if (out_agg_loc[i] >= 0) {
-                out_agg_loc[i] = (int)(((int64_t)out_agg_loc[i] * (int64_t)target_n_agg) / (int64_t)n_out);
-                if (out_agg_loc[i] >= target_n_agg) out_agg_loc[i] = target_n_agg - 1;
+        for (int li = 0; li < m; ++li) {
+            if (fine_map[li] >= 0) {
+                fine_map[li] = (int)(((int64_t)fine_map[li] * (int64_t)target_n_agg) / (int64_t)n_out);
+                if (fine_map[li] >= target_n_agg) fine_map[li] = target_n_agg - 1;
             }
         }
         n_out = target_n_agg;
     }
+    for (int li = 0; li < m; ++li) out_agg_loc[l2g[li]] = fine_map[li];
+    free(fine_map); free(g2l); free(l2g);
+    *out_n_agg = n_out;
+    return 1;
+}
 
+static int build_dist_local_aggregates(
+    const HostCSR *A_diag, const int *diag_pos,
+    const int *offd_rp, const int *row_to_blk,
+    int gauge_row, int target_n_agg,
+    int *out_agg_loc, int *out_n_agg)
+{
+    const int n = A_diag->n;
+    *out_n_agg = 0;
+    for (int i = 0; i < n; ++i) out_agg_loc[i] = -1;
+    if (n <= 0 || target_n_agg <= 0) return 1;
+
+    uint8_t *is_iface = (uint8_t *)calloc((size_t)n, 1);
+    uint8_t *m_seam   = (uint8_t *)calloc((size_t)n, 1);
+    uint8_t *m_bulk   = (uint8_t *)calloc((size_t)n, 1);
+    int *agg_tmp      = (int *)malloc((size_t)n * sizeof(int));
+    if (!is_iface || !m_seam || !m_bulk || !agg_tmp) {
+        free(is_iface); free(m_seam); free(m_bulk); free(agg_tmp);
+        return 0;
+    }
+
+    int n_iface_seed = 0;
+    for (int i = 0; i < n; ++i) {
+        if (i == gauge_row) continue;
+        if (offd_rp && offd_rp[i + 1] > offd_rp[i]) {
+            is_iface[i] = 1;
+            n_iface_seed++;
+        } else if (row_to_blk) {
+            int bi = row_to_blk[i];
+            for (int k = A_diag->row_ptr[i]; k < A_diag->row_ptr[i + 1]; ++k) {
+                if (row_to_blk[A_diag->col_idx[k]] != bi) {
+                    is_iface[i] = 1;
+                    n_iface_seed++;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Expand interface band by 1 CSR ring */
+    memcpy(m_seam, is_iface, (size_t)n);
+    if (n_iface_seed > 0) {
+        for (int i = 0; i < n; ++i) {
+            if (!is_iface[i]) continue;
+            for (int k = A_diag->row_ptr[i]; k < A_diag->row_ptr[i + 1]; ++k) {
+                int j = A_diag->col_idx[k];
+                if (j != gauge_row) m_seam[j] = 1;
+            }
+        }
+    }
+    int n_seam = 0, n_bulk = 0;
+    for (int i = 0; i < n; ++i) {
+        if (i == gauge_row) continue;
+        if (m_seam[i]) n_seam++;
+        else { m_bulk[i] = 1; n_bulk++; }
+    }
+
+    int t_seam = 0, t_bulk = target_n_agg;
+    if (n_seam > 0 && n_bulk > 0 && target_n_agg >= 4) {
+        t_seam = (target_n_agg * 2) / 5; /* ~40% of coarse DOFs dedicated to inter-mesh/rank seam band */
+        if (t_seam < 2) t_seam = 2;
+        if (t_seam > n_seam) t_seam = n_seam;
+        t_bulk = target_n_agg - t_seam;
+        if (t_bulk < 1) { t_bulk = 1; t_seam = target_n_agg - 1; }
+    } else if (n_seam > 0 && n_bulk == 0) {
+        t_seam = target_n_agg;
+        t_bulk = 0;
+    }
+
+    int n_out = 0;
+    if (t_seam > 0) {
+        int n_s = 0;
+        for (int i = 0; i < n; ++i) agg_tmp[i] = -1;
+        if (!build_dist_local_subgraph_aggs(A_diag, diag_pos, m_seam, t_seam, agg_tmp, &n_s)) {
+            free(is_iface); free(m_seam); free(m_bulk); free(agg_tmp);
+            return 0;
+        }
+        for (int i = 0; i < n; ++i) {
+            if (agg_tmp[i] >= 0) out_agg_loc[i] = n_out + agg_tmp[i];
+        }
+        n_out += n_s;
+    }
+    if (t_bulk > 0) {
+        int n_b = 0;
+        for (int i = 0; i < n; ++i) agg_tmp[i] = -1;
+        if (!build_dist_local_subgraph_aggs(A_diag, diag_pos, m_bulk, t_bulk, agg_tmp, &n_b)) {
+            free(is_iface); free(m_seam); free(m_bulk); free(agg_tmp);
+            return 0;
+        }
+        for (int i = 0; i < n; ++i) {
+            if (agg_tmp[i] >= 0) out_agg_loc[i] = n_out + agg_tmp[i];
+        }
+        n_out += n_b;
+    }
+    free(is_iface); free(m_seam); free(m_bulk); free(agg_tmp);
     *out_n_agg = n_out;
     return 1;
 }
@@ -4291,15 +4433,20 @@ int fds_cpu_geom_pres_dist_setup(
     int *out_n_agg_loc,
     int *out_agg_loc)
 {
+    StagedMultiMesh *mm_staged = (slot_id >= 0) ? take_staged_mm(slot_id) : NULL;
     if (out_n_agg_loc) *out_n_agg_loc = 0;
     int req_mode = fds_cpu_geom_get_solver_mode();
-    if (req_mode == CPU_GEOM_SOLVER_OFF || slot_id < 0 || n_loc < 1 || n_glob <= 1) return 0;
+    if (req_mode == CPU_GEOM_SOLVER_OFF || slot_id < 0 || n_loc < 1 || n_glob <= 1) {
+        free_staged_mm(mm_staged);
+        return 0;
+    }
 
     double t0 = now_sec();
 
     HostCSR A0;
     int *diag_pos0 = NULL;
     if (!host_csr_expand_input(n_loc, csr_flags, diag_rp_in, diag_ci_in, diag_val_in, &A0, &diag_pos0)) {
+        free_staged_mm(mm_staged);
         return 0;
     }
 
@@ -4316,6 +4463,7 @@ int fds_cpu_geom_pres_dist_setup(
     } else if (n_pos_diag != n_loc) {
         host_csr_free(&A0);
         free(diag_pos0);
+        free_staged_mm(mm_staged);
         return 0;
     }
 
@@ -4323,6 +4471,7 @@ int fds_cpu_geom_pres_dist_setup(
     if (offd_nnz < 0 || (offd_nnz > 0 && (!offd_ci_in || !offd_val_in || n_halo <= 0))) {
         host_csr_free(&A0);
         free(diag_pos0);
+        free_staged_mm(mm_staged);
         return 0;
     }
 
@@ -4334,6 +4483,7 @@ int fds_cpu_geom_pres_dist_setup(
     if (!offd_rp || !offd_ci || !offd_val || !halo_gcols || !x_halo) {
         host_csr_free(&A0); free(diag_pos0);
         free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+        free_staged_mm(mm_staged);
         return 0;
     }
     if (offd_rp_in) memcpy(offd_rp, offd_rp_in, (size_t)(n_loc + 1) * sizeof(int));
@@ -4344,6 +4494,7 @@ int fds_cpu_geom_pres_dist_setup(
         if (c < 0 || c >= n_halo || !isfinite(v)) {
             host_csr_free(&A0); free(diag_pos0);
             free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
+            free_staged_mm(mm_staged);
             return 0;
         }
         offd_ci[k] = c;
@@ -4358,6 +4509,7 @@ int fds_cpu_geom_pres_dist_setup(
         host_csr_free(&A0); free(diag_pos0);
         free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
         free(in_seam); free(in_stouch);
+        free_staged_mm(mm_staged);
         return 0;
     }
     for (int i = 0; i < n_loc; ++i) {
@@ -4371,6 +4523,7 @@ int fds_cpu_geom_pres_dist_setup(
         host_csr_free(&A0); free(diag_pos0);
         free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
         free(in_seam); free(in_stouch);
+        free_staged_mm(mm_staged);
         return 0;
     }
     int op = 0;
@@ -4410,6 +4563,7 @@ int fds_cpu_geom_pres_dist_setup(
         free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
         free(offd_active_rows); free(in_seam); free(in_stouch);
         free(seam_rows); free(seam_touch_rows); free(seam_dinv_l1); free(seam_res);
+        free_staged_mm(mm_staged);
         return 0;
     }
     int sp = 0, stp = 0;
@@ -4436,6 +4590,7 @@ int fds_cpu_geom_pres_dist_setup(
         host_csr_free(&A0); free(diag_pos0);
         free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
         free(offd_active_rows); free(seam_rows); free(seam_touch_rows); free(seam_dinv_l1); free(seam_res);
+        free_staged_mm(mm_staged);
         return 0;
     }
     int n_act = 0;
@@ -4459,6 +4614,7 @@ int fds_cpu_geom_pres_dist_setup(
             host_csr_free(&A0); free(diag_pos0); free(act_tmp);
             free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
             free(offd_active_rows); free(seam_rows); free(seam_touch_rows); free(seam_dinv_l1); free(seam_res);
+            free_staged_mm(mm_staged);
             return 0;
         }
         if (g_slots) {
@@ -4480,6 +4636,7 @@ int fds_cpu_geom_pres_dist_setup(
         host_csr_free(&A0); free(diag_pos0); free(act_tmp);
         free(offd_rp); free(offd_ci); free(offd_val); free(halo_gcols); free(x_halo);
         free(offd_active_rows); free(seam_rows); free(seam_touch_rows); free(seam_dinv_l1); free(seam_res);
+        free_staged_mm(mm_staged);
         return 0;
     }
 
@@ -4539,6 +4696,7 @@ int fds_cpu_geom_pres_dist_setup(
     }
     if (!alloc_ok) {
         free_cpu_geom_slot(s);
+        free_staged_mm(mm_staged);
         return 0;
     }
     for (int i = 0; i < n_loc; ++i) {
@@ -4588,7 +4746,6 @@ int fds_cpu_geom_pres_dist_setup(
     s->dist_all_fft = 0;
     s->dist_flags_synced = 0;
 
-    StagedMultiMesh *mm_staged = take_staged_mm(slot_id);
     if (req_mode == CPU_GEOM_SOLVER_POLY_PCG) {
         s->active_mode = CPU_GEOM_SOLVER_POLY_PCG;
         built = 1;
@@ -4612,6 +4769,7 @@ int fds_cpu_geom_pres_dist_setup(
         }
     }
     free_staged_mm(mm_staged);
+    mm_staged = NULL;
     if (!built) {
         if (!build_amg_hierarchy(s, &A0_view, s->diag_pos64, avg_diag)) {
             free_cpu_geom_slot(s);
@@ -4623,7 +4781,8 @@ int fds_cpu_geom_pres_dist_setup(
     /* Build local aggregates for 2-level global coarse grid (optional; non-fatal if empty) */
     if (out_agg_loc && out_n_agg_loc && target_agg_loc > 0) {
         int n_agg_loc = 0;
-        if (build_dist_local_aggregates(&A0_view, s->diag_pos64, s->gauge_row, target_agg_loc,
+        if (build_dist_local_aggregates(&A0_view, s->diag_pos64, s->offd_rp, s->fft_row_to_blk,
+                                        s->gauge_row, target_agg_loc,
                                         out_agg_loc, &n_agg_loc)) {
             *out_n_agg_loc = n_agg_loc;
         }
@@ -4658,40 +4817,134 @@ int fds_cpu_geom_pres_dist_coarse_tri(
     free(s->row_to_gagg);
     free(s->coarse_rhs);
     free(s->coarse_sol);
+    free(s->coarse_sol2);
+    free(s->ap_rows); free(s->ap_rp); free(s->ap_agg); free(s->ap_val);
+    s->ap_rows = NULL; s->ap_rp = NULL; s->ap_agg = NULL; s->ap_val = NULL;
+    s->ap_n_rows = 0; s->has_ap_sparse = 0;
     s->row_to_gagg = (int *)malloc((size_t)n * sizeof(int));
     s->coarse_rhs  = (double *)calloc((size_t)nc, sizeof(double));
     s->coarse_sol  = (double *)calloc((size_t)nc, sizeof(double));
-    if (!s->row_to_gagg || !s->coarse_rhs || !s->coarse_sol) {
+    s->coarse_sol2 = (double *)calloc((size_t)nc, sizeof(double));
+    if (!s->row_to_gagg || !s->coarse_rhs || !s->coarse_sol || !s->coarse_sol2) {
         free(s->row_to_gagg); s->row_to_gagg = NULL;
         free(s->coarse_rhs);  s->coarse_rhs  = NULL;
         free(s->coarse_sol);  s->coarse_sol  = NULL;
+        free(s->coarse_sol2); s->coarse_sol2 = NULL;
         return 0;
     }
     memcpy(s->row_to_gagg, row_gagg_in, (size_t)n * sizeof(int));
     s->coarse_n_glob = nc;
 
-    /* Helper macro: index of (a, b) with a <= b in packed upper triangle */
+    /* Assemble local upper triangle of A_c = P_c^T A P_c AND cache sparse C = A * P_c for zero-halo BNN V-cycle */
+    int *ap_mark = (int *)malloc((size_t)nc * sizeof(int));
+    int *ap_cols = (int *)malloc((size_t)nc * sizeof(int));
+    double *ap_acc = (double *)calloc((size_t)nc, sizeof(double));
+    int *ap_rows = (int *)malloc((size_t)n * sizeof(int));
+    int *ap_rp = (int *)malloc((size_t)(n + 1) * sizeof(int));
+    size_t ap_cap = (size_t)(n / 4 + 128);
+    int *ap_agg = (int *)malloc(ap_cap * sizeof(int));
+    double *ap_val = (double *)malloc(ap_cap * sizeof(double));
+    int can_ap = (ap_mark && ap_cols && ap_acc && ap_rows && ap_rp && ap_agg && ap_val);
+    if (can_ap) {
+        for (int b = 0; b < nc; ++b) ap_mark[b] = -1;
+        ap_rp[0] = 0;
+    }
+    int ap_nr = 0;
+    size_t ap_nnz = 0;
+
     for (int i = 0; i < n; ++i) {
         int a = row_gagg_in[i];
-        if (a < 0 || a >= nc) continue;
+        int rlen = 0;
+        double d_abs = fabs(s->val64[s->diag_pos64[i]]);
+        double c_tol = 1.0e-14 * (d_abs > 1.0e-30 ? d_abs : 1.0);
+
         for (int k = s->rp64[i]; k < s->rp64[i + 1]; ++k) {
             int j = s->ci64[k];
             int b = row_gagg_in[j];
             if (b < 0 || b >= nc) continue;
-            if (a <= b) {
-                size_t idx = (size_t)a * (size_t)nc - ((size_t)a * (size_t)(a - 1)) / 2 + (size_t)(b - a);
-                tri_out[idx] += s->val64[k];
+            double v = s->val64[k];
+            if (a >= 0 && a < nc && a <= b) {
+                size_t idx = ((size_t)a * (size_t)(2 * nc - a + 1)) / 2 + (size_t)(b - a);
+                tri_out[idx] += v;
+            }
+            if (can_ap) {
+                if (ap_mark[b] != i) { ap_mark[b] = i; ap_cols[rlen++] = b; ap_acc[b] = v; }
+                else ap_acc[b] += v;
             }
         }
         for (int k = s->offd_rp[i]; k < s->offd_rp[i + 1]; ++k) {
             int h = s->offd_ci[k];
             int b = (halo_gagg_in) ? halo_gagg_in[h] : -1;
             if (b < 0 || b >= nc) continue;
-            if (a <= b) {
-                size_t idx = (size_t)a * (size_t)nc - ((size_t)a * (size_t)(a - 1)) / 2 + (size_t)(b - a);
-                tri_out[idx] += s->offd_val[k];
+            double v = s->offd_val[k];
+            if (a >= 0 && a < nc && a <= b) {
+                size_t idx = ((size_t)a * (size_t)(2 * nc - a + 1)) / 2 + (size_t)(b - a);
+                tri_out[idx] += v;
+            }
+            if (can_ap) {
+                if (ap_mark[b] != i) { ap_mark[b] = i; ap_cols[rlen++] = b; ap_acc[b] = v; }
+                else ap_acc[b] += v;
             }
         }
+        if (can_ap && rlen > 0) {
+            int keep = 0;
+            for (int t = 0; t < rlen; ++t) {
+                if (fabs(ap_acc[ap_cols[t]]) > c_tol) keep++;
+            }
+            if (keep > 0) {
+                if ((size_t)keep > (size_t)INT_MAX || ap_nnz > (size_t)INT_MAX - (size_t)keep) {
+                    can_ap = 0;
+                } else if (ap_nnz + (size_t)keep > ap_cap) {
+                    size_t ncap = ap_cap * 2 + (size_t)keep + 64;
+                    int *na = (int *)realloc(ap_agg, ncap * sizeof(int));
+                    double *nv = (double *)realloc(ap_val, ncap * sizeof(double));
+                    if (!na || !nv) {
+                        if (na) ap_agg = na;
+                        if (nv) ap_val = nv;
+                        can_ap = 0;
+                    } else {
+                        ap_agg = na; ap_val = nv; ap_cap = ncap;
+                    }
+                }
+                if (can_ap) {
+                    for (int t = 0; t < rlen; ++t) {
+                        int b = ap_cols[t];
+                        double v = ap_acc[b];
+                        if (fabs(v) > c_tol) {
+                            ap_agg[ap_nnz] = b;
+                            ap_val[ap_nnz] = v;
+                            ap_nnz++;
+                        }
+                    }
+                    ap_rows[ap_nr++] = i;
+                    ap_rp[ap_nr] = (int)ap_nnz;
+                }
+            }
+        }
+    }
+    free(ap_mark); free(ap_cols); free(ap_acc);
+    if (can_ap && ap_nr > 0 && ap_nnz > 0) {
+        int *sr = (int *)malloc((size_t)ap_nr * sizeof(int));
+        int *sp = (int *)malloc((size_t)(ap_nr + 1) * sizeof(int));
+        int *sa = (int *)malloc(ap_nnz * sizeof(int));
+        double *sv = (double *)malloc(ap_nnz * sizeof(double));
+        if (sr && sp && sa && sv) {
+            memcpy(sr, ap_rows, (size_t)ap_nr * sizeof(int));
+            memcpy(sp, ap_rp,   (size_t)(ap_nr + 1) * sizeof(int));
+            memcpy(sa, ap_agg,  ap_nnz * sizeof(int));
+            memcpy(sv, ap_val,  ap_nnz * sizeof(double));
+            free(ap_rows); free(ap_rp); free(ap_agg); free(ap_val);
+            s->ap_rows = sr; s->ap_rp = sp; s->ap_agg = sa; s->ap_val = sv;
+        } else {
+            free(sr); free(sp); free(sa); free(sv);
+            s->ap_rows = ap_rows; s->ap_rp = ap_rp; s->ap_agg = ap_agg; s->ap_val = ap_val;
+        }
+        s->ap_n_rows = ap_nr;
+        s->has_ap_sparse = 1;
+    } else {
+        free(ap_rows); free(ap_rp); free(ap_agg); free(ap_val);
+        s->ap_n_rows = 0;
+        s->has_ap_sparse = 0;
     }
     return 1;
 }
@@ -4900,8 +5153,54 @@ static void apply_dist_precond_cpu(
             int a = gagg[i];
             if (a >= 0) z_out[i] += ec[a];
         }
+    } else if (s->has_ap_sparse && s->coarse_sol2) {
+        /* Exact symmetric zero-halo Balanced Neumann-Neumann (BNN) 2-level V-cycle:
+           M_BNN^{-1} = P_c A_c^+ P_c^T + (I - P_c A_c^+ C^T) M_fine^{-1} (I - C A_c^+ P_c^T),
+           where C = A * P_c is precomputed sparse on aggregate boundary rows (0 halo exchanges, 0 full SpMVs!). */
+        double *ec2 = s->coarse_sol2;
+        const int nc = s->coarse_n_glob;
+        const int ap_nr = s->ap_n_rows;
+        const int * __restrict__ ap_rows = s->ap_rows;
+        const int * __restrict__ ap_rp   = s->ap_rp;
+        const int * __restrict__ ap_agg  = s->ap_agg;
+        const double * __restrict__ ap_val = s->ap_val;
+
+        /* 1. First coarse solve: ec = A_c^+ P_c^T r */
+        apply_dist_coarse_only(s, r_in, ec, allreduce_sum);
+
+        /* 2. r_tilde = r - C * ec (zero halo exchange!) */
+        memcpy(s->Ap64, r_in, (size_t)n * sizeof(double));
+        for (int q = 0; q < ap_nr; ++q) {
+            int i = ap_rows[q];
+            double ce = 0.0;
+            for (int k = ap_rp[q]; k < ap_rp[q + 1]; ++k) ce += ap_val[k] * ec[ap_agg[k]];
+            s->Ap64[i] -= ce;
+        }
+
+        /* 3. Fine solve: w = M_fine^{-1} r_tilde */
+        apply_dist_fine_with_seam(s, s->Ap64, z_out, r_norm, halo_start, halo_wait);
+
+        /* 4. Post-coarse correction: ec2 = A_c^+ (P_c^T r_tilde - C^T w) (zero halo exchange!) */
+        double *rc = s->coarse_rhs;
+        memset(rc, 0, (size_t)nc * sizeof(double));
+        for (int i = 0; i < n; ++i) {
+            int a = gagg[i];
+            if (a >= 0) rc[a] += s->Ap64[i];
+        }
+        for (int q = 0; q < ap_nr; ++q) {
+            double wi = z_out[ap_rows[q]];
+            for (int k = ap_rp[q]; k < ap_rp[q + 1]; ++k) rc[ap_agg[k]] -= ap_val[k] * wi;
+        }
+        allreduce_sum(s->slot_id, nc, rc);
+        coarse_ldlt_solve_fp64(&s->dist_coarse_ldlt, rc, ec2);
+
+        /* 5. z = w + P_c * (ec + ec2) */
+        for (int i = 0; i < n; ++i) {
+            int a = gagg[i];
+            if (a >= 0) z_out[i] += ec[a] + ec2[a];
+        }
     } else {
-        /* Symmetric Hybrid Multiplicative 2-level V-cycle: Coarse -> Fine(Seam+Local) -> Coarse */
+        /* Fallback symmetric multiplicative 2-level V-cycle using full SpMVs */
         apply_dist_coarse_only(s, r_in, ec, allreduce_sum);
         for (int i = 0; i < n; ++i) {
             int a = gagg[i];
