@@ -132,7 +132,7 @@ The obscuration of visible light by smoke is computed
 \be
    O = \left( 1 - \exp(-K_{\rm m} \rho_{\rm s} L) \right) \times 100 
 \ee
-The specific extinction coefficient, $K_{\rm m}$, is taken to be 8700~\unit{m^2/kg} with an expanded\footnote{In this instance, the term {\it expanded} means that a coverage factor, $k=2$, is applied is applied to the standard uncertainty, $u(y)$, resulting in a 95~\% confidence interval. The relative standard uncertainty is $u_{\rm r}(y)=u(y)/|y|\approx 6$~\%.} uncertainty of 1100~\unit{m^2/kg} \cite{Mulholland:F+M}. The uncertainty of the smoke concentration, $\rho_{\rm s}$, combines the uncertainty of the HRR and the soot yield. The relative standard uncertainty of the soot yield of heptane reported in Ref.~\cite{Hamins:SP1013-1} is 11~\%. The uncertainties for HRR and soot yield are combined via quadrature and the resulting expanded relative uncertainty is $\sqrt{7.5^2+11^2} \approx 13$~\%. Using the NIST Uncertainty Machine~\cite{NIST_Uncertainty_Machine}, the contribution of the parameter uncertainty to the relative standard uncertainty of the predicted obscuration is approximately 10~\%.
+The specific extinction coefficient, $K_{\rm m}$, is taken to be 8700~\unit{m^2/kg} with an expanded\footnote{In this instance, the term {\it expanded} means that a coverage factor, $k=2$, is applied is applied to the standard uncertainty, $u(y)$, resulting in a 95~\% confidence interval. The relative standard uncertainty is $u_{\rm r}(y)=u(y)/|y|\approx 6$~\%.} uncertainty of 1100~\unit{m^2/kg} \cite{Mulholland:F+M}. The uncertainty of the smoke concentration, $\rho_{\rm s}$, combines the uncertainty of the HRR and the soot yield. The relative standard uncertainty of the soot yield of heptane reported in Ref.~\cite{Hamins:SP1013-1} is 11~\%. The uncertainties for HRR and soot yield are combined via quadrature and the resulting combined standard relative uncertainty is $\sqrt{7.5^2+11^2} \approx 13$~\%. Using the NIST Uncertainty Machine~\cite{NIST_Uncertainty_Machine}, the contribution of the parameter uncertainty to the relative standard uncertainty of the predicted obscuration is approximately 10~\%.
 
 \subsubsection{Pressure}
 
@@ -300,7 +300,7 @@ Taking the assumed normal distribution of the model prediction, $M$, in Eq.~(\re
 a Bayesian argument\footnote{The form of Bayes theorem used here states that the posterior distribution is the product of
 the prior distribution and the likelihood function, normalized by their integral:
 $f(\theta|M)= p(\theta) \, f(M|\theta)/\int p(\theta) \, f(M|\theta) \, d\theta$.
-A constant prior is also known as a Jeffreys prior~\cite{Gelman:Stats}.}
+For a homoscedastic location parameter, a constant prior is the Jeffreys prior~\cite{Gelman:Stats}. For the heteroscedastic model $\sigma_M = \widetilde{\sigma}_M \delta \theta$, the Jeffreys prior is $p(\theta) \propto 1/\theta$, which yields a proper truncated-normal posterior in $u = M/(\delta\theta)$.}
 with a non-informative prior for $\theta$, the posterior distribution can be expressed:
 \be
    \delta \, \theta \; | \; M \sim N \left( M \; , \; \sigma_M^2 \right) \label{thetaeq}

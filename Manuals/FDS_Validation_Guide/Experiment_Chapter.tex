@@ -2271,7 +2271,7 @@ In the model, all of the wood and paper materials are assumed to be made up of c
  \label{char_reaction}
  {\rm Char} + 1.65 \, {\rm O_2} \rightarrow 2.4 \, {\rm CO_2} + 0.25 \, {\rm Ash}
 \ee
-Note that the fuel gas is taken as cellulose with 20~\% of its molecular mass decreased to account for the residual char, which is assumed to be pure carbon. The heat of combustion of this modified fuel gas is 12120~MJ/kg. The yield of residual Ash is based on the measured residual mass.
+Note that the fuel gas is taken as cellulose with 20~\% of its molecular mass decreased to account for the residual char, which is assumed to be pure carbon. The heat of combustion of this modified fuel gas is 12.12~MJ/kg. The yield of residual Ash is based on the measured residual mass.
 
 The crinkle paper is assumed to consist of 3~cm long, 4~mm wide strips with a surface area to volume ratio of 10000~m$^{-1}$ (approximately 0.2~mm thick). The length and width are important only in defining the mass and volume of each particle. The thermal and kinetic properties of the paper are assumed to be similar to those of corrugated cardboard given in Table~\ref{Properties_Cardboard}. The cardboard that makes up the box that holds the crinkle paper has a mass of 0.62~kg/m$^2$ and the box itself has a mass of 1.6~kg. The corrugated paper has an assumed dry density of 350~\unit{kg/m^3}, yielding an effective thickness of 1.8~mm. In the model, the box does not undergo char oxidation but rather ``burns away'' to expose the crinkle paper inside.
 
@@ -3072,7 +3072,7 @@ The reaction rates are given by~\cite{Janardhan:FSJ2021}:
 \end{eqnarray}
 The equation governing the temperature of the solid is
 \be
-\rho_{\rm s} \, c \, \frac{\partial T}{\partial t} = -\rho_{\rm s,0} \left( \Delta{h_{\rm H_2O}}\ r_{\rm H_2O} + \Delta {h_{\rm wood}}\ r_{\rm wood} \right) + \nabla \cdot{\mathbf{\dot{q}}}''_{\rm c}  +  \nabla \cdot{\mathbf{\dot{q}}}''_{\rm r}
+\rho_{\rm s} \, c \, \frac{\partial T}{\partial t} = -\rho_{\rm s,0} \left( \Delta{h_{\rm H_2O}}\ r_{\rm H_2O} + \Delta {h_{\rm wood}}\ r_{\rm wood} \right) - \nabla \cdot{\mathbf{\dot{q}}}''_{\rm c}  -  \nabla \cdot{\mathbf{\dot{q}}}''_{\rm r}
 \ee
 The parameters for the pyrolysis model are listed in Table~\ref{Pine_Properties}.
 

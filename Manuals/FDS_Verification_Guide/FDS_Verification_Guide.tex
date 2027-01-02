@@ -1248,7 +1248,7 @@ T &= T_0 \, \theta(\lambda,\tau)
 \end{align}
 The solution is then given by the following (for coding details see \ct{hot_layer_collapse.m}):
 \begin{gather}
-f(\lambda,\tau,a) = -2\sqrt{\tau/\pi}\;\exp(-(a-\lambda)^2/(4\tau)) + (a+\lambda)\;\erfc((a+\lambda)/(2\sqrt{\tau})) \\
+f(\lambda,\tau,a) = -2\sqrt{\tau/\pi}\;\exp(-(a+\lambda)^2/(4\tau)) + (a+\lambda)\;\erfc((a+\lambda)/(2\sqrt{\tau})) \\
 F(\lambda,\tau,a) = f(\lambda,\tau,a) - f(0,\tau,a) \\
 Y(\lambda,\tau,T_h,T_0) = \lambda + (T_h-T_0)/T_0( -F(\lambda,\tau,0) + \mbox{$\frac{1}{2}$}( F(\lambda,\tau,T_0/T_h) + F(\lambda,\tau,-T_0/T_h) ) ) \\
 U(\lambda,\tau,T_h,T_0) = -\erfc(\lambda/(2\sqrt{\tau})) + \mbox{$\frac{1}{2}$}( \erfc( (\lambda - T_0/T_h)/(2\sqrt{\tau}) ) + \erfc( (\lambda + T_0/T_h)/(2\sqrt{\tau}) ) ) \\
@@ -2928,7 +2928,7 @@ where $\Delta h$ is the increase in the enthalpy of the system (kJ), $V$ is the 
 \subsection{Solid phase energy conservation}
 \label{energy_budget_solid}
 
-This case tests the ability of FDS to properly conserve the total of the solid phase and the gas phase energy.  A 1 \unit{m^3} box is filled with 1 kg of a gas with a specific heat of 1 \unit{kJ/(kg.K)}, a molecular weight of 28 g/mol, and an initial temperature of 20 \unit{\degreeCelsius}.  All the walls, except the floor, are adiabatic.  The floor is defined as a 1 mm thick layer of a material with a conductivity of 100 \unit{W/(m.K)},  a specific heat of 1 \unit{kJ/(kg.K)}, an initial temperature of 150 \unit{\degreeCelsius}, and a density of 1,000 \unit{kg/m^3}.  The initial enthalpy is $1 \times 1 \times (20+273.15) + 1 \times 1 \times (150+273.15)  =  716.3$ kJ.  At the end state, the gas will have risen in temperature, the solid will have decreased in temperature, and the pressure will have risen.  Since energy is conserved this occurs at a temperature of 96.3 \unit{\degreeCelsius}.  The final enthalpy is $1 \times 1 \times (96.3+273.15) + 1 \times 1 \times (96.3+273.15) + 22670 / 1000  =  716.3$ kJ.
+This case tests the ability of FDS to properly conserve the total of the solid phase and the gas phase energy.  A 1 \unit{m^3} box is filled with 1 kg of a gas with a specific heat of 1 \unit{kJ/(kg.K)}, a molecular weight of 28 g/mol, and an initial temperature of 20 \unit{\degreeCelsius}.  All the walls, except the floor, are adiabatic.  The floor is defined as a 1 mm thick layer of a material with a conductivity of 100 \unit{W/(m.K)},  a specific heat of 1 \unit{kJ/(kg.K)}, an initial temperature of 150 \unit{\degreeCelsius}, and a density of 1,000 \unit{kg/m^3}.  The initial enthalpy is $1 \times 1 \times (20+273.15) + 1 \times 1 \times (150+273.15)  =  716.3$ kJ.  At the end state, the gas will have risen in temperature, the solid will have decreased in temperature, and the pressure will have risen.  Since energy is conserved this occurs at a temperature of 96.3 \unit{\degreeCelsius}.  The final enthalpy is $1 \times 1 \times (96.3+273.15) + 1 \times 1 \times (96.3+273.15) - 22670 / 1000  =  716.3$ kJ.
 
 \begin{figure}[ht]
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/energy_budget_solid_T}
@@ -4718,7 +4718,7 @@ This verification case checks that single-step and two-step simple chemistry res
 
 
 
-\section{Fractional Effective Dose (FED) and Fractional Irritant Concentration (FIC) ) }
+\section{Fractional Effective Dose (FED) and Fractional Irritant Concentration (FIC)}
 
 The Fractional Effective Dose index (FED), developed by Purser~\cite{SFPE:Purser}, is a commonly used measure of human incapacitation due to the combustion gases. The FED value is calculated as
 \be
@@ -4730,11 +4730,11 @@ The fraction of an incapacitating dose of CO is calculated as
 \ee
 where $t$ is time (min), and $C_\mathrm{CO}$ is the CO concentration (ppm). The fraction of an incapacitating dose of CN is calculated as
 \be
-\mathrm{FED}_\mathrm{CN} = \int_0^t \left( \frac{\exp\left( \frac{C_\mathrm{CN}(t)}{43} \right)}{220} - 0.0045 \right) \, \d t
+\mathrm{FED}_\mathrm{CN} = \int_0^t \max\!\left(0, \frac{\exp\left( \frac{C_\mathrm{CN}(t)}{43} \right)}{220} - \frac{1}{220} \right) \, \d t
 \ee
-where $t$ is time (min), and $C_\mathrm{CN}$ is the concentration (ppm) of HCN corrected for the protective effect of NO$_\mathrm{2}$. $C_\mathrm{CN}$ is calculated as
+where $t$ is time (min), and $C_\mathrm{CN}$ is the concentration (ppm) of HCN corrected for the protective effect of NO$_\mathrm{x}$. $C_\mathrm{CN}$ is calculated as
 \be
-C_\mathrm{CN} = C_\mathrm{HCN} - C_\mathrm{NO_2}
+C_\mathrm{CN} = C_\mathrm{HCN} - C_\mathrm{NO_x} = C_\mathrm{HCN} - (C_\mathrm{NO} + C_\mathrm{NO_2})
 \ee
 The fraction of an incapacitating dose of NO$_x$ is calculated as
 \be
@@ -5582,7 +5582,7 @@ This case tests the 3-D solid phase solver for a network of thin steel plates. C
 A solid sphere of radius $a=0.1$~m with internal heat generated at $\dot{q}^{\prime\prime\prime}$ = 200 \unit{kW/m^3} has an initial temperature of $T_0=20$~\unit{\degreeCelsius} and its exterior surface temperature is held at this temperature. The 3-D heat conduction equation can be written as
 \begin{equation}
 \label{eq:sphere}
-\frac{\partial T}{\partial t} = \alpha \left[ \frac{1}{r^2} \frac{\partial}{\partial r^2} \left( r^2 \frac{\partial T}{\partial r} \right) + \frac{\dot{q}^{\prime\prime\prime}}{k} \right] \quad ; \quad T(r,0) = T_0 \quad; \quad T(a,t) = T_0
+\frac{\partial T}{\partial t} = \alpha \left[ \frac{1}{r^2} \frac{\partial}{\partial r} \left( r^2 \frac{\partial T}{\partial r} \right) + \frac{\dot{q}^{\prime\prime\prime}}{k} \right] \quad ; \quad T(r,0) = T_0 \quad; \quad T(a,t) = T_0
 \end{equation}
 where $k$ is the thermal conductivity and $\alpha$ is the thermal diffusivity. The exact solution to Eq.~(\ref{eq:sphere}) is from \cite{Carslaw:1} (Sec.~9.8, p.~243):
 \begin{equation}
@@ -5626,7 +5626,7 @@ The Society of Fire Protection Engineers (SFPE) has developed a standard entitle
 
 A plate ($\rho=7850$~kg/m$^3$, $c=0.52$~kJ/(kg~K), $\epsilon=0.7$) that has a thickness of 4~cm and an initial temperature of 20~°C is heated on the top and bottom surfaces according to the standard ISO~834 fire curve
 \be
-   T(t) = T_\infty + 345 \, \ln \left( 8t/60 + 1 \right) \label{ISO_834}
+   T(t) = T_\infty + 345 \, \log_{10} \left( 8t/60 + 1 \right) \label{ISO_834}
 \ee
 where the time, $t$, is in seconds. If the thermal conductivity of the material is relatively large, the temperature in the section can be taken as uniform. For the convection heat transfer coefficient, $h=25$~\unit{W/(m^2.K)}, calculate the temperature of the plate as a function of time (Fig.~\ref{fig:SFPE_Case_1}).
 
@@ -5721,7 +5721,7 @@ A 0.2~m by 0.2~m square column (dry properties: $\rho_{\rm d}=2400$~kg/m$^3$, $c
 
 Normally, this scenario would be modeled in FDS by assuming that the water boils in the neighborhood of 100~\unit{\degreeCelsius} following an Arhennius reaction. However, this method would not allow for a linear decrease in the amount of water during its evaporation from 100~\unit{\degreeCelsius} to 120~\unit{\degreeCelsius}. Instead, the latent heat of vaporization of water has been incorporated into an effective specific heat of the column material, shown in the left plot of Fig.~\ref{fig:SFPE_Case_13}. The area of the triangular region is the product of the latent heat of evaporation and the mass fraction of water, $h_{\rm v} Y_{\rm w}$. The effective specific heat of the wet column is given by
 \be
-   c_{\rm eff} = \frac{ m_{\rm d}''' c_{\rm d} + m_{\rm w}''' c_{\rm w} }{ \rho_{\rm d} } \approx 1.089 \; \hbox{kJ/(kg K)} \quad ; \quad m_{\rm d}''' = 2400 \; \hbox{kg/m}^3 \quad ; \quad m_{\rm w}''' = \frac{ Y_{\rm w}}{1-Y_{\rm w}} \,  m_{\rm d}''' \approx 50.1  \hbox{kg/m}^3
+   c_{\rm eff} = \frac{ m_{\rm d}''' c_{\rm d} + m_{\rm w}''' c_{\rm w} }{ \rho_{\rm d} } \approx 1.089 \; \hbox{kJ/(kg K)} \quad ; \quad m_{\rm d}''' = 2400 \; \hbox{kg/m}^3 \quad ; \quad m_{\rm w}''' = \frac{ Y_{\rm w}}{1-Y_{\rm w}} \,  m_{\rm d}''' \approx 50.98  \hbox{kg/m}^3
 \ee
 where $m_{\rm d}'''$ is the mass per unit volume of the dry column material and $m_{\rm w}'''$ is the mass per unit volume of the water that fills the pores of the column material. Note that it is assumed that the volume of the wet column is the same as that of the dry. Also note that FDS does not allow for a change in material density without a reaction. Thus, in this case, the density of the column is taken as its dry density, which is seen in the denominator of the formula for the effective specific heat of the wet column.
 
@@ -5978,7 +5978,7 @@ In case 1, there is a single species is given a heat of formation of 0~\unit{kJ/
    286.575~\unit{kJ/kg} + H_{\rm MATL1,adj}+ 1000~\unit{kJ/kg} &=& 275~\unit{kJ/kg} \\
    H_{\rm MATL1,adj} &=&-1011.575~\unit{kJ/kg}
 \end{eqnarray}
-At ambient temperature this makes the expected enthalpy of the wall cell 298.15~K $\times$ 0.5~\unit{kJ/(kg.K)}-1011.575~\unit{kJ/kg}=-865~\unit{kJ/kg}.
+At ambient temperature this makes the expected enthalpy of the wall cell 293.15~K $\times$ 0.5~\unit{kJ/(kg.K)}-1011.575~\unit{kJ/kg}=-865~\unit{kJ/kg}.
 
 Case 2 repeats case 1 with a species heat of formation of 1000~\unit{kJ/mol}. This makes the expected ambient enthalpy -1865~\unit{kJ/kg}.
 
@@ -5997,15 +5997,15 @@ Case 7 takes case 4 and removes the reaction from the second material. This is n
 
 The minimum matrix solution is $H_{\rm MATL1,adj}$=-575.37~\unit{kJ/kg} and  $H_{\rm MATL2,adj}$=287.68~\unit{kJ/kg}. It can be shown that this is a minimal solution by taking the norm of the solution vector. This can be expressed in terms of only $H_{\rm MATL1,adj}$ as
 \be
-H_{\rm MATL1,adj}^2 + (2 (H_{\rm MATL1,adj}+791.2125~{\rm kJ/kg}))^2
+H_{\rm MATL1,adj}^2 + (2 (H_{\rm MATL1,adj}+719.2125~{\rm kJ/kg}))^2
 \ee
 
 The minimum is where the derivative is zero or
 \be
-10 H_{\rm MATL1,adj} + 8 \times 791.2125~{\rm kJ/kg} =-575.37~{\rm kJ/kg}.
+10 H_{\rm MATL1,adj} + 8 \times 719.2125~{\rm kJ/kg} = 0 \quad \Rightarrow \quad H_{\rm MATL1,adj} = -575.37~{\rm kJ/kg}.
 \ee
 
-Case 8 takes case 1 and deletes the gas production. In this case FDS will assume that a virtual material is produced with the same specific heat as the original material. This results in a least squares solution where the reaction enthalpy is split over the original material and the virgin material making the expected ambient temperature enthalpy of the wall cell 298.15~K $\times$ 0.5~\unit{kJ/kg/K}-500~\unit{kJ/kg}=-353.425~\unit{kJ/kg}.
+Case 8 takes case 1 and deletes the gas production. In this case FDS will assume that a virtual material is produced with the same specific heat as the original material. This results in a least squares solution where the reaction enthalpy is split over the original material and the virgin material making the expected ambient temperature enthalpy of the wall cell 293.15~K $\times$ 0.5~\unit{kJ/kg/K}-500~\unit{kJ/kg}=-353.425~\unit{kJ/kg}.
 
 Case 9 takes case 1 and produces a particle of a second material with the same specific heat as the first material. This is equivalent to case 8 and the same ambient enthalpy is expected.
 
@@ -6203,14 +6203,14 @@ fraction of three components of a solid material  undergoing thermal degradation
 \begin{eqnarray}
     \frac{\d Y_a}{\d t} &=&  -K_{ab} Y_a \nonumber  \\
     \frac{\d Y_b}{\d t} &=&   K_{ab} Y_a  -  K_{bc}  Y_b  \\
-    \frac{\d Y_c}{\d t} &=&   K_{bc} Y_a
+    \frac{\d Y_c}{\d t} &=&   K_{bc} Y_b
     \nonumber
 \end{eqnarray}
 where  the  mass  fraction  of  component  $a$  is  1  initially.  The
 analytical solution is:
 \begin{eqnarray}
     Y_a(t)    &=&    \exp(-K_{ab}t)    \nonumber   \\
-    Y_b(t)    &=&    \frac{K_{ab}}{K_{bc}-K_{ab}} \exp(-K_{ab} t)  - \exp(-K_{bc} t) \\
+    Y_b(t)    &=&    \frac{K_{ab}}{K_{bc}-K_{ab}} \left[ \exp(-K_{ab} t) - \exp(-K_{bc} t) \right] \\
     Y_c(t)    &=&    \left[   K_{ab}    (1-\exp(-K_{bc} t) )    +  K_{bc}*(\exp(-K_{ab} t) -1) \right] / (K_{ab}-K_{bc})
 \end{eqnarray}
 The analytical and  numerical solution for the parameters $K_{ab} = 0.389$ and $K_{bc} = 0.262$ are shown in Fig.~\ref{fig:two_step_solid_reaction}:
@@ -6498,7 +6498,7 @@ The figures below summarize the influence of heating rate and oxygen concentrati
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/pine_wood_TGA_1C_oxygen}
 \end{tabular*}
 \caption[Results of 1-component \ct{pine_wood_TGA}]{Results of performing the FDS TGA analysis on the Anca-Couce~\cite{Anca-Couce:2012} pine wood data, assuming one original component to the wood. (Left) Effect of heating rate at \qty{20.5}{\percent} oxygen. (Right) Effect of oxygen concentration at a \qty{5}{\kelvin\per\minute} heating rate.}
-\label{fig:pine_wood_TGA_3C}
+\label{fig:pine_wood_TGA_1C}
 \end{figure}
 
 
@@ -6507,8 +6507,8 @@ The figures below summarize the influence of heating rate and oxygen concentrati
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/pine_wood_TGA_3C_rate} &
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/pine_wood_TGA_3C_oxygen}
 \end{tabular*}
-\caption[Results of 3-component \ct{pine_wood_TGA}]{Results of performing the FDS TGA analysis on the Anca-Couce~\cite{Anca-Couce:2012} pine wood data, assuming one original component to the wood. (Left) Effect of heating rate at \qty{20.5}{\percent} oxygen. (Right) Effect of oxygen concentration at a \qty{5}{\kelvin\per\minute} heating rate.}
-\label{fig:pine_wood_TGA_1C}
+\caption[Results of 3-component \ct{pine_wood_TGA}]{Results of performing the FDS TGA analysis on the Anca-Couce~\cite{Anca-Couce:2012} pine wood data, assuming three original components to the wood. (Left) Effect of heating rate at \qty{20.5}{\percent} oxygen. (Right) Effect of oxygen concentration at a \qty{5}{\kelvin\per\minute} heating rate.}
+\label{fig:pine_wood_TGA_3C}
 \end{figure}
 
 
@@ -6851,7 +6851,7 @@ where $K$ and $Y$ are empirical constants defined in the FDS User's Guide, the p
 \begin{figure}[ht]
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/screen_drag_1}
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/screen_drag_2}
-\caption[Sample cases \ct{screen_drag}]{Outputs of the \ct{screen_drag} test cases compared with analytical solutions.  Left 2~m/s inlet, right 20~m/s inlet.  The three cases represent different values of \ct{FREE_AREA_FRACTION} (0.1, 0.4, and 0.8) within the channel.}
+\caption[Sample cases \ct{screen_drag}]{Outputs of the \ct{screen_drag} test cases compared with analytical solutions.  Left 0.5~m/s inlet, right 2~m/s inlet.  The three cases represent different values of \ct{FREE_AREA_FRACTION} (0.1, 0.4, and 0.8) within the channel.}
 \label{screen_drag_plots}
 \end{figure}
 
@@ -6979,7 +6979,7 @@ Ten small metal spheres, each with mass, $m_{\rm s}=0.005$~kg, are suspended in 
 \be
    10 \, m_{\rm s} \, c_{\rm s} \, (T_{\rm f}-T_{\rm s,i}) = m_{\rm g} \, c_{v} \, (T_{\rm g,i}-T_{\rm f})  \quad ; \quad  c_v = c_p - \frac{R}{W} = 1 - \frac{8.3145}{28} \approx 0.703 \; \unit{kJ/(kg.K)}
 \ee
-The final temperature, $T_{\rm f}=931.4$~K or 658.3~\unit{\degreeCelsius}, as shown in Fig.~\ref{particle_heating_figs}.
+The final temperature, $T_{\rm f}=930.6$~K or 657.4~\unit{\degreeCelsius}, as shown in Fig.~\ref{particle_heating_figs}.
 \begin{figure}[ht]
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/particle_heating_convection}
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/particle_heating_radiation}
@@ -7130,7 +7130,7 @@ In case 6, all walls of the box except the floor are adiabatic.  The floor is th
 \Delta H &=& m_{\rm g,0} \, c_{p,{\rm g}} \, (T_{\rm g,f}-T_{\rm g,0} ) + m_{\rm d} \Big( c_{\rm l} \, (T_{\rm b}-T_{\rm d,0}) + c_{p,{\rm g}} \, (T_{\rm g,f}-T_{\rm b}) + h_v  \Big) \\[.1in]
 \Delta p &=& \frac{R}{W \, V} \left( m_{\rm g,f} \, T_{\rm g,f} - m_{\rm g,0} \, T_{\rm g,0} \right) \quad ; \quad R = 8.314 \; \hbox{J/mol/K}
 \end{eqnarray*}
-The final temperature is calculated to be 460.0~K (186.9~\unit{\degreeCelsius}) and the pressure increase is 27.2~kPa.
+The final temperature is calculated to be 459.6~K (186.4~\unit{\degreeCelsius}) and the pressure increase is 27.0~kPa.
 
 \begin{figure}[!ht]
 \noindent
@@ -7156,7 +7156,7 @@ In case 6a, the floor is also set to adiabatic. For a fixed heat flux surface, F
 \subsection{Case 7}
 \label{water_evaporation_7}
 
-A gas burner lies near the bottom of a 1~m by 1~m by 5~m high vertical channel whose walls are made of a thin sheet of insulated steel. Air at 20~\unit{\degreeCelsius} is forced into the bottom of the channel at 1~m/s. Mono-disperse water droplets with a diameter of $2\,000~\mu$m are introduced via a nozzle in the middle of the channel at a rate of 0.5~L/min, starting at 60~s. The water temperature is 20~\unit{\degreeCelsius}, and the spray is directed at the walls with an initial velocity of 5~m/s. The water completely evaporates before it drips down to the bottom of the channel. Figure~\ref{water_evaporation_7_plot} displays the energy balance for this case. The heat release rate, \ct{HRR}, of the fire is expected to be 384~kW. The rate at which the water droplets extract energy from the system, \ct{Q_PART}, is expected to be
+A gas burner lies near the bottom of a 1~m by 1~m by 6~m high vertical channel whose walls are made of a thin sheet of insulated steel. Air at 20~\unit{\degreeCelsius} is forced into the bottom of the channel at 1~m/s. Mono-disperse water droplets with a diameter of $1\,000~\mu$m are introduced via a nozzle in the middle of the channel at a rate of 0.5~L/min, starting at 60~s. The water temperature is 20~\unit{\degreeCelsius}, and the spray is directed at the walls with an initial velocity of 5~m/s. The water completely evaporates before it drips down to the bottom of the channel. Figure~\ref{water_evaporation_7_plot} displays the energy balance for this case. The heat release rate, \ct{HRR}, of the fire is expected to be 384~kW. The rate at which the water droplets extract energy from the system, \ct{Q_PART}, is expected to be
 \be - \left( 4.189 \; \hbox{\unit{kJ/(kg.K)}} \times 80 \; \hbox{K} + 2269 \; \hbox{kJ/kg} \right) \times 0.5/60 \; \hbox{kg/s} = -21.7 \; \hbox{kW} \ee
 The sum of all the terms, \ct{Q_TOTAL}, is expected to be zero.
 
@@ -7267,7 +7267,7 @@ In this test case four sprinklers are placed in a room.  The first three sprinkl
 Two cases are set up to test the turbulent dispersion of tracer particles.  Tracer particles are injected into a channel with a steady laminar flow with mean velocity 1 m/s.  In the first case (\ct{random_walk_1}), the diffusivity is set to $D=0.0834$~m$^2$/s (this value results from setting the dynamic viscosity to $\mu = 0.1$~\unit{kg/(m.s)} with an ambient density of $\rho=1.199$~\unit{kg/m^3} and a Schmidt number of unity).  In the second case (\ct{random_walk_2}), the diffusivity is set to $D=0.00834$ m$^2$/s.  The results are compared with Einstein's classic result for Brownian motion \cite{Gardiner:2004}:
 \begin{equation}
 \label{eqn_number_density}
-f(z,t) = \frac{n}{4\pi D} \frac{\exp \left( -z^2/4Dt \right)}{\sqrt{t}}
+f(z,t) = \frac{n}{\sqrt{4\pi D t}} \exp \left( -\frac{z^2}{4Dt} \right)
 \end{equation}
 where $f(z,t)$ is the particle number density at lateral distance $z$ from the source at time $t$, $n$ is the total number of particles in the system.  A virtual phase doppler particle analyzer (PDPA) is set up to measure the FDS number concentration at the outlet of the channel as a function of height, $z$.  The outlet is 15 m downstream of the point source of tracer particles.  With a mean velocity of 1 m/s, the time is taken as $t = 15$ s.  The FDS results are compared with Eq.~(\ref{eqn_number_density}) in Fig.~\ref{random_walk_fig}.
 
@@ -7448,9 +7448,9 @@ The operation point for the fan at each timestep will be where the fan curve int
 \section{HVAC Operation Point Multiple Fans}
 \label{qfan_multi}
 
-This case tests the system curve approach for the cases a multiple fans in a duct run. Two duct runs are define. In one case two fans take parallel suction and discharge through a combined exhaust. In the second case there are two fans in series. All ducts are defined with an area of 0.04~\unit{m^2} and a loss of 5. In each case two different quadratic fans are used. The first fan has a maximum volumetric flow of 0.2~\unit{m^3/s} and a stall pressure of 10~Pa. The first fan has a maximum volumetric flow of 0.6~\unit{m^3/s} and a stall pressure of 30~Pa. Since the domain is open, for all fans the zero fan pressure flow will be 0.0~\unit{m^3/s}. With two fans in each duct run, two full fan pressure points are created, one for each fan. When the first fan is being solved for, the pressure of the second fan is set to zero and vice versa. This means in the parallel case that the system solution will mean some air exhausting through the duct branch with the fan that is off.
+This case tests the system curve approach for multiple fans in a duct run. Two duct runs are defined. In one case two fans take parallel suction and discharge through a combined exhaust. In the second case there are two fans in series. All ducts are defined with an area of 0.04~\unit{m^2} and a loss of 5. In each case two different quadratic fans are used. The first fan has a maximum volumetric flow of 0.2~\unit{m^3/s} and a stall pressure of 10~Pa. The second fan has a maximum volumetric flow of 0.6~\unit{m^3/s} and a stall pressure of 30~Pa. Since the domain is open, for all fans the zero fan pressure flow will be 0.0~\unit{m^3/s}. With two fans in each duct run, two full fan pressure points are created, one for each fan. When the first fan is being solved for, the pressure of the second fan is set to zero and vice versa. This means in the parallel case that the system solution will mean some air exhausting through the duct branch with the fan that is off.
 
-In the parallel case the two full fan system points are (10~Pa, 0.0653~\unit{m^3/s}) and (30.0~Pa, 0.113~\unit{m^3/s}). In the series case the values are (10~Pa, 0.0517~\unit{m^3/s}) and (30~Pa, 0.0895~\unit{m^3/s}). The parallel case is higher since the effective exhaust duct area is 0.2~\unit{m^2} rather than 0.1~\unit{m^2}.
+In the parallel case the two full fan system points are (10~Pa, 0.0653~\unit{m^3/s}) and (30.0~Pa, 0.113~\unit{m^3/s}). In the series case the values are (10~Pa, 0.0517~\unit{m^3/s}) and (30~Pa, 0.0895~\unit{m^3/s}). The parallel case is higher because the effective combined inlet area is 0.08~\unit{m^2} rather than 0.04~\unit{m^2} ($K_{\rm eff}=6.25$ versus $10$).
 
 The fan pressures that intersect the system curves are 9.03~Pa and 29.0~Pa for the parallel case and 9.37~Pa and 29.4~Pa for the serial case. For the serial case this results in a system flow of 0.102~\unit{m^3/s}. In the case of the parallel fans, the larger fan actually pushes flow out the smaller fans inlet. The predicted flows are -0.0258~\unit{m^3/s} for the small fan, 0.0999~\unit{m^3/s} for the large fan, and 0.0741~\unit{m^3/s} out the exhaust duct.
 
@@ -7587,9 +7587,9 @@ As the interior pressure rises in a typical building, the leakage area will grow
 \ee
 By default, $C_{\rm d}=1$, $n=0.5$ and $\Delta p_{\rm ref}=4$~Pa, meaning that the leak area will not change with pressure unless you specify an exponent other than 0.5.
 
-The first verification case involves three 1000~m$^3$ compartments that have 0.01~m$^2$ of leakage to the ambient. Each compartment is supplied with 0.16~m$^3$/s of inlet flow. The first compartment has the default values for the exponent and reference pressure, the second changes the exponent to 0.6, and the third changes exponent and the reference pressure respectively to 0.6 and 10~Pa. The expected leakage velocities for these conditions are 160~m/s, 11.8~m/s, and 12.8~m/s. Note in the left plot of Fig.~\ref{leak_exponent_fig} that the velocities are negative because the FDS output for the leakage velocity is from the lower numbered pressure zone (in this case ambient) to the higher number (inside the compartment). Negative velocity indicates flow from inside to outside as expected.
+The first verification case involves three 1000~m$^3$ compartments that have 0.01~m$^2$ of leakage to the ambient. Each compartment is supplied with 0.16~m$^3$/s of inlet flow. The first compartment has the default values for the exponent and reference pressure, the second changes the exponent to 0.6, and the third changes exponent and the reference pressure respectively to 0.6 and 10~Pa. The expected leakage velocities for these conditions are 16~m/s, 11.8~m/s, and 12.7~m/s. Note in the left plot of Fig.~\ref{leak_exponent_fig} that the velocities are negative because the FDS output for the leakage velocity is from the lower numbered pressure zone (in this case ambient) to the higher number (inside the compartment). Negative velocity indicates flow from inside to outside as expected.
 
-The second case involves a steel enclosure with four localized leaks, two near the bottom and two near the top. The air flow into the compartment is ramped up slowly, and the right hand plot of Fig.~\ref{leak_exponent_fig} shows the ideal and predicted relationship between the volume flow and compartment pressure. In this case, $C_{\rm d}=0.61$, $n=0.6$, $\Delta p_{\rm ref}=1$~Pa, and $A_{\rm L,ref}=0.18$ at each of the four ``cracks.''
+The second case involves a steel enclosure with four localized leaks, two near the bottom and two near the top. The air flow into the compartment is ramped up slowly, and the right hand plot of Fig.~\ref{leak_exponent_fig} shows the ideal and predicted relationship between the volume flow and compartment pressure. In this case, $C_{\rm d}=0.61$, $n=0.6$, $\Delta p_{\rm ref}=1$~Pa, and $A_{\rm L,ref}=0.01$~\unit{m^2} at each of the four ``cracks.''
 
 \begin{figure}[ht]
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/HVAC_leak_exponent}
@@ -7762,7 +7762,7 @@ The left compartment is separated into two sub-compartments, A and B. These sub-
 The left compartment is initialized with a temperature of \SI{100}{\degreeCelsius}, the right compartment remains at ambient (\SI{20}{\degreeCelsius}). Both compartments and the duct network are initialized with a single species. The species has a specific heat of \SI[per-mode=symbol]{1}{\kilo\joule\per\kilogram\per\kelvin}. The compartments are connected by two separate ducts, duct~A and duct~B, both with a length of \SI{1}{\meter}. Duct~A has a specified flow from left to right with a velocity of \SI[per-mode=symbol]{1}{\meter\per\second}, duct~B has no defined flow and a minor losses coefficient of \num{2}. Duct~A and B are initialized using gas data from the left and right compartment duct nodes respectively. Based on Eq.~\ref{eq_HVAC_mass_transport_energy} enthalpy in the FDS domain should be \SI{293.15}{\kilo\joule} and should remain constant. Based upon Eq.~\ref{HVAC_steady_state} the pressure difference between the upstream and downstream duct node of duct~B should be \SI{0.8928}{\pascal}. Duct node pressure difference and total enthalpy are presented in Fig.~\ref{fig_HVAC_mass_transport_energy}.
 
 \begin{equation}
-    h_{\mbox{\tiny CFD}} = c_p \frac{V(T_{\mbox{\tiny left}}}{2} \rho_{\mbox{\tiny left}}+T_{\mbox{\tiny right}} \rho_{\mbox{\tiny right}})
+    H_{\mbox{\tiny CFD}} = c_p \frac{V}{2} \left( T_{\mbox{\tiny left}} \rho_{\mbox{\tiny left}} + T_{\mbox{\tiny right}} \rho_{\mbox{\tiny right}} \right)
     \label{eq_HVAC_mass_transport_energy}
 \end{equation}
 
@@ -7938,7 +7938,7 @@ This case tests the ember ignition model intended for use with \ct{LEVEL_SET_MOD
 \be
 \dot{q}_{\rm ember} = A_s \left[h_c \left( T_{\rm ember} - T_\infty \right) + \sigma \epsilon \left( T^4_{\rm ember} - T^4_\infty \right) \right]
 \ee
-Both embers have a surface area of $A_s=5 \times 10^{-5}$~m$^2$, an emissivity of $\epsilon = 1$, and a convective heat transfer coefficient of $h_c = 20$~W/m$^2$/K. The ember in mesh 1 has a surface temperature of $T_{\rm ember} = 500$~\unit{\degreeCelsius} resulting in a power of 0.0018~kW. The ember in mesh 2 has a surface temperature of $T_{\rm ember} = 1000$~\unit{\degreeCelsius} resulting in a power of 0.0087~kW. Based on the ember ignition probability distribution, we expect a 0~\% probability of ignition for the lower temperature particle and a 100~\% probability for the higher temperature. This is confirmed by checking the final amount of fuel consumed, where each mesh has 20~kg of fuel available to burn.
+Both embers have a surface area of $A_s=5 \times 10^{-5}$~m$^2$, an emissivity of $\epsilon = 1$, and a convective heat transfer coefficient of $h_c = 20$~W/m$^2$/K. The ember in mesh 1 has a surface temperature of $T_{\rm ember} = 500$~\unit{\degreeCelsius} resulting in a power of 0.00147~kW (for $T_\infty=293.15$~K). The ember in mesh 2 has a surface temperature of $T_{\rm ember} = 1000$~\unit{\degreeCelsius} resulting in a power of 0.00841~kW. Based on the ember ignition probability distribution, we expect a 0~\% probability of ignition for the lower temperature particle and a 100~\% probability for the higher temperature. This is confirmed by checking the final amount of fuel consumed, where each mesh has 20~kg of fuel available to burn.
 
 \begin{figure}[ht]
 \begin{center}
@@ -8321,7 +8321,7 @@ Now, consider in Fig.~\ref{Fig:ManuSoln}, a local set of fixed axes $x',y'$ and 
 which is similar on velocities and pressure to the functions given in Ref.~\cite{E:CMS2003}.  These functions imply zero initial conditions, a divergence free velocity field and the following
 \begin{equation}
    u'(\mathbf{x}',t)=v'(\mathbf{x}',t)=0, \; \; \frac{\partial p}{\partial n} = \frac{\partial Z}{\partial n}=0, \; \;
-   for \; \; kx'=ky'= m \pi \; ; \; m \in \mathbb{N}
+   \text{for} \; \; kx'=m\pi \; \text{or} \; ky'= m \pi \; ; \; m \in \mathbb{N}
 \end{equation}
 which can be used as \textit{no-slip wall} conditions in square boundaries defined by the integer $m$. The MMS sources $\mathbf{fe_v'}$ and $fe_Z'$ are computed analytically as functions of $(\mathbf{x'},t)$ replacing definitions~\eqref{eq:upmf}-\eqref{eq:qmf} in the governing equations~\eqref{eq:mmsMom}-\eqref{eq:mmsZ} and computing symbolically the corresponding terms. See the script \ct{Utilities/Python/scripts/source_mms_rotcube.py} in the FDS repository for source derivations.
 
@@ -8409,7 +8409,7 @@ Consider a gas with density $\rho=1.165$ kg/m$^3$, and molecular viscosity $\mu=
 where in our case $Re_H= \rho \overline{u} H/ \mu \simeq 155$, being the analytical value for the bulk velocity $\overline{u}=3.\hat{3}$ m/s. The (Moody) friction factor formula for pressure losses is:
 %
 \begin{equation}
-   \Delta p / L = f \frac{L}{H}  \frac{1}{2} \rho \overline{u}^2
+   \Delta p / L = f \frac{1}{H}  \frac{1}{2} \rho \overline{u}^2
 \end{equation}
 %
 which can be used to compute the simulation error in $f$, as a function of the mean velocity evaluated on the numerical mesh. To evaluate the solution quality of the cut-cell scheme we consider three sets of test cases. See figure~\ref{Fig:PoiseSketch}.
@@ -8459,7 +8459,7 @@ A sphere with a radius of 1~m and a surface temperature of $T=773.15$~K is cente
 \subsection{Leaking Sphere}
 \label{sphere_leak}
 
-A hollow sphere with an inner radius of 1~m has a small cube within it that is blowing air into the sphere at a rate of $\dot{V}=0.008$~m$^3$/s. The sphere is assigned a leakage area of $A=0.0001$~m$^2$. It is expected that the pressure rise within the sphere shall be
+A hollow sphere with an inner radius of 0.75~m has a small cube within it that is blowing air into the sphere at a rate of $\dot{V}=0.008$~m$^3$/s. The sphere is assigned a leakage area of $A=0.0001$~m$^2$. It is expected that the pressure rise within the sphere shall be
 \be
    \Delta p = \frac{\rho_\infty}{2} \left( \frac{\dot{V}}{A} \right)^2 \approx 3840 \; \hbox{Pa}
 \ee
