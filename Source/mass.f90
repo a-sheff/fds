@@ -775,7 +775,7 @@ SUBROUTINE CHECK_MASS_DENSITY
 
 USE CC_SCALARS, ONLY: CC_REGION_OR_SOLID,CC_CLOSE_FACES
 REAL(EB) :: MASS_N(-3:3),CONST,MASS_C,RHO_ZZ_CUT,RHO_CUT,VC(-3:3),SIGN_FACTOR,SUM_MASS_N,VC1(-3:3),&
-            RHO_ZZ_MIN,RHO_ZZ_MAX,SUM_RHO_ZZ,RHO_ZZ_TEST
+            RHO_ZZ_MIN,RHO_ZZ_MAX,RHO_ZZ_MAX_N,Z_CUT,SUM_RHO_ZZ,RHO_ZZ_TEST
 INTEGER :: IC
 LOGICAL :: CLIP_RHO_ZZ(N_TRACKED_SPECIES),FACE_OPEN(-3:3),CC_SKIP
 REAL(EB), POINTER, DIMENSION(:,:,:) :: DELTA_RHO,DELTA_RHO_ZZ,RHOP
@@ -902,9 +902,11 @@ SPECIES_LOOP: DO N=1,N_TRACKED_SPECIES
             CLIP_RHO_ZZ(N) = .TRUE.
             IF (RHO_ZZ(I,J,K,N)<RHO_ZZ_MIN) THEN
                RHO_ZZ_CUT = RHO_ZZ_MIN
+               Z_CUT = 0._EB
                SIGN_FACTOR = 1._EB
             ELSE
                RHO_ZZ_CUT = RHO_ZZ_MAX
+               Z_CUT = 1._EB
                SIGN_FACTOR = -1._EB
             ENDIF
             MASS_N = 0._EB
@@ -918,12 +920,30 @@ SPECIES_LOOP: DO N=1,N_TRACKED_SPECIES
 
             FACE_OPEN = CELL(IC)%WALL_INDEX(-3:3)==0
             IF (CC_SKIP) CALL CC_CLOSE_FACES(I,J,K,FACE_OPEN)
-            IF (FACE_OPEN(-1)) MASS_N(-1) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I-1,J,K,N)))-RHO_ZZ_CUT)*VC(-1)
-            IF (FACE_OPEN( 1)) MASS_N( 1) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I+1,J,K,N)))-RHO_ZZ_CUT)*VC( 1)
-            IF (FACE_OPEN(-2)) MASS_N(-2) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J-1,K,N)))-RHO_ZZ_CUT)*VC(-2)
-            IF (FACE_OPEN( 2)) MASS_N( 2) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J+1,K,N)))-RHO_ZZ_CUT)*VC( 2)
-            IF (FACE_OPEN(-3)) MASS_N(-3) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J,K-1,N)))-RHO_ZZ_CUT)*VC(-3)
-            IF (FACE_OPEN( 3)) MASS_N( 3) = ABS(MIN(RHO_ZZ_MAX,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J,K+1,N)))-RHO_ZZ_CUT)*VC( 3)
+            IF (FACE_OPEN(-1)) THEN
+               RHO_ZZ_MAX_N = RHOP(I-1,J,K)
+               MASS_N(-1) = ABS(MIN(RHO_ZZ_MAX_N,MAX(RHO_ZZ_MIN,RHO_ZZ(I-1,J,K,N)))-Z_CUT*RHO_ZZ_MAX_N)*VC(-1)
+            ENDIF
+            IF (FACE_OPEN( 1)) THEN
+               RHO_ZZ_MAX_N = RHOP(I+1,J,K)
+               MASS_N( 1) = ABS(MIN(RHO_ZZ_MAX_N,MAX(RHO_ZZ_MIN,RHO_ZZ(I+1,J,K,N)))-Z_CUT*RHO_ZZ_MAX_N)*VC( 1)
+            ENDIF
+            IF (FACE_OPEN(-2)) THEN
+               RHO_ZZ_MAX_N = RHOP(I,J-1,K)
+               MASS_N(-2) = ABS(MIN(RHO_ZZ_MAX_N,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J-1,K,N)))-Z_CUT*RHO_ZZ_MAX_N)*VC(-2)
+            ENDIF
+            IF (FACE_OPEN( 2)) THEN
+               RHO_ZZ_MAX_N = RHOP(I,J+1,K)
+               MASS_N( 2) = ABS(MIN(RHO_ZZ_MAX_N,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J+1,K,N)))-Z_CUT*RHO_ZZ_MAX_N)*VC( 2)
+            ENDIF
+            IF (FACE_OPEN(-3)) THEN
+               RHO_ZZ_MAX_N = RHOP(I,J,K-1)
+               MASS_N(-3) = ABS(MIN(RHO_ZZ_MAX_N,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J,K-1,N)))-Z_CUT*RHO_ZZ_MAX_N)*VC(-3)
+            ENDIF
+            IF (FACE_OPEN( 3)) THEN
+               RHO_ZZ_MAX_N = RHOP(I,J,K+1)
+               MASS_N( 3) = ABS(MIN(RHO_ZZ_MAX_N,MAX(RHO_ZZ_MIN,RHO_ZZ(I,J,K+1,N)))-Z_CUT*RHO_ZZ_MAX_N)*VC( 3)
+            ENDIF
             SUM_MASS_N = SUM(MASS_N); IF (SUM_MASS_N<=TWO_EPSILON_EB) CYCLE
 
             MASS_C = ABS(RHO_ZZ_CUT-RHO_ZZ(I,J,K,N))*VC(0)
