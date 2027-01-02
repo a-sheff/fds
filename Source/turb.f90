@@ -679,7 +679,7 @@ ENDDO
 
 ! extrapolate to ghost
 
-CALL EX2G3D(ML,0._EB,1.E10_EB)
+CALL EX2G3D(ML,-1.E10_EB,1.E10_EB)
 CALL EX2G3D(MM,0._EB,1.E10_EB)
 
 ! do some smoothing
