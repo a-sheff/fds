@@ -1411,13 +1411,15 @@ END FUNCTION F_B
 !>     U(I-1,J,K)   U(I,J,K)   U(I+1,J,K)  U(I+2,J,K)
 
 SUBROUTINE GET_SCALAR_FACE_VALUE(A,U,F,I1,I2,J1,J2,K1,K2,IOR,LIMITER)
-USE GLOBAL_CONSTANTS, ONLY: CENTRAL_LIMITER,GODUNOV_LIMITER,MINMOD_LIMITER,SUPERBEE_LIMITER,CHARM_LIMITER,MP5_LIMITER
+USE GLOBAL_CONSTANTS, ONLY: CENTRAL_LIMITER,GODUNOV_LIMITER,MINMOD_LIMITER,SUPERBEE_LIMITER, &
+                            CHARM_LIMITER,MP5_LIMITER,FOURTH_ORDER_PLUME_LIMITER
 USE MESH_VARIABLES, ONLY: MESHES
 USE MESH_POINTERS, ONLY: DX,DY,DZ,DXN,DYN,DZN,RDXN,RDYN,RDZN,IBAR,JBAR,KBAR
 REAL(EB), INTENT(IN), POINTER, DIMENSION(:,:,:) :: A,U
 REAL(EB), INTENT(INOUT), POINTER, DIMENSION(:,:,:) :: F
 INTEGER, INTENT(IN) :: LIMITER,I1,I2,J1,J2,K1,K2,IOR
-REAL(EB) :: R,B,DU_UP,DU_LOC,ADU_LOC,SDU_UP,V(-2:2),V_M2,SL_LOC,SL_UP,C_L,C_R,ALPHA
+REAL(EB) :: R,B,DU_UP,DU_LOC,ADU_LOC,SDU_UP,V(-2:2),V_M2,SL_LOC,SL_UP,C_L,C_R,ALPHA,&
+            A_V,B_V,C_V,D_V,DM,D0,DP,S_SCALE,RS,DM_N,D0_N,DP_N,PSI_N
 REAL(EB), POINTER, DIMENSION(:) :: DS,DSN,RDSN
 INTEGER :: I,J,K,N,IDX,NBAR,IM1,JM1,KM1,IP1,JP1,KP1,IP2,JP2,KP2,IM2,JM2,KM2,IP3,JP3,KP3
 INTEGER :: LBU1,LBU2,LBU3,UBU1,UBU2,UBU3
@@ -1496,6 +1498,14 @@ IF (SINGLE_FACE) THEN
             V = (/V_M2,U(I+IP2,J+JP2,K+KP2),U(I+IP1,J+JP1,K+KP1),U(I,J,K),U(I+IM1,J+JM1,K+KM1)/)
             F(I,J,K) = MP5(V)
          ENDIF
+      CASE(FOURTH_ORDER_PLUME_LIMITER)
+         IF (A(I,J,K)>0._EB) THEN
+            F(I,J,K) = SCALAR_FACE_VALUE(U(I+IM1,J+JM1,K+KM1),U(I,J,K), &
+                                         U(I+IP1,J+JP1,K+KP1),U(I+IP2,J+JP2,K+KP2),FOURTH_ORDER_PLUME_LIMITER)
+         ELSE
+            F(I,J,K) = SCALAR_FACE_VALUE(U(I+IP2,J+JP2,K+KP2),U(I+IP1,J+JP1,K+KP1), &
+                                         U(I,J,K),U(I+IM1,J+JM1,K+KM1),FOURTH_ORDER_PLUME_LIMITER)
+         ENDIF
    END SELECT
    RETURN
 ENDIF
@@ -1504,8 +1514,8 @@ ENDIF
 IS_STRETCHED = .FALSE.
 NULLIFY(DS,DSN,RDSN)
 NBAR = 0
-IF (.NOT. SINGLE_FACE .AND. ALLOCATED(MESHES) .AND. &
-    LIMITER/=GODUNOV_LIMITER .AND. LIMITER/=MP5_LIMITER) THEN
+IF (.NOT.SINGLE_FACE .AND. ALLOCATED(MESHES) .AND. &
+    LIMITER/=GODUNOV_LIMITER .AND. LIMITER/=MP5_LIMITER .AND. LIMITER/=FOURTH_ORDER_PLUME_LIMITER) THEN
    SELECT CASE(IOR)
       CASE(1)
          IF (ASSOCIATED(DX) .AND. ASSOCIATED(DXN) .AND. ASSOCIATED(RDXN) .AND. I1>=0 .AND. I2<=IBAR) THEN
@@ -1762,11 +1772,135 @@ SELECT CASE(LIMITER)
          ENDDO
       ENDDO
       !$OMP END DO
+   CASE(FOURTH_ORDER_PLUME_LIMITER) ! 4-point extremum- and positivity-preserving plume limiter
+      !$OMP DO SCHEDULE(STATIC) PRIVATE(A_V,B_V,C_V,D_V,DM,D0,DP,S_SCALE,RS,DM_N,D0_N,DP_N,PSI_N)
+      DO K=K1,K2
+         DO J=J1,J2
+            DO I=I1,I2
+               IF (A(I,J,K)>0._EB) THEN
+                  A_V = U(I+IM1,J+JM1,K+KM1)
+                  B_V = U(I,J,K)
+                  C_V = U(I+IP1,J+JP1,K+KP1)
+                  D_V = U(I+IP2,J+JP2,K+KP2)
+               ELSE
+                  A_V = U(I+IP2,J+JP2,K+KP2)
+                  B_V = U(I+IP1,J+JP1,K+KP1)
+                  C_V = U(I,J,K)
+                  D_V = U(I+IM1,J+JM1,K+KM1)
+               ENDIF
+               DM = B_V - A_V
+               D0 = C_V - B_V
+               DP = D_V - C_V
+               S_SCALE = MAX(ABS(DM),ABS(D0),ABS(DP))
+               IF (S_SCALE<=1.E-300_EB) THEN
+                  F(I,J,K) = B_V
+               ELSE
+                  RS = 1._EB/S_SCALE
+                  DM_N = DM*RS
+                  D0_N = D0*RS
+                  DP_N = DP*RS
+                  PSI_N = F90_MINMOD(F90_MINMOD(1.221_EB*DM_N,D0_N + 0.22_EB*F90_MINMOD(D0_N,DP_N)),D0_N*(1.5238415907570459_EB &
+                     - TANH(MAX(-25._EB,MIN(25._EB,4.75_EB*F90_SAFE_RATIO(DP_N,D0_N) - 1.86_EB)))) - 0.015_EB*(DM_N + DP_N))
+                  F(I,J,K) = B_V + S_SCALE*PSI_N
+               ENDIF
+            ENDDO
+         ENDDO
+      ENDDO
+      !$OMP END DO
 END SELECT
 ENDIF STRETCHED_IF
 !$OMP END PARALLEL
 
 END SUBROUTINE GET_SCALAR_FACE_VALUE
+
+
+!> \brief Homogeneous 2-argument minmod matching Python np.sign convention
+
+PURE ELEMENTAL REAL(EB) FUNCTION F90_MINMOD(X,Y)
+REAL(EB), INTENT(IN) :: X,Y
+
+F90_MINMOD = 0.5_EB*(SIGN(1._EB,X)+SIGN(1._EB,Y))*MIN(ABS(X),ABS(Y))
+
+END FUNCTION F90_MINMOD
+
+
+!> \brief Division-safe ratio matching immutable verifier threshold
+
+PURE ELEMENTAL REAL(EB) FUNCTION F90_SAFE_RATIO(A_VAL,B_VAL)
+REAL(EB), INTENT(IN) :: A_VAL,B_VAL
+LOGICAL :: VALID_DEN
+
+VALID_DEN = ABS(B_VAL)>1.E-28_EB
+F90_SAFE_RATIO = MERGE(A_VAL/MERGE(B_VAL,1._EB,VALID_DEN),0._EB,VALID_DEN)
+
+END FUNCTION F90_SAFE_RATIO
+
+
+!> \brief Compute flux-limited scalar face value from 4-point stencil (A,B,C,D)
+!> \param A Upwind-minus-1 scalar value (Z_{i-1} for positive velocity)
+!> \param B Upwind scalar value (Z_i for positive velocity)
+!> \param C Downwind scalar value (Z_{i+1} for positive velocity)
+!> \param D Downwind-plus-1 scalar value (Z_{i+2} for positive velocity)
+!> \param I_FLUX_LIMITER Limiter index (0:6)
+
+PURE ELEMENTAL REAL(EB) FUNCTION SCALAR_FACE_VALUE(A,B,C,D,I_FLUX_LIMITER)
+USE GLOBAL_CONSTANTS, ONLY: CENTRAL_LIMITER,GODUNOV_LIMITER,SUPERBEE_LIMITER,MINMOD_LIMITER, &
+                            CHARM_LIMITER,MP5_LIMITER,FOURTH_ORDER_PLUME_LIMITER
+REAL(EB), INTENT(IN) :: A,B,C,D
+INTEGER, INTENT(IN) :: I_FLUX_LIMITER
+REAL(EB) :: DM,D0,DP,S_SCALE,RS,DM_N,D0_N,DP_N,PSI_N,R_LOC,PHI_LOC,V_M2,V(-2:2)
+
+SELECT CASE(I_FLUX_LIMITER)
+   CASE(CENTRAL_LIMITER)
+      SCALAR_FACE_VALUE = 0.5_EB*(B+C)
+   CASE(GODUNOV_LIMITER)
+      SCALAR_FACE_VALUE = B
+   CASE(SUPERBEE_LIMITER)
+      DM = B - A
+      D0 = C - B
+      R_LOC = DM/(D0+SIGN(TWENTY_EPSILON_EB,D0))
+      PHI_LOC = MAX(0._EB,MIN(2._EB*R_LOC,1._EB),MIN(R_LOC,2._EB))
+      SCALAR_FACE_VALUE = B + 0.5_EB*PHI_LOC*D0
+   CASE(MINMOD_LIMITER)
+      DM = B - A
+      D0 = C - B
+      R_LOC = DM/(D0+SIGN(TWENTY_EPSILON_EB,D0))
+      PHI_LOC = MAX(0._EB,MIN(R_LOC,1._EB))
+      SCALAR_FACE_VALUE = B + 0.5_EB*PHI_LOC*D0
+   CASE(CHARM_LIMITER)
+      DM = B - A
+      D0 = C - B
+      R_LOC = 0._EB
+      PHI_LOC = 0._EB
+      IF (ABS(DM)>TWENTY_EPSILON_EB) R_LOC = D0/DM
+      IF (R_LOC>0._EB) PHI_LOC = R_LOC*(3._EB*R_LOC+1._EB)/((R_LOC+1._EB)**2)
+      SCALAR_FACE_VALUE = B + 0.5_EB*PHI_LOC*DM
+   CASE(MP5_LIMITER)
+      V_M2 = 2._EB*A - B
+      V = (/V_M2,A,B,C,D/)
+      SCALAR_FACE_VALUE = MP5(V)
+   CASE(FOURTH_ORDER_PLUME_LIMITER)
+      DM = B - A
+      D0 = C - B
+      DP = D - C
+      S_SCALE = MAX(ABS(DM),ABS(D0),ABS(DP))
+      IF (S_SCALE<=1.E-300_EB) THEN
+         SCALAR_FACE_VALUE = B
+      ELSE
+         RS = 1._EB/S_SCALE
+         DM_N = DM*RS
+         D0_N = D0*RS
+         DP_N = DP*RS
+         PSI_N = F90_MINMOD(F90_MINMOD(1.221_EB*DM_N,D0_N + 0.22_EB*F90_MINMOD(D0_N,DP_N)),D0_N*(1.5238415907570459_EB &
+            - TANH(MAX(-25._EB, &
+            MIN(25._EB,4.75_EB*F90_SAFE_RATIO(DP_N,D0_N) - 1.86_EB)))) - 0.015_EB*(DM_N + DP_N))
+         SCALAR_FACE_VALUE = B + S_SCALE*PSI_N
+      ENDIF
+   CASE DEFAULT
+      SCALAR_FACE_VALUE = B
+END SELECT
+
+END FUNCTION SCALAR_FACE_VALUE
 
 
 PURE REAL(EB) FUNCTION MP5(V)
