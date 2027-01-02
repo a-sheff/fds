@@ -8,4 +8,5 @@ $QFDS -d Restart clocks_restart_b.fds
 $QFDS -p 4 -d Restart restart_ulmat_b.fds
 $QFDS -p 8 -d Restart csvf_restart_b.fds
 $QFDS -p 4 -d Restart poiseuille_pid_force_restart_b.fds
+$QFDS -p 2 -d Restart geom_ht3d_ctrl_restart_b.fds
 $QFDS -p 2 -d Restart geom_ht3d_fea_restart_b.fds

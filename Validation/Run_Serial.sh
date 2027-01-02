@@ -24,6 +24,8 @@ cd Kashiwagi_Gasification; ./Run_All.sh $OPTIONS; cd ..
 cd LEMTA_Spray; ./Run_All.sh $OPTIONS; cd ..
 cd LLNL_Enclosure; ./Run_All.sh $OPTIONS; cd ..
 cd NIST_He_2009; ./Run_All.sh $OPTIONS; cd ..
+cd NIST_NCSTAR_Bare_Steel; ./Run_All.sh $OPTIONS; cd ..
+cd NIST_NCSTAR_Protected_Steel; ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Polymers; ./Run_All.sh $OPTIONS; cd ..
 cd NIST_Smoke_Alarms; ./Run_All.sh $OPTIONS; cd ..
 cd NRCC_Facade; ./Run_All.sh $OPTIONS; cd ..

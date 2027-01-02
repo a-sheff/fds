@@ -40,6 +40,7 @@ def safe_run(script_path):
 
 # Scripts to run prior to dataplot
 
+print("Aalto_Spruce_Timber...");          safe_run("./scripts/Aalto_Spruce_Timber.py")
 # print("Askervein_Hill...");               safe_run("./scripts/Askervein_Hill.py")
 print("Crown_Fires...");                  safe_run("./scripts/Crown_Fires.py")
 print("flame_height...");                 safe_run("./scripts/flame_height.py")

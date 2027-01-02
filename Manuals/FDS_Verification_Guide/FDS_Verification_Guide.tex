@@ -3407,6 +3407,18 @@ The three-mesh, two-rank MPI case \ct{Restart/geom_ht3d_fea_restart_a.fds} assig
 \label{fig:geom_ht3d_fea_restart}
 \end{figure}
 
+\subsection{Restart with Dynamic \ct{CTRL_ID} Activation and Sub-Stepping}
+\label{geom_ht3d_ctrl_restart}
+
+The two-mesh, two-rank MPI case \ct{Restart/geom_ht3d_ctrl_restart_a.fds} couples an aluminum \ct{GEOM} \ct{HT3D} block across a mesh seam with \ct{CTRL_ID} activation triggered by a time device at $40$~s and thermal sub-stepping bounded by \ct{FEA_DT_MAX=2.0}~s. The simulation writes a restart checkpoint at $60$~s while advancing continuously to $100$~s, and \ct{Restart/geom_ht3d_ctrl_restart_b.fds} restarts from $60$~s to $100$~s. Mid-block temperatures for the uninterrupted and restarted simulations are compared in Fig.~\ref{fig:geom_ht3d_ctrl_restart}.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_ctrl_restart}
+\caption[Result of the \ct{geom_ht3d_ctrl_restart} test case]{Mid-block temperatures for uninterrupted and restarted multi-rank \ct{GEOM} finite-element heat transfer with \ct{CTRL_ID} activation and \ct{FEA_DT_MAX} sub-stepping.}
+\label{fig:geom_ht3d_ctrl_restart}
+\end{figure}
+
 \section{The Time Shrink Feature}
 \label{time_shrink_test}
 
@@ -5647,6 +5659,23 @@ A solid sphere of radius $a=0.1$~m with thermal conductivity $k=1.0$~\unit{W/(m.
 
 \FloatBarrier
 
+\subsection{Spatial Convergence of Curved Quadratic Finite Elements on a Sphere}
+\label{geom_ht3d_sphere_p2_conv}
+
+A solid sphere of radius $R=0.1$~m ($k=1.0$~\unit{W/(m.K)}, $\rho=1000$~\unit{kg/m^3}, $c=0.01$~\unit{kJ/(kg.K)}) with uniform internal heat generation $\dot{q}'''=300$~\unit{kW/m^3} and convective cooling ($h=50$~\unit{W/(m^2.K)}, $T_\infty=20$~\unit{\degreeCelsius}) is solved with curved isoparametric quadratic (\ct{FEA_ORDER=2}) tetrahedra across three refinement levels (\ct{N_LEVELS=1,2,3} and \ct{CELL_SIZE=0.06,0.03,0.015}~m) to steady state ($t=400$~s). The exact steady-state center temperature is $T(0) = T_\infty + \dot{q}'''R/(3h) + \dot{q}'''R^2/(6k) = 720.0$~\unit{\degreeCelsius}. Figure~\ref{fig:geom_ht3d_sphere_p2_conv} compares the computed center temperatures and log-log convergence rate against the analytical solution.
+
+\begin{figure}[ht]
+\centering
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/geom_ht3d_sphere_p2_conv} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/geom_ht3d_sphere_p2_conv_order}
+\end{tabular*}
+\caption[The \ct{geom_ht3d_sphere_p2_conv} test cases]{Center temperature (left) and log-log spatial convergence (right) for curved quadratic (\ct{P2}) tetrahedral finite elements on a Robin-cooled heated sphere.}
+\label{fig:geom_ht3d_sphere_p2_conv}
+\end{figure}
+
+\FloatBarrier
+
 \subsection{Orthotropic Heat Conduction in a Rotated Bar}
 \label{geom_ht3d_rotated_ortho}
 
@@ -5671,6 +5700,20 @@ A closed steel octahedron ($\rho=5000$~\unit{kg/m^3}, $k=50$~\unit{W/(m.K)}, $c=
 \includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_energy_conservation}
 \caption[The \ct{geom_ht3d_energy_conservation} test case]{Comparison of solid enthalpy change and space-time integrated net surface heat flux for an automatically meshed \ct{GEOM} octahedron.}
 \label{fig:geom_ht3d_energy_conservation}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Coupled Gas--Solid Energy Conservation on a Curved \ct{P2} Sphere}
+\label{geom_ht3d_coupled_energy}
+
+A $0.20$~m radius steel sphere ($\rho=7850$~\unit{kg/m^3}, $k=50$~\unit{W/(m.K)}, $c=0.5$~\unit{kJ/(kg.K)}) initialized at $500$~\unit{\degreeCelsius} is placed inside a sealed adiabatic $1.0$~m cube filled with $20$~\unit{\degreeCelsius} air and modeled with curved isoparametric quadratic (\ct{FEA_ORDER=2}) tetrahedra coupled two-way to the gas phase via cut-cell faces. Figure~\ref{fig:geom_ht3d_coupled_energy} compares the relative enthalpy lost by the solid sphere against the relative internal energy gained by the gas volume over $20$~s.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/geom_ht3d_coupled_energy}
+\caption[The \ct{geom_ht3d_coupled_energy} test case]{Solid enthalpy loss and gas-phase internal energy gain for a hot curved \ct{P2} \ct{GEOM} sphere cooling inside a sealed adiabatic chamber.}
+\label{fig:geom_ht3d_coupled_energy}
 \end{figure}
 
 \FloatBarrier

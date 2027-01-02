@@ -989,6 +989,59 @@ Figure~\ref{NIST_E119_Compartment_Plates} displays the plate thermometer tempera
 
 \clearpage
 
+\subsection{NIST NCSTAR Bare Steel}
+
+Figures~\ref{NIST_NCSTAR_Bare_Steel_Col_Bar} and~\ref{NIST_NCSTAR_Bare_Steel_Truss} compare experimental measurements and model predictions of internal steel temperatures in NIST NCSTAR~1-5B Experiment~1~\cite{NIST_NCSTAR_1-5B} for the unprotected three-dimensional finite-element members (\ct{Bar~1}, hollow box column flanges, and \ct{Truss~B} chords).
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Bar_1} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Column_Upper} \\
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Column_Mid} &
+\end{tabular*}
+\caption[NIST NCSTAR bare steel bar and column temperatures]{Measured and predicted steel temperatures for \ct{Bar~1} (top left), upper column flanges (top right), and mid-height column flanges (bottom left) in NIST NCSTAR~1-5B Experiment~1.}
+\label{NIST_NCSTAR_Bare_Steel_Col_Bar}
+\end{figure}
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Truss_B_Upper} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Bare_Steel/NCSTAR_Test_1_Truss_B_Lower}
+\end{tabular*}
+\caption[NIST NCSTAR bare steel Truss B temperatures]{Measured and predicted steel temperatures for the upper (left) and lower (right) chords of \ct{Truss~B} in NIST NCSTAR~1-5B Experiment~1.}
+\label{NIST_NCSTAR_Bare_Steel_Truss}
+\end{figure}
+
+\clearpage
+
+\subsection{NIST NCSTAR Protected Steel}
+
+Figures~\ref{NIST_NCSTAR_Protected_Steel_Core} and~\ref{NIST_NCSTAR_Protected_Steel_SFRM} compare experimental measurements and model predictions of steel core and outer SFRM surface temperatures in NIST NCSTAR~1-5B Experiment~4~\cite{NIST_NCSTAR_1-5B,NIST_NCSTAR_1-6A}.
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Bar_1_Steel} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Column_Upper_Steel} \\
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Truss_B_Upper_Steel} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Truss_B_Lower_Steel}
+\end{tabular*}
+\caption[NIST NCSTAR protected steel core temperatures]{Measured and predicted steel core temperatures beneath SFRM insulation for \ct{Bar~1} (top left), upper column flanges (top right), \ct{Truss~B} upper chord (bottom left), and \ct{Truss~B} lower chord (bottom right) in NIST NCSTAR~1-5B Experiment~4.}
+\label{NIST_NCSTAR_Protected_Steel_Core}
+\end{figure}
+
+\begin{figure}[p]
+\begin{tabular*}{\textwidth}{l@{\extracolsep{\fill}}r}
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Bar_1_Insulation} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Column_Upper_Insulation} \\
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Truss_B_Upper_Insulation} &
+\includegraphics[width=3.2in]{SCRIPT_FIGURES/NIST_NCSTAR_Protected_Steel/NCSTAR_Test_4_Truss_B_Lower_Insulation}
+\end{tabular*}
+\caption[NIST NCSTAR protected steel SFRM surface temperatures]{Measured and predicted outer SFRM insulation surface temperatures for \ct{Bar~1} (top left), upper column flanges (top right), \ct{Truss~B} upper chord (bottom left), and \ct{Truss~B} lower chord (bottom right) in NIST NCSTAR~1-5B Experiment~4.}
+\label{NIST_NCSTAR_Protected_Steel_SFRM}
+\end{figure}
+
+\clearpage
+
 \subsection{NIST/NRC Experiments}
 
 Electrical cables of various types (power and control), and configurations (horizontal or vertical; in tray or free-hanging), were installed in the test compartment. For each of the four cable targets considered, measurements of the local gas temperature, surface temperature, radiative heat flux, and total heat flux are available.  The following pages display comparisons of surface temperature for Control Cable B, Horizontal Cable Tray D, Power Cable F, and Vertical Cable Tray G. For the bundled cables within horizontal and vertical trays (Targets D and G), FDS assumes them to be rectangular slabs of thickness comparable to the diameter of the individual cables. For the free-hanging cables B and F, FDS assumes them to be cylinders of uniform composition.

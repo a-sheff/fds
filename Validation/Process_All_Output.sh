@@ -84,6 +84,7 @@ FIREMODELS=../..
 # There should exist a line entry for every directory in the Validation directory of the fds repository.
 # If the case is under development, simply comment out the line below.
 
+PROCESS Aalto_Spruce_Timber
 PROCESS Aalto_Woods
 PROCESS Arup_Tunnel
 PROCESS ATF_Corridors
@@ -147,6 +148,8 @@ PROCESS NIST_Douglas_Firs
 PROCESS NIST_E119_Compartment
 PROCESS NIST_FSE_2008
 PROCESS NIST_He_2009
+PROCESS NIST_NCSTAR_Bare_Steel
+PROCESS NIST_NCSTAR_Protected_Steel
 PROCESS NIST_NRC
 PROCESS NIST_NRC_Corner_Effects
 PROCESS NIST_NRC_OLIVE-Fire

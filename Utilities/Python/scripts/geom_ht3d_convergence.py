@@ -94,3 +94,78 @@ fdsplotlib.plot_to_fig(
 os.makedirs(pltdir, exist_ok=True)
 fig.savefig(os.path.join(pltdir, 'geom_ht3d_box_conv_order.pdf'), format='pdf')
 plt.close(fig)
+
+# Curved P2 sphere steady-state Robin Poisson analytical solution:
+# -k * nabla^2 T = Q_vol on B(0, R), -k * dT/dr|_R = h_c * (T(R) - T_inf)
+R_sph = 0.1
+k_sph = 1.0
+h_sph = 50.0
+Q_sph = 300.0e3  # 300 kW/m^3 = 3e5 W/m^3
+T_inf_sph = 20.0
+T_sph_exact = T_inf_sph + (Q_sph * R_sph) / (3.0 * h_sph) + (Q_sph * (R_sph ** 2)) / (6.0 * k_sph)
+
+sph_cases = [
+    ('geom_ht3d_sphere_conv_1', 0.06, 1),
+    ('geom_ht3d_sphere_conv_2', 0.03, 2),
+    ('geom_ht3d_sphere_conv_3', 0.015, 3),
+]
+sph_h, sph_T, sph_diff = [], [], []
+for chid, h_val, lvl in sph_cases:
+    df_s = pd.read_csv(os.path.join(datadir, f'{chid}_devc.csv'), skiprows=1)
+    t_num = float(df_s['T_r00'].iloc[-1])
+    sph_h.append(h_val)
+    sph_T.append(t_num)
+    sph_diff.append(abs(t_num - T_sph_exact))
+
+sph_h_arr = np.array(sph_h)
+sph_diff_arr = np.array(sph_diff)
+sph_p_01 = np.log2(sph_diff_arr[0] / sph_diff_arr[1]) if sph_diff_arr[1] > 0 else 0.0
+sph_p_12 = np.log2(sph_diff_arr[1] / sph_diff_arr[2]) if sph_diff_arr[2] > 0 else 0.0
+
+sph_summary = pd.DataFrame({
+    'Level': np.array([1, 2, 3]),
+    'h': sph_h_arr,
+    'T_exact': np.full_like(sph_h_arr, T_sph_exact),
+    'T_fds': np.array(sph_T),
+    'Abs_Diff': sph_diff_arr,
+    'Rel_Diff': sph_diff_arr / T_sph_exact,
+    'Order_p': np.array([sph_p_01, sph_p_12, sph_p_12]),
+})
+sph_summary.to_csv(os.path.join(datadir, 'geom_ht3d_sphere_conv_summary.csv'), index=False)
+
+sph_ver = fdsplotlib.get_version_string(os.path.join(datadir, 'geom_ht3d_sphere_conv_3_git.txt'))
+sph_ref_h = np.array([0.012, 0.07])
+sph_ref_o3 = max(sph_diff_arr[2], 1.0e-6) * (sph_ref_h / sph_h_arr[2]) ** 3
+sph_ref_o4 = max(sph_diff_arr[2], 1.0e-6) * (sph_ref_h / sph_h_arr[2]) ** 4
+ymin_s = max(1.0e-4, 0.3 * float(np.min(sph_diff_arr)))
+ymax_s = max(10.0, 3.0 * float(np.max(sph_diff_arr)))
+
+fig_s = fdsplotlib.plot_to_fig(
+    x_data=sph_h_arr,
+    y_data=np.maximum(sph_diff_arr, 1.0e-12),
+    marker_style='ko-',
+    data_label=f'Curved P2 FEA ($p={sph_p_12:.2f}$)',
+    x_min=0.01, x_max=0.09, y_min=ymin_s, y_max=ymax_s,
+    plot_type='loglog',
+    revision_label=sph_ver,
+    plot_title='Curved P2 Sphere Spatial Convergence (Robin Poisson)',
+    x_label='Element Size $h$ (m)',
+    y_label=r'$|T_{\mathrm{FDS}} - T_{\mathrm{exact}}|$ ($^\circ$C)',
+    legend_location='lower right',
+)
+fdsplotlib.plot_to_fig(
+    x_data=sph_ref_h,
+    y_data=sph_ref_o3,
+    marker_style='b:',
+    data_label=r'$O(h^3)$',
+    figure_handle=fig_s,
+)
+fdsplotlib.plot_to_fig(
+    x_data=sph_ref_h,
+    y_data=sph_ref_o4,
+    marker_style='r--',
+    data_label=r'$O(h^4)$',
+    figure_handle=fig_s,
+)
+fig_s.savefig(os.path.join(pltdir, 'geom_ht3d_sphere_p2_conv_order.pdf'), format='pdf')
+plt.close(fig_s)
