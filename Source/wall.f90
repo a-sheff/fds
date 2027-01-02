@@ -686,8 +686,8 @@ INTEGER, INTENT(IN) :: NM
 INTEGER, INTENT(IN), OPTIONAL :: WALL_INDEX,CFACE_INDEX,PARTICLE_INDEX
 REAL(EB) :: ARO,QNET,RAMP_FACTOR,RSUM_F,PBAR_F,TSI,UN, &
             RHO_OTHER, PBAR_OTHER,D_Z_G,D_Z_OTHER,TMP_OTHER,DDO, &
-            MU_DNS_G,MU_DNS_OTHER,MU_OTHER,RHO_D,RHO_D_TURB,RHO_D_DZDN,RHO_D_DZDN_OTHER,RSUM_OTHER, &
-            BBB,CCC,PPP,QQQ,RRR,UUU,YYY,WWW,HTC_OLD,RSC_LOC,DTMP,RSUM_G,MU_G,HTC_F
+            MU_DNS_G,MU_DNS_OTHER,MU_OTHER,RHO_D_G,RHO_D_OTH,RHO_D_DZDN,RHO_D_DZDN_OTHER,RSUM_OTHER, &
+            BBB,CCC,PPP,QQQ,RRR,UUU,YYY,WWW,HTC_OLD,RSC_LOC,DTMP,RSUM_G,MU_G,HTC_F,DX_OWN,DX_OTH,FLUX_DENOM
 REAL(EB), ALLOCATABLE, DIMENSION(:) :: ZZ_GET
 LOGICAL :: ATMOSPHERIC_INTERPOLATION
 INTEGER :: IIO,JJO,KKO,N,ADCOUNT
@@ -1025,7 +1025,8 @@ METHOD_OF_HEAT_TRANSFER: SELECT CASE(SF%THERMAL_BC_INDEX)
                         RHO_OTHER = OM_RHOP(IIO,JJO,KKO)
                         MODE_SELECT: SELECT CASE(SIM_MODE)
                            CASE DEFAULT
-                              RHO_D = MAX(0._EB, 0.5_EB*(MU_OTHER+MU_G) )*RSC_T
+                              RHO_D_G   = MAX(0._EB,MU_G)*RSC_T
+                              RHO_D_OTH = MAX(0._EB,MU_OTHER)*RSC_T
                            CASE(DNS_MODE,LES_MODE)
                               ZZ_GET(1:N_TRACKED_SPECIES) = OM_ZZP(IIO,JJO,KKO,1:N_TRACKED_SPECIES)
                               CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_GET,RSUM_OTHER)
@@ -1033,35 +1034,33 @@ METHOD_OF_HEAT_TRANSFER: SELECT CASE(SF%THERMAL_BC_INDEX)
                               IF (STRATIFICATION) PBAR_OTHER = PBAR_OTHER + (EVALUATE_RAMP(MM%ZC(KKO),I_RAMP_P0_Z)-P_0(BC%KK))
                               TMP_OTHER = PBAR_OTHER/(RSUM_OTHER*RHO_OTHER)
                               CALL INTERPOLATE1D_UNIFORM(LBOUND(D_Z,1),D_Z(:,N),TMP_OTHER,D_Z_OTHER)
-                              RHO_D_TURB = 0._EB
+                              RHO_D_G   = B1%RHO_G*D_Z_G
+                              RHO_D_OTH = RHO_OTHER*D_Z_OTHER
                               IF (SIM_MODE==LES_MODE) THEN
                                  CALL GET_VISCOSITY(ZZ_GET,MU_DNS_OTHER,TMP_OTHER)
                                  RSC_LOC = RSC_T
                                  IF (SPECIES_MIXTURE(N)%SC_T_USER>TWENTY_EPSILON_EB) RSC_LOC=1._EB/SPECIES_MIXTURE(N)%SC_T_USER
-                                 RHO_D_TURB = 0.5_EB*(MU_OTHER-MU_DNS_OTHER + MU_G-MU_DNS_G)*RSC_LOC
+                                 RHO_D_G   = RHO_D_G   + MAX(0._EB,MU_G-MU_DNS_G)*RSC_LOC
+                                 RHO_D_OTH = RHO_D_OTH + MAX(0._EB,MU_OTHER-MU_DNS_OTHER)*RSC_LOC
                               ENDIF
-                              RHO_D = 0.5_EB*( RHO_OTHER*D_Z_OTHER + B1%RHO_G*D_Z_G ) + RHO_D_TURB
                         END SELECT MODE_SELECT
-                        SELECT CASE(BC%IOR)
-                           CASE( 1)
+                        SELECT CASE(ABS(BC%IOR))
+                           CASE(1)
                               ARO = MM%DY(JJO)*MM%DZ(KKO)/(DY(BC%JJ)*DZ(BC%KK))
-                              RHO_D_DZDN = RHO_D*(ZZP(BC%IIG,BC%JJG,BC%KKG,N)-OM_ZZP(IIO,JJO,KKO,N))*MM%RDXN(IIO)
-                           CASE(-1)
-                              ARO = MM%DY(JJO)*MM%DZ(KKO)/(DY(BC%JJ)*DZ(BC%KK))
-                              RHO_D_DZDN = RHO_D*(ZZP(BC%IIG,BC%JJG,BC%KKG,N)-OM_ZZP(IIO,JJO,KKO,N))*MM%RDXN(IIO-1)
-                           CASE( 2)
+                              DX_OWN = DX(BC%IIG) ; DX_OTH = MM%DX(IIO)
+                           CASE(2)
                               ARO = MM%DX(IIO)*MM%DZ(KKO)/(DX(BC%II)*DZ(BC%KK))
-                              RHO_D_DZDN = RHO_D*(ZZP(BC%IIG,BC%JJG,BC%KKG,N)-OM_ZZP(IIO,JJO,KKO,N))*MM%RDYN(JJO)
-                           CASE(-2)
-                              ARO = MM%DX(IIO)*MM%DZ(KKO)/(DX(BC%II)*DZ(BC%KK))
-                              RHO_D_DZDN = RHO_D*(ZZP(BC%IIG,BC%JJG,BC%KKG,N)-OM_ZZP(IIO,JJO,KKO,N))*MM%RDYN(JJO-1)
-                           CASE( 3)
+                              DX_OWN = DY(BC%JJG) ; DX_OTH = MM%DY(JJO)
+                           CASE(3)
                               ARO = MM%DX(IIO)*MM%DY(JJO)/(DX(BC%II)*DY(BC%JJ))
-                              RHO_D_DZDN = RHO_D*(ZZP(BC%IIG,BC%JJG,BC%KKG,N)-OM_ZZP(IIO,JJO,KKO,N))*MM%RDZN(KKO)
-                           CASE(-3)
-                              ARO = MM%DX(IIO)*MM%DY(JJO)/(DX(BC%II)*DY(BC%JJ))
-                              RHO_D_DZDN = RHO_D*(ZZP(BC%IIG,BC%JJG,BC%KKG,N)-OM_ZZP(IIO,JJO,KKO,N))*MM%RDZN(KKO-1)
+                              DX_OWN = DZ(BC%KKG) ; DX_OTH = MM%DZ(KKO)
                         END SELECT
+                        IF (RHO_D_G>TWO_EPSILON_EB .AND. RHO_D_OTH>TWO_EPSILON_EB) THEN
+                           FLUX_DENOM = 0.5_EB*(DX_OWN/RHO_D_G + DX_OTH/RHO_D_OTH)
+                           RHO_D_DZDN = (ZZP(BC%IIG,BC%JJG,BC%KKG,N)-OM_ZZP(IIO,JJO,KKO,N))/FLUX_DENOM
+                        ELSE
+                           RHO_D_DZDN = 0._EB
+                        ENDIF
                         ! average multiple face values
                         RHO_D_DZDN_OTHER = RHO_D_DZDN_OTHER + ARO*RHO_D_DZDN
                      ENDDO IIO_LOOP
