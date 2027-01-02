@@ -5655,7 +5655,7 @@ FINISH_LOOP: DO NM_LOOP=NM_FIRST,NM_LAST
    ! Save source term for the energy equation (QR = -DIV Q) for the one-band (gray gas) case: the current emission and
    ! the absorption of G_ABS (UII, or its running average). QR for wide-band model is saved in the band loop.
 
-   IF (.NOT. (WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL)) THEN
+   IF (.NOT.(WIDE_BAND_MODEL .OR. WSGG_MODEL .OR. FSK_MODEL)) THEN
       !$OMP PARALLEL DO SCHEDULE(STATIC)
       DO K=0,KBP1
          DO J=0,JBP1
