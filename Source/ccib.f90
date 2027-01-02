@@ -7788,19 +7788,23 @@ MESH_LOOP : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       UP => US
       VP => VS
       WP => WS
-      DO IG=1,FV%GCELL%N_CUT
-         I=FV%GCELL%IJK(IAXIS,IG); J=FV%GCELL%IJK(JAXIS,IG); K=FV%GCELL%IJK(KAXIS,IG)
-         FV%CV%H(IG) = HP(I,J,K)
-      ENDDO
+      IF (.NOT.FV%RESTART_LOADED) THEN
+         DO IG=1,FV%GCELL%N_CUT
+            I=FV%GCELL%IJK(IAXIS,IG); J=FV%GCELL%IJK(JAXIS,IG); K=FV%GCELL%IJK(KAXIS,IG)
+            FV%CV%H(IG) = HP(I,J,K)
+         ENDDO
+      ENDIF
    ELSE
       HP => HS
       UP => U
       VP => V
       WP => W
-      DO IG=1,FV%GCELL%N_CUT
-         I=FV%GCELL%IJK(IAXIS,IG); J=FV%GCELL%IJK(JAXIS,IG); K=FV%GCELL%IJK(KAXIS,IG)
-         FV%CV%HS(IG) = HP(I,J,K)
-      ENDDO
+      IF (.NOT.FV%RESTART_LOADED) THEN
+         DO IG=1,FV%GCELL%N_CUT
+            I=FV%GCELL%IJK(IAXIS,IG); J=FV%GCELL%IJK(JAXIS,IG); K=FV%GCELL%IJK(KAXIS,IG)
+            FV%CV%HS(IG) = HP(I,J,K)
+         ENDDO
+      ENDIF
    ENDIF
 
    ! Finally set HP to zero inside immersed solids:
@@ -8663,25 +8667,27 @@ MESH_LOOP_1 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
          ENDIF
 
          IG = CC%IG(JCC); IF (IG<1) CYCLE
-         MESHES(NM)%FV%CV%MIX_TIME(IG)=DT
-         FV%CV%TMP(IG)=TMP_CC
-         CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_CC(1:N_TRACKED_SPECIES),FV%CV%RSUM(IG))
-         FV%CV%RHO(IG)=RHO_CC; FV%CV%RHOS(IG)=RHO_CC
-         FV%CV%ZZ(1:N_TOTAL_SCALARS,IG)=ZZ_CC(1:N_TOTAL_SCALARS)
-         FV%CV%ZZS(1:N_TRACKED_SPECIES,IG)=ZZ_CC(1:N_TRACKED_SPECIES)
-         FV%CV%D(IG)        = 0._EB
-         FV%CV%DS(IG)       = 0._EB
-         FV%CV%D_SOURCE(IG) = 0._EB
-         FV%CV%Q(IG)        = 0._EB
-         FV%CV%QR(IG)       = 0._EB
-         FV%CV%M_DOT_PPP(:,IG) = 0._EB
-         IF(RESTART) THEN
-            FV%CV%D(IG)        = D(I,J,K)/CC%ALPHA_CC
-            IF (ALLOCATED(MESHES(NM)%D_SOURCE)) FV%CV%D_SOURCE(IG) = D_SOURCE(I,J,K)/CC%ALPHA_CC
-            FV%CV%Q(IG)        = Q(I,J,K)/CC%ALPHA_CC
-            FV%CV%QR(IG)       = QR(I,J,K) ! Not needed for radiation.
-            IF (ALLOCATED(MESHES(NM)%M_DOT_PPP)) FV%CV%M_DOT_PPP(1:N_TRACKED_SPECIES,IG) = &
-                                                    M_DOT_PPP(I,J,K,1:N_TRACKED_SPECIES)/CC%ALPHA_CC
+         IF (.NOT.FV%RESTART_LOADED) THEN
+            MESHES(NM)%FV%CV%MIX_TIME(IG)=DT
+            FV%CV%TMP(IG)=TMP_CC
+            CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_CC(1:N_TRACKED_SPECIES),FV%CV%RSUM(IG))
+            FV%CV%RHO(IG)=RHO_CC; FV%CV%RHOS(IG)=RHO_CC
+            FV%CV%ZZ(1:N_TOTAL_SCALARS,IG)=ZZ_CC(1:N_TOTAL_SCALARS)
+            FV%CV%ZZS(1:N_TRACKED_SPECIES,IG)=ZZ_CC(1:N_TRACKED_SPECIES)
+            FV%CV%D(IG)        = 0._EB
+            FV%CV%DS(IG)       = 0._EB
+            FV%CV%D_SOURCE(IG) = 0._EB
+            FV%CV%Q(IG)        = 0._EB
+            FV%CV%QR(IG)       = 0._EB
+            FV%CV%M_DOT_PPP(:,IG) = 0._EB
+            IF(RESTART) THEN
+               FV%CV%D(IG)        = D(I,J,K)/CC%ALPHA_CC
+               IF (ALLOCATED(MESHES(NM)%D_SOURCE)) FV%CV%D_SOURCE(IG) = D_SOURCE(I,J,K)/CC%ALPHA_CC
+               FV%CV%Q(IG)        = Q(I,J,K)/CC%ALPHA_CC
+               FV%CV%QR(IG)       = QR(I,J,K) ! Not needed for radiation.
+               IF (ALLOCATED(MESHES(NM)%M_DOT_PPP)) FV%CV%M_DOT_PPP(1:N_TRACKED_SPECIES,IG) = &
+                                                       M_DOT_PPP(I,J,K,1:N_TRACKED_SPECIES)/CC%ALPHA_CC
+            ENDIF
          ENDIF
       ENDDO
       IF (ALLOCATED(MESHES(NM)%D_SOURCE)) THEN
@@ -8700,17 +8706,19 @@ MESH_LOOP_1 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
       TMP_CC = TMP(I,J,K)
       RHO_CC = RHO(I,J,K)
       ZZ_CC(1:N_TOTAL_SCALARS) = ZZ(I,J,K,1:N_TOTAL_SCALARS)
-      DO JCC=1,CC%NCELL
-         IG = CC%IG(JCC); IF (IG<1) CYCLE
-         FV%CV%TMP(IG)=TMP_CC
-         CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_CC(1:N_TRACKED_SPECIES),FV%CV%RSUM(IG))
-         FV%CV%RHO(IG)=RHO_CC; FV%CV%RHOS(IG)=RHO_CC
-         FV%CV%ZZ(1:N_TOTAL_SCALARS,IG)=ZZ_CC(1:N_TOTAL_SCALARS)
-         FV%CV%ZZS(1:N_TRACKED_SPECIES,IG)=ZZ_CC(1:N_TRACKED_SPECIES)
-         FV%CV%D(IG)  = 0._EB
-         FV%CV%DS(IG) = 0._EB
-         IF (RESTART) FV%CV%D(IG) = D(I,J,K)/CC%ALPHA_CC
-      ENDDO
+      IF (.NOT.FV%RESTART_LOADED) THEN
+         DO JCC=1,CC%NCELL
+            IG = CC%IG(JCC); IF (IG<1) CYCLE
+            FV%CV%TMP(IG)=TMP_CC
+            CALL GET_SPECIFIC_GAS_CONSTANT(ZZ_CC(1:N_TRACKED_SPECIES),FV%CV%RSUM(IG))
+            FV%CV%RHO(IG)=RHO_CC; FV%CV%RHOS(IG)=RHO_CC
+            FV%CV%ZZ(1:N_TOTAL_SCALARS,IG)=ZZ_CC(1:N_TOTAL_SCALARS)
+            FV%CV%ZZS(1:N_TRACKED_SPECIES,IG)=ZZ_CC(1:N_TRACKED_SPECIES)
+            FV%CV%D(IG)  = 0._EB
+            FV%CV%DS(IG) = 0._EB
+            IF (RESTART) FV%CV%D(IG) = D(I,J,K)/CC%ALPHA_CC
+         ENDDO
+      ENDIF
       IF (ALLOCATED(MESHES(NM)%D_SOURCE)) THEN
          D_SOURCE(I,J,K) = 0._EB
          M_DOT_PPP(I,J,K,1:N_TRACKED_SPECIES) = 0._EB
@@ -8718,7 +8726,8 @@ MESH_LOOP_1 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    ENDDO
 
    ! Gasphase Cut-faces inherit underlying Cartesian face values of Velocity (flux matched or not):
-   PERIODIC_TEST_COND : IF (PERIODIC_TEST /= 21 .AND. PERIODIC_TEST /= 22 .AND. PERIODIC_TEST /= 24) THEN
+   PERIODIC_TEST_COND : IF (.NOT.FV%RESTART_LOADED .AND. PERIODIC_TEST /= 21 .AND. PERIODIC_TEST /= 22 .AND. &
+                            PERIODIC_TEST /= 24) THEN
 
       ! First GASPHASe cut-faces:
       CUTFACE_LOOP : DO ICF=1,MESHES(NM)%N_CUTFACE_MESH+MESHES(NM)%N_GCCUTFACE_MESH
@@ -8778,15 +8787,19 @@ MESH_LOOP_1 : DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    WHERE(FCVAR(0:IBP1,0:JBP1,0:KBP1,CC_FGSC,IAXIS)==CC_SOLID) U(0:IBP1,0:JBP1,0:KBP1) = 0._EB
    WHERE(FCVAR(0:IBP1,0:JBP1,0:KBP1,CC_FGSC,JAXIS)==CC_SOLID) V(0:IBP1,0:JBP1,0:KBP1) = 0._EB
    WHERE(FCVAR(0:IBP1,0:JBP1,0:KBP1,CC_FGSC,KAXIS)==CC_SOLID) W(0:IBP1,0:JBP1,0:KBP1) = 0._EB
-   US = U; VS = V; WS = W
+   IF (.NOT.FV%RESTART_LOADED) THEN
+      US = U; VS = V; WS = W
+   ENDIF
 
    ! External mesh CFACEs initialize P1 BCs:
-   DO ICF=1,N_EXTERNAL_CFACE_CELLS+N_INTWALL_CFACE_CELLS
-      CFA  => CFACE(ICF)
-      IW = CUT_FACE(CFA%CUT_FACE_IND1)%IWC
-      CALL INIT_CFACE_CELL(NM,CFA%CUT_FACE_IND1,CFA%CUT_FACE_IND2,ICF,CFA%SURF_INDEX,INTEGER_THREE,&
-                           IS_INB=.FALSE.,IW=IW)
-   ENDDO
+   IF (.NOT.RESTART) THEN
+      DO ICF=1,N_EXTERNAL_CFACE_CELLS+N_INTWALL_CFACE_CELLS
+         CFA  => CFACE(ICF)
+         IW = CUT_FACE(CFA%CUT_FACE_IND1)%IWC
+         CALL INIT_CFACE_CELL(NM,CFA%CUT_FACE_IND1,CFA%CUT_FACE_IND2,ICF,CFA%SURF_INDEX,INTEGER_THREE,&
+                              IS_INB=.FALSE.,IW=IW)
+      ENDDO
+   ENDIF
 
    ! Geometry boundary CFACES initialize P1 BCs:
    IF(.NOT.RESTART) THEN ! Only if not restarting, otherwise the Boundary P1 vars are read from restart file.
@@ -8818,6 +8831,9 @@ CALL MESH_CC_EXCHANGE(4)
 CALL MESH_CC_EXCHANGE(6)
 
 CALL CC_H_INTERP
+DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   MESHES(NM)%FV%RESTART_LOADED = .FALSE.
+ENDDO
 CALL CC_RHO0W_INTERP
 
 ! Recompute initial CC_VELOCITY_BC with RESTART data if needed

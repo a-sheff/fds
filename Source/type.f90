@@ -1555,6 +1555,7 @@ TYPE CC_FV_TYPE
    TYPE(CC_CV_TYPE)    :: CV
    TYPE(CC_FACE_TYPE)  :: FACE
    TYPE(CC_SKEW_TYPE)  :: SK
+   LOGICAL             :: RESTART_LOADED=.FALSE.
 END TYPE CC_FV_TYPE
 
 !> \brief Phase-5 CV merge proposal SoA (ALLGATHER).
