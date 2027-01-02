@@ -130,6 +130,7 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
       IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
          RHO_D = 0._EB
          D_Z_N = D_Z(:,N)
+         !$OMP PARALLEL DO PRIVATE(I,J,K,D_Z_TEMP) SCHEDULE(STATIC)
          DO K=0,KBP1
             DO J=0,JBP1
                DO I=0,IBP1
@@ -138,6 +139,7 @@ SPECIES_GT_1_IF: IF (N_TOTAL_SCALARS>1) THEN
                ENDDO
             ENDDO
          ENDDO
+         !$OMP END PARALLEL DO
       ENDIF
 
       IF (SIM_MODE==LES_MODE .AND. .NOT.TENSOR_DIFFUSIVITY) THEN
@@ -527,8 +529,10 @@ KP    => WORK4
 
 K_DNS_OR_LES: IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
 
-   ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
    KP = 0._EB
+   !$OMP PARALLEL PRIVATE(ZZ_GET)
+   ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
+   !$OMP DO PRIVATE(I,J,K) SCHEDULE(STATIC)
    DO K=1,KBAR
       DO J=1,JBAR
          DO I=1,IBAR
@@ -538,6 +542,11 @@ K_DNS_OR_LES: IF (SIM_MODE==DNS_MODE .OR. SIM_MODE==LES_MODE) THEN
          ENDDO
       ENDDO
    ENDDO
+   !$OMP END DO
+   DEALLOCATE(ZZ_GET)
+   !$OMP END PARALLEL
+
+   ALLOCATE(ZZ_GET(1:N_TRACKED_SPECIES))
 
    ! Conductivity of the gas of the neighboring mesh in the ghost cells at mesh interfaces
 
