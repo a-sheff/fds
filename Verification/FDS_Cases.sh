@@ -380,6 +380,7 @@ $QFDS -d Heat_Transfer SFPE_Case_9.fds
 $QFDS -d Heat_Transfer SFPE_Case_13.fds
 $QFDS -p 8 -d Heat_Transfer SFPE_Case_16.fds
 $QFDS -d Heat_Transfer thermocouple_time_constant.fds
+$QFDS -p 2 -d Heat_Transfer rm10_2to1_conduction.fds
 
 $QFDS -d HVAC ashrae7_fixed_flow.fds
 $QFDS -d HVAC ashrae7_quadratic.fds
@@ -762,6 +763,7 @@ $QFDS -p 8 -d Species mass_balance_reac.fds
 $QFDS -d Species mass_balance_reac_2.fds
 $QFDS -p 3 -d Species favre_test.fds
 $QFDS -p 4 -d Species 1_step_2_step_compare.fds
+$QFDS -p 2 -d Species rm10_2to1_species_diffusion.fds
 
 $QFDS -d Sprinklers_and_Sprays activate_sprinklers.fds
 $QFDS -d Sprinklers_and_Sprays adiabatic_surf_temp_spray.fds

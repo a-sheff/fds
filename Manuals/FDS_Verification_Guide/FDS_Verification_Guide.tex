@@ -3197,6 +3197,18 @@ Where a coarse mesh meets a fine mesh, the coarse mesh takes the diffusive flux 
 \label{fig:tracer_diffusion_coarse_fine}
 \end{figure}
 
+\subsection{Binary Species Diffusion across a 2:1 Mesh Refinement}
+\label{rm10_2to1_species_diffusion}
+
+The case \ct{Species/rm10_2to1_species_diffusion.fds} tests one-dimensional equal-molecular-weight binary diffusion of carbon monoxide into nitrogen across a 2:1 mesh refinement interface at $x = 0.5$~m inside a closed 1.0~m domain with mirror boundaries and zero gravity. The coarse mesh ($0 \le x \le 0.5$~m, $\Delta x = 0.05$~m) is initialized with a carbon monoxide mass fraction of 0.5 and the fine mesh ($0.5 \le x \le 1.0$~m, $\Delta x = 0.025$~m) with pure nitrogen. Model predictions of carbon monoxide mass fraction at four stations straddling the interface over 200~s are compared against the analytical one-dimensional diffusion solution in Fig.~\ref{fig:rm10_2to1_species_diffusion}.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm10_2to1_species_diffusion}
+\caption[The \ct{rm10_2to1_species_diffusion} test case]{Carbon monoxide mass fraction across a 2:1 mesh refinement interface compared with the analytical one-dimensional diffusion solution.}
+\label{fig:rm10_2to1_species_diffusion}
+\end{figure}
+
 
 \section{Wind on a Building across Mesh Interfaces}
 \label{gable_building_wind_45deg}
@@ -5303,6 +5315,18 @@ In this example, a hollow cube whose walls are either zero, one, or two cells th
 \end{tabular*}
 \caption[The \ct{back_wall_test} test case]{(Left) The heat flux into and out of a steel plate. (Right) The external temperature of a steel box whose sides are either zero or two cells thick.}
 \label{back_wall_test_fig}
+\end{figure}
+
+\subsection{Gas-Phase Conduction across a 2:1 Mesh Refinement}
+\label{rm10_2to1_conduction}
+
+The case \ct{Heat_Transfer/rm10_2to1_conduction.fds} tests one-dimensional steady gas-phase heat conduction across a 2:1 mesh refinement interface at $x = 0.06$~m inside a 0.12~m channel with isothermal boundaries at 20~\unit{\degreeCelsius} ($x = 0$~m) and 32~\unit{\degreeCelsius} ($x = 0.12$~m), mirror side boundaries, and zero gravity. The coarse mesh uses $\Delta x = 0.01$~m and the fine mesh uses $\Delta x = 0.005$~m. Model predictions of gas temperature at four stations spanning the interface over 600~s are compared against the analytical conduction solution in Fig.~\ref{fig:rm10_2to1_conduction}.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rm10_2to1_conduction}
+\caption[The \ct{rm10_2to1_conduction} test case]{Gas-phase temperature across a 2:1 mesh refinement interface compared with the analytical one-dimensional conduction solution.}
+\label{fig:rm10_2to1_conduction}
 \end{figure}
 
 
