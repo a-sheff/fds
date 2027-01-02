@@ -1722,6 +1722,18 @@ Next, in Fig.~\ref{fig_dynsmag_cbc}, we show results for the dynamic model analo
    \caption[Integrated and spectral energy decay for CBC experiment using dynamic Smagorinsky]{\label{fig_dynsmag_cbc} Dynamic Smagorinsky model results (analogous to Fig.~\ref{fig_cbc_energy}) for integrated kinetic energy (left) and spectra (right).}
 \end{figure}
 
+\subsubsection{Signed Germano Tensor Ghost Extrapolation}
+\label{turb_dynsmag_ml_ghost_clip}
+
+This verification case evaluates the dynamic Smagorinsky model (\ct{TURBULENCE_MODEL='DYNAMIC SMAGORINSKY'}) in a wall-bounded 3-D jet enclosure where negative interior values of $M_{ij} L_{ij}$ occur adjacent to solid boundaries. Allowing signed $M_{ij} L_{ij}$ extrapolation into ghost cells prior to the test filter preserves the intended post-filter clipping of $\widehat{M_{ij} L_{ij}}$. Model predictions of volume-mean dynamic viscosity and kinetic energy are compared with the reference solution in Fig.~\ref{fig:turb_dynsmag_ml_ghost_clip}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/turb_dynsmag_ml_ghost_clip}
+\caption[Dynamic Smagorinsky signed ghost extrapolation verification]{Model predictions of volume-mean dynamic viscosity and kinetic energy for \ct{turb_dynsmag_ml_ghost_clip}.}
+\label{fig:turb_dynsmag_ml_ghost_clip}
+\end{figure}
+
 
 \subsection{Deardorff}
 \label{Deardorff_model}
@@ -2778,6 +2790,18 @@ In order for species mass fractions to be physically realizable they must all be
 \label{fig:realizable_mass_fractions}
 \end{figure}
 
+\subsection{Variable-Density Species Boundedness Correction}
+\label{mass_check_density_var_rho}
+
+This verification case evaluates species mass-fraction realizability correction under strong density contrast using central differencing (\ct{FLUX_LIMITER='CENTRAL'}). A periodic 1-D-like channel advects a cold ($20$~\unit{\degreeCelsius}) tracer slug adjacent to a hot ($1000$~\unit{\degreeCelsius}) saturated tracer region and cold ambient air, exercising neighbor-density capacity evaluation during species redistribution. Model predictions of domain-maximum and domain-minimum tracer mass fractions are compared with the reference solution in Fig.~\ref{fig:mass_check_density_var_rho}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/mass_check_density_var_rho}
+\caption[Variable-density species realizability verification]{Model predictions of maximum and minimum tracer mass fractions for \ct{mass_check_density_var_rho}.}
+\label{fig:mass_check_density_var_rho}
+\end{figure}
+
 \subsection{Integral Mass Test for Complex Geometry}
 \label{geom_mass_file_test}
 
@@ -3573,6 +3597,18 @@ the wall heat fluxes are given in the table below.
 
 \IfFileExists{SCRIPT_FIGURES/radiation_plane_layer.tex}{\input{SCRIPT_FIGURES/radiation_plane_layer.tex}}{\typeout{Error: Missing file SCRIPT_FIGURES/radiation_plane_layer.tex}}
 
+\section{RadCal Spectral Absorption Across 1100 cm$^{-1}$}
+\label{rcal_spectral_interp_1100}
+
+This verification case evaluates the RadCal spectral absorption table interpolation across the $1100~\mathrm{cm^{-1}}$ wavenumber resolution transition ($5~\mathrm{cm^{-1}}$ below $1100~\mathrm{cm^{-1}}$ to $25~\mathrm{cm^{-1}}$ above) for propylene ($\mathrm{C_3H_6}$ Band~1, $775$--$1150~\mathrm{cm^{-1}}$). A $500$~\unit{\degreeCelsius} nitrogen--propylene mixture ($Y_{\mathrm{C_3H_6}} = 0.5$) is evaluated with a wide-band model isolating the $8.50$--$9.09$~\unit{\micro m} ($1100$--$1176~\mathrm{cm^{-1}}$) spectral interval. Model predictions of the volume-mean absorption coefficient are compared with the reference solution in Fig.~\ref{fig:rcal_spectral_interp_1100}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/rcal_spectral_interp_1100}
+\caption[RadCal 1100 cm$^{-1}$ spectral absorption verification]{Model predictions of volume-mean absorption coefficient for \ct{rcal_spectral_interp_1100}.}
+\label{fig:rcal_spectral_interp_1100}
+\end{figure}
+
 
 \section{Wall Internal Radiation}
 \label{wall_internal_radiation}
@@ -4226,6 +4262,18 @@ Equilibrium values were determined using Cantera \cite{cantera:2023}. A constant
 \end{tabular*}
 \caption[Temperature and pressure evolution for equilibrium case]{Time evolution of temperature (left) and pressure (right) for two-step Arrhenius finite rate propane reactions compared to Cantera values. The top row is using RK2-Richardson ODE solver and the bottom row is using CVODE ODE solver.}
 \label{fig:Arrhenius_175Order_23stepb}
+\end{figure}
+
+\subsection{Reversible Reaction Standard-Pressure Equilibrium Constant}
+\label{fire_kc_std_pressure}
+
+This verification case evaluates the standard-state pressure reference $p_{\rm STP} = 101\,325$~Pa in the concentration equilibrium constant $K_c(T) = K_p(T)\,(p_{\rm STP}/(R_0 T))^{\Delta\nu}$ for a reversible gas-phase reaction with nonzero stoichiometric mole change ($\mathrm{2\,CO + O_2 \rightleftharpoons 2\,CO_2}$, $\Delta\nu = -1$) at elevated ambient pressure ($p_\infty = 506\,625$~Pa, $T_0 = 2500$~\unit{\degreeCelsius}). Model predictions of CO and CO$_2$ mass fractions are compared with the standard-pressure reference solution in Fig.~\ref{fig:fire_kc_std_pressure}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/fire_kc_std_pressure}
+\caption[Reversible reaction standard-pressure equilibrium verification]{Model predictions of CO and CO$_2$ mass fractions at 5~atm for \ct{fire_kc_std_pressure}.}
+\label{fig:fire_kc_std_pressure}
 \end{figure}
 
 
@@ -5035,6 +5083,18 @@ This verification case tests the scrubbing of aerosols by droplet. The case cons
     \end{tabular}
     \caption[Gas phase soot mass fractions the \ct{aerosol_scrubbing} cases]{Time evolution of soot mass fraction in the gas for the \ct{aerosol_scrubbing} case.}
     \label{fig:scrubbing}
+\end{figure}
+
+\subsubsection{Potential-Flow Aerosol Interception Scrubbing}
+\label{soot_scrubbing_eff_in_pot}
+
+This verification case evaluates the MELCOR potential-flow interception efficiency $\eta_{\rm in,pot} = (1 + R)^2 - (1 + R)^{-1}$ in the high-Reynolds-number, low-Stokes-number regime ($\RE \approx 142$, $\mathrm{Stk} = 0.042 < 0.0834$ so impaction efficiency is zero). Monodisperse $1000$~\unit{\micro m} water droplets fall at $2$~m/s through a $0.4$~m cubic domain containing soot aerosol ($d_{\rm p} = 20$~\unit{\micro m}, $R = 0.02$). Model predictions of volume-mean soot mass fraction are compared with the analytical exponential decay solution in Fig.~\ref{fig:soot_scrubbing_eff_in_pot}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/soot_scrubbing_eff_in_pot}
+\caption[Potential-flow aerosol interception scrubbing verification]{Model predictions of soot mass fraction compared with the analytical MELCOR exponential decay in \ct{soot_scrubbing_eff_in_pot}.}
+\label{fig:soot_scrubbing_eff_in_pot}
 \end{figure}
 
 
@@ -5878,6 +5938,18 @@ Figure~\ref{surf_mass_two_species} shows the results of three test cases involvi
 \label{surf_mass_two_species}
 \end{figure}
 
+\subsection{Particle Pyrolysis Oxygen Diffusion Depth}
+\label{wall_pyrolysis_part_depth}
+
+This verification case evaluates the cell-center solid depth $x_{\rm c} = \frac{1}{2}(x_{i-1} + x_i)$ passed to oxidative solid pyrolysis for Lagrangian particles when \ct{GAS_DIFFUSION_DEPTH} is specified. A single-cell isothermal spherical particle ($R = 4$~mm, $x_{\rm c} = 2$~mm, $\delta_{\rm diff} = 2$~mm, $T = 500$~\unit{\degreeCelsius}, $Y_{\mathrm{O_2}} = 0.23$) undergoes first-order oxidative pyrolysis into a constant-volume char ($\nu_{\rm char} = 0.5$, $\rho_{\rm char} = 250$~\unit{kg/m^3}), yielding the exact implicit analytical solution $\frac{1}{2}\alpha - \frac{1}{2}\ln(1 - \alpha) = k_{\rm eff} t$ with $k_{\rm eff} = A \exp(-E/(R_0 T)) X_{\mathrm{O_2}} \exp(-x_{\rm c}/\delta_{\rm diff})$ and $M(t) = M_0(1 - \frac{1}{2}\alpha)$. Model predictions of total particle mass are compared with the analytical solution in Fig.~\ref{fig:wall_pyrolysis_part_depth}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/wall_pyrolysis_part_depth}
+\caption[Particle pyrolysis oxygen diffusion depth verification]{Model predictions of particle mass compared with the analytical oxidative pyrolysis solution in \ct{wall_pyrolysis_part_depth}.}
+\label{fig:wall_pyrolysis_part_depth}
+\end{figure}
+
 \clearpage
 
 \subsection{Rate of Solid Particle Decomposition}
@@ -6116,6 +6188,20 @@ Note that \ct{ADJUST_H=F} is set in the input file to make the calculation of th
 \end{figure}
 
 Figure~\ref{water_pool_fig} compares the FDS predicted versus the theoretical evaporation rate. The prediction and theory are not exactly the same because the nominal parameters used above do not account for slight changes in surface temperature and water vapor concentration above the pool. Nevertheless, the two should be relatively close.
+
+\FloatBarrier
+
+\section{Surface-Film Evaporation Blowing Correction}
+\label{part_film_hmass_blowing}
+
+This verification case evaluates the Spalding mass-transfer blowing factor $\ln(1 + B_M)/(Y_{\rm drop} - Y_{\rm gas})$ in the surface-film evaporation model (\ct{EVAP_MODEL='RANZ-MARSHALL B-NUMBER'}) for liquid water droplets adhered to a heated $95$~\unit{\degreeCelsius} horizontal surface under $5$~m/s forced crossflow. Model predictions of domain-mean water vapor mass fraction and surface-film mass are compared with the reference solution in Fig.~\ref{fig:part_film_hmass_blowing}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/part_film_hmass_blowing}
+\caption[Surface-film evaporation blowing correction verification]{Model predictions of water vapor mass fraction and surface-film mass for \ct{part_film_hmass_blowing}.}
+\label{fig:part_film_hmass_blowing}
+\end{figure}
 
 \FloatBarrier
 
@@ -7388,6 +7474,18 @@ The sample case \ct{HVAC_filter} demonstrates the use of the filter input.  A 1~
    \end{tabular*}
    \caption[Results for the \ct{HVAC_filter} sample case]{Compartment pressure (upper left), compartment temperature (upper right), duct velocity (lower left), and particulate mass in the compartment and on the filter (lower right).}
    \label{fig_filter}
+\end{figure}
+
+\subsection{HVAC Filter Node Mass and Enthalpy Balance}
+\label{hvac_filter_node_once}
+
+This verification case evaluates species mass and sensible enthalpy removal at a non-HMT filtered HVAC duct node (\ct{EFFICIENCY=0.5} for soot at $Y_{\rm in} = 0.01$ and $T_{\rm in} = 20$~\unit{\degreeCelsius}). In steady state, single-application filter removal yields the exact outlet soot mass fraction $Y_{\rm out} = (1 - \eta) Y_{\rm in} / (1 - \eta Y_{\rm in}) = 0.005025$ and conserved gas temperature $T_{\rm out} = 20$~\unit{\degreeCelsius}. Model predictions of outlet soot mass fraction are compared with the analytical solution in Fig.~\ref{fig:hvac_filter_node_once}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=2.2in]{SCRIPT_FIGURES/hvac_filter_node_once}
+\caption[HVAC filter node mass and enthalpy verification]{Model predictions of outlet soot mass fraction compared with the exact analytical mass balance in \ct{hvac_filter_node_once}.}
+\label{fig:hvac_filter_node_once}
 \end{figure}
 
 

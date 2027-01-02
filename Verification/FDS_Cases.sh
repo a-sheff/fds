@@ -19,6 +19,7 @@ $QFDS -d Aerosols propane_flame_deposition_none.fds
 $QFDS -d Aerosols propane_flame_deposition_thermophoretic.fds
 $QFDS -d Aerosols propane_flame_deposition_turbulent.fds
 $QFDS -d Aerosols soot_oxidation_wall.fds
+$QFDS -d Aerosols soot_scrubbing_eff_in_pot.fds
 
 $QFDS -p 16 -d Atmospheric_Effects atmospheric_boundary_layer_1.fds
 $QFDS -p 16 -d Atmospheric_Effects atmospheric_boundary_layer_2.fds
@@ -77,6 +78,7 @@ $QFDS -d Chemistry EDC_OneCFDStep_Methane_grimech30_taumix0p00001.fds
 
 $QFDS -p 24 -d Chemistry EDC_load_bal_methane_smooke_serial.fds
 $QFDS -p 24 -d Chemistry EDC_load_bal_methane_smooke_parallel.fds
+$QFDS -d Chemistry fire_kc_std_pressure.fds
 
 $QFDS -d Complex_Geometry geom_channel.fds
 $QFDS -d Complex_Geometry geom_channel2.fds
@@ -422,6 +424,7 @@ $QFDS -d HVAC leak_test_4.fds
 $QFDS -d HVAC leak_geom.fds
 $QFDS -d HVAC HVAC_leak_exponent.fds
 $QFDS -p 8 -d HVAC HVAC_leak_exponent_2.fds
+$QFDS -d HVAC hvac_filter_node_once.fds
 
 $QFDS -d Miscellaneous layer_1mesh.fds
 $QFDS -p 3 -d Miscellaneous layer_4mesh.fds
@@ -594,6 +597,7 @@ $QFDS -d Pyrolysis matl_e_cons_6.fds
 $QFDS -d Pyrolysis matl_e_cons_7.fds
 $QFDS -d Pyrolysis matl_e_cons_8.fds
 $QFDS -d Pyrolysis matl_e_cons_9.fds
+$QFDS -d Pyrolysis wall_pyrolysis_part_depth.fds
 
 $QFDS -d Radiation adiabatic_surface_temperature.fds
 $QFDS -d Radiation droplet_absorption_cart.fds
@@ -683,6 +687,7 @@ $QFDS -d Radiation volumetric_heat_source_wide_band.fds
 $QFDS -d Radiation wall_internal_radiation.fds
 $QFDS -d Radiation net_rad_1000_cgeom.fds
 $QFDS -d Radiation net_rad_1000_obst.fds
+$QFDS -d Radiation rcal_spectral_interp_1100.fds
 
 $QFDS -p 4 -d Restart device_restart_a.fds
 $QFDS -p 4 -d Restart device_restart_base_case.fds
@@ -762,6 +767,7 @@ $QFDS -p 8 -d Species mass_balance_reac.fds
 $QFDS -d Species mass_balance_reac_2.fds
 $QFDS -p 3 -d Species favre_test.fds
 $QFDS -p 4 -d Species 1_step_2_step_compare.fds
+$QFDS -d Species mass_check_density_var_rho.fds
 
 $QFDS -d Sprinklers_and_Sprays activate_sprinklers.fds
 $QFDS -d Sprinklers_and_Sprays adiabatic_surf_temp_spray.fds
@@ -816,6 +822,7 @@ $QFDS -d Sprinklers_and_Sprays screen_drag_1.fds
 $QFDS -d Sprinklers_and_Sprays screen_drag_2.fds
 $QFDS -d Sprinklers_and_Sprays porous_media.fds
 $QFDS -d Sprinklers_and_Sprays water_evap_1_const_gamma.fds
+$QFDS -d Sprinklers_and_Sprays part_film_hmass_blowing.fds
 
 $QFDS -d Scalar_Analytical_Solution pulsating_FL0_16.fds
 $QFDS -d Scalar_Analytical_Solution pulsating_FL0_32.fds
@@ -941,6 +948,7 @@ $QFDS -d Turbulence sem_reynolds_stress.fds
 $QFDS -d Turbulence sem_eddy_shape.fds
 $QFDS -d Turbulence sem_eddy_motion.fds
 $QFDS -d Turbulence ramp_prof_u_z.fds
+$QFDS -d Turbulence turb_dynsmag_ml_ghost_clip.fds
 
 $QFDS -d WUI Bova_1a.fds
 $QFDS -d WUI Bova_1b.fds
