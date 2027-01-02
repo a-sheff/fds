@@ -23,7 +23,7 @@ Tm = 0.5 * (T1 + T2)
 beta = 1.0 / Tm
 MW = 28.85476  # FDS 'LJ AIR'
 P0 = 101325
-rho = P0 * MW / (8341.5 * Tm)
+rho = P0 * MW / (8314.5 * Tm)
 mu = 1.8216e-5
 cp = 1000
 k = 0.018216  # for Pr=1 fluid
@@ -45,7 +45,7 @@ if setup:
 
     d2 = 0.01
     Ra2 = (g * beta * (T1 - T2) * d2**3) / (alpha * nu)
-    Nu2 = 2 + 0.43 * Ra1**(0.25)
+    Nu2 = 2 + 0.43 * Ra2**(0.25)
     Tau2 = 1.0 / Nu2 * d2**2 / alpha
 
     d3 = 0.1

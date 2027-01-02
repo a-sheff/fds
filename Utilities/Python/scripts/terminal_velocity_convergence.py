@@ -93,7 +93,7 @@ fig = fdsplotlib.plot_to_fig(x_data=dtvec, y_data=Linf, marker_style='k*-', data
                              plot_type='loglog',
                              revision_label=version_string,
                              x_label='Time Step (s)',
-                             y_label='Position Error (m/s)')
+                             y_label='Position Error (m)')
 
 fdsplotlib.plot_to_fig(x_data=dtvec, y_data=dtvec,    marker_style='k--', data_label=r'$O(\delta t)$', figure_handle=fig)
 fdsplotlib.plot_to_fig(x_data=dtvec, y_data=dtvec**2, marker_style='k-',  data_label=r'$O(\delta t^2)$', figure_handle=fig)

@@ -199,6 +199,7 @@ fig = fdsplotlib.plot_to_fig(x_data=[-1,-1], y_data=[-1,-1],
                              x_label=r'$\eta=z/\sqrt{\nu x/u_0}$',
                              y_label=r'$\frac{T-T_0}{T_w-T_0}=1-\theta$')
 
+theta_all = []
 for p in range(len(Pr)):
 
     deta = eta[1] - eta[0]
@@ -218,6 +219,7 @@ for p in range(len(Pr)):
             denom = denom + np.exp(-Pr[p] / 2.0 * intf) * deta
         theta[i] = (num - deta) / (denom - deta)
 
+    theta_all.append(theta.copy())
     fdsplotlib.plot_to_fig(x_data=eta[I], y_data=1-theta, figure_handle=fig, marker_style=fds_marker[p], data_label=f'Pr={Pr[p]}')
 
 plt.savefig(pltdir + 'Pohlhausen_similarity_solution.pdf', format='pdf')
@@ -238,7 +240,7 @@ fig = fdsplotlib.plot_to_fig(x_data=[-1,-1], y_data=[-1,-1],
 
 for p in range(len(Pr)):
 
-    T = Tw * np.ones(len(theta)) + (T0 - Tw) * theta
+    T = Tw * np.ones(len(theta_all[p])) + (T0 - Tw) * theta_all[p]
     z = eta[I] * np.sqrt(nu * x / u0)
 
     fdsplotlib.plot_to_fig(x_data=T, y_data=z, figure_handle=fig, marker_style=p_marker[p], data_label=f'Pohlhausen Pr={Pr[p]}')

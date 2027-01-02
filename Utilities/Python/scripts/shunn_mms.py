@@ -74,7 +74,7 @@ p_H = np.log(np.abs(H_3-H_2)/np.abs(H_2-H_1) )/np.log(r);
 
 L2_rho = np.linalg.norm(p_rho,ord=2)/nx;
 if L2_rho<1.99:
-    disp(['Python Warning: L2_rho = ',L2_rho,' in Shunn 3 MMS temporal order'])
+    print('Python Warning: L2_rho = ', L2_rho, ' in Shunn 3 MMS temporal order')
 
 L2_Z = np.linalg.norm(p_Z,ord=2)/nx;
 if L2_Z<1.99:
@@ -123,7 +123,7 @@ pinf_H_saad = np.log( np.linalg.norm(H_3-H_2,ord=np.inf)/np.linalg.norm(H_2-H_1,
 with open(plotdir+'shunn_terr_norms.tex', 'w') as fid:
    tmp_str = f'$L_1$ & {np.linalg.norm(p_rho, ord=1) / (nx * nx):.4f} & {np.linalg.norm(p_Z, ord=1) / (nx * nx):.4f} & {np.linalg.norm(p_U, ord=1) / (nx * nx):.4f} & {np.linalg.norm(p_H, ord=1) / (nx * nx):.4f} \\\\'
    fid.write(f"{tmp_str}\n")
-   tmp_str = f'$L_2$ & {np.linalg.norm(p_rho, ord=2) / (nx * nx):.4f} & {np.linalg.norm(p_Z, ord=2) / (nx * nx):.4f} & {np.linalg.norm(p_U, ord=2) / (nx * nx):.4f} & {np.linalg.norm(p_H, ord=2) / (nx * nx):.4f} \\\\'
+   tmp_str = f'$L_2$ & {np.linalg.norm(p_rho, ord=2) / nx:.4f} & {np.linalg.norm(p_Z, ord=2) / nx:.4f} & {np.linalg.norm(p_U, ord=2) / nx:.4f} & {np.linalg.norm(p_H, ord=2) / nx:.4f} \\\\'
    fid.write(f"{tmp_str}\n")
    tmp_str = f'$L_1$ Saad & {p1_rho_saad:.4f} & {p1_Z_saad:.4f} & {p1_U_saad:.4f} & {p1_H_saad:.4f} \\\\'
    fid.write(f"{tmp_str}\n")
@@ -275,7 +275,7 @@ def vd2d_mms_H(x,y,t):
    return value
 
 def vd2d_mms_p(x,y,t) :
-   vd2d_mms_rho(x,y,t)*(vd2d_mms_H(x,y,t) - 0.5*(vd2d_mms_u(x,y,t)**2 + vd2d_mms_v(x,y,t)**2))
+   value = vd2d_mms_rho(x,y,t)*(vd2d_mms_H(x,y,t) - 0.5*(vd2d_mms_u(x,y,t)**2 + vd2d_mms_v(x,y,t)**2))
    return value
 
 L = 2
@@ -394,7 +394,7 @@ plt.close()
 if e_r[len(e_r)-1] > 2e-4:
    print('Python Warning: Density in shunn3 is out of tolerance. e_r = ',e_r[len(e_r)-1] )
 if e_z[len(e_z)-1] > 1e-4:
-   print('Python Warning: Mixture fraction in shunn3 is out of tolerance. e_z = ',e_z[len(e_Z)-1] )
+   print('Python Warning: Mixture fraction in shunn3 is out of tolerance. e_z = ',e_z[len(e_z)-1] )
 if e_u[len(e_u)-1] > 3e-5:
    print('Python Warning: Velocity in shunn3 is out of tolerance. e_u = ',e_u[len(e_u)-1] )
 if e_H[len(e_H)-1] > 2e-3:

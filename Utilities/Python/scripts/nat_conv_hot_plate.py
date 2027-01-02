@@ -72,7 +72,7 @@ for j, r in enumerate(res):
         A = s**2
         Tm = 0.5 * (T1[i] + T2)
         beta = 1 / Tm
-        rho = P0 * MW / (8341.5 * Tm)
+        rho = P0 * MW / (8314.5 * Tm)
         alpha = k / (rho * cp)
         nu = mu / rho
         L = s / 4

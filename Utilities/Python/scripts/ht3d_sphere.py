@@ -47,19 +47,20 @@ fig = fdsplotlib.plot_to_fig(x_data=[-1,-1], y_data=[-1,-1],
                              x_label='Radial Distance (m)',
                              y_label=r'Temperature ($^\circ$C)')
 
+n_terms = 100
 for m in range(len(t)):
 
     DT1 = np.zeros(len(r1))
     for ii in range(len(r1)):
         sum_term = 0
-        for n in range(1, n1+1):
+        for n in range(1, n_terms+1):
             sum_term = sum_term + (-1)**n/n**3 * np.sin(n*np.pi*r1[ii]/a1) * np.exp(-alpha*t[m]*(n*np.pi/a1)**2)
         DT1[ii] = 20 + g0/(6*k) * (a1**2 - r1[ii]**2) + 2*g0*a1**3/(k*np.pi**3*r1[ii]) * sum_term
 
     DT2 = np.zeros(len(r2))
     for jj in range(len(r2)):
         sum_term = 0
-        for n in range(1, n2+1):
+        for n in range(1, n_terms+1):
             sum_term = sum_term + (-1)**n/n**3 * np.sin(n*np.pi*r2[jj]/a2) * np.exp(-alpha*t[m]*(n*np.pi/a2)**2)
         DT2[jj] = 20 + g0/(6*k) * (a2**2 - r2[jj]**2) + 2*g0*a2**3/(k*np.pi**3*r2[jj]) * sum_term
 
@@ -71,7 +72,7 @@ for m in range(len(t)):
     DT3 = np.zeros(len(r3))
     for kk in range(len(r3)):
         sum_term = 0
-        for n in range(1, n3+1):
+        for n in range(1, n_terms+1):
             sum_term = sum_term + (-1)**n/n**3 * np.sin(n*np.pi*r3[kk]/a3) * np.exp(-alpha*t[m]*(n*np.pi/a3)**2)
         DT3[kk] = 20 + g0/(6*k) * (a3**2 - r3[kk]**2) + 2*g0*a3**3/(k*np.pi**3*r3[kk]) * sum_term
 
@@ -101,18 +102,16 @@ if ERROR > 0.01:
 plt.savefig(pltdir + 'ht3d_sphere_profile.pdf', format='pdf')
 plt.close()
 
-# estimating L1 & L2 norm errors
+# estimating L_inf norm errors over the radial profile
 
-Linfe = []  # initialize L1 norm error vector
+Linfe = []  # initialize L_inf norm error vector
 dxx = []    # init dxx vector
-DT = [DT3[-1], DT2[-1], DT1[-1]]
-r = [r3[-1], r2[-1], r1[-1]]
+DT = [DT3, DT2, DT1]
 
 for i in range(len(fileName)):
-    M1 = pd.read_csv(outdir + fileName[i] + '_prof_1.csv', sep=',', skiprows=3, header=0)
-    T_fds = M1.iloc[-1, -1]  # FDS devices data (last row, last column)
-    T_fds1 = T_fds
-    Linfe.append(1/(1) * np.max(np.abs(DT[i] - T_fds1)))  # populates Linf norm error vector, element-by-element
+    M1 = pd.read_csv(outdir + fileName[i] + '_prof_1.csv', sep=',', skiprows=3, header=None)
+    T_fds = M1.iloc[-1, -len(DT[i]):].values.astype(float)  # radial profile from r=0 to r=a at final time
+    Linfe.append(np.max(np.abs(DT[i] - T_fds)))  # populates Linf norm error vector, element-by-element
     dxx.append(dx_array[i])  # populates dxx vector, element-by-element
 
 Linfe = np.array(Linfe)

@@ -43,7 +43,7 @@ REL_ERROR = np.zeros((len(vel), len(res)))
 # === Main Loop ===
 for i in range(len(vel)):
     Re_x = (rho / mu) * u[i] * x
-    Nu_x = 0.0296 * Re_x ** 0.8
+    Nu_x = 0.0296 * (Re_x ** 0.8) * (0.7 ** (1.0 / 3.0))
 
     # Store all curves in a list of tuples: (x_data, y_data, style, label)
     curves = [(Re_x, Nu_x, 'k-', 'forced local')]

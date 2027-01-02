@@ -19,10 +19,10 @@ D_1 = 0.1/RHO  # 0.0834 m2/s
 D_2 = 0.01/RHO  # 0.00834 m2/s
 t = 15  # s
 
-f_1 = 1/(4*np.pi*D_1*np.sqrt(t))*np.exp(-zp**2/(4*D_1*t))
+f_1 = 1/np.sqrt(4*np.pi*D_1*t)*np.exp(-zp**2/(4*D_1*t))
 f_1 = f_1/np.sum(f_1*dz)  # normalize
 
-f_2 = 1/(4*np.pi*D_2*np.sqrt(t))*np.exp(-zp**2/(4*D_2*t))
+f_2 = 1/np.sqrt(4*np.pi*D_2*t)*np.exp(-zp**2/(4*D_2*t))
 f_2 = f_2/np.sum(f_2*dz)  # normalize
 
 # print expected results to data directory

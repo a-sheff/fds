@@ -2249,13 +2249,13 @@ def scatplot(saved_data, drange, **kwargs):
 
             bin_weight = np.zeros(10)
 
-            # Compute bin weights (n_pts / points in bin)
+            # Compute bin weights (each non-empty bin has equal total weight 1)
             for ib in range(10):
                 lo = ib * bin_size
                 hi = (ib + 1) * bin_size
                 idx = np.where((Measured_Values > lo) & (Measured_Values <= hi))[0]
                 if len(idx) > 0:
-                    bin_weight[ib] = n_pts / len(idx)
+                    bin_weight[ib] = 1.0 / len(idx)
                 else:
                     bin_weight[ib] = 0.0
 
@@ -2272,8 +2272,10 @@ def scatplot(saved_data, drange, **kwargs):
         log_E_bar = np.sum(np.log(Measured_Values) * weight) / np.sum(weight)
         log_M_bar = np.sum(np.log(Predicted_Values) * weight) / np.sum(weight)
 
-        # Weighted variance
-        denom = np.sum(weight) - 1
+        # Weighted variance (unbiased reliability-weights estimator; reduces to n_pts - 1 when unweighted)
+        V1 = np.sum(weight)
+        V2 = np.sum(weight ** 2)
+        denom = V1 - (V2 / V1) if V1 > 0 else 0.0
         if denom > 0:
             u2 = np.sum(((np.log(Predicted_Values) - np.log(Measured_Values)
                           - (log_M_bar - log_E_bar)) ** 2) * weight) / denom
@@ -2308,11 +2310,11 @@ def scatplot(saved_data, drange, **kwargs):
                                 legend_expand=row["Paper_Width_Factor"])
 
         fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=[Plot_Min, Plot_Max], line_style="k-", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * (1 + 2 * Sigma_E), line_style="k--", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) / (1 + 2 * Sigma_E), line_style="k--", figure_handle=fig)
+        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * np.exp(2 * Sigma_E), line_style="k--", figure_handle=fig)
+        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * np.exp(-2 * Sigma_E), line_style="k--", figure_handle=fig)
         fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta, line_style="r-", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta * (1 + 2 * Sigma_M), line_style="r--", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta / (1 + 2 * Sigma_M), line_style="r--", figure_handle=fig)
+        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta * np.exp(2 * Sigma_M), line_style="r--", figure_handle=fig)
+        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta * np.exp(-2 * Sigma_M), line_style="r--", figure_handle=fig)
 
         # --- Add statistics annotation ---
         ax = fig.gca()
@@ -2750,13 +2752,13 @@ def statistics_histogram(Measured_Values, Predicted_Values,
     x_lim = [xout[0] - dx, xout[-1] + dx]
     ix = np.arange(x_lim[0], x_lim[1], 1e-3)
     mu = np.mean(ln_M_E)
-    sd = np.std(ln_M_E, ddof=0)
+    sd = np.std(ln_M_E, ddof=1 if len(ln_M_E) > 1 else 0)
     if sd == 0:
         # Degenerate distribution: all mass at mu
         ax.axvline(mu, color='k', linewidth=2)
     else:
         iy = (1 / (sd * np.sqrt(2 * np.pi))) * np.exp(-(ix - mu) ** 2 / (2 * sd ** 2))
-        ax.plot(ix, iy * np.trapz(n, xcenters), 'k', linewidth=2)
+        ax.plot(ix, iy * len(ln_M_E) * dx, 'k', linewidth=2)
 
     ax.set_xlim(x_lim)
     y0, y1 = ax.get_ylim()

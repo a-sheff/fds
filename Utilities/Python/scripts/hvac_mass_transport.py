@@ -82,12 +82,13 @@ for i in range(len(filename)):
    # Evaluate Analytical solution at FDS time points
    Y_analytical_at_t_fds = (lambda t: (t * (t <= 1) + 1.0 * (t > 1)).astype(float))(t_fds)
 
-   # L1 norm error: 1/nc * sum(|Y_analytical - Y_fds|)
-   L1_error = (1 / nc_array[i]) * np.sum(np.abs(Y_analytical_at_t_fds - Y_fds))
+   # L1 norm error: 1/nt * sum(|Y_analytical - Y_fds|)
+   nt = len(t_fds)
+   L1_error = (1.0 / nt) * np.sum(np.abs(Y_analytical_at_t_fds - Y_fds))
    L1e.append(L1_error)
 
-   # L2 norm error: sqrt(1/nc * sum((Y_analytical - Y_fds)^2))
-   L2_error = np.sqrt((1 / nc_array[i]) * np.sum((Y_analytical_at_t_fds - Y_fds)**2))
+   # L2 norm error: sqrt(1/nt * sum((Y_analytical - Y_fds)^2))
+   L2_error = np.sqrt((1.0 / nt) * np.sum((Y_analytical_at_t_fds - Y_fds)**2))
    L2e.append(L2_error)
 
 plotname = plotdir + 'HVAC_mass_transport_convergence_1.pdf'

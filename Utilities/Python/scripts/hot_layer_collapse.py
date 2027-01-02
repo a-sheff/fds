@@ -46,7 +46,7 @@ legend_entries = [r'$\tau = 2 \times 10^{-4}$', r'$\tau = 4 \times 10^{-4}$', r'
 legend_entries_2 = [r'$\tau = 2 \times 10^{-3}$', r'$\tau = 4 \times 10^{-3}$', r'$\tau = 6 \times 10^{-3}$', r'$\tau = 8 \times 10^{-3}$', r'$\tau = 10 \times 10^{-3}$']
 
 def f(lambda_in, tau_in, a_in):
-   term1 = -2 * np.sqrt(tau_in / np.pi) * np.exp(-(a_in - lambda_in)**2 / (4 * tau_in))
+   term1 = -2 * np.sqrt(tau_in / np.pi) * np.exp(-(a_in + lambda_in)**2 / (4 * tau_in))
    term2 = (a_in + lambda_in) * erfc((a_in + lambda_in) / (2 * np.sqrt(tau_in)))
    return term1 + term2
 
