@@ -2690,17 +2690,17 @@ DEVICE_LOOP: DO N=1,N_DEVC
 
       IF (DV%IOR/=0) CALL GET_WALL_INDEX(NM,II,JJ,KK,DV%IOR,IW)
 
-      IF (CC_IBM)  THEN
-         DO_CFACE=.FALSE.
-         IF (IW==0) DO_CFACE=.TRUE.
+      IF (CC_IBM) THEN
+         DO_CFACE = .FALSE.
+         IF (IW==0) DO_CFACE = .TRUE.
          IF (.NOT.DO_CFACE .AND. IW>0) THEN
-            IF (M%WALL(IW)%BOUNDARY_TYPE/=SOLID_BOUNDARY) THEN
-               DO_CFACE=.TRUE.
-               IW=0
-            ENDIF
+            IF (M%WALL(IW)%BOUNDARY_TYPE/=SOLID_BOUNDARY) DO_CFACE = .TRUE.
          ENDIF
-         ! Search for CFACE index if no SOLID wall cell is associated to device:
-         IF (DO_CFACE) CALL GET_CFACE_INDEX(NM,II,JJ,KK,DV%X,DV%Y,DV%Z,ICF)
+         ! Search for CFACE index if no SOLID wall cell is associated to device; preserve IW if no CFACE is found.
+         IF (DO_CFACE) THEN
+            CALL GET_CFACE_INDEX(NM,II,JJ,KK,DV%X,DV%Y,DV%Z,ICF)
+            IF (ICF>0) IW = 0
+         ENDIF
       ENDIF
 
       IF (IW==0 .AND. ICF==0 .AND. DV%SPATIAL_STATISTIC=='null') THEN
