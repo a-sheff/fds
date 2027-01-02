@@ -4740,7 +4740,7 @@ The fraction of an incapacitating dose of NO$_x$ is calculated as
 \be
 \mathrm{FED}_\mathrm{NO_x} = \int_0^t \frac{C_\mathrm{NO_x}(t)}{1500} \, \d t
 \ee
-where $t$ is time (min), and $C_\mathrm{NO_x}$ is the sum of NO and NO$_\mathrm{2}$ concentrations (ppm).
+where $t$ is time (min), and $C_\mathrm{NO_x} = C_\mathrm{NO} + C_\mathrm{NO_2}$ is the sum of NO and NO$_\mathrm{2}$ concentrations (ppm). Note that FDS evaluates the cyanide correction using total $\mathrm{NO_x}$ rather than $\mathrm{NO_2}$ alone as in Purser's original formulation~\cite{SFPE:Purser}, and floors the integrand of $\mathrm{FED}_\mathrm{CN}$ at zero when $C_{\mathrm{CN}} \le 0$.
 The Fractional Lethal Dose (FLD) of irritants is calculated as
 \be
 \mathrm{FLD}_\mathrm{irr} = \int_0^t \left(
@@ -6106,7 +6106,7 @@ where $\mu=1.8 \times 10^{-5}$~kg/m/s is the viscosity of air at $T=293$~K. The 
 \ee
 where $p_0=101325$~Pa.
 
-Note that \ct{ADJUST_H=F} is set in the input file to make the calculation of the analytical result easier.
+Note that \ct{ADJUST_H=F} is set in the input file to make the calculation of the analytical result easier. In addition, the turbulent flat-plate Sherwood correlation above is applied directly at this sub-transitional Reynolds number ($\RE \approx 1.2 \times 10^4$, with $\rho_{\rm film}$ evaluated at the film state) without a laminar-to-turbulent transition blend.
 
 \begin{figure}[!ht]
 \centering
