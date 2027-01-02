@@ -8,13 +8,17 @@ USE PRECISION_PARAMETERS
 USE GLOBAL_CONSTANTS
 USE MESH_POINTERS
 USE DEVICE_VARIABLES, ONLY: PROPERTY_TYPE
+USE STORAGE_SGS_ROUTINES, ONLY: ENSURE_STORAGE_TOPOLOGY
+USE MPI_F08
 
 IMPLICIT NONE (TYPE,EXTERNAL)
 PRIVATE
 
 TYPE UWW_MESH_SCRATCH_TYPE
+   LOGICAL :: HAS_ACTIVE_WATER
    REAL(EB), ALLOCATABLE, DIMENSION(:) :: DM_FILM_BUF,DH_FILM_BUF,DM_IN_TOT,&
-                                          DM_NET_TOT,M_ADD_SAVE,DM_PORE_BUF
+                                          DM_NET_TOT,M_ADD_SAVE,DM_PORE_BUF,&
+                                          MU_BASE_CACHE,KS_CACHE,H_RET_CACHE,T_MFB_CACHE
 END TYPE UWW_MESH_SCRATCH_TYPE
 
 TYPE UWW_SEAM_TYPE
@@ -26,6 +30,11 @@ TYPE UWW_SEAM_BUF_TYPE
 END TYPE UWW_SEAM_BUF_TYPE
 
 TYPE(UWW_MESH_SCRATCH_TYPE), ALLOCATABLE, TARGET, SAVE :: UWW_SCRATCH(:)
+INTEGER, SAVE :: UWW_SEAM_CACHE_NMESHES = -1
+INTEGER, SAVE :: UWW_N_SEAMS = 0
+TYPE(UWW_SEAM_TYPE), ALLOCATABLE, SAVE :: UWW_SEAM_LIST(:)
+TYPE(UWW_SEAM_BUF_TYPE), ALLOCATABLE, SAVE :: UWW_STATE_SEND(:),UWW_STATE_RECV(:),UWW_FLUX_SEND(:),UWW_FLUX_RECV(:)
+TYPE(MPI_REQUEST), ALLOCATABLE, SAVE :: UWW_REQ_ARR(:)
 
 PUBLIC :: UPDATE_ALL_MESHES_WALL_WATER,UPDATE_UNIFIED_WALL_WATER,UPDATE_RADIATIVE_LINK
 
@@ -49,17 +58,180 @@ IF (NW_TOT <= 0) RETURN
 US => UWW_SCRATCH(NM)
 IF (.NOT.ALLOCATED(US%DM_FILM_BUF)) THEN
    ALLOCATE(US%DM_FILM_BUF(1:NW_TOT), US%DH_FILM_BUF(1:NW_TOT), US%DM_IN_TOT(1:NW_TOT), &
-            US%DM_NET_TOT(1:NW_TOT),  US%M_ADD_SAVE(1:NW_TOT),  US%DM_PORE_BUF(1:NW_TOT))
+            US%DM_NET_TOT(1:NW_TOT),  US%M_ADD_SAVE(1:NW_TOT),  US%DM_PORE_BUF(1:NW_TOT), &
+            US%MU_BASE_CACHE(1:NW_TOT), US%KS_CACHE(1:NW_TOT), US%H_RET_CACHE(1:NW_TOT), &
+            US%T_MFB_CACHE(1:NW_TOT))
 ELSEIF (SIZE(US%DM_FILM_BUF) < NW_TOT) THEN
-   DEALLOCATE(US%DM_FILM_BUF, US%DH_FILM_BUF, US%DM_IN_TOT, US%DM_NET_TOT, US%M_ADD_SAVE, US%DM_PORE_BUF)
+   DEALLOCATE(US%DM_FILM_BUF, US%DH_FILM_BUF, US%DM_IN_TOT, US%DM_NET_TOT, US%M_ADD_SAVE, US%DM_PORE_BUF, &
+              US%MU_BASE_CACHE, US%KS_CACHE, US%H_RET_CACHE, US%T_MFB_CACHE)
    ALLOCATE(US%DM_FILM_BUF(1:NW_TOT), US%DH_FILM_BUF(1:NW_TOT), US%DM_IN_TOT(1:NW_TOT), &
-            US%DM_NET_TOT(1:NW_TOT),  US%M_ADD_SAVE(1:NW_TOT),  US%DM_PORE_BUF(1:NW_TOT))
+            US%DM_NET_TOT(1:NW_TOT),  US%M_ADD_SAVE(1:NW_TOT),  US%DM_PORE_BUF(1:NW_TOT), &
+            US%MU_BASE_CACHE(1:NW_TOT), US%KS_CACHE(1:NW_TOT), US%H_RET_CACHE(1:NW_TOT), &
+            US%T_MFB_CACHE(1:NW_TOT))
 ENDIF
+US%HAS_ACTIVE_WATER     = .FALSE.
 US%DM_IN_TOT(1:NW_TOT)  = 0._EB
 US%DM_NET_TOT(1:NW_TOT) = 0._EB
 US%M_ADD_SAVE(1:NW_TOT) = 0._EB
+US%MU_BASE_CACHE(1:NW_TOT) = 0._EB
 
 END SUBROUTINE UWW_ENSURE_SCRATCH
+
+
+!> \brief Build and cache deterministic vertical (+/-X, +/-Y) mesh seam topology and MPI buffers.
+
+SUBROUTINE UWW_ENSURE_SEAMS()
+
+REAL(EB), PARAMETER :: PLANE_TOL = 1.E-4_EB
+REAL(EB), PARAMETER :: OVLP_TOL  = 1.E-5_EB
+INTEGER :: NM,NOM,IS,NM_A,NM_B
+TYPE(MESH_TYPE), POINTER :: M_A,M_B
+
+IF (UWW_SEAM_CACHE_NMESHES == NMESHES .AND. ALLOCATED(UWW_SEAM_LIST)) RETURN
+
+IF (ALLOCATED(UWW_STATE_SEND)) THEN
+   DO IS=1,SIZE(UWW_STATE_SEND)
+      IF (ALLOCATED(UWW_STATE_SEND(IS)%BUF)) DEALLOCATE(UWW_STATE_SEND(IS)%BUF)
+   ENDDO
+   DEALLOCATE(UWW_STATE_SEND)
+ENDIF
+IF (ALLOCATED(UWW_STATE_RECV)) THEN
+   DO IS=1,SIZE(UWW_STATE_RECV)
+      IF (ALLOCATED(UWW_STATE_RECV(IS)%BUF)) DEALLOCATE(UWW_STATE_RECV(IS)%BUF)
+   ENDDO
+   DEALLOCATE(UWW_STATE_RECV)
+ENDIF
+IF (ALLOCATED(UWW_FLUX_SEND)) THEN
+   DO IS=1,SIZE(UWW_FLUX_SEND)
+      IF (ALLOCATED(UWW_FLUX_SEND(IS)%BUF)) DEALLOCATE(UWW_FLUX_SEND(IS)%BUF)
+   ENDDO
+   DEALLOCATE(UWW_FLUX_SEND)
+ENDIF
+IF (ALLOCATED(UWW_FLUX_RECV)) THEN
+   DO IS=1,SIZE(UWW_FLUX_RECV)
+      IF (ALLOCATED(UWW_FLUX_RECV(IS)%BUF)) DEALLOCATE(UWW_FLUX_RECV(IS)%BUF)
+   ENDDO
+   DEALLOCATE(UWW_FLUX_RECV)
+ENDIF
+IF (ALLOCATED(UWW_SEAM_LIST)) DEALLOCATE(UWW_SEAM_LIST)
+IF (ALLOCATED(UWW_REQ_ARR))   DEALLOCATE(UWW_REQ_ARR)
+
+UWW_N_SEAMS = 0
+DO NM=1,NMESHES
+   M_A => MESHES(NM)
+   DO NOM=1,NMESHES
+      IF (NOM == NM) CYCLE
+      M_B => MESHES(NOM)
+      IF (MIN(M_A%ZF,M_B%ZF) <= MAX(M_A%ZS,M_B%ZS) + OVLP_TOL) CYCLE
+      IF (MIN(M_A%YF,M_B%YF) > MAX(M_A%YS,M_B%YS) + OVLP_TOL) THEN
+         IF (ABS(M_A%XF - M_B%XS) <= PLANE_TOL) UWW_N_SEAMS = UWW_N_SEAMS + 1
+         IF (ABS(M_A%XS - M_B%XF) <= PLANE_TOL) UWW_N_SEAMS = UWW_N_SEAMS + 1
+      ENDIF
+      IF (MIN(M_A%XF,M_B%XF) > MAX(M_A%XS,M_B%XS) + OVLP_TOL) THEN
+         IF (ABS(M_A%YF - M_B%YS) <= PLANE_TOL) UWW_N_SEAMS = UWW_N_SEAMS + 1
+         IF (ABS(M_A%YS - M_B%YF) <= PLANE_TOL) UWW_N_SEAMS = UWW_N_SEAMS + 1
+      ENDIF
+   ENDDO
+ENDDO
+
+ALLOCATE(UWW_SEAM_LIST(MAX(1,UWW_N_SEAMS)))
+ALLOCATE(UWW_STATE_SEND(MAX(1,UWW_N_SEAMS)), UWW_STATE_RECV(MAX(1,UWW_N_SEAMS)))
+ALLOCATE(UWW_FLUX_SEND(MAX(1,UWW_N_SEAMS)),  UWW_FLUX_RECV(MAX(1,UWW_N_SEAMS)))
+
+IF (UWW_N_SEAMS > 0) THEN
+   IS = 0
+   DO NM=1,NMESHES
+      M_A => MESHES(NM)
+      DO NOM=1,NMESHES
+         IF (NOM == NM) CYCLE
+         M_B => MESHES(NOM)
+         IF (MIN(M_A%ZF,M_B%ZF) <= MAX(M_A%ZS,M_B%ZS) + OVLP_TOL) CYCLE
+         IF (MIN(M_A%YF,M_B%YF) > MAX(M_A%YS,M_B%YS) + OVLP_TOL) THEN
+            IF (ABS(M_A%XF - M_B%XS) <= PLANE_TOL) THEN
+               IS = IS + 1
+               UWW_SEAM_LIST(IS) = UWW_SEAM_TYPE(NM, NOM,  1, M_B%JBAR, M_B%KBAR)
+            ENDIF
+            IF (ABS(M_A%XS - M_B%XF) <= PLANE_TOL) THEN
+               IS = IS + 1
+               UWW_SEAM_LIST(IS) = UWW_SEAM_TYPE(NM, NOM, -1, M_B%JBAR, M_B%KBAR)
+            ENDIF
+         ENDIF
+         IF (MIN(M_A%XF,M_B%XF) > MAX(M_A%XS,M_B%XS) + OVLP_TOL) THEN
+            IF (ABS(M_A%YF - M_B%YS) <= PLANE_TOL) THEN
+               IS = IS + 1
+               UWW_SEAM_LIST(IS) = UWW_SEAM_TYPE(NM, NOM,  2, M_B%IBAR, M_B%KBAR)
+            ENDIF
+            IF (ABS(M_A%YS - M_B%YF) <= PLANE_TOL) THEN
+               IS = IS + 1
+               UWW_SEAM_LIST(IS) = UWW_SEAM_TYPE(NM, NOM, -2, M_B%IBAR, M_B%KBAR)
+            ENDIF
+         ENDIF
+      ENDDO
+   ENDDO
+
+   DO IS=1,UWW_N_SEAMS
+      NM_A = UWW_SEAM_LIST(IS)%NM
+      NM_B = UWW_SEAM_LIST(IS)%NOM
+      IF (PROCESS(NM_B) == MY_RANK) THEN
+         ALLOCATE(UWW_STATE_SEND(IS)%BUF(3, UWW_SEAM_LIST(IS)%NT_B, UWW_SEAM_LIST(IS)%NK_B))
+         ALLOCATE(UWW_FLUX_RECV(IS)%BUF(2,  UWW_SEAM_LIST(IS)%NT_B, UWW_SEAM_LIST(IS)%NK_B))
+      ENDIF
+      IF (PROCESS(NM_A) == MY_RANK) THEN
+         ALLOCATE(UWW_STATE_RECV(IS)%BUF(3, UWW_SEAM_LIST(IS)%NT_B, UWW_SEAM_LIST(IS)%NK_B))
+         ALLOCATE(UWW_FLUX_SEND(IS)%BUF(2,  UWW_SEAM_LIST(IS)%NT_B, UWW_SEAM_LIST(IS)%NK_B))
+      ENDIF
+   ENDDO
+   ALLOCATE(UWW_REQ_ARR(2*UWW_N_SEAMS))
+ENDIF
+
+UWW_SEAM_CACHE_NMESHES = NMESHES
+
+END SUBROUTINE UWW_ENSURE_SEAMS
+
+
+!> \brief Evaluate base viscosity, roughness, retention thickness, and MFB temperature for an Eulerian wall film cell.
+
+SUBROUTINE UWW_EVAL_FILM_PROPS(T_NOW,RHO_W,SIGMA_W,GRAV_MAG,IOR_CELL,SF,B1,B2, &
+                               MU_BASE_LOC,KS_LOC,H_RET_LOC,T_MFB_LOC)
+
+REAL(EB), INTENT(IN)  :: T_NOW,RHO_W,SIGMA_W,GRAV_MAG
+INTEGER,  INTENT(IN)  :: IOR_CELL
+TYPE(SURFACE_TYPE), INTENT(IN) :: SF
+TYPE(BOUNDARY_PROP1_TYPE), INTENT(IN) :: B1
+TYPE(BOUNDARY_PROP2_TYPE), INTENT(IN) :: B2
+REAL(EB), INTENT(OUT) :: MU_BASE_LOC,KS_LOC,H_RET_LOC,T_MFB_LOC
+REAL(EB) :: THETA_EFF,KS_POST,HYST_POST,HYST_LOC,LCAP_LOC,RW_LOC,TH_ADV,TH_REC,DPIN_LOC
+
+THETA_EFF = MERGE(SF%CONTACT_ANGLE_CHAR_RAD, SF%CONTACT_ANGLE_RAD, T_NOW >= B1%T_IGN)
+IF (B2%CARTON_BREACH > 1.E-4_EB) THEN
+   THETA_EFF = (1._EB - B2%CARTON_BREACH)*THETA_EFF + B2%CARTON_BREACH * &
+               MERGE(92._EB*DEG2RAD, 85._EB*DEG2RAD, SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)
+ENDIF
+MU_BASE_LOC = MAX(2.8E-4_EB, 2.414E-5_EB * 10._EB**(247.8_EB / MAX(40._EB, B2%TMP_WATER_FILM - 140._EB)))
+KS_POST     = MERGE(3.5E-5_EB,      2.0E-6_EB,      SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)
+HYST_POST   = MERGE(16._EB*DEG2RAD, 12._EB*DEG2RAD, SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)
+KS_LOC      = (1._EB - B2%CARTON_BREACH)*SF%SURFACE_ROUGHNESS_WET * &
+              MERGE(2.0_EB, 1.0_EB, T_NOW >= B1%T_IGN .AND. SF%OPEN_POROSITY > 0.05_EB) + &
+              B2%CARTON_BREACH*KS_POST
+HYST_LOC    = (1._EB - B2%CARTON_BREACH)*SF%CONTACT_ANGLE_HYST_RAD + B2%CARTON_BREACH*HYST_POST
+LCAP_LOC    = SQRT(SIGMA_W / (RHO_W * GRAV_MAG))
+RW_LOC      = MIN(2.5_EB, 1._EB + 1.8_EB*(MAX(0._EB, KS_LOC)/MAX(1.E-4_EB, LCAP_LOC))**0.65_EB)
+TH_ADV      = MIN(2.967_EB, THETA_EFF + 0.5_EB*RW_LOC*HYST_LOC)
+TH_REC      = MAX(0._EB,    THETA_EFF - 0.5_EB*RW_LOC*HYST_LOC)
+DPIN_LOC    = MAX(0._EB, COS(TH_REC) - COS(TH_ADV))
+IF (IOR_CELL == 3) THEN
+   H_RET_LOC = MIN(3.0E-3_EB, 0.25_EB * SQRT(2._EB*SIGMA_W* &
+               MAX(0._EB, (1._EB - COS(THETA_EFF)) + 0.40_EB*DPIN_LOC) / (RHO_W*GRAV_MAG)))
+ELSEIF (IOR_CELL == -3) THEN
+   H_RET_LOC = 1.5E-4_EB * MAX(0.25_EB, (1._EB - COS(THETA_EFF)) + 0.55_EB*DPIN_LOC) * SQRT(RW_LOC)
+ELSE
+   H_RET_LOC = 1.0E-4_EB * MAX(0.15_EB, (1._EB - COS(THETA_EFF)) + 0.65_EB*DPIN_LOC) * SQRT(RW_LOC)
+ENDIF
+T_MFB_LOC = MAX(488.15_EB, MIN(558.15_EB, &
+            503.15_EB + 0.16_EB*MAX(0._EB,503.15_EB-B2%TMP_WATER_FILM)* &
+            (1580._EB/MAX(100._EB,SF%EFFUSIVITY_SOLID))**0.35_EB))
+
+END SUBROUTINE UWW_EVAL_FILM_PROPS
 
 
 !> \brief Initialize shared liquid-water properties and char-oxidation species indices.
@@ -131,14 +303,18 @@ END SUBROUTINE UWW_INIT_CONSTANTS
 
 !> \brief Pass 1 & 1b: Ingest deposited droplets, evaluate CCFL slowdown, pore sorption, and carton flute wicking.
 
-SUBROUTINE UWW_PASS1_INGEST_AND_WICK(DT_STEP,NM,RHO_W,T_BOIL_W,G_DOWN_Z)
+SUBROUTINE UWW_PASS1_INGEST_AND_WICK(T_NOW,DT_STEP,NM,RHO_W,T_BOIL_W,SIGMA_W,GRAV_MAG,G_DOWN_Z, &
+                                     HAS_ACTIVE_WATER,N_SUB_NEEDED)
 
-USE GEOMETRY_FUNCTIONS, ONLY: CHECK_CROSS_MESH_FLUE_WALL
-REAL(EB), INTENT(IN) :: DT_STEP,RHO_W,T_BOIL_W,G_DOWN_Z
-INTEGER,  INTENT(IN) :: NM
-INTEGER :: IW,NW_TOT,IDIR,DI_H(4),DJ_H(4),IOR_S(4),I_N,J_N,IC_S,IW_S,IC_DN,IW_DN
-REAL(EB) :: M_OLD,T_OLD,M_ADD,H_ADD,PORE_SPACE,M_WICK,T_MFB_CELL,F_PORE_ACC
-REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:) :: M_ADD_SAVE,DM_PORE_BUF
+REAL(EB), INTENT(IN)  :: T_NOW,DT_STEP,RHO_W,T_BOIL_W,SIGMA_W,GRAV_MAG,G_DOWN_Z
+INTEGER,  INTENT(IN)  :: NM
+LOGICAL,  INTENT(OUT) :: HAS_ACTIVE_WATER
+INTEGER,  INTENT(OUT) :: N_SUB_NEEDED
+INTEGER :: IW,NW_TOT,IDIR,DI_H(4),DJ_H(4),IOR_S(4),I_N,J_N,IC_S,IW_S,IC_DN,IW_DN,II_C,JJ_C,KK_C
+REAL(EB) :: M_OLD,T_OLD,M_ADD,H_ADD,PORE_SPACE,M_WICK,T_MFB_CELL,F_PORE_ACC,&
+            MU_BASE_LOC,KS_LOC,H_RET_LOC,T_MFB_LOC,H_FILM_LOC,H_MOB_LOC,MU_W_EFF,V_LOC,DS_CELL
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:) :: M_ADD_SAVE,DM_PORE_BUF,&
+                                               MU_BASE_CACHE,KS_CACHE,H_RET_CACHE,T_MFB_CACHE
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(WALL_TYPE), POINTER :: WC,WC_N
 TYPE(SURFACE_TYPE), POINTER :: SF,SF_N
@@ -146,16 +322,24 @@ TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1
 TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2,B2_N
 
+HAS_ACTIVE_WATER = .FALSE.
+N_SUB_NEEDED     = 0
 M      => MESHES(NM)
 NW_TOT = M%N_EXTERNAL_WALL_CELLS + M%N_INTERNAL_WALL_CELLS
 IF (NW_TOT <= 0) RETURN
+
+CALL ENSURE_STORAGE_TOPOLOGY(NM)
 
 DI_H  = (/ 1, -1,  0,  0 /)
 DJ_H  = (/ 0,  0,  1, -1 /)
 IOR_S = (/ 1, -1,  2, -2 /)
 
-M_ADD_SAVE  => UWW_SCRATCH(NM)%M_ADD_SAVE(1:NW_TOT)
-DM_PORE_BUF => UWW_SCRATCH(NM)%DM_PORE_BUF(1:NW_TOT)
+M_ADD_SAVE    => UWW_SCRATCH(NM)%M_ADD_SAVE(1:NW_TOT)
+DM_PORE_BUF   => UWW_SCRATCH(NM)%DM_PORE_BUF(1:NW_TOT)
+MU_BASE_CACHE => UWW_SCRATCH(NM)%MU_BASE_CACHE(1:NW_TOT)
+KS_CACHE      => UWW_SCRATCH(NM)%KS_CACHE(1:NW_TOT)
+H_RET_CACHE   => UWW_SCRATCH(NM)%H_RET_CACHE(1:NW_TOT)
+T_MFB_CACHE   => UWW_SCRATCH(NM)%T_MFB_CACHE(1:NW_TOT)
 
 ! Pass 1: Ingest deposited droplets (M_DEP_STEP, H_DEP_STEP) and perform capillary pore wicking
 DO IW=1,NW_TOT
@@ -166,15 +350,15 @@ DO IW=1,NW_TOT
    BC => M%BOUNDARY_COORD(WC%BC_INDEX)
    B1 => M%BOUNDARY_PROP1(WC%B1_INDEX)
    B2 => M%BOUNDARY_PROP2(WC%B2_INDEX)
+   MU_BASE_CACHE(IW) = 0._EB
 
    ! A1: Nada (1996) / Wallis counter-current rising-plume flooding slowdown on vertical faces
    B2%PHI_CCFL = 1._EB
    IF ((WATER_SUPPRESSION .OR. ANY_WATER_SUPPRESSION_SURF) .AND. COUNTERCURRENT_QUENCH_SLOWDOWN .AND. &
        .NOT.SOLID_PHASE_ONLY .AND. (ABS(BC%IOR) == 1 .OR. ABS(BC%IOR) == 2)) THEN
       CCFL_PASS1_BLK: BLOCK
-         REAL(EB) :: W_GAS_UP,W_CELL_UP,RHO_GAS_LOC,L_CCFL,W_FLUE_ACC,W_SCAN_ACC,JW_FLUE_ACC,DS_SCAN,J_STAR_G,&
-                     X_SEAM_C,Y_SEAM_C,W_FLUE_EXT
-         INTEGER  :: IDIR_CCFL,ISTEP_F,I_SCAN,J_SCAN,IC_SCAN,IW_OPP,I_NXT,J_NXT,AXIS_CCFL
+         REAL(EB) :: W_GAS_UP,W_CELL_UP,RHO_GAS_LOC,L_CCFL,W_FLUE_ACC,W_SCAN_ACC,JW_FLUE_ACC,DS_SCAN,J_STAR_G
+         INTEGER  :: IDIR_CCFL,ISTEP_F,I_SCAN,J_SCAN
          LOGICAL  :: FOUND_FLUE_W
          IF (BC%IIG >= 1 .AND. BC%IIG <= M%IBAR .AND. BC%JJG >= 1 .AND. BC%JJG <= M%JBAR .AND. &
              BC%KKG >= 1 .AND. BC%KKG <= M%KBAR) THEN
@@ -186,56 +370,26 @@ DO IW=1,NW_TOT
                W_SCAN_ACC   = 0._EB
                JW_FLUE_ACC  = 0._EB
                FOUND_FLUE_W = .FALSE.
-               FLUE_SCAN_LP: DO ISTEP_F=0,63
-                  IF (ABS(BC%IOR) == 1) THEN
-                     I_SCAN = BC%IIG + ISTEP_F*IDIR_CCFL
-                     J_SCAN = BC%JJG
-                     IF (I_SCAN < 1 .OR. I_SCAN > M%IBAR) EXIT FLUE_SCAN_LP
-                     IC_SCAN = M%CELL_INDEX(I_SCAN,J_SCAN,BC%KKG)
-                     IF (M%CELL(IC_SCAN)%SOLID) EXIT FLUE_SCAN_LP
-                     DS_SCAN = M%DX(I_SCAN)
-                  ELSE
-                     I_SCAN = BC%IIG
-                     J_SCAN = BC%JJG + ISTEP_F*IDIR_CCFL
-                     IF (J_SCAN < 1 .OR. J_SCAN > M%JBAR) EXIT FLUE_SCAN_LP
-                     IC_SCAN = M%CELL_INDEX(I_SCAN,J_SCAN,BC%KKG)
-                     IF (M%CELL(IC_SCAN)%SOLID) EXIT FLUE_SCAN_LP
-                     DS_SCAN = M%DY(J_SCAN)
-                  ENDIF
-                  W_CELL_UP   = MAX(0._EB, 0.5_EB*(M%W(I_SCAN,J_SCAN,BC%KKG) + M%W(I_SCAN,J_SCAN,MAX(0,BC%KKG-1))))
-                  W_FLUE_ACC  = W_FLUE_ACC  + DS_SCAN
-                  W_SCAN_ACC  = W_SCAN_ACC  + DS_SCAN
-                  JW_FLUE_ACC = JW_FLUE_ACC + W_CELL_UP * DS_SCAN
-                  IF (W_FLUE_ACC > 0.305_EB) EXIT FLUE_SCAN_LP
-                  IW_OPP = M%CELL(IC_SCAN)%WALL_INDEX(BC%IOR)
-                  IF (IW_OPP > 0) THEN
-                     IF (M%WALL(IW_OPP)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
-                        FOUND_FLUE_W = .TRUE.
-                        EXIT FLUE_SCAN_LP
-                     ELSEIF (M%WALL(IW_OPP)%BOUNDARY_TYPE == MIRROR_BOUNDARY .AND. &
-                             2._EB*W_FLUE_ACC <= 0.305_EB) THEN
-                        W_FLUE_ACC   = 2._EB*W_FLUE_ACC
-                        FOUND_FLUE_W = .TRUE.
-                        EXIT FLUE_SCAN_LP
-                     ELSEIF (M%WALL(IW_OPP)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) THEN
-                        AXIS_CCFL = ABS(BC%IOR)
-                        X_SEAM_C  = MERGE(MERGE(M%X(I_SCAN), M%X(I_SCAN-1), IDIR_CCFL > 0), M%XC(I_SCAN), AXIS_CCFL == 1)
-                        Y_SEAM_C  = MERGE(MERGE(M%Y(J_SCAN), M%Y(J_SCAN-1), IDIR_CCFL > 0), M%YC(J_SCAN), AXIS_CCFL == 2)
-                        CALL CHECK_CROSS_MESH_FLUE_WALL(NM, X_SEAM_C, Y_SEAM_C, M%ZC(BC%KKG), AXIS_CCFL, IDIR_CCFL, &
-                                                        W_FLUE_ACC, 0.305_EB, FOUND_FLUE_W, W_FLUE_EXT)
-                        IF (FOUND_FLUE_W) W_FLUE_ACC = W_FLUE_EXT
-                        EXIT FLUE_SCAN_LP
+               IF (B2%W_FLUE_CACHED > 0._EB .AND. B2%W_FLUE_CACHED <= 0.305_EB) THEN
+                  FOUND_FLUE_W = .TRUE.
+                  W_FLUE_ACC   = B2%W_FLUE_CACHED
+                  FLUE_SCAN_LP: DO ISTEP_F=0,MAX(0,B2%N_FLUE_STEPS_CACHED-1)
+                     IF (ABS(BC%IOR) == 1) THEN
+                        I_SCAN = BC%IIG + ISTEP_F*IDIR_CCFL
+                        J_SCAN = BC%JJG
+                        IF (I_SCAN < 1 .OR. I_SCAN > M%IBAR) EXIT FLUE_SCAN_LP
+                        DS_SCAN = M%DX(I_SCAN)
+                     ELSE
+                        I_SCAN = BC%IIG
+                        J_SCAN = BC%JJG + ISTEP_F*IDIR_CCFL
+                        IF (J_SCAN < 1 .OR. J_SCAN > M%JBAR) EXIT FLUE_SCAN_LP
+                        DS_SCAN = M%DY(J_SCAN)
                      ENDIF
-                  ENDIF
-                  I_NXT = I_SCAN + MERGE(IDIR_CCFL, 0, ABS(BC%IOR) == 1)
-                  J_NXT = J_SCAN + MERGE(IDIR_CCFL, 0, ABS(BC%IOR) == 2)
-                  IF (I_NXT >= 1 .AND. I_NXT <= M%IBAR .AND. J_NXT >= 1 .AND. J_NXT <= M%JBAR) THEN
-                     IF (M%CELL(M%CELL_INDEX(I_NXT,J_NXT,BC%KKG))%SOLID) THEN
-                        FOUND_FLUE_W = .TRUE.
-                        EXIT FLUE_SCAN_LP
-                     ENDIF
-                  ENDIF
-               ENDDO FLUE_SCAN_LP
+                     W_CELL_UP   = MAX(0._EB, 0.5_EB*(M%W(I_SCAN,J_SCAN,BC%KKG) + M%W(I_SCAN,J_SCAN,MAX(0,BC%KKG-1))))
+                     W_SCAN_ACC  = W_SCAN_ACC  + DS_SCAN
+                     JW_FLUE_ACC = JW_FLUE_ACC + W_CELL_UP * DS_SCAN
+                  ENDDO FLUE_SCAN_LP
+               ENDIF
                IF (FOUND_FLUE_W) THEN
                   W_GAS_UP = MAX(W_GAS_UP, JW_FLUE_ACC / MAX(TWENTY_EPSILON_EB, W_SCAN_ACC))
                   IF (W_GAS_UP > TWENTY_EPSILON_EB) THEN
@@ -260,6 +414,31 @@ DO IW=1,NW_TOT
    M_ADD_SAVE(IW) = M_ADD
    B2%M_DEP_STEP  = 0._EB
    B2%H_DEP_STEP  = 0._EB
+
+   IF (.NOT.HAS_ACTIVE_WATER) THEN
+      IF (M_ADD > TWENTY_EPSILON_EB .OR. B2%M_WATER_FILM > TWENTY_EPSILON_EB .OR. &
+          B2%M_PORE_WATER > TWENTY_EPSILON_EB .OR. B2%M_POOL_WATER > TWENTY_EPSILON_EB .OR. &
+          B2%M_DRIP_ACCUM > TWENTY_EPSILON_EB .OR. B2%CHAR_MPUA_AVAIL > 1.E-5_EB .OR. &
+          B2%CARTON_WET_DAMAGE > TWENTY_EPSILON_EB .OR. B2%CARTON_BREACH > TWENTY_EPSILON_EB .OR. &
+          B2%SUPP_STATE > 0 .OR. B2%QUENCH_FRACTION > TWENTY_EPSILON_EB .OR. &
+          B2%WET_FRACTION > TWENTY_EPSILON_EB .OR. B2%MDOT_W_IMP > TWENTY_EPSILON_EB .OR. &
+          B2%MDOT_W_DIRECT > TWENTY_EPSILON_EB) THEN
+         HAS_ACTIVE_WATER = .TRUE.
+      ELSEIF (SF%MATERIAL_CLASS <= MATL_CLASS_INERT_SOLID) THEN
+         IF ((T_NOW >= B1%T_IGN .AND. (SF%CHAR_OXIDATION_COUPLING .OR. &
+              SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_PLASTIC .OR. &
+              SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)) .OR. &
+             (SF%THERMAL_BC_INDEX /= THERMALLY_THICK .AND. SF%ALLOW_SURFACE_PARTICLES .AND. &
+              (SF%HRRPUA > TWENTY_EPSILON_EB .OR. SF%MLRPUA > TWENTY_EPSILON_EB))) THEN
+            HAS_ACTIVE_WATER = .TRUE.
+         ENDIF
+      ENDIF
+   ENDIF
+
+   IF (B2%WET_FRACTION <= TWENTY_EPSILON_EB .AND. B2%QUENCH_FRACTION <= TWENTY_EPSILON_EB) THEN
+      B1%EMISSIVITY = SF%EMISSIVITY
+      B2%TMP_IR_EFF = B1%TMP_F
+   ENDIF
 
    IF (SF%MATERIAL_CLASS >= MATL_CLASS_LIQ_HYDROCARBON) THEN
       ! Liquid pool: route impinging water to M_POOL_WATER (polar mixing / sinking oil boiling) or floating M_WATER_FILM
@@ -326,6 +505,33 @@ DO IW=1,NW_TOT
          ENDIF
       ENDIF
    END BLOCK PORE_WICK_BLK
+
+   ! Populate per-cell Eulerian film property cache and compute velocity-CFL substep count
+   IF (SF%WALL_WATER_MODEL == WALL_WATER_EULERIAN) THEN
+      IF (B1%AREA > TWENTY_EPSILON_EB .AND. B2%M_WATER_FILM > 1.E-6_EB) THEN
+         CALL UWW_EVAL_FILM_PROPS(T_NOW,RHO_W,SIGMA_W,GRAV_MAG,BC%IOR,SF,B1,B2, &
+                                  MU_BASE_LOC,KS_LOC,H_RET_LOC,T_MFB_LOC)
+         MU_BASE_CACHE(IW) = MU_BASE_LOC
+         KS_CACHE(IW)      = KS_LOC
+         H_RET_CACHE(IW)   = H_RET_LOC
+         T_MFB_CACHE(IW)   = T_MFB_LOC
+         H_FILM_LOC = B2%M_WATER_FILM / RHO_W
+         H_MOB_LOC  = MAX(0._EB, H_FILM_LOC - H_RET_LOC)
+         IF (H_MOB_LOC > 1.E-7_EB) THEN
+            MU_W_EFF = MU_BASE_LOC * (1._EB + 0.45_EB*(MAX(0._EB, KS_LOC)/MAX(2.E-5_EB, H_FILM_LOC))**0.65_EB)
+            V_LOC    = MAX(0.05_EB, SQRT(GRAV_MAG * H_MOB_LOC), RHO_W * GRAV_MAG * H_MOB_LOC**2 / MU_W_EFF)
+            II_C     = MAX(1, MIN(M%IBAR, BC%IIG))
+            JJ_C     = MAX(1, MIN(M%JBAR, BC%JJG))
+            KK_C     = MAX(1, MIN(M%KBAR, BC%KKG))
+            DS_CELL  = MAX(5.E-3_EB, MIN(M%DX(II_C), M%DY(JJ_C), M%DZ(KK_C)))
+            N_SUB_NEEDED = MAX(N_SUB_NEEDED, MIN(16, MAX(1, CEILING(V_LOC * DT_STEP / (0.35_EB * DS_CELL)))))
+         ELSE
+            B2%GAMMA_FILM = 0._EB
+         ENDIF
+      ELSE
+         B2%GAMMA_FILM = 0._EB
+      ENDIF
+   ENDIF
 ENDDO
 
 ! Pass 1b: Conservative capillary wicking along continuous corrugated Kraft carton liners (top corner -> vertical flutes)
@@ -423,10 +629,11 @@ TYPE(UWW_SEAM_BUF_TYPE), INTENT(INOUT) :: SEAM_FLUX_SEND(:)
 
 INTEGER :: IW,NW_TOT,IDIR,DI_H(4),DJ_H(4),IOR_S(4),I_N,J_N,IC_N,IW_N,IC_S,IW_S,IC_DN,IW_DN,IW_FL,IW_BLK,&
            NOM_BLK,IS,IS_MATCH,T_MIN,T_MAX,T_REM,K_REM,N_T_OVLP
-REAL(EB) :: G_SLOPE,HEAD_EFF,DS_EFF,THETA_EFF,MU_W,H_RET,H_FILM,H_MOB,GAMMA_OUT,M_OUT_MAX,M_OUT_TOT,&
+REAL(EB) :: G_SLOPE,HEAD_EFF,DS_EFF,MU_W,H_RET,H_FILM,H_MOB,GAMMA_OUT,M_OUT_MAX,M_OUT_TOT,&
             M_EDGE,WIDTH_EDGE,WIDTH_SUB,DS_EDGE,H_N,GAMMA_DIR,WE_CORNER,T_MFB_CELL,T_DRY_ZONE,&
-            STATE_REM,H_REM,Z_FL_A,Z_FL_REM
-REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:) :: DM_FILM_BUF,DH_FILM_BUF,DM_IN_TOT
+            STATE_REM,H_REM,Z_FL_A,Z_FL_REM,FDRAG_R
+REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:) :: DM_FILM_BUF,DH_FILM_BUF,DM_IN_TOT,&
+                                               MU_BASE_CACHE,KS_CACHE,H_RET_CACHE,T_MFB_CACHE
 TYPE(MESH_TYPE), POINTER :: M
 TYPE(WALL_TYPE), POINTER :: WC,WC_N
 TYPE(SURFACE_TYPE), POINTER :: SF,SF_N
@@ -442,9 +649,13 @@ DI_H  = (/ 1, -1,  0,  0 /)
 DJ_H  = (/ 0,  0,  1, -1 /)
 IOR_S = (/ 1, -1,  2, -2 /)
 
-DM_FILM_BUF => UWW_SCRATCH(NM)%DM_FILM_BUF(1:NW_TOT)
-DH_FILM_BUF => UWW_SCRATCH(NM)%DH_FILM_BUF(1:NW_TOT)
-DM_IN_TOT   => UWW_SCRATCH(NM)%DM_IN_TOT(1:NW_TOT)
+DM_FILM_BUF   => UWW_SCRATCH(NM)%DM_FILM_BUF(1:NW_TOT)
+DH_FILM_BUF   => UWW_SCRATCH(NM)%DH_FILM_BUF(1:NW_TOT)
+DM_IN_TOT     => UWW_SCRATCH(NM)%DM_IN_TOT(1:NW_TOT)
+MU_BASE_CACHE => UWW_SCRATCH(NM)%MU_BASE_CACHE(1:NW_TOT)
+KS_CACHE      => UWW_SCRATCH(NM)%KS_CACHE(1:NW_TOT)
+H_RET_CACHE   => UWW_SCRATCH(NM)%H_RET_CACHE(1:NW_TOT)
+T_MFB_CACHE   => UWW_SCRATCH(NM)%T_MFB_CACHE(1:NW_TOT)
 DM_FILM_BUF(1:NW_TOT) = 0._EB
 DH_FILM_BUF(1:NW_TOT) = 0._EB
 
@@ -463,47 +674,25 @@ DO IW=1,NW_TOT
       CYCLE
    ENDIF
 
-   THETA_EFF = MERGE(SF%CONTACT_ANGLE_CHAR_RAD, SF%CONTACT_ANGLE_RAD, T_NOW >= B1%T_IGN)
-   IF (B2%CARTON_BREACH > 1.E-4_EB) THEN
-      THETA_EFF = (1._EB - B2%CARTON_BREACH)*THETA_EFF + B2%CARTON_BREACH * &
-                  MERGE(92._EB*DEG2RAD, 85._EB*DEG2RAD, SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)
-   ENDIF
-   MU_W   = MAX(2.8E-4_EB, 2.414E-5_EB * 10._EB**(247.8_EB / MAX(40._EB, B2%TMP_WATER_FILM - 140._EB)))
    H_FILM = B2%M_WATER_FILM / RHO_W
-   ! Wenzel surface roughness & Furmidge-Dussan contact-angle pinning hysteresis on film retention and drag
-   ROUGH_PASS2: BLOCK
-      REAL(EB) :: KS_LOC,HYST_LOC,LCAP_LOC,RW_LOC,TH_ADV,TH_REC,DPIN_LOC,FDRAG_R,KS_POST,HYST_POST
-      KS_POST   = MERGE(3.5E-5_EB,      2.0E-6_EB,      SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)
-      HYST_POST = MERGE(16._EB*DEG2RAD, 12._EB*DEG2RAD, SF%MATERIAL_CLASS == MATL_CLASS_CARTONED_EXP_PLASTIC)
-      KS_LOC    = (1._EB - B2%CARTON_BREACH)*SF%SURFACE_ROUGHNESS_WET * &
-                  MERGE(2.0_EB, 1.0_EB, T_NOW >= B1%T_IGN .AND. SF%OPEN_POROSITY > 0.05_EB) + &
-                  B2%CARTON_BREACH*KS_POST
-      HYST_LOC  = (1._EB - B2%CARTON_BREACH)*SF%CONTACT_ANGLE_HYST_RAD + B2%CARTON_BREACH*HYST_POST
-      LCAP_LOC  = SQRT(SIGMA_W / (RHO_W * GRAV_MAG))
-      RW_LOC    = MIN(2.5_EB, 1._EB + 1.8_EB*(MAX(0._EB, KS_LOC)/MAX(1.E-4_EB, LCAP_LOC))**0.65_EB)
-      TH_ADV    = MIN(2.967_EB, THETA_EFF + 0.5_EB*RW_LOC*HYST_LOC)
-      TH_REC    = MAX(0._EB,    THETA_EFF - 0.5_EB*RW_LOC*HYST_LOC)
-      DPIN_LOC  = MAX(0._EB, COS(TH_REC) - COS(TH_ADV))
-      IF (BC%IOR == 3) THEN
-         H_RET = MIN(3.0E-3_EB, 0.25_EB * SQRT(2._EB*SIGMA_W* &
-                 MAX(0._EB, (1._EB - COS(THETA_EFF)) + 0.40_EB*DPIN_LOC) / (RHO_W*GRAV_MAG)))
-      ELSEIF (BC%IOR == -3) THEN
-         H_RET = 1.5E-4_EB * MAX(0.25_EB, (1._EB - COS(THETA_EFF)) + 0.55_EB*DPIN_LOC) * SQRT(RW_LOC)
-      ELSE
-         H_RET = 1.0E-4_EB * MAX(0.15_EB, (1._EB - COS(THETA_EFF)) + 0.65_EB*DPIN_LOC) * SQRT(RW_LOC)
-      ENDIF
-      FDRAG_R = 1._EB + 0.45_EB*(MAX(0._EB, KS_LOC) / MAX(2.E-5_EB, H_FILM))**0.65_EB
-      MU_W    = MU_W * FDRAG_R
-   END BLOCK ROUGH_PASS2
+   ! Refresh cache if a previously dry cell received film inflow during an earlier substep
+   IF (MU_BASE_CACHE(IW) <= 0._EB) THEN
+      CALL UWW_EVAL_FILM_PROPS(T_NOW,RHO_W,SIGMA_W,GRAV_MAG,BC%IOR,SF,B1,B2, &
+                               MU_BASE_CACHE(IW),KS_CACHE(IW),H_RET_CACHE(IW),T_MFB_CACHE(IW))
+   ENDIF
+   H_RET = H_RET_CACHE(IW)
    H_MOB = MAX(0._EB, H_FILM - H_RET)
    IF (H_MOB <= 1.E-7_EB) THEN
       IF (ISUB_F == N_SUB_FILM) B2%GAMMA_FILM = 0._EB
       CYCLE
    ENDIF
-
-   T_MFB_CELL = MAX(488.15_EB, MIN(558.15_EB, &
-                503.15_EB + 0.16_EB*MAX(0._EB,503.15_EB-B2%TMP_WATER_FILM)* &
-                (1580._EB/MAX(100._EB,SF%EFFUSIVITY_SOLID))**0.35_EB))
+   IF (KS_CACHE(IW) > TWENTY_EPSILON_EB) THEN
+      FDRAG_R = 1._EB + 0.45_EB*(MAX(0._EB, KS_CACHE(IW)) / MAX(2.E-5_EB, H_FILM))**0.65_EB
+      MU_W    = MU_BASE_CACHE(IW) * FDRAG_R
+   ELSE
+      MU_W    = MU_BASE_CACHE(IW)
+   ENDIF
+   T_MFB_CELL = T_MFB_CACHE(IW)
    T_DRY_ZONE = MAX(B1%TMP_F, B2%TMP_DRY_SUPP)
 
    IF (BC%IOR == 3) THEN
@@ -844,9 +1033,43 @@ IF (NW_TOT > 0) THEN
    DM_IN_TOT  => UWW_SCRATCH(NM)%DM_IN_TOT(1:NW_TOT)
    DM_NET_TOT => UWW_SCRATCH(NM)%DM_NET_TOT(1:NW_TOT)
    M_ADD_SAVE => UWW_SCRATCH(NM)%M_ADD_SAVE(1:NW_TOT)
+   ! Pre-cap vertical inflow DM_IN_TOT using start-of-pass MDOT_W_IMP so the OpenMP Pass 3 loop has zero cross-cell races
+   DO IW=1,NW_TOT
+      WC => M%WALL(IW)
+      IF (WC%BOUNDARY_TYPE /= SOLID_BOUNDARY .OR. WC%B1_INDEX <= 0 .OR. WC%B2_INDEX <= 0) CYCLE
+      SF => SURFACE(WC%SURF_INDEX)
+      IF (.NOT.SF%WATER_SUPPRESSION_ACTIVE .OR. SF%WALL_WATER_MODEL /= WALL_WATER_EULERIAN) CYCLE
+      BC => M%BOUNDARY_COORD(WC%BC_INDEX)
+      IF ((ABS(BC%IOR) == 1 .OR. ABS(BC%IOR) == 2) .AND. &
+          BC%IIG >= 1 .AND. BC%IIG <= M%IBAR .AND. BC%JJG >= 1 .AND. BC%JJG <= M%JBAR .AND. &
+          BC%KKG >= 1 .AND. BC%KKG < M%KBAR) THEN
+         IC_UP_Q = M%CELL_INDEX(BC%IIG, BC%JJG, BC%KKG+1)
+         IW_UP_Q = 0
+         IF (.NOT.M%CELL(IC_UP_Q)%SOLID) IW_UP_Q = M%CELL(IC_UP_Q)%WALL_INDEX(-BC%IOR)
+         IF (IW_UP_Q > 0) THEN
+            IF (M%WALL(IW_UP_Q)%BOUNDARY_TYPE == SOLID_BOUNDARY .AND. M%WALL(IW_UP_Q)%B2_INDEX > 0 .AND. &
+                SURFACE(M%WALL(IW_UP_Q)%SURF_INDEX)%WATER_SUPPRESSION_ACTIVE .AND. &
+                SURFACE(M%WALL(IW_UP_Q)%SURF_INDEX)%WALL_WATER_MODEL == WALL_WATER_EULERIAN) THEN
+               GAMMA_UP_Q = M%BOUNDARY_PROP2(M%WALL(IW_UP_Q)%B2_INDEX)%MDOT_W_IMP * M%DZ(BC%KKG+1)
+               IF (GAMMA_UP_Q > 1.E-5_EB) THEN
+                  DM_IN_TOT(IW) = MIN(DM_IN_TOT(IW), (1.05_EB * GAMMA_UP_Q * DT_STEP) / MAX(1.E-3_EB, M%DZ(BC%KKG)))
+               ENDIF
+            ENDIF
+         ENDIF
+      ENDIF
+   ENDDO
 ENDIF
 
 ! Pass 3: Advance sub-grid quench front, fallback 2-node thermal substrate, and 4th-power IR temperature on WALL + CFACE cells
+!$OMP PARALLEL DO SCHEDULE(DYNAMIC,32) IF(NW_TOT + NCF_TOT >= 128) &
+!$OMP PRIVATE(ICF,N_LPC_L,ITMP_GSUB,ITMP_BSUB,NS_F, &
+!$OMP   G_SLOPE,M_ADD,THETA_EFF,MU_W,H_RET,H_FILM,T_MFB_CELL,BI_Q,THETA_STAR,PE_Q,ALPHA_S, &
+!$OMP   DELTA_EFF,V_QUENCH,CELL_SPAN,DF_Q_MAX,GAMMA_MIN_HM,F_RIV_LOC,EPS_S,T_WET_IR,T_DRY_IR, &
+!$OMP   MPUA_LAGR,GAMMA_LAGR,CPUA_LAGR,Q_NET_SUB,Q_COND_SUB,C_NODE_SUB,H_W_SUB,T_SINK_SUB, &
+!$OMP   M_EVAP_SUB,M_EVAP_ACTUAL,DH_EVAP_SUB,MDOT_SUB_ACT,Q_FL_MIN,Q_INC_RES,M_W_TOT_SUB, &
+!$OMP   DT_W_SENS,RVC_SUB,MW_RAT_SUB,CP_G_SUB,TMP_F_OLD,AREA_F_SUB,HS_BSUB,T_DRY_ZONE, &
+!$OMP   H_SP_FLUID,H_SP_EFF,GAMMA_FRONT_LOC,Q_DRY_NET,C_DRY_SUB,MDOT_FUEL_ACT,DM_IN_EFF, &
+!$OMP   HAS_WATER_LOC,IS_HRRPUA_MANAGED,IS_HORIZ_SURF,WC,CFA,SF,BC,B1,B2,LPC_L)
 DO IW=1,NW_TOT + NCF_TOT
    IF (IW <= NW_TOT) THEN
       WC => M%WALL(IW)
@@ -861,25 +1084,7 @@ DO IW=1,NW_TOT + NCF_TOT
                             ALPHA_IMP_H*((M_ADD_SAVE(IW) + MAX(0._EB, DM_NET_TOT(IW)))/DT_STEP)
          B2%MDOT_W_DIRECT = (1._EB - ALPHA_IMP_H)*B2%MDOT_W_DIRECT + ALPHA_IMP_H*(M_ADD_SAVE(IW)/DT_STEP)
       ELSE
-         DM_IN_EFF = DM_IN_TOT(IW)
-         IF ((ABS(BC%IOR) == 1 .OR. ABS(BC%IOR) == 2) .AND. SF%WALL_WATER_MODEL == WALL_WATER_EULERIAN .AND. &
-             BC%IIG >= 1 .AND. BC%IIG <= M%IBAR .AND. BC%JJG >= 1 .AND. BC%JJG <= M%JBAR .AND. &
-             BC%KKG >= 1 .AND. BC%KKG < M%KBAR) THEN
-            IC_UP_Q = M%CELL_INDEX(BC%IIG, BC%JJG, BC%KKG+1)
-            IW_UP_Q = 0
-            IF (.NOT.M%CELL(IC_UP_Q)%SOLID) IW_UP_Q = M%CELL(IC_UP_Q)%WALL_INDEX(-BC%IOR)
-            IF (IW_UP_Q > 0) THEN
-               IF (M%WALL(IW_UP_Q)%BOUNDARY_TYPE == SOLID_BOUNDARY .AND. M%WALL(IW_UP_Q)%B2_INDEX > 0 .AND. &
-                   SURFACE(M%WALL(IW_UP_Q)%SURF_INDEX)%WATER_SUPPRESSION_ACTIVE .AND. &
-                   SURFACE(M%WALL(IW_UP_Q)%SURF_INDEX)%WALL_WATER_MODEL == WALL_WATER_EULERIAN) THEN
-                  GAMMA_UP_Q = M%BOUNDARY_PROP2(M%WALL(IW_UP_Q)%B2_INDEX)%MDOT_W_IMP * M%DZ(BC%KKG+1)
-                  IF (GAMMA_UP_Q > 1.E-5_EB) THEN
-                     DM_IN_EFF = MIN(DM_IN_TOT(IW), (1.05_EB * GAMMA_UP_Q * DT_STEP) / MAX(1.E-3_EB, M%DZ(BC%KKG)))
-                  ENDIF
-               ENDIF
-            ENDIF
-         ENDIF
-         DM_IN_TOT(IW)    = DM_IN_EFF
+         DM_IN_EFF        = DM_IN_TOT(IW)
          B2%MDOT_W_IMP    = (1._EB - ALPHA_IMP)*B2%MDOT_W_IMP    + ALPHA_IMP*((M_ADD_SAVE(IW) + DM_IN_EFF)/DT_STEP)
          B2%MDOT_W_DIRECT = (1._EB - ALPHA_IMP)*B2%MDOT_W_DIRECT + ALPHA_IMP*(M_ADD_SAVE(IW)/DT_STEP)
       ENDIF
@@ -1070,8 +1275,8 @@ DO IW=1,NW_TOT + NCF_TOT
          REAL(EB) :: MDOT_FUEL_CH,M_PORE_MAX_CH,S_PORE_CH,Y_O2_GAS,T_CHAR,H_MASS_CH,PHI_PORE_O2,K_KIN_CH,&
                      MDOT_CHAR_OX,Q_CHAR_BED,Q_FL_DRY,F_CAV_CH,Q_CHAR_COOL,F_DRYOUT_CH,DH_EVAP_CH,&
                      M_DRYOUT_P,Q_DRYOUT_USED,Q_CHAR_SOLID,ZZ_CH(N_TRACKED_SPECIES),RVC_CH,DM_O2_CH,DM_CO2_CH,&
-                     RHO_Z_REM_CH,DTMP_GCH,HS_O2_CH,HS_CO2_CH
-         INTEGER  :: ITMP_GCH
+                     RHO_Z_REM_CH,DTMP_GCH,HS_O2_CH,HS_CO2_CH,MDP_LOC,DM_H2O_ADD,D_SRC_ADD,MDOT_ADD,QDOT_ADD
+         INTEGER  :: ITMP_GCH,IIG_Q,JJG_Q,KKG_Q
          LOGICAL  :: DO_CHAR_OX
          MDOT_FUEL_CH = 0._EB
          MDOT_CHAR_OX = 0._EB
@@ -1128,13 +1333,17 @@ DO IW=1,NW_TOT + NCF_TOT
                   IF (.NOT.M%CELL(M%CELL_INDEX(BC%IIG,BC%JJG,BC%KKG))%SOLID) THEN
                      RVC_CH = M%RDX(BC%IIG)*M%RRN(BC%IIG)*M%RDY(BC%JJG)*M%RDZ(BC%KKG)
                      IF (I_SMIX_O2_CH > 0 .AND. I_SMIX_CO2_CH > 0) THEN
+                        !$OMP ATOMIC READ
+                        MDP_LOC = M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH)
                         RHO_Z_REM_CH = MAX(0._EB, B1%RHO_G * MAX(0._EB, M%ZZ(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH)) + &
-                                       MIN(0._EB, M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH) * DT_STEP))
+                                       MIN(0._EB, MDP_LOC * DT_STEP))
                         MDOT_CHAR_OX = MIN(MDOT_CHAR_OX, 0.15_EB * RHO_Z_REM_CH / &
                            MAX(TWENTY_EPSILON_EB, NU_O2_C_CH * B1%AREA * RVC_CH * DT_STEP))
                      ELSEIF (I_SMIX_AIR_CH > 0 .AND. I_SMIX_PROD_CH > 0 .AND. Y_O2_AIR_CH > 0.05_EB) THEN
+                        !$OMP ATOMIC READ
+                        MDP_LOC = M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH)
                         RHO_Z_REM_CH = MAX(0._EB, B1%RHO_G * MAX(0._EB, M%ZZ(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH)) + &
-                                       MIN(0._EB, M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH) * DT_STEP))
+                                       MIN(0._EB, MDP_LOC * DT_STEP))
                         MDOT_CHAR_OX = MIN(MDOT_CHAR_OX, 0.15_EB * RHO_Z_REM_CH * Y_O2_AIR_CH / &
                            MAX(TWENTY_EPSILON_EB, NU_O2_C_CH * B1%AREA * RVC_CH * DT_STEP))
                      ENDIF
@@ -1346,26 +1555,35 @@ DO IW=1,NW_TOT + NCF_TOT
             IF (BC%IIG>=1 .AND. BC%IIG<=M%IBAR .AND. BC%JJG>=1 .AND. BC%JJG<=M%JBAR .AND. &
                 BC%KKG>=1 .AND. BC%KKG<=M%KBAR) THEN
                IF (.NOT.M%CELL(M%CELL_INDEX(BC%IIG,BC%JJG,BC%KKG))%SOLID) THEN
-                  RVC_SUB   = M%RDX(BC%IIG)*M%RRN(BC%IIG)*M%RDY(BC%JJG)*M%RDZ(BC%KKG)
+                  IIG_Q     = BC%IIG
+                  JJG_Q     = BC%JJG
+                  KKG_Q     = BC%KKG
+                  RVC_SUB   = M%RDX(IIG_Q)*M%RRN(IIG_Q)*M%RDY(JJG_Q)*M%RDZ(KKG_Q)
                   ITMP_GSUB = MIN(I_MAX_TEMP, MAX(1, NINT(B1%TMP_G)))
                   CP_G_SUB  = MAX(500._EB, DOT_PRODUCT(CP_Z_T(1:N_TRACKED_SPECIES,ITMP_GSUB), &
                                                        B1%ZZ_G(1:N_TRACKED_SPECIES)))
                   AREA_F_SUB = B1%AREA
-                  IF (TWO_D)       AREA_F_SUB = AREA_F_SUB / M%DY(BC%JJG)
+                  IF (TWO_D)       AREA_F_SUB = AREA_F_SUB / M%DY(JJG_Q)
                   IF (CYLINDRICAL) AREA_F_SUB = AREA_F_SUB * 2._EB * PI
                   IF (M_EVAP_ACTUAL > TWENTY_EPSILON_EB .AND. I_WATER > 0 .AND. ALLOCATED(M%M_DOT_PPP)) THEN
-                     MW_RAT_SUB = SPECIES_MIXTURE(I_WATER)%RCON / MAX(TWENTY_EPSILON_EB, M%RSUM(BC%IIG,BC%JJG,BC%KKG))
-                     M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_WATER) = M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_WATER) + &
-                                                                 M_EVAP_ACTUAL*B1%AREA*RVC_SUB / DT_STEP
-                     M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) = M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) + &
-                        (M_EVAP_ACTUAL*B1%AREA*RVC_SUB/DT_STEP) * (MW_RAT_SUB/MAX(0.05_EB,B1%RHO_G) + &
+                     MW_RAT_SUB = SPECIES_MIXTURE(I_WATER)%RCON / MAX(TWENTY_EPSILON_EB, M%RSUM(IIG_Q,JJG_Q,KKG_Q))
+                     DM_H2O_ADD = M_EVAP_ACTUAL*B1%AREA*RVC_SUB / DT_STEP
+                     !$OMP ATOMIC UPDATE
+                     M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_WATER) = M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_WATER) + DM_H2O_ADD
+                     D_SRC_ADD = DM_H2O_ADD * (MW_RAT_SUB/MAX(0.05_EB,B1%RHO_G) + &
                         1900._EB*(T_BOIL_W - B1%TMP_G)/MAX(1.E3_EB, CP_G_SUB*B1%TMP_G*B1%RHO_G))
+                     !$OMP ATOMIC UPDATE
+                     M%D_SOURCE(IIG_Q,JJG_Q,KKG_Q) = M%D_SOURCE(IIG_Q,JJG_Q,KKG_Q) + D_SRC_ADD
                      IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE) THEN
                         ITMP_BSUB = MIN(I_MAX_TEMP-1, MAX(0, INT(T_BOIL_W)))
                         HS_BSUB   = H_SENS_Z_T(I_WATER,ITMP_BSUB) + (T_BOIL_W - REAL(ITMP_BSUB,EB)) * &
                                     (H_SENS_Z_T(I_WATER,ITMP_BSUB+1) - H_SENS_Z_T(I_WATER,ITMP_BSUB))
-                        M_DOT(I_WATER) = M_DOT(I_WATER) + M_EVAP_ACTUAL * AREA_F_SUB / DT_STEP
-                        Q_DOT(4)       = Q_DOT(4)       + (M_EVAP_ACTUAL * AREA_F_SUB / DT_STEP) * HS_BSUB
+                        MDOT_ADD = M_EVAP_ACTUAL * AREA_F_SUB / DT_STEP
+                        QDOT_ADD = MDOT_ADD * HS_BSUB
+                        !$OMP ATOMIC UPDATE
+                        M_DOT(I_WATER) = M_DOT(I_WATER) + MDOT_ADD
+                        !$OMP ATOMIC UPDATE
+                        Q_DOT(4) = Q_DOT(4) + QDOT_ADD
                      ENDIF
                   ENDIF
                   IF (B2%Q_CHAR_OX > TWENTY_EPSILON_EB) THEN
@@ -1374,14 +1592,17 @@ DO IW=1,NW_TOT + NCF_TOT
                            ! Exact elemental C & O conservation for C(s) + O2(g) -> CO2(g)
                            DM_O2_CH  = -NU_O2_C_CH * MDOT_CHAR_OX * B1%AREA * RVC_SUB
                            DM_CO2_CH =  (1._EB + NU_O2_C_CH) * MDOT_CHAR_OX * B1%AREA * RVC_SUB
-                           M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH) = &
-                              M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH) + DM_O2_CH
-                           M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_CO2_CH) = &
-                              M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_CO2_CH) + DM_CO2_CH
-                           M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) = M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) + &
-                              (DM_O2_CH*SPECIES_MIXTURE(I_SMIX_O2_CH)%RCON + &
-                               DM_CO2_CH*SPECIES_MIXTURE(I_SMIX_CO2_CH)%RCON) / &
-                              (MAX(TWENTY_EPSILON_EB, M%RSUM(BC%IIG,BC%JJG,BC%KKG)) * MAX(0.05_EB, B1%RHO_G))
+                           !$OMP ATOMIC UPDATE
+                           M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_SMIX_O2_CH) = &
+                              M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_SMIX_O2_CH) + DM_O2_CH
+                           !$OMP ATOMIC UPDATE
+                           M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_SMIX_CO2_CH) = &
+                              M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_SMIX_CO2_CH) + DM_CO2_CH
+                           D_SRC_ADD = (DM_O2_CH*SPECIES_MIXTURE(I_SMIX_O2_CH)%RCON + &
+                                        DM_CO2_CH*SPECIES_MIXTURE(I_SMIX_CO2_CH)%RCON) / &
+                                       (MAX(TWENTY_EPSILON_EB, M%RSUM(IIG_Q,JJG_Q,KKG_Q)) * MAX(0.05_EB, B1%RHO_G))
+                           !$OMP ATOMIC UPDATE
+                           M%D_SOURCE(IIG_Q,JJG_Q,KKG_Q) = M%D_SOURCE(IIG_Q,JJG_Q,KKG_Q) + D_SRC_ADD
                            IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE) THEN
                               ITMP_GCH  = MIN(I_MAX_TEMP-1, MAX(0, INT(B1%TMP_G)))
                               DTMP_GCH  = MAX(0._EB, MIN(1._EB, B1%TMP_G - REAL(ITMP_GCH,EB)))
@@ -1389,23 +1610,32 @@ DO IW=1,NW_TOT + NCF_TOT
                                           DTMP_GCH*(H_SENS_Z_T(I_SMIX_O2_CH,ITMP_GCH+1) - H_SENS_Z_T(I_SMIX_O2_CH,ITMP_GCH))
                               HS_CO2_CH = H_SENS_Z_T(I_SMIX_CO2_CH,ITMP_GCH) + &
                                           DTMP_GCH*(H_SENS_Z_T(I_SMIX_CO2_CH,ITMP_GCH+1) - H_SENS_Z_T(I_SMIX_CO2_CH,ITMP_GCH))
-                              M_DOT(I_SMIX_O2_CH)  = M_DOT(I_SMIX_O2_CH)  - NU_O2_C_CH * MDOT_CHAR_OX * AREA_F_SUB
-                              M_DOT(I_SMIX_CO2_CH) = M_DOT(I_SMIX_CO2_CH) + (1._EB + NU_O2_C_CH) * MDOT_CHAR_OX * AREA_F_SUB
-                              Q_DOT(4) = Q_DOT(4) + (-NU_O2_C_CH*HS_O2_CH + (1._EB + NU_O2_C_CH)*HS_CO2_CH) * &
+                              MDOT_ADD = -NU_O2_C_CH * MDOT_CHAR_OX * AREA_F_SUB
+                              !$OMP ATOMIC UPDATE
+                              M_DOT(I_SMIX_O2_CH) = M_DOT(I_SMIX_O2_CH) + MDOT_ADD
+                              MDOT_ADD = (1._EB + NU_O2_C_CH) * MDOT_CHAR_OX * AREA_F_SUB
+                              !$OMP ATOMIC UPDATE
+                              M_DOT(I_SMIX_CO2_CH) = M_DOT(I_SMIX_CO2_CH) + MDOT_ADD
+                              QDOT_ADD = (-NU_O2_C_CH*HS_O2_CH + (1._EB + NU_O2_C_CH)*HS_CO2_CH) * &
                                          MDOT_CHAR_OX * AREA_F_SUB
+                              !$OMP ATOMIC UPDATE
+                              Q_DOT(4) = Q_DOT(4) + QDOT_ADD
                            ENDIF
                         ELSEIF (I_SMIX_AIR_CH > 0 .AND. I_SMIX_PROD_CH > 0 .AND. Y_O2_AIR_CH > 0.05_EB) THEN
                            ! Simple-chemistry fallback: conserve total mass & O2 depletion via AIR -> PRODUCTS
                            DM_O2_CH  = -(NU_O2_C_CH / Y_O2_AIR_CH) * MDOT_CHAR_OX * B1%AREA * RVC_SUB
                            DM_CO2_CH =  (NU_O2_C_CH / Y_O2_AIR_CH + 1._EB) * MDOT_CHAR_OX * B1%AREA * RVC_SUB
-                           M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH) = &
-                              M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH) + DM_O2_CH
-                           M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_PROD_CH) = &
-                              M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_PROD_CH) + DM_CO2_CH
-                           M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) = M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) + &
-                              (DM_O2_CH*SPECIES_MIXTURE(I_SMIX_AIR_CH)%RCON + &
-                               DM_CO2_CH*SPECIES_MIXTURE(I_SMIX_PROD_CH)%RCON) / &
-                              (MAX(TWENTY_EPSILON_EB, M%RSUM(BC%IIG,BC%JJG,BC%KKG)) * MAX(0.05_EB, B1%RHO_G))
+                           !$OMP ATOMIC UPDATE
+                           M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_SMIX_AIR_CH) = &
+                              M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_SMIX_AIR_CH) + DM_O2_CH
+                           !$OMP ATOMIC UPDATE
+                           M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_SMIX_PROD_CH) = &
+                              M%M_DOT_PPP(IIG_Q,JJG_Q,KKG_Q,I_SMIX_PROD_CH) + DM_CO2_CH
+                           D_SRC_ADD = (DM_O2_CH*SPECIES_MIXTURE(I_SMIX_AIR_CH)%RCON + &
+                                        DM_CO2_CH*SPECIES_MIXTURE(I_SMIX_PROD_CH)%RCON) / &
+                                       (MAX(TWENTY_EPSILON_EB, M%RSUM(IIG_Q,JJG_Q,KKG_Q)) * MAX(0.05_EB, B1%RHO_G))
+                           !$OMP ATOMIC UPDATE
+                           M%D_SOURCE(IIG_Q,JJG_Q,KKG_Q) = M%D_SOURCE(IIG_Q,JJG_Q,KKG_Q) + D_SRC_ADD
                            IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE) THEN
                               ITMP_GCH  = MIN(I_MAX_TEMP-1, MAX(0, INT(B1%TMP_G)))
                               DTMP_GCH  = MAX(0._EB, MIN(1._EB, B1%TMP_G - REAL(ITMP_GCH,EB)))
@@ -1413,20 +1643,27 @@ DO IW=1,NW_TOT + NCF_TOT
                                           DTMP_GCH*(H_SENS_Z_T(I_SMIX_AIR_CH,ITMP_GCH+1) - H_SENS_Z_T(I_SMIX_AIR_CH,ITMP_GCH))
                               HS_CO2_CH = H_SENS_Z_T(I_SMIX_PROD_CH,ITMP_GCH) + &
                                           DTMP_GCH*(H_SENS_Z_T(I_SMIX_PROD_CH,ITMP_GCH+1) - H_SENS_Z_T(I_SMIX_PROD_CH,ITMP_GCH))
-                              M_DOT(I_SMIX_AIR_CH)  = M_DOT(I_SMIX_AIR_CH) - &
-                                 (NU_O2_C_CH / Y_O2_AIR_CH) * MDOT_CHAR_OX * AREA_F_SUB
-                              M_DOT(I_SMIX_PROD_CH) = M_DOT(I_SMIX_PROD_CH) + &
-                                 (NU_O2_C_CH / Y_O2_AIR_CH + 1._EB) * MDOT_CHAR_OX * AREA_F_SUB
-                              Q_DOT(4) = Q_DOT(4) + (-(NU_O2_C_CH / Y_O2_AIR_CH)*HS_O2_CH + &
+                              MDOT_ADD = -(NU_O2_C_CH / Y_O2_AIR_CH) * MDOT_CHAR_OX * AREA_F_SUB
+                              !$OMP ATOMIC UPDATE
+                              M_DOT(I_SMIX_AIR_CH) = M_DOT(I_SMIX_AIR_CH) + MDOT_ADD
+                              MDOT_ADD = (NU_O2_C_CH / Y_O2_AIR_CH + 1._EB) * MDOT_CHAR_OX * AREA_F_SUB
+                              !$OMP ATOMIC UPDATE
+                              M_DOT(I_SMIX_PROD_CH) = M_DOT(I_SMIX_PROD_CH) + MDOT_ADD
+                              QDOT_ADD = (-(NU_O2_C_CH / Y_O2_AIR_CH)*HS_O2_CH + &
                                          (NU_O2_C_CH / Y_O2_AIR_CH + 1._EB)*HS_CO2_CH) * &
                                          MDOT_CHAR_OX * AREA_F_SUB
+                              !$OMP ATOMIC UPDATE
+                              Q_DOT(4) = Q_DOT(4) + QDOT_ADD
                            ENDIF
                         ENDIF
                      ENDIF
-                     M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) = M%D_SOURCE(BC%IIG,BC%JJG,BC%KKG) + &
-                        0.35_EB * B2%Q_CHAR_OX * B1%AREA * RVC_SUB / MAX(1.E3_EB, CP_G_SUB * B1%TMP_G * B1%RHO_G)
+                     D_SRC_ADD = 0.35_EB * B2%Q_CHAR_OX * B1%AREA * RVC_SUB / MAX(1.E3_EB, CP_G_SUB * B1%TMP_G * B1%RHO_G)
+                     !$OMP ATOMIC UPDATE
+                     M%D_SOURCE(IIG_Q,JJG_Q,KKG_Q) = M%D_SOURCE(IIG_Q,JJG_Q,KKG_Q) + D_SRC_ADD
                      IF (CORRECTOR .AND. .NOT.INITIALIZATION_PHASE) THEN
-                        Q_DOT(3) = Q_DOT(3) + 0.35_EB * B2%Q_CHAR_OX * AREA_F_SUB
+                        QDOT_ADD = 0.35_EB * B2%Q_CHAR_OX * AREA_F_SUB
+                        !$OMP ATOMIC UPDATE
+                        Q_DOT(3) = Q_DOT(3) + QDOT_ADD
                      ENDIF
                   ENDIF
                ENDIF
@@ -1485,6 +1722,7 @@ DO IW=1,NW_TOT + NCF_TOT
       ENDIF
    ENDIF
 ENDDO
+!$OMP END PARALLEL DO
 
 END SUBROUTINE UWW_PASS3_QUENCH_AND_CHAR
 
@@ -1499,7 +1737,8 @@ REAL(EB), INTENT(IN) :: T_NOW,DT_STEP
 INTEGER,  INTENT(IN) :: NM
 INTEGER :: NW_TOT,NCF_TOT,ISUB_F,N_SUB_FILM,I_SMIX_O2_CH,I_SMIX_CO2_CH,I_SMIX_AIR_CH,I_SMIX_PROD_CH
 REAL(EB) :: RHO_W,H_V_W,T_BOIL_W,GRAV_MAG,G_DOWN_Z,SIGMA_W,EPS_W,ALPHA_IMP,ALPHA_IMP_H,&
-            Y_O2_AIR_CH,NU_O2_C_CH,DS_MIN_MESH,DT_FILM
+            Y_O2_AIR_CH,NU_O2_C_CH,DT_FILM
+LOGICAL :: HAS_ACTIVE_WATER
 TYPE(UWW_SEAM_TYPE) :: DUMMY_SEAMS(1)
 TYPE(UWW_SEAM_BUF_TYPE) :: DUMMY_RECV(1),DUMMY_SEND(1)
 TYPE(MESH_TYPE), POINTER :: M
@@ -1515,17 +1754,22 @@ CALL UWW_INIT_CONSTANTS(DT_STEP,RHO_W,H_V_W,T_BOIL_W,GRAV_MAG,G_DOWN_Z,SIGMA_W,E
                         I_SMIX_PROD_CH,Y_O2_AIR_CH,NU_O2_C_CH)
 CALL UWW_ENSURE_SCRATCH(NM,NW_TOT)
 
+HAS_ACTIVE_WATER = .FALSE.
+N_SUB_FILM       = 0
 IF (NW_TOT > 0) THEN
-   CALL UWW_PASS1_INGEST_AND_WICK(DT_STEP,NM,RHO_W,T_BOIL_W,G_DOWN_Z)
-   DS_MIN_MESH = MAX(5.E-3_EB, MIN(MINVAL(M%DX(1:M%IBAR)), MINVAL(M%DY(1:M%JBAR)), MINVAL(M%DZ(1:M%KBAR))))
-   N_SUB_FILM  = MAX(1, MIN(16, CEILING(DT_STEP / (0.35_EB * DS_MIN_MESH))))
-   DT_FILM     = DT_STEP / REAL(N_SUB_FILM, EB)
-   DO ISUB_F=1,N_SUB_FILM
-      CALL UWW_PASS2_SUBSTEP_MESH(T_NOW,DT_FILM,ISUB_F,N_SUB_FILM,NM,RHO_W,SIGMA_W,GRAV_MAG,G_DOWN_Z, &
-                                  .FALSE.,0,DUMMY_SEAMS,DUMMY_RECV,DUMMY_SEND)
-      CALL UWW_PASS2_APPLY_DELTAS(NM,T_BOIL_W)
-   ENDDO
+   CALL UWW_PASS1_INGEST_AND_WICK(T_NOW,DT_STEP,NM,RHO_W,T_BOIL_W,SIGMA_W,GRAV_MAG,G_DOWN_Z, &
+                                  HAS_ACTIVE_WATER,N_SUB_FILM)
+   IF (N_SUB_FILM > 0) THEN
+      DT_FILM = DT_STEP / REAL(N_SUB_FILM, EB)
+      DO ISUB_F=1,N_SUB_FILM
+         CALL UWW_PASS2_SUBSTEP_MESH(T_NOW,DT_FILM,ISUB_F,N_SUB_FILM,NM,RHO_W,SIGMA_W,GRAV_MAG,G_DOWN_Z, &
+                                     .FALSE.,0,DUMMY_SEAMS,DUMMY_RECV,DUMMY_SEND)
+         CALL UWW_PASS2_APPLY_DELTAS(NM,T_BOIL_W)
+      ENDDO
+   ENDIF
 ENDIF
+
+IF (.NOT.HAS_ACTIVE_WATER .AND. N_SUB_FILM == 0 .AND. M%NLP == 0 .AND. NCF_TOT == 0) RETURN
 
 CALL UWW_PASS3_QUENCH_AND_CHAR(T_NOW,DT_STEP,NM,RHO_W,SIGMA_W,H_V_W,T_BOIL_W,GRAV_MAG,G_DOWN_Z,EPS_W, &
                                ALPHA_IMP,ALPHA_IMP_H,I_SMIX_O2_CH,I_SMIX_CO2_CH,I_SMIX_AIR_CH, &
@@ -1539,20 +1783,14 @@ END SUBROUTINE UPDATE_UNIFIED_WALL_WATER
 
 SUBROUTINE UPDATE_ALL_MESHES_WALL_WATER(T_NOW,DT_STEP)
 
-USE MPI_F08
 REAL(EB), INTENT(IN) :: T_NOW,DT_STEP
-REAL(EB), PARAMETER :: PLANE_TOL = 1.E-4_EB
-REAL(EB), PARAMETER :: OVLP_TOL  = 1.E-5_EB
 INTEGER,  PARAMETER :: TAG_BASE_STATE = 10000
 INTEGER,  PARAMETER :: TAG_BASE_FLUX  = 20000
-INTEGER :: NM,NOM,NW_TOT,ISUB_F,N_SUB_LOC,N_SUB_FILM,I_SMIX_O2_CH,I_SMIX_CO2_CH,I_SMIX_AIR_CH,I_SMIX_PROD_CH,&
-           N_SEAMS,IS,I_SEAM_B,J_SEAM_B,K_B,T_B,IC_B,IW_FL,IERR,N_REQ,TAG_LOC,N_EL,IOR_A,NM_A,NM_B
+INTEGER :: NM,NW_TOT,NCF_TOT,ISUB_F,N_SUB_LOC,N_SUB_MESH,N_SUB_FILM,I_SMIX_O2_CH,I_SMIX_CO2_CH,I_SMIX_AIR_CH,&
+           I_SMIX_PROD_CH,IS,I_SEAM_B,J_SEAM_B,K_B,T_B,IC_B,IW_FL,IERR,N_REQ,TAG_LOC,N_EL,IOR_A,NM_A,NM_B
 REAL(EB) :: RHO_W,H_V_W,T_BOIL_W,GRAV_MAG,G_DOWN_Z,SIGMA_W,EPS_W,ALPHA_IMP,ALPHA_IMP_H,&
-            Y_O2_AIR_CH,NU_O2_C_CH,DS_MIN_MESH,DT_FILM,M_RCV,H_RCV,AREA_R
-TYPE(UWW_SEAM_TYPE), ALLOCATABLE :: SEAM_LIST(:)
-TYPE(UWW_SEAM_BUF_TYPE), ALLOCATABLE :: STATE_SEND(:),STATE_RECV(:),FLUX_SEND(:),FLUX_RECV(:)
-TYPE(MPI_REQUEST), ALLOCATABLE :: REQ_ARR(:)
-TYPE(MESH_TYPE), POINTER :: M,M_A,M_B
+            Y_O2_AIR_CH,NU_O2_C_CH,DT_FILM,M_RCV,H_RCV,AREA_R
+TYPE(MESH_TYPE), POINTER :: M,M_B
 TYPE(WALL_TYPE), POINTER :: WC_R
 TYPE(SURFACE_TYPE), POINTER :: SF_R
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1_R
@@ -1572,106 +1810,157 @@ CALL UWW_INIT_CONSTANTS(DT_STEP,RHO_W,H_V_W,T_BOIL_W,GRAV_MAG,G_DOWN_Z,SIGMA_W,E
                         I_SMIX_PROD_CH,Y_O2_AIR_CH,NU_O2_C_CH)
 
 ! Stage 1: Local scratch initialization, Pass 1 droplet ingestion + CCFL + pore sorption, and Pass 1b carton wicking
-N_SUB_LOC = 1
+N_SUB_LOC = 0
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
    M      => MESHES(NM)
    NW_TOT = M%N_EXTERNAL_WALL_CELLS + M%N_INTERNAL_WALL_CELLS
    CALL UWW_ENSURE_SCRATCH(NM,NW_TOT)
+   UWW_SCRATCH(NM)%HAS_ACTIVE_WATER = .FALSE.
    IF (NW_TOT > 0) THEN
-      CALL UWW_PASS1_INGEST_AND_WICK(DT_STEP,NM,RHO_W,T_BOIL_W,G_DOWN_Z)
-      DS_MIN_MESH = MAX(5.E-3_EB, MIN(MINVAL(M%DX(1:M%IBAR)), MINVAL(M%DY(1:M%JBAR)), MINVAL(M%DZ(1:M%KBAR))))
-      N_SUB_LOC   = MAX(N_SUB_LOC, MAX(1, MIN(16, CEILING(DT_STEP / (0.35_EB * DS_MIN_MESH)))))
+      CALL UWW_PASS1_INGEST_AND_WICK(T_NOW,DT_STEP,NM,RHO_W,T_BOIL_W,SIGMA_W,GRAV_MAG,G_DOWN_Z, &
+                                     UWW_SCRATCH(NM)%HAS_ACTIVE_WATER,N_SUB_MESH)
+      N_SUB_LOC = MAX(N_SUB_LOC, N_SUB_MESH)
    ENDIF
 ENDDO
 
 ! Synchronize film substep count collectively across all MPI ranks
-CALL MPI_ALLREDUCE(N_SUB_LOC, N_SUB_FILM, 1, MPI_INTEGER, MPI_MAX, MPI_COMM_WORLD, IERR)
-N_SUB_FILM = MAX(1, N_SUB_FILM)
-DT_FILM    = DT_STEP / REAL(N_SUB_FILM, EB)
-
-! Build deterministic ordered list of abutting vertical (+/-X, +/-Y) mesh seams identically on all ranks
-N_SEAMS = 0
-DO NM=1,NMESHES
-   M_A => MESHES(NM)
-   DO NOM=1,NMESHES
-      IF (NOM == NM) CYCLE
-      M_B => MESHES(NOM)
-      IF (MIN(M_A%ZF,M_B%ZF) <= MAX(M_A%ZS,M_B%ZS) + OVLP_TOL) CYCLE
-      IF (MIN(M_A%YF,M_B%YF) > MAX(M_A%YS,M_B%YS) + OVLP_TOL) THEN
-         IF (ABS(M_A%XF - M_B%XS) <= PLANE_TOL) N_SEAMS = N_SEAMS + 1
-         IF (ABS(M_A%XS - M_B%XF) <= PLANE_TOL) N_SEAMS = N_SEAMS + 1
-      ENDIF
-      IF (MIN(M_A%XF,M_B%XF) > MAX(M_A%XS,M_B%XS) + OVLP_TOL) THEN
-         IF (ABS(M_A%YF - M_B%YS) <= PLANE_TOL) N_SEAMS = N_SEAMS + 1
-         IF (ABS(M_A%YS - M_B%YF) <= PLANE_TOL) N_SEAMS = N_SEAMS + 1
-      ENDIF
-   ENDDO
-ENDDO
-
-ALLOCATE(SEAM_LIST(MAX(1,N_SEAMS)))
-ALLOCATE(STATE_SEND(MAX(1,N_SEAMS)), STATE_RECV(MAX(1,N_SEAMS)))
-ALLOCATE(FLUX_SEND(MAX(1,N_SEAMS)),  FLUX_RECV(MAX(1,N_SEAMS)))
-
-IF (N_SEAMS > 0) THEN
-   IS = 0
-   DO NM=1,NMESHES
-      M_A => MESHES(NM)
-      DO NOM=1,NMESHES
-         IF (NOM == NM) CYCLE
-         M_B => MESHES(NOM)
-         IF (MIN(M_A%ZF,M_B%ZF) <= MAX(M_A%ZS,M_B%ZS) + OVLP_TOL) CYCLE
-         IF (MIN(M_A%YF,M_B%YF) > MAX(M_A%YS,M_B%YS) + OVLP_TOL) THEN
-            IF (ABS(M_A%XF - M_B%XS) <= PLANE_TOL) THEN
-               IS = IS + 1
-               SEAM_LIST(IS) = UWW_SEAM_TYPE(NM, NOM,  1, M_B%JBAR, M_B%KBAR)
-            ENDIF
-            IF (ABS(M_A%XS - M_B%XF) <= PLANE_TOL) THEN
-               IS = IS + 1
-               SEAM_LIST(IS) = UWW_SEAM_TYPE(NM, NOM, -1, M_B%JBAR, M_B%KBAR)
-            ENDIF
-         ENDIF
-         IF (MIN(M_A%XF,M_B%XF) > MAX(M_A%XS,M_B%XS) + OVLP_TOL) THEN
-            IF (ABS(M_A%YF - M_B%YS) <= PLANE_TOL) THEN
-               IS = IS + 1
-               SEAM_LIST(IS) = UWW_SEAM_TYPE(NM, NOM,  2, M_B%IBAR, M_B%KBAR)
-            ENDIF
-            IF (ABS(M_A%YS - M_B%YF) <= PLANE_TOL) THEN
-               IS = IS + 1
-               SEAM_LIST(IS) = UWW_SEAM_TYPE(NM, NOM, -2, M_B%IBAR, M_B%KBAR)
-            ENDIF
-         ENDIF
-      ENDDO
-   ENDDO
-
-   DO IS=1,N_SEAMS
-      NM_A = SEAM_LIST(IS)%NM
-      NM_B = SEAM_LIST(IS)%NOM
-      IF (PROCESS(NM_B) == MY_RANK) THEN
-         ALLOCATE(STATE_SEND(IS)%BUF(3, SEAM_LIST(IS)%NT_B, SEAM_LIST(IS)%NK_B))
-         ALLOCATE(FLUX_RECV(IS)%BUF(2,  SEAM_LIST(IS)%NT_B, SEAM_LIST(IS)%NK_B))
-      ENDIF
-      IF (PROCESS(NM_A) == MY_RANK) THEN
-         ALLOCATE(STATE_RECV(IS)%BUF(3, SEAM_LIST(IS)%NT_B, SEAM_LIST(IS)%NK_B))
-         ALLOCATE(FLUX_SEND(IS)%BUF(2,  SEAM_LIST(IS)%NT_B, SEAM_LIST(IS)%NK_B))
-      ENDIF
-   ENDDO
-   ALLOCATE(REQ_ARR(2*N_SEAMS))
+IF (N_MPI_PROCESSES > 1) THEN
+   CALL MPI_ALLREDUCE(N_SUB_LOC, N_SUB_FILM, 1, MPI_INTEGER, MPI_MAX, MPI_COMM_WORLD, IERR)
+ELSE
+   N_SUB_FILM = N_SUB_LOC
 ENDIF
 
-! Stage 2: Synchronized CFL substepped 2-D Eulerian film advection across local and cross-rank seams
-MPI_FILM_SUBSTEP_LP: DO ISUB_F=1,N_SUB_FILM
-   ! 2.1 Pack and exchange remote seam-face floor/cliff states (STATE_FLAG, H_TOT, Z_FLOOR) from NM_B -> NM_A
-   IF (N_SEAMS > 0) THEN
-      N_REQ = 0
-      DO IS=1,N_SEAMS
-         NM_A  = SEAM_LIST(IS)%NM
-         NM_B  = SEAM_LIST(IS)%NOM
-         IOR_A = SEAM_LIST(IS)%IOR_SEAM
-         IF (PROCESS(NM_B) == MY_RANK) THEN
-            M_B => MESHES(NM_B)
-            STATE_SEND(IS)%BUF = 0._EB
+! Stage 2: Synchronized CFL substepped 2-D Eulerian film advection across persistent local and cross-rank seams
+IF (N_SUB_FILM > 0) THEN
+   DT_FILM = DT_STEP / REAL(N_SUB_FILM, EB)
+   CALL UWW_ENSURE_SEAMS()
+
+   MPI_FILM_SUBSTEP_LP: DO ISUB_F=1,N_SUB_FILM
+      ! 2.1 Pack and exchange remote seam-face floor/cliff states (STATE_FLAG, H_TOT, Z_FLOOR) from NM_B -> NM_A
+      IF (UWW_N_SEAMS > 0) THEN
+         N_REQ = 0
+         DO IS=1,UWW_N_SEAMS
+            NM_A  = UWW_SEAM_LIST(IS)%NM
+            NM_B  = UWW_SEAM_LIST(IS)%NOM
+            IOR_A = UWW_SEAM_LIST(IS)%IOR_SEAM
+            IF (PROCESS(NM_B) == MY_RANK) THEN
+               M_B => MESHES(NM_B)
+               UWW_STATE_SEND(IS)%BUF = 0._EB
+               DO K_B=1,M_B%KBAR
+                  DO T_B=1,UWW_SEAM_LIST(IS)%NT_B
+                     IF (IOR_A == 1) THEN
+                        I_SEAM_B = 1 ; J_SEAM_B = T_B
+                     ELSEIF (IOR_A == -1) THEN
+                        I_SEAM_B = M_B%IBAR ; J_SEAM_B = T_B
+                     ELSEIF (IOR_A == 2) THEN
+                        I_SEAM_B = T_B ; J_SEAM_B = 1
+                     ELSE
+                        I_SEAM_B = T_B ; J_SEAM_B = M_B%JBAR
+                     ENDIF
+                     UWW_STATE_SEND(IS)%BUF(3, T_B, K_B) = M_B%Z(K_B - 1)
+                     IC_B = M_B%CELL_INDEX(I_SEAM_B, J_SEAM_B, K_B)
+                     IF (M_B%CELL(IC_B)%SOLID) THEN
+                        UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = 0._EB
+                     ELSE
+                        IW_FL = M_B%CELL(IC_B)%WALL_INDEX(-3)
+                        IF (IW_FL > 0) THEN
+                           IF (M_B%WALL(IW_FL)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
+                              WC_R => M_B%WALL(IW_FL)
+                              SF_R => SURFACE(WC_R%SURF_INDEX)
+                              IF (WC_R%B1_INDEX > 0 .AND. WC_R%B2_INDEX > 0 .AND. &
+                                  SF_R%WATER_SUPPRESSION_ACTIVE .AND. SF_R%WALL_WATER_MODEL == WALL_WATER_EULERIAN .AND. &
+                                  M_B%BOUNDARY_PROP1(WC_R%B1_INDEX)%AREA > TWENTY_EPSILON_EB) THEN
+                                 B2_R => M_B%BOUNDARY_PROP2(WC_R%B2_INDEX)
+                                 UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = 1._EB
+                                 UWW_STATE_SEND(IS)%BUF(2, T_B, K_B) = (B2_R%M_WATER_FILM + B2_R%M_POOL_WATER) / RHO_W
+                              ELSE
+                                 UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
+                              ENDIF
+                           ELSEIF ((M_B%WALL(IW_FL)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY .OR. &
+                                    M_B%WALL(IW_FL)%BOUNDARY_TYPE == NULL_BOUNDARY) .AND. K_B > 1) THEN
+                              IF (.NOT.M_B%CELL(M_B%CELL_INDEX(I_SEAM_B, J_SEAM_B, K_B - 1))%SOLID) THEN
+                                 UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = 2._EB
+                              ELSE
+                                 UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
+                              ENDIF
+                           ELSE
+                              UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
+                           ENDIF
+                        ELSEIF (K_B > 1) THEN
+                           IF (.NOT.M_B%CELL(M_B%CELL_INDEX(I_SEAM_B, J_SEAM_B, K_B - 1))%SOLID) THEN
+                              UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = 2._EB
+                           ELSE
+                              UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
+                           ENDIF
+                        ELSE
+                           UWW_STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
+                        ENDIF
+                     ENDIF
+                  ENDDO
+               ENDDO
+            ENDIF
+            IF (PROCESS(NM_A) == MY_RANK) UWW_FLUX_SEND(IS)%BUF = 0._EB
+            IF (PROCESS(NM_A) == MY_RANK .AND. PROCESS(NM_B) == MY_RANK) THEN
+               UWW_STATE_RECV(IS)%BUF = UWW_STATE_SEND(IS)%BUF
+            ELSE
+               N_EL    = 3 * UWW_SEAM_LIST(IS)%NT_B * UWW_SEAM_LIST(IS)%NK_B
+               TAG_LOC = TAG_BASE_STATE + MOD(IS - 1, 9000)
+               IF (PROCESS(NM_A) == MY_RANK) THEN
+                  N_REQ = N_REQ + 1
+                  CALL MPI_IRECV(UWW_STATE_RECV(IS)%BUF, N_EL, MPI_DOUBLE_PRECISION, PROCESS(NM_B), TAG_LOC, &
+                                 MPI_COMM_WORLD, UWW_REQ_ARR(N_REQ), IERR)
+               ENDIF
+               IF (PROCESS(NM_B) == MY_RANK) THEN
+                  N_REQ = N_REQ + 1
+                  CALL MPI_ISEND(UWW_STATE_SEND(IS)%BUF, N_EL, MPI_DOUBLE_PRECISION, PROCESS(NM_A), TAG_LOC, &
+                                 MPI_COMM_WORLD, UWW_REQ_ARR(N_REQ), IERR)
+               ENDIF
+            ENDIF
+         ENDDO
+         IF (N_REQ > 0) CALL MPI_WAITALL(N_REQ, UWW_REQ_ARR(1:N_REQ), MPI_STATUSES_IGNORE, IERR)
+      ENDIF
+
+      ! 2.2 Compute interior and outgoing vertical-seam film fluxes on all local meshes
+      DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+         CALL UWW_PASS2_SUBSTEP_MESH(T_NOW,DT_FILM,ISUB_F,N_SUB_FILM,NM,RHO_W,SIGMA_W,GRAV_MAG,G_DOWN_Z, &
+                                     (UWW_N_SEAMS > 0),UWW_N_SEAMS,UWW_SEAM_LIST,UWW_STATE_RECV,UWW_FLUX_SEND)
+      ENDDO
+
+      ! 2.3 Exchange outgoing vertical-seam mass & enthalpy fluxes (NM_A -> NM_B) and deposit conservatively on NM_B
+      IF (UWW_N_SEAMS > 0) THEN
+         N_REQ = 0
+         DO IS=1,UWW_N_SEAMS
+            NM_A = UWW_SEAM_LIST(IS)%NM
+            NM_B = UWW_SEAM_LIST(IS)%NOM
+            IF (PROCESS(NM_A) == MY_RANK .AND. PROCESS(NM_B) == MY_RANK) THEN
+               UWW_FLUX_RECV(IS)%BUF = UWW_FLUX_SEND(IS)%BUF
+            ELSE
+               N_EL    = 2 * UWW_SEAM_LIST(IS)%NT_B * UWW_SEAM_LIST(IS)%NK_B
+               TAG_LOC = TAG_BASE_FLUX + MOD(IS - 1, 9000)
+               IF (PROCESS(NM_B) == MY_RANK) THEN
+                  N_REQ = N_REQ + 1
+                  CALL MPI_IRECV(UWW_FLUX_RECV(IS)%BUF, N_EL, MPI_DOUBLE_PRECISION, PROCESS(NM_A), TAG_LOC, &
+                                 MPI_COMM_WORLD, UWW_REQ_ARR(N_REQ), IERR)
+               ENDIF
+               IF (PROCESS(NM_A) == MY_RANK) THEN
+                  N_REQ = N_REQ + 1
+                  CALL MPI_ISEND(UWW_FLUX_SEND(IS)%BUF, N_EL, MPI_DOUBLE_PRECISION, PROCESS(NM_B), TAG_LOC, &
+                                 MPI_COMM_WORLD, UWW_REQ_ARR(N_REQ), IERR)
+               ENDIF
+            ENDIF
+         ENDDO
+         IF (N_REQ > 0) CALL MPI_WAITALL(N_REQ, UWW_REQ_ARR(1:N_REQ), MPI_STATUSES_IGNORE, IERR)
+
+         DO IS=1,UWW_N_SEAMS
+            NM_B  = UWW_SEAM_LIST(IS)%NOM
+            IF (PROCESS(NM_B) /= MY_RANK) CYCLE
+            M_B   => MESHES(NM_B)
+            IOR_A = UWW_SEAM_LIST(IS)%IOR_SEAM
             DO K_B=1,M_B%KBAR
-               DO T_B=1,SEAM_LIST(IS)%NT_B
+               DO T_B=1,UWW_SEAM_LIST(IS)%NT_B
+                  M_RCV = UWW_FLUX_RECV(IS)%BUF(1, T_B, K_B)
+                  IF (M_RCV <= TWENTY_EPSILON_EB) CYCLE
+                  H_RCV = UWW_FLUX_RECV(IS)%BUF(2, T_B, K_B)
                   IF (IOR_A == 1) THEN
                      I_SEAM_B = 1 ; J_SEAM_B = T_B
                   ELSEIF (IOR_A == -1) THEN
@@ -1681,155 +1970,34 @@ MPI_FILM_SUBSTEP_LP: DO ISUB_F=1,N_SUB_FILM
                   ELSE
                      I_SEAM_B = T_B ; J_SEAM_B = M_B%JBAR
                   ENDIF
-                  STATE_SEND(IS)%BUF(3, T_B, K_B) = M_B%Z(K_B - 1)
-                  IC_B = M_B%CELL_INDEX(I_SEAM_B, J_SEAM_B, K_B)
-                  IF (M_B%CELL(IC_B)%SOLID) THEN
-                     STATE_SEND(IS)%BUF(1, T_B, K_B) = 0._EB
-                  ELSE
-                     IW_FL = M_B%CELL(IC_B)%WALL_INDEX(-3)
-                     IF (IW_FL > 0) THEN
-                        IF (M_B%WALL(IW_FL)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
-                           WC_R => M_B%WALL(IW_FL)
-                           SF_R => SURFACE(WC_R%SURF_INDEX)
-                           IF (WC_R%B1_INDEX > 0 .AND. WC_R%B2_INDEX > 0 .AND. &
-                               SF_R%WATER_SUPPRESSION_ACTIVE .AND. SF_R%WALL_WATER_MODEL == WALL_WATER_EULERIAN .AND. &
-                               M_B%BOUNDARY_PROP1(WC_R%B1_INDEX)%AREA > TWENTY_EPSILON_EB) THEN
-                              B2_R => M_B%BOUNDARY_PROP2(WC_R%B2_INDEX)
-                              STATE_SEND(IS)%BUF(1, T_B, K_B) = 1._EB
-                              STATE_SEND(IS)%BUF(2, T_B, K_B) = (B2_R%M_WATER_FILM + B2_R%M_POOL_WATER) / RHO_W
-                           ELSE
-                              STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
-                           ENDIF
-                        ELSEIF ((M_B%WALL(IW_FL)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY .OR. &
-                                 M_B%WALL(IW_FL)%BOUNDARY_TYPE == NULL_BOUNDARY) .AND. K_B > 1) THEN
-                           IF (.NOT.M_B%CELL(M_B%CELL_INDEX(I_SEAM_B, J_SEAM_B, K_B - 1))%SOLID) THEN
-                              STATE_SEND(IS)%BUF(1, T_B, K_B) = 2._EB
-                           ELSE
-                              STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
-                           ENDIF
-                        ELSE
-                           STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
-                        ENDIF
-                     ELSEIF (K_B > 1) THEN
-                        IF (.NOT.M_B%CELL(M_B%CELL_INDEX(I_SEAM_B, J_SEAM_B, K_B - 1))%SOLID) THEN
-                           STATE_SEND(IS)%BUF(1, T_B, K_B) = 2._EB
-                        ELSE
-                           STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
-                        ENDIF
-                     ELSE
-                        STATE_SEND(IS)%BUF(1, T_B, K_B) = -1._EB
-                     ENDIF
-                  ENDIF
+                  IC_B  = M_B%CELL_INDEX(I_SEAM_B, J_SEAM_B, K_B)
+                  IW_FL = M_B%CELL(IC_B)%WALL_INDEX(-3)
+                  IF (IW_FL <= 0) CYCLE
+                  WC_R => M_B%WALL(IW_FL)
+                  IF (WC_R%B1_INDEX <= 0 .OR. WC_R%B2_INDEX <= 0) CYCLE
+                  B1_R   => M_B%BOUNDARY_PROP1(WC_R%B1_INDEX)
+                  AREA_R = B1_R%AREA
+                  IF (AREA_R <= TWENTY_EPSILON_EB) CYCLE
+                  UWW_SCRATCH(NM_B)%DM_FILM_BUF(IW_FL) = UWW_SCRATCH(NM_B)%DM_FILM_BUF(IW_FL) + M_RCV / AREA_R
+                  UWW_SCRATCH(NM_B)%DH_FILM_BUF(IW_FL) = UWW_SCRATCH(NM_B)%DH_FILM_BUF(IW_FL) + H_RCV / AREA_R
+                  UWW_SCRATCH(NM_B)%DM_IN_TOT(IW_FL)   = UWW_SCRATCH(NM_B)%DM_IN_TOT(IW_FL)   + M_RCV / AREA_R
                ENDDO
             ENDDO
-         ENDIF
-         IF (PROCESS(NM_A) == MY_RANK) FLUX_SEND(IS)%BUF = 0._EB
-         IF (PROCESS(NM_A) == MY_RANK .AND. PROCESS(NM_B) == MY_RANK) THEN
-            STATE_RECV(IS)%BUF = STATE_SEND(IS)%BUF
-         ELSE
-            N_EL    = 3 * SEAM_LIST(IS)%NT_B * SEAM_LIST(IS)%NK_B
-            TAG_LOC = TAG_BASE_STATE + MOD(IS - 1, 9000)
-            IF (PROCESS(NM_A) == MY_RANK) THEN
-               N_REQ = N_REQ + 1
-               CALL MPI_IRECV(STATE_RECV(IS)%BUF, N_EL, MPI_DOUBLE_PRECISION, PROCESS(NM_B), TAG_LOC, &
-                              MPI_COMM_WORLD, REQ_ARR(N_REQ), IERR)
-            ENDIF
-            IF (PROCESS(NM_B) == MY_RANK) THEN
-               N_REQ = N_REQ + 1
-               CALL MPI_ISEND(STATE_SEND(IS)%BUF, N_EL, MPI_DOUBLE_PRECISION, PROCESS(NM_A), TAG_LOC, &
-                              MPI_COMM_WORLD, REQ_ARR(N_REQ), IERR)
-            ENDIF
-         ENDIF
-      ENDDO
-      IF (N_REQ > 0) CALL MPI_WAITALL(N_REQ, REQ_ARR(1:N_REQ), MPI_STATUSES_IGNORE, IERR)
-   ENDIF
-
-   ! 2.2 Compute interior and outgoing vertical-seam film fluxes on all local meshes
-   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-      CALL UWW_PASS2_SUBSTEP_MESH(T_NOW,DT_FILM,ISUB_F,N_SUB_FILM,NM,RHO_W,SIGMA_W,GRAV_MAG,G_DOWN_Z, &
-                                  (N_SEAMS > 0),N_SEAMS,SEAM_LIST,STATE_RECV,FLUX_SEND)
-   ENDDO
-
-   ! 2.3 Exchange outgoing vertical-seam mass & enthalpy fluxes (NM_A -> NM_B) and deposit conservatively on NM_B
-   IF (N_SEAMS > 0) THEN
-      N_REQ = 0
-      DO IS=1,N_SEAMS
-         NM_A = SEAM_LIST(IS)%NM
-         NM_B = SEAM_LIST(IS)%NOM
-         IF (PROCESS(NM_A) == MY_RANK .AND. PROCESS(NM_B) == MY_RANK) THEN
-            FLUX_RECV(IS)%BUF = FLUX_SEND(IS)%BUF
-         ELSE
-            N_EL    = 2 * SEAM_LIST(IS)%NT_B * SEAM_LIST(IS)%NK_B
-            TAG_LOC = TAG_BASE_FLUX + MOD(IS - 1, 9000)
-            IF (PROCESS(NM_B) == MY_RANK) THEN
-               N_REQ = N_REQ + 1
-               CALL MPI_IRECV(FLUX_RECV(IS)%BUF, N_EL, MPI_DOUBLE_PRECISION, PROCESS(NM_A), TAG_LOC, &
-                              MPI_COMM_WORLD, REQ_ARR(N_REQ), IERR)
-            ENDIF
-            IF (PROCESS(NM_A) == MY_RANK) THEN
-               N_REQ = N_REQ + 1
-               CALL MPI_ISEND(FLUX_SEND(IS)%BUF, N_EL, MPI_DOUBLE_PRECISION, PROCESS(NM_B), TAG_LOC, &
-                              MPI_COMM_WORLD, REQ_ARR(N_REQ), IERR)
-            ENDIF
-         ENDIF
-      ENDDO
-      IF (N_REQ > 0) CALL MPI_WAITALL(N_REQ, REQ_ARR(1:N_REQ), MPI_STATUSES_IGNORE, IERR)
-
-      DO IS=1,N_SEAMS
-         NM_B  = SEAM_LIST(IS)%NOM
-         IF (PROCESS(NM_B) /= MY_RANK) CYCLE
-         M_B   => MESHES(NM_B)
-         IOR_A = SEAM_LIST(IS)%IOR_SEAM
-         DO K_B=1,M_B%KBAR
-            DO T_B=1,SEAM_LIST(IS)%NT_B
-               M_RCV = FLUX_RECV(IS)%BUF(1, T_B, K_B)
-               IF (M_RCV <= TWENTY_EPSILON_EB) CYCLE
-               H_RCV = FLUX_RECV(IS)%BUF(2, T_B, K_B)
-               IF (IOR_A == 1) THEN
-                  I_SEAM_B = 1 ; J_SEAM_B = T_B
-               ELSEIF (IOR_A == -1) THEN
-                  I_SEAM_B = M_B%IBAR ; J_SEAM_B = T_B
-               ELSEIF (IOR_A == 2) THEN
-                  I_SEAM_B = T_B ; J_SEAM_B = 1
-               ELSE
-                  I_SEAM_B = T_B ; J_SEAM_B = M_B%JBAR
-               ENDIF
-               IC_B  = M_B%CELL_INDEX(I_SEAM_B, J_SEAM_B, K_B)
-               IW_FL = M_B%CELL(IC_B)%WALL_INDEX(-3)
-               IF (IW_FL <= 0) CYCLE
-               WC_R => M_B%WALL(IW_FL)
-               IF (WC_R%B1_INDEX <= 0 .OR. WC_R%B2_INDEX <= 0) CYCLE
-               B1_R   => M_B%BOUNDARY_PROP1(WC_R%B1_INDEX)
-               AREA_R = B1_R%AREA
-               IF (AREA_R <= TWENTY_EPSILON_EB) CYCLE
-               UWW_SCRATCH(NM_B)%DM_FILM_BUF(IW_FL) = UWW_SCRATCH(NM_B)%DM_FILM_BUF(IW_FL) + M_RCV / AREA_R
-               UWW_SCRATCH(NM_B)%DH_FILM_BUF(IW_FL) = UWW_SCRATCH(NM_B)%DH_FILM_BUF(IW_FL) + H_RCV / AREA_R
-               UWW_SCRATCH(NM_B)%DM_IN_TOT(IW_FL)   = UWW_SCRATCH(NM_B)%DM_IN_TOT(IW_FL)   + M_RCV / AREA_R
-            ENDDO
          ENDDO
+      ENDIF
+
+      ! 2.4 Apply combined local + cross-seam film deltas on all local meshes
+      DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+         CALL UWW_PASS2_APPLY_DELTAS(NM,T_BOIL_W)
       ENDDO
-   ENDIF
-
-   ! 2.4 Apply combined local + cross-seam film deltas on all local meshes
-   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
-      CALL UWW_PASS2_APPLY_DELTAS(NM,T_BOIL_W)
-   ENDDO
-ENDDO MPI_FILM_SUBSTEP_LP
-
-! Deallocate temporary MPI seam buffers
-IF (N_SEAMS > 0) THEN
-   DO IS=1,N_SEAMS
-      IF (ALLOCATED(STATE_SEND(IS)%BUF)) DEALLOCATE(STATE_SEND(IS)%BUF)
-      IF (ALLOCATED(STATE_RECV(IS)%BUF)) DEALLOCATE(STATE_RECV(IS)%BUF)
-      IF (ALLOCATED(FLUX_SEND(IS)%BUF))  DEALLOCATE(FLUX_SEND(IS)%BUF)
-      IF (ALLOCATED(FLUX_RECV(IS)%BUF))  DEALLOCATE(FLUX_RECV(IS)%BUF)
-   ENDDO
-   DEALLOCATE(REQ_ARR)
+   ENDDO MPI_FILM_SUBSTEP_LP
 ENDIF
-DEALLOCATE(SEAM_LIST, STATE_SEND, STATE_RECV, FLUX_SEND, FLUX_RECV)
 
 ! Stage 3: Advance sub-grid quench front, carton delamination, char oxidation, fallback substrate, and LWIR temperature
 DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+   M       => MESHES(NM)
+   NCF_TOT = M%N_INTERNAL_CFACE_CELLS
+   IF (.NOT.UWW_SCRATCH(NM)%HAS_ACTIVE_WATER .AND. N_SUB_FILM == 0 .AND. M%NLP == 0 .AND. NCF_TOT == 0) CYCLE
    CALL UWW_PASS3_QUENCH_AND_CHAR(T_NOW,DT_STEP,NM,RHO_W,SIGMA_W,H_V_W,T_BOIL_W,GRAV_MAG,G_DOWN_Z,EPS_W, &
                                   ALPHA_IMP,ALPHA_IMP_H,I_SMIX_O2_CH,I_SMIX_CO2_CH,I_SMIX_AIR_CH, &
                                   I_SMIX_PROD_CH,Y_O2_AIR_CH,NU_O2_C_CH)

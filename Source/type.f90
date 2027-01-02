@@ -441,6 +441,9 @@ TYPE BOUNDARY_PROP2_TYPE
    INTEGER  :: SUPP_STATE=0          !< 0=dry-unignited, 1=prewetted, 2=burning, 3=partial-quench, 4=quenched, 5=regrowth
    INTEGER  :: N_CORNER_EXPOSED=1    !< Number of orthogonal exposed faces sharing this solid corner voxel (1..3)
    INTEGER, DIMENSION(4) :: IW_CORNER_ADJ=0 !< Adjacent orthogonal WALL indices (-A,+A,-B,+B) on this solid corner voxel
+   REAL(EB) :: W_FLUE_CACHED=-1._EB       !< Cached opposing-wall/mirror vertical flue width <= 0.35 m (<0 if unconfined)
+   INTEGER  :: N_FLUE_STEPS_CACHED=1      !< Cached in-mesh normal gas-cell count across confined vertical flue
+   LOGICAL  :: FLUE_CROSSED_SEAM=.FALSE.  !< True when cached vertical flue width crosses an interpolated mesh seam
 
 END TYPE BOUNDARY_PROP2_TYPE
 

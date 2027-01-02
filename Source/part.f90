@@ -9332,17 +9332,17 @@ END SUBROUTINE APPLY_LAGRANGIAN_EDGE_AND_TRICKLE
 
 SUBROUTINE APPLY_SPRAY_AERODYNAMICS(T,DT,NM)
 
-USE GEOMETRY_FUNCTIONS, ONLY: CHECK_CROSS_MESH_FLUE_WALL
+USE STORAGE_SGS_ROUTINES, ONLY: ENSURE_STORAGE_TOPOLOGY
 REAL(EB), INTENT(IN) :: T,DT
 INTEGER,  INTENT(IN) :: NM
 
 INTEGER :: IP,IIG,JJG,KKG,IC,CID,NCELLS_MESH,N_ACTIVE,IA,IP_CUR,N_C,K1,K2,K2_MAX,IP_A,IP_B,&
-           SEED_C,J_SHUF,IP_SWAP
+           SEED_C,J_SHUF,IP_SWAP,S_SOA,IP_1,IP_2
 REAL(EB) :: FX,FY,FZ,U_BAR,V_BAR,W_BAR,U_REL,RHO_G,RHO_W,TMP_D,SIGMA_W,MU_W,R_OLD,D_P,OH_P,OH_16,&
             WE_G,WE_CRIT,DWE,T_STAR,TAU_BRK,D_STABLE,R_STABLE,ALPHA_BRK,R_NEW,M_PARCEL_OLD,&
             PAIR_SCALE,R1,R2,U12,CELL_VOL,NU_12,WE_COLL,GAM,F_GAM,E_COAL,F_MERGE,F_MERGE_MAX,&
             PWT1_OLD,PWT2_OLD,M1_OLD,M2_OLD,DM,R1_NEW,M1_NEW
-LOGICAL :: MODIFIED_ANY,ALL_PAIRS
+LOGICAL :: MODIFIED_ANY,ALL_PAIRS,CAN_SYNC_SOA,SOA_NEED_DIRTY
 TYPE(MESH_TYPE), POINTER :: M_LOC
 TYPE(LAGRANGIAN_PARTICLE_TYPE), POINTER :: LP,LP1,LP2
 TYPE(LAGRANGIAN_PARTICLE_CLASS_TYPE), POINTER :: LPC
@@ -9350,145 +9350,126 @@ TYPE(BOUNDARY_COORD_TYPE), POINTER :: BC
 TYPE(BOUNDARY_PROP1_TYPE), POINTER :: LP_B1,B1_1,B1_2
 
 IF (NLP <= 0 .OR. DT <= 0._EB .OR. I_WATER <= 0) RETURN
-M_LOC => MESHES(NM)
-MODIFIED_ANY = .FALSE.
+M_LOC          => MESHES(NM)
+MODIFIED_ANY   = .FALSE.
+CAN_SYNC_SOA   = .FALSE.
+SOA_NEED_DIRTY = .FALSE.
+IF (M_LOC%PART_SOA%INITIALIZED .AND. .NOT.M_LOC%PART_SOA%DIRTY) THEN
+   IF (ALLOCATED(M_LOC%PART_SOA%SOA_POS)) CAN_SYNC_SOA = .TRUE.
+ENDIF
 
 ! 0. Sub-Grid Wet-Flue Exfoliation Spray-Interception Pinch (active whenever WATER_SUPPRESSION .AND. I_WATER > 0)
 FLUE_PINCH_BLK: BLOCK
    INTEGER, PARAMETER :: IOR_H_LIST(4) = (/-1, 1, -2, 2/)
-   INTEGER :: IOR_IDX,IOR_H,IW_F,IW_OPP,I_STEP,J_STEP,I_SCAN,J_SCAN,IC_S
-   REAL(EB) :: W_FLUE,W_GAP,W_GAP_EXT,X_SEAM_P,Y_SEAM_P,F_PINCH,M_DROP_ONE,DM_PINCH,MPUA_PINCH,RVC_PINCH
-   LOGICAL :: HAS_OPP_FLUE
+   INTEGER :: IOR_IDX,IOR_H,IW_F,IW_SCAN,NW_SCAN
+   REAL(EB) :: W_FLUE,F_PINCH,M_DROP_ONE,DM_PINCH,MPUA_PINCH,RVC_PINCH
+   LOGICAL :: HAS_EULERIAN_SURF,HAS_WET_PINCH_WALL
    TYPE(WALL_TYPE), POINTER :: WC_F
    TYPE(SURFACE_TYPE), POINTER :: SF_F
    TYPE(BOUNDARY_PROP1_TYPE), POINTER :: B1_F
    TYPE(BOUNDARY_PROP2_TYPE), POINTER :: B2_F
 
-   PINCH_LOOP: DO IP = 1, NLP
-      LP  => LAGRANGIAN_PARTICLE(IP)
-      LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
-      IF (.NOT.LPC%LIQUID_DROPLET .OR. LPC%Z_INDEX /= I_WATER) CYCLE PINCH_LOOP
-      IF (LP%WALL_INDEX /= 0 .OR. LP%CFACE_INDEX /= 0 .OR. LP%SPLAT .OR. LP%PATH_PARTICLE) CYCLE PINCH_LOOP
-      IF (LP%W >= -0.10_EB .OR. LP%PWT <= TWENTY_EPSILON_EB .OR. LP%RADIUS <= LPC%KILL_RADIUS) CYCLE PINCH_LOOP
-      BC => BOUNDARY_COORD(LP%BC_INDEX)
-      IF (BC%IOR /= 0) CYCLE PINCH_LOOP
-      IIG = BC%IIG ; JJG = BC%JJG ; KKG = BC%KKG
-      IF (IIG < 1 .OR. IIG > IBAR .OR. JJG < 1 .OR. JJG > JBAR .OR. KKG < 1 .OR. KKG > KBAR) CYCLE PINCH_LOOP
-      IC = CELL_INDEX(IIG, JJG, KKG)
-      IF (IC <= 0) CYCLE PINCH_LOOP
-      IF (CELL(IC)%SOLID .OR. CELL(IC)%EXTERIOR) CYCLE PINCH_LOOP
-
-      DO IOR_IDX = 1, 4
-         IOR_H = IOR_H_LIST(IOR_IDX)
-         IW_F  = CELL(IC)%WALL_INDEX(IOR_H)
-         IF (IW_F <= 0) CYCLE
-         WC_F => WALL(IW_F)
+   HAS_EULERIAN_SURF  = ANY(SURFACE(0:N_SURF)%WATER_SUPPRESSION_ACTIVE .AND. &
+                            SURFACE(0:N_SURF)%WALL_WATER_MODEL == WALL_WATER_EULERIAN)
+   HAS_WET_PINCH_WALL = .FALSE.
+   IF (HAS_EULERIAN_SURF) THEN
+      NW_SCAN = N_EXTERNAL_WALL_CELLS + N_INTERNAL_WALL_CELLS
+      DO IW_SCAN = 1, NW_SCAN
+         WC_F => WALL(IW_SCAN)
          IF (WC_F%BOUNDARY_TYPE /= SOLID_BOUNDARY) CYCLE
          IF (WC_F%B1_INDEX <= 0 .OR. WC_F%B2_INDEX <= 0) CYCLE
          SF_F => SURFACE(WC_F%SURF_INDEX)
          IF (.NOT.SF_F%WATER_SUPPRESSION_ACTIVE .OR. SF_F%WALL_WATER_MODEL /= WALL_WATER_EULERIAN) CYCLE
-         B2_F => BOUNDARY_PROP2(WC_F%B2_INDEX)
-         IF (B2_F%CARTON_WET_DAMAGE <= 0.05_EB) CYCLE
-
-         HAS_OPP_FLUE = .FALSE.
-         W_GAP        = 0._EB
-         IF (ABS(IOR_H) == 1) THEN
-            W_FLUE = DX(IIG)
-            IF (W_FLUE > 0.25_EB) CYCLE
-            I_STEP = -SIGN(1, IOR_H)
-            I_SCAN = IIG
-            DO WHILE (I_SCAN >= 1 .AND. I_SCAN <= IBAR)
-               IC_S = CELL_INDEX(I_SCAN, JJG, KKG)
-               IF (IC_S > 0) THEN
-                  IF (CELL(IC_S)%SOLID .OR. CELL(IC_S)%EXTERIOR) EXIT
-               ENDIF
-               W_GAP = W_GAP + DX(I_SCAN)
-               IF (W_GAP > 0.2501_EB) EXIT
-               IF (IC_S > 0) THEN
-                  IW_OPP = CELL(IC_S)%WALL_INDEX(-IOR_H)
-                  IF (IW_OPP > 0) THEN
-                     IF (WALL(IW_OPP)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
-                        W_FLUE = W_GAP ; HAS_OPP_FLUE = .TRUE. ; EXIT
-                     ELSEIF (WALL(IW_OPP)%BOUNDARY_TYPE == MIRROR_BOUNDARY .AND. &
-                             2._EB*W_GAP <= 0.2501_EB) THEN
-                        W_FLUE = 2._EB*W_GAP ; HAS_OPP_FLUE = .TRUE. ; EXIT
-                     ELSEIF (WALL(IW_OPP)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) THEN
-                        X_SEAM_P = MERGE(X(I_SCAN), X(I_SCAN-1), I_STEP > 0)
-                        CALL CHECK_CROSS_MESH_FLUE_WALL(NM, X_SEAM_P, YC(JJG), ZC(KKG), 1, I_STEP, &
-                                                        W_GAP, 0.2501_EB, HAS_OPP_FLUE, W_GAP_EXT)
-                        IF (HAS_OPP_FLUE) W_FLUE = W_GAP_EXT
-                        EXIT
-                     ENDIF
-                  ENDIF
-               ENDIF
-               I_SCAN = I_SCAN + I_STEP
-            ENDDO
-         ELSE
-            W_FLUE = DY(JJG)
-            IF (W_FLUE > 0.25_EB) CYCLE
-            J_STEP = -SIGN(1, IOR_H)
-            J_SCAN = JJG
-            DO WHILE (J_SCAN >= 1 .AND. J_SCAN <= JBAR)
-               IC_S = CELL_INDEX(IIG, J_SCAN, KKG)
-               IF (IC_S > 0) THEN
-                  IF (CELL(IC_S)%SOLID .OR. CELL(IC_S)%EXTERIOR) EXIT
-               ENDIF
-               W_GAP = W_GAP + DY(J_SCAN)
-               IF (W_GAP > 0.2501_EB) EXIT
-               IF (IC_S > 0) THEN
-                  IW_OPP = CELL(IC_S)%WALL_INDEX(-IOR_H)
-                  IF (IW_OPP > 0) THEN
-                     IF (WALL(IW_OPP)%BOUNDARY_TYPE == SOLID_BOUNDARY) THEN
-                        W_FLUE = W_GAP ; HAS_OPP_FLUE = .TRUE. ; EXIT
-                     ELSEIF (WALL(IW_OPP)%BOUNDARY_TYPE == MIRROR_BOUNDARY .AND. &
-                             2._EB*W_GAP <= 0.2501_EB) THEN
-                        W_FLUE = 2._EB*W_GAP ; HAS_OPP_FLUE = .TRUE. ; EXIT
-                     ELSEIF (WALL(IW_OPP)%BOUNDARY_TYPE == INTERPOLATED_BOUNDARY) THEN
-                        Y_SEAM_P = MERGE(Y(J_SCAN), Y(J_SCAN-1), J_STEP > 0)
-                        CALL CHECK_CROSS_MESH_FLUE_WALL(NM, XC(IIG), Y_SEAM_P, ZC(KKG), 2, J_STEP, &
-                                                        W_GAP, 0.2501_EB, HAS_OPP_FLUE, W_GAP_EXT)
-                        IF (HAS_OPP_FLUE) W_FLUE = W_GAP_EXT
-                        EXIT
-                     ENDIF
-                  ENDIF
-               ENDIF
-               J_SCAN = J_SCAN + J_STEP
-            ENDDO
+         IF (BOUNDARY_PROP2(WC_F%B2_INDEX)%CARTON_WET_DAMAGE > 0.05_EB) THEN
+            HAS_WET_PINCH_WALL = .TRUE.
+            EXIT
          ENDIF
-         IF (.NOT.HAS_OPP_FLUE) CYCLE
-
-         F_PINCH = MIN(0.55_EB, (0.042_EB * B2_F%CARTON_WET_DAMAGE / MAX(0.05_EB, W_FLUE)) * &
-                   MIN(1._EB, ABS(LP%W) * DT / MAX(0.02_EB, DZ(KKG))))
-         IF (F_PINCH <= TWENTY_EPSILON_EB) CYCLE
-
-         M_DROP_ONE = FOTHPI * LPC%DENSITY * LP%RADIUS**3
-         DM_PINCH   = F_PINCH * LP%PWT * M_DROP_ONE
-         IF (DM_PINCH <= TINY_EB) CYCLE
-         B1_F       => BOUNDARY_PROP1(WC_F%B1_INDEX)
-         MPUA_PINCH = DM_PINCH / MAX(TWENTY_EPSILON_EB, B1_F%AREA)
-         IF (LP%B1_INDEX > 0) THEN
-            LP_B1 => BOUNDARY_PROP1(LP%B1_INDEX)
-            TMP_D = MIN(373.15_EB, MAX(273.15_EB, LP_B1%TMP_F))
-         ELSE
-            TMP_D = TMPA
-         ENDIF
-         B2_F%M_DEP_STEP = B2_F%M_DEP_STEP + MPUA_PINCH
-         B2_F%H_DEP_STEP = B2_F%H_DEP_STEP + MPUA_PINCH * TMP_D
-         IF (ACCUMULATE_WATER .AND. LPC%ADHERE_TO_SOLID .AND. LPC%ARRAY_INDEX > 0) THEN
-            B2_F%A_LP_MPUA(LPC%ARRAY_INDEX) = B2_F%A_LP_MPUA(LPC%ARRAY_INDEX) + MPUA_PINCH
-         ENDIF
-         IF (LPC%ARRAY_INDEX > 0 .AND. ALLOCATED(M_LOC%AVG_DROP_DEN)) THEN
-            CALL GET_RVC(NM, IIG, JJG, KKG, RVC_PINCH)
-            M_LOC%AVG_DROP_DEN(IIG,JJG,KKG,LPC%ARRAY_INDEX) = &
-               M_LOC%AVG_DROP_DEN(IIG,JJG,KKG,LPC%ARRAY_INDEX) - &
-               (1._EB - LPC%RUNNING_AVERAGE_FACTOR) * DM_PINCH * RVC_PINCH
-         ENDIF
-         LP%MASS      = M_DROP_ONE
-         LP%PWT       = LP%PWT * (1._EB - F_PINCH)
-         MODIFIED_ANY = .TRUE.
-         IF (LP%PWT <= TWENTY_EPSILON_EB) EXIT
       ENDDO
-   ENDDO PINCH_LOOP
+   ENDIF
+
+   IF (HAS_WET_PINCH_WALL) THEN
+      CALL ENSURE_STORAGE_TOPOLOGY(NM)
+
+      PINCH_LOOP: DO IP = 1, NLP
+         LP  => LAGRANGIAN_PARTICLE(IP)
+         LPC => LAGRANGIAN_PARTICLE_CLASS(LP%CLASS_INDEX)
+         IF (.NOT.LPC%LIQUID_DROPLET .OR. LPC%Z_INDEX /= I_WATER) CYCLE PINCH_LOOP
+         IF (LP%WALL_INDEX /= 0 .OR. LP%CFACE_INDEX /= 0 .OR. LP%SPLAT .OR. LP%PATH_PARTICLE) CYCLE PINCH_LOOP
+         IF (LP%W >= -0.10_EB .OR. LP%PWT <= TWENTY_EPSILON_EB .OR. LP%RADIUS <= LPC%KILL_RADIUS) CYCLE PINCH_LOOP
+         BC => BOUNDARY_COORD(LP%BC_INDEX)
+         IF (BC%IOR /= 0) CYCLE PINCH_LOOP
+         IIG = BC%IIG ; JJG = BC%JJG ; KKG = BC%KKG
+         IF (IIG < 1 .OR. IIG > IBAR .OR. JJG < 1 .OR. JJG > JBAR .OR. KKG < 1 .OR. KKG > KBAR) CYCLE PINCH_LOOP
+         IC = CELL_INDEX(IIG, JJG, KKG)
+         IF (IC <= 0) CYCLE PINCH_LOOP
+         IF (CELL(IC)%SOLID .OR. CELL(IC)%EXTERIOR) CYCLE PINCH_LOOP
+
+         DO IOR_IDX = 1, 4
+            IOR_H = IOR_H_LIST(IOR_IDX)
+            IW_F  = CELL(IC)%WALL_INDEX(IOR_H)
+            IF (IW_F <= 0) CYCLE
+            WC_F => WALL(IW_F)
+            IF (WC_F%BOUNDARY_TYPE /= SOLID_BOUNDARY) CYCLE
+            IF (WC_F%B1_INDEX <= 0 .OR. WC_F%B2_INDEX <= 0) CYCLE
+            SF_F => SURFACE(WC_F%SURF_INDEX)
+            IF (.NOT.SF_F%WATER_SUPPRESSION_ACTIVE .OR. SF_F%WALL_WATER_MODEL /= WALL_WATER_EULERIAN) CYCLE
+            B2_F => BOUNDARY_PROP2(WC_F%B2_INDEX)
+            IF (B2_F%CARTON_WET_DAMAGE <= 0.05_EB) CYCLE
+
+            W_FLUE = B2_F%W_FLUE_CACHED
+            IF (W_FLUE <= 0._EB .OR. W_FLUE > 0.2501_EB) CYCLE
+
+            F_PINCH = MIN(0.55_EB, (0.042_EB * B2_F%CARTON_WET_DAMAGE / MAX(0.05_EB, W_FLUE)) * &
+                      MIN(1._EB, ABS(LP%W) * DT / MAX(0.02_EB, DZ(KKG))))
+            IF (F_PINCH <= TWENTY_EPSILON_EB) CYCLE
+
+            M_DROP_ONE = FOTHPI * LPC%DENSITY * LP%RADIUS**3
+            DM_PINCH   = F_PINCH * LP%PWT * M_DROP_ONE
+            IF (DM_PINCH <= TINY_EB) CYCLE
+            B1_F       => BOUNDARY_PROP1(WC_F%B1_INDEX)
+            MPUA_PINCH = DM_PINCH / MAX(TWENTY_EPSILON_EB, B1_F%AREA)
+            IF (LP%B1_INDEX > 0) THEN
+               LP_B1 => BOUNDARY_PROP1(LP%B1_INDEX)
+               TMP_D = MIN(373.15_EB, MAX(273.15_EB, LP_B1%TMP_F))
+            ELSE
+               TMP_D = TMPA
+            ENDIF
+            B2_F%M_DEP_STEP = B2_F%M_DEP_STEP + MPUA_PINCH
+            B2_F%H_DEP_STEP = B2_F%H_DEP_STEP + MPUA_PINCH * TMP_D
+            IF (ACCUMULATE_WATER .AND. LPC%ADHERE_TO_SOLID .AND. LPC%ARRAY_INDEX > 0) THEN
+               B2_F%A_LP_MPUA(LPC%ARRAY_INDEX) = B2_F%A_LP_MPUA(LPC%ARRAY_INDEX) + MPUA_PINCH
+            ENDIF
+            IF (LPC%ARRAY_INDEX > 0 .AND. ALLOCATED(M_LOC%AVG_DROP_DEN)) THEN
+               CALL GET_RVC(NM, IIG, JJG, KKG, RVC_PINCH)
+               M_LOC%AVG_DROP_DEN(IIG,JJG,KKG,LPC%ARRAY_INDEX) = &
+                  M_LOC%AVG_DROP_DEN(IIG,JJG,KKG,LPC%ARRAY_INDEX) - &
+                  (1._EB - LPC%RUNNING_AVERAGE_FACTOR) * DM_PINCH * RVC_PINCH
+            ENDIF
+            LP%MASS      = M_DROP_ONE
+            LP%PWT       = LP%PWT * (1._EB - F_PINCH)
+            MODIFIED_ANY = .TRUE.
+            IF (CAN_SYNC_SOA) THEN
+               IF (IP <= M_LOC%PART_SOA%SOA_POS_CAP) THEN
+                  S_SOA = M_LOC%PART_SOA%SOA_POS(IP)
+                  IF (S_SOA >= 1 .AND. S_SOA <= M_LOC%PART_SOA%N) THEN
+                     M_LOC%PART_SOA%R(S_SOA)    = LP%RADIUS
+                     M_LOC%PART_SOA%MASS(S_SOA) = LP%MASS
+                     M_LOC%PART_SOA%PWT(S_SOA)  = LP%PWT
+                     M_LOC%PART_SOA%U(S_SOA)    = LP%U
+                     M_LOC%PART_SOA%V(S_SOA)    = LP%V
+                     M_LOC%PART_SOA%W(S_SOA)    = LP%W
+                     IF (LP%B1_INDEX > 0) M_LOC%PART_SOA%TMP(S_SOA) = BOUNDARY_PROP1(LP%B1_INDEX)%TMP_F
+                  ELSE
+                     SOA_NEED_DIRTY = .TRUE.
+                  ENDIF
+               ELSE
+                  SOA_NEED_DIRTY = .TRUE.
+               ENDIF
+            ENDIF
+            IF (LP%PWT <= TWENTY_EPSILON_EB) EXIT
+         ENDDO
+      ENDDO PINCH_LOOP
+   ENDIF
 END BLOCK FLUE_PINCH_BLK
 
 ! 1. O'Rourke (1981) / Brazier-Smith Cell-Local Droplet Collision Coalescence (outside OpenMP -> 100% race-free)
@@ -9586,9 +9567,11 @@ IF (WATER_SUPPRESSION .AND. SPRAY_COALESCENCE .AND. NLP >= 2) THEN
             IF (LAGRANGIAN_PARTICLE(IP_B)%PWT <= 1.E-9_EB) CYCLE
             IF (LAGRANGIAN_PARTICLE(IP_A)%CLASS_INDEX /= LAGRANGIAN_PARTICLE(IP_B)%CLASS_INDEX) CYCLE
             IF (LAGRANGIAN_PARTICLE(IP_A)%RADIUS >= LAGRANGIAN_PARTICLE(IP_B)%RADIUS) THEN
+               IP_1 = IP_A ; IP_2 = IP_B
                LP1 => LAGRANGIAN_PARTICLE(IP_A)
                LP2 => LAGRANGIAN_PARTICLE(IP_B)
             ELSE
+               IP_1 = IP_B ; IP_2 = IP_A
                LP1 => LAGRANGIAN_PARTICLE(IP_B)
                LP2 => LAGRANGIAN_PARTICLE(IP_A)
             ENDIF
@@ -9641,6 +9624,40 @@ IF (WATER_SUPPRESSION .AND. SPRAY_COALESCENCE .AND. NLP >= 2) THEN
                   B1_1%TMP_F = (M1_OLD * B1_1%TMP_F + DM * B1_2%TMP_F) / M1_NEW
                   B1_1%TMP_B = B1_1%TMP_F
                   MODIFIED_ANY = .TRUE.
+                  IF (CAN_SYNC_SOA) THEN
+                     IF (IP_1 <= M_LOC%PART_SOA%SOA_POS_CAP) THEN
+                        S_SOA = M_LOC%PART_SOA%SOA_POS(IP_1)
+                        IF (S_SOA >= 1 .AND. S_SOA <= M_LOC%PART_SOA%N) THEN
+                           M_LOC%PART_SOA%R(S_SOA)    = LP1%RADIUS
+                           M_LOC%PART_SOA%MASS(S_SOA) = LP1%MASS
+                           M_LOC%PART_SOA%PWT(S_SOA)  = LP1%PWT
+                           M_LOC%PART_SOA%U(S_SOA)    = LP1%U
+                           M_LOC%PART_SOA%V(S_SOA)    = LP1%V
+                           M_LOC%PART_SOA%W(S_SOA)    = LP1%W
+                           IF (LP1%B1_INDEX > 0) M_LOC%PART_SOA%TMP(S_SOA) = B1_1%TMP_F
+                        ELSE
+                           SOA_NEED_DIRTY = .TRUE.
+                        ENDIF
+                     ELSE
+                        SOA_NEED_DIRTY = .TRUE.
+                     ENDIF
+                     IF (IP_2 <= M_LOC%PART_SOA%SOA_POS_CAP) THEN
+                        S_SOA = M_LOC%PART_SOA%SOA_POS(IP_2)
+                        IF (S_SOA >= 1 .AND. S_SOA <= M_LOC%PART_SOA%N) THEN
+                           M_LOC%PART_SOA%R(S_SOA)    = LP2%RADIUS
+                           M_LOC%PART_SOA%MASS(S_SOA) = LP2%MASS
+                           M_LOC%PART_SOA%PWT(S_SOA)  = LP2%PWT
+                           M_LOC%PART_SOA%U(S_SOA)    = LP2%U
+                           M_LOC%PART_SOA%V(S_SOA)    = LP2%V
+                           M_LOC%PART_SOA%W(S_SOA)    = LP2%W
+                           IF (LP2%B1_INDEX > 0) M_LOC%PART_SOA%TMP(S_SOA) = B1_2%TMP_F
+                        ELSE
+                           SOA_NEED_DIRTY = .TRUE.
+                        ENDIF
+                     ELSE
+                        SOA_NEED_DIRTY = .TRUE.
+                     ENDIF
+                  ENDIF
                   IF (LAGRANGIAN_PARTICLE(IP_A)%PWT <= 1.E-9_EB) EXIT
                ENDIF
             ENDIF
@@ -9720,6 +9737,24 @@ IF (WATER_SUPPRESSION .AND. SPRAY_SECONDARY_BREAKUP) THEN
                LP_B1%AREA   = 4._EB * PI * R_NEW**2
                LP%PWT       = M_PARCEL_OLD / MAX(TINY_EB, LP%MASS)
                MODIFIED_ANY = .TRUE.
+               IF (CAN_SYNC_SOA) THEN
+                  IF (IP <= M_LOC%PART_SOA%SOA_POS_CAP) THEN
+                     S_SOA = M_LOC%PART_SOA%SOA_POS(IP)
+                     IF (S_SOA >= 1 .AND. S_SOA <= M_LOC%PART_SOA%N) THEN
+                        M_LOC%PART_SOA%R(S_SOA)    = LP%RADIUS
+                        M_LOC%PART_SOA%MASS(S_SOA) = LP%MASS
+                        M_LOC%PART_SOA%PWT(S_SOA)  = LP%PWT
+                        M_LOC%PART_SOA%U(S_SOA)    = LP%U
+                        M_LOC%PART_SOA%V(S_SOA)    = LP%V
+                        M_LOC%PART_SOA%W(S_SOA)    = LP%W
+                        IF (LP%B1_INDEX > 0) M_LOC%PART_SOA%TMP(S_SOA) = LP_B1%TMP_F
+                     ELSE
+                        SOA_NEED_DIRTY = .TRUE.
+                     ENDIF
+                  ELSE
+                     SOA_NEED_DIRTY = .TRUE.
+                  ENDIF
+               ENDIF
             ENDIF
          ENDIF
       ELSE
@@ -9728,7 +9763,9 @@ IF (WATER_SUPPRESSION .AND. SPRAY_SECONDARY_BREAKUP) THEN
    ENDDO BREAKUP_LOOP
 ENDIF
 
-IF (MODIFIED_ANY .AND. M_LOC%PART_SOA%INITIALIZED) M_LOC%PART_SOA%DIRTY = .TRUE.
+IF (MODIFIED_ANY .AND. M_LOC%PART_SOA%INITIALIZED .AND. (.NOT.CAN_SYNC_SOA .OR. SOA_NEED_DIRTY)) THEN
+   M_LOC%PART_SOA%DIRTY = .TRUE.
+ENDIF
 
 END SUBROUTINE APPLY_SPRAY_AERODYNAMICS
 
