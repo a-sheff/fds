@@ -310,9 +310,10 @@ REAL(EB), INTENT(IN)  :: T_NOW,DT_STEP,RHO_W,T_BOIL_W,SIGMA_W,GRAV_MAG,G_DOWN_Z
 INTEGER,  INTENT(IN)  :: NM
 LOGICAL,  INTENT(OUT) :: HAS_ACTIVE_WATER
 INTEGER,  INTENT(OUT) :: N_SUB_NEEDED
-INTEGER :: IW,NW_TOT,IDIR,DI_H(4),DJ_H(4),IOR_S(4),I_N,J_N,IC_S,IW_S,IC_DN,IW_DN,II_C,JJ_C,KK_C
+INTEGER :: IW,NW_TOT,IDIR,DI_H(4),DJ_H(4),IOR_S(4),I_N,J_N,IC_S,IW_S,IC_DN,IW_DN,II_C,JJ_C,KK_C,NS_P1
 REAL(EB) :: M_OLD,T_OLD,M_ADD,H_ADD,PORE_SPACE,M_WICK,T_MFB_CELL,F_PORE_ACC,&
-            MU_BASE_LOC,KS_LOC,H_RET_LOC,T_MFB_LOC,H_FILM_LOC,H_MOB_LOC,MU_W_EFF,V_LOC,DS_CELL
+            MU_BASE_LOC,KS_LOC,H_RET_LOC,T_MFB_LOC,H_FILM_LOC,H_MOB_LOC,MU_W_EFF,V_LOC,DS_CELL,MDOT_DRY_P1
+LOGICAL :: IS_HRRPUA_MANAGED_P1
 REAL(EB), POINTER, CONTIGUOUS, DIMENSION(:) :: M_ADD_SAVE,DM_PORE_BUF,&
                                                MU_BASE_CACHE,KS_CACHE,H_RET_CACHE,T_MFB_CACHE
 TYPE(MESH_TYPE), POINTER :: M
@@ -420,9 +421,10 @@ DO IW=1,NW_TOT
           B2%M_PORE_WATER > TWENTY_EPSILON_EB .OR. B2%M_POOL_WATER > TWENTY_EPSILON_EB .OR. &
           B2%M_DRIP_ACCUM > TWENTY_EPSILON_EB .OR. B2%CHAR_MPUA_AVAIL > 1.E-5_EB .OR. &
           B2%CARTON_WET_DAMAGE > TWENTY_EPSILON_EB .OR. B2%CARTON_BREACH > TWENTY_EPSILON_EB .OR. &
-          B2%SUPP_STATE > 0 .OR. B2%QUENCH_FRACTION > TWENTY_EPSILON_EB .OR. &
-          B2%WET_FRACTION > TWENTY_EPSILON_EB .OR. B2%MDOT_W_IMP > TWENTY_EPSILON_EB .OR. &
-          B2%MDOT_W_DIRECT > TWENTY_EPSILON_EB) THEN
+          B2%E_BRT_ACCUM > TWENTY_EPSILON_EB .OR. &
+          B2%SUPP_STATE == SUPP_STATE_PREWETTED .OR. B2%SUPP_STATE >= SUPP_STATE_PARTIAL_QUENCH .OR. &
+          B2%QUENCH_FRACTION > TWENTY_EPSILON_EB .OR. B2%WET_FRACTION > TWENTY_EPSILON_EB .OR. &
+          B2%MDOT_W_IMP > TWENTY_EPSILON_EB .OR. B2%MDOT_W_DIRECT > TWENTY_EPSILON_EB) THEN
          HAS_ACTIVE_WATER = .TRUE.
       ELSEIF (SF%MATERIAL_CLASS <= MATL_CLASS_INERT_SOLID) THEN
          IF ((T_NOW >= B1%T_IGN .AND. (SF%CHAR_OXIDATION_COUPLING .OR. &
@@ -438,6 +440,23 @@ DO IW=1,NW_TOT
    IF (B2%WET_FRACTION <= TWENTY_EPSILON_EB .AND. B2%QUENCH_FRACTION <= TWENTY_EPSILON_EB) THEN
       B1%EMISSIVITY = SF%EMISSIVITY
       B2%TMP_IR_EFF = B1%TMP_F
+      IF (M_ADD <= TWENTY_EPSILON_EB .AND. B2%M_WATER_FILM + B2%M_PORE_WATER + B2%M_POOL_WATER <= 1.E-4_EB .AND. &
+          B2%MDOT_W_IMP <= 1.E-4_EB .AND. B2%SUPP_STATE <= SUPP_STATE_BURNING) THEN
+         IS_HRRPUA_MANAGED_P1 = (SF%ALLOW_SURFACE_PARTICLES .AND. &
+                                 (SF%HRRPUA > TWENTY_EPSILON_EB .OR. SF%MLRPUA > TWENTY_EPSILON_EB) .AND. &
+                                 SF%N_QDOTPP_REF == 0 .AND. &
+                                 (SF%HRRPUA_SUPP_MODEL /= HRRPUA_SUPP_LEGACY .OR. SF%E_COEFFICIENT > 0._EB))
+         IF (.NOT.IS_HRRPUA_MANAGED_P1) THEN
+            MDOT_DRY_P1 = 0._EB
+            IF (ALLOCATED(B1%M_DOT_G_PP_ACTUAL)) THEN
+               DO NS_P1=1,N_TRACKED_SPECIES
+                  IF (NS_P1 == I_WATER) CYCLE
+                  MDOT_DRY_P1 = MDOT_DRY_P1 + MAX(0._EB, B1%M_DOT_G_PP_ACTUAL(NS_P1))
+               ENDDO
+            ENDIF
+            B2%SUPP_STATE = MERGE(SUPP_STATE_BURNING, SUPP_STATE_DRY_UNIGNITED, MDOT_DRY_P1 > 1.E-5_EB)
+         ENDIF
+      ENDIF
    ENDIF
 
    IF (SF%MATERIAL_CLASS >= MATL_CLASS_LIQ_HYDROCARBON) THEN
@@ -1275,8 +1294,8 @@ DO IW=1,NW_TOT + NCF_TOT
          REAL(EB) :: MDOT_FUEL_CH,M_PORE_MAX_CH,S_PORE_CH,Y_O2_GAS,T_CHAR,H_MASS_CH,PHI_PORE_O2,K_KIN_CH,&
                      MDOT_CHAR_OX,Q_CHAR_BED,Q_FL_DRY,F_CAV_CH,Q_CHAR_COOL,F_DRYOUT_CH,DH_EVAP_CH,&
                      M_DRYOUT_P,Q_DRYOUT_USED,Q_CHAR_SOLID,ZZ_CH(N_TRACKED_SPECIES),RVC_CH,DM_O2_CH,DM_CO2_CH,&
-                     RHO_Z_REM_CH,DTMP_GCH,HS_O2_CH,HS_CO2_CH,MDP_LOC,DM_H2O_ADD,D_SRC_ADD,MDOT_ADD,QDOT_ADD
-         INTEGER  :: ITMP_GCH,IIG_Q,JJG_Q,KKG_Q
+                     F_O2_CAP_CH,DTMP_GCH,HS_O2_CH,HS_CO2_CH,DM_H2O_ADD,D_SRC_ADD,MDOT_ADD,QDOT_ADD
+         INTEGER  :: ITMP_GCH,IIG_Q,JJG_Q,KKG_Q,IC_CH,IOR_CH,IW_CH,N_SOLID_CH
          LOGICAL  :: DO_CHAR_OX
          MDOT_FUEL_CH = 0._EB
          MDOT_CHAR_OX = 0._EB
@@ -1331,20 +1350,24 @@ DO IW=1,NW_TOT + NCF_TOT
                IF (BC%IIG>=1 .AND. BC%IIG<=M%IBAR .AND. BC%JJG>=1 .AND. BC%JJG<=M%JBAR .AND. &
                    BC%KKG>=1 .AND. BC%KKG<=M%KBAR) THEN
                   IF (.NOT.M%CELL(M%CELL_INDEX(BC%IIG,BC%JJG,BC%KKG))%SOLID) THEN
-                     RVC_CH = M%RDX(BC%IIG)*M%RRN(BC%IIG)*M%RDY(BC%JJG)*M%RDZ(BC%KKG)
+                     IC_CH      = M%CELL_INDEX(BC%IIG,BC%JJG,BC%KKG)
+                     N_SOLID_CH = 0
+                     DO IOR_CH=-3,3
+                        IF (IOR_CH == 0) CYCLE
+                        IW_CH = M%CELL(IC_CH)%WALL_INDEX(IOR_CH)
+                        IF (IW_CH > 0) THEN
+                           IF (M%WALL(IW_CH)%BOUNDARY_TYPE == SOLID_BOUNDARY) N_SOLID_CH = N_SOLID_CH + 1
+                        ENDIF
+                     ENDDO
+                     F_O2_CAP_CH = MIN(0.15_EB, 0.60_EB / REAL(MAX(1, N_SOLID_CH), EB))
+                     RVC_CH      = M%RDX(BC%IIG)*M%RRN(BC%IIG)*M%RDY(BC%JJG)*M%RDZ(BC%KKG)
                      IF (I_SMIX_O2_CH > 0 .AND. I_SMIX_CO2_CH > 0) THEN
-                        !$OMP ATOMIC READ
-                        MDP_LOC = M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH)
-                        RHO_Z_REM_CH = MAX(0._EB, B1%RHO_G * MAX(0._EB, M%ZZ(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH)) + &
-                                       MIN(0._EB, MDP_LOC * DT_STEP))
-                        MDOT_CHAR_OX = MIN(MDOT_CHAR_OX, 0.15_EB * RHO_Z_REM_CH / &
+                        MDOT_CHAR_OX = MIN(MDOT_CHAR_OX, F_O2_CAP_CH * B1%RHO_G * &
+                           MAX(0._EB, M%ZZ(BC%IIG,BC%JJG,BC%KKG,I_SMIX_O2_CH)) / &
                            MAX(TWENTY_EPSILON_EB, NU_O2_C_CH * B1%AREA * RVC_CH * DT_STEP))
                      ELSEIF (I_SMIX_AIR_CH > 0 .AND. I_SMIX_PROD_CH > 0 .AND. Y_O2_AIR_CH > 0.05_EB) THEN
-                        !$OMP ATOMIC READ
-                        MDP_LOC = M%M_DOT_PPP(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH)
-                        RHO_Z_REM_CH = MAX(0._EB, B1%RHO_G * MAX(0._EB, M%ZZ(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH)) + &
-                                       MIN(0._EB, MDP_LOC * DT_STEP))
-                        MDOT_CHAR_OX = MIN(MDOT_CHAR_OX, 0.15_EB * RHO_Z_REM_CH * Y_O2_AIR_CH / &
+                        MDOT_CHAR_OX = MIN(MDOT_CHAR_OX, F_O2_CAP_CH * B1%RHO_G * &
+                           MAX(0._EB, M%ZZ(BC%IIG,BC%JJG,BC%KKG,I_SMIX_AIR_CH)) * Y_O2_AIR_CH / &
                            MAX(TWENTY_EPSILON_EB, NU_O2_C_CH * B1%AREA * RVC_CH * DT_STEP))
                      ENDIF
                   ENDIF
@@ -1479,6 +1502,12 @@ DO IW=1,NW_TOT + NCF_TOT
                                             MAX(5.E-4_EB, SF%PORE_SORPTION_DEPTH*(1._EB - 0.75_EB*S_PORE_CH)))
                         H_W_SUB = MAX(H_W_SUB, H_PORE_STEFAN)
                      ENDIF
+                     IF (IW <= NW_TOT) THEN
+                        IF (B2%E_BRT_ACCUM > TWENTY_EPSILON_EB) THEN
+                           H_W_SUB = H_W_SUB + (B2%E_BRT_ACCUM / MAX(1.E-4_EB, DT_STEP)) / &
+                                     MAX(1._EB, TMP_F_OLD - T_SINK_SUB)
+                        ENDIF
+                     ENDIF
                   ELSEIF (TMP_F_OLD > B2%TMP_WATER_FILM + 2._EB) THEN
                      H_W_SUB = F_RIV_LOC * (F_FILM_BOIL*350._EB + (1._EB - F_FILM_BOIL)*H_PORE_SUB)
                   ENDIF
@@ -1541,6 +1570,14 @@ DO IW=1,NW_TOT + NCF_TOT
                ELSE
                   B2%M_PORE_WATER = MAX(0._EB, B2%M_PORE_WATER - (M_EVAP_ACTUAL - B2%M_WATER_FILM))
                   B2%M_WATER_FILM = 0._EB
+               ENDIF
+            ENDIF
+            IF (IW <= NW_TOT) THEN
+               IF (B1%TMP_F <= T_BOIL_W) THEN
+                  B2%E_BRT_ACCUM = 0._EB
+               ELSE
+                  B2%E_BRT_ACCUM = MIN(MAX(0._EB, B2%E_BRT_ACCUM - B2%Q_WATER_FILM * DT_STEP), &
+                                       (B2%M_WATER_FILM + B2%M_PORE_WATER) * DH_EVAP_SUB)
                ENDIF
             ENDIF
             M_EVAP_ACTUAL = M_EVAP_ACTUAL + M_DRYOUT_P

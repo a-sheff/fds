@@ -437,6 +437,7 @@ TYPE BOUNDARY_PROP2_TYPE
    REAL(EB) :: Q_SGS_FLAME=0._EB     !< Subgrid wall/flue flame-sheet heat flux addition (W/m2)
    REAL(EB) :: PHI_CCFL=1._EB        !< Nada (1996) / Wallis counter-current flooding vertical quench factor in [0.05,1]
    REAL(EB) :: Q_WFILM_1D=0._EB      !< Cached 1-D SOLID_HEAT_TRANSFER water film cooling flux across WALL_INCREMENT steps (W/m2)
+   REAL(EB) :: E_BRT_ACCUM=0._EB     !< Accumulated Breitenbach-Roisman-Tropea impact flash-boiling energy per unit area (J/m2)
    LOGICAL  :: CHAR_SEEDED=.FALSE.   !< Whether initial thin char skin has been seeded on cellulosic bed
    INTEGER  :: SUPP_STATE=0          !< 0=dry-unignited, 1=prewetted, 2=burning, 3=partial-quench, 4=quenched, 5=regrowth
    INTEGER  :: N_CORNER_EXPOSED=1    !< Number of orthogonal exposed faces sharing this solid corner voxel (1..3)
