@@ -419,6 +419,25 @@ IF (CC_IBM) THEN
    ENDDO
 ENDIF
 
+! On RESTART, initialize HVAC duct-cell allocations and node metadata before READ_RESTART so
+! HVAC_MASS_TRANSPORT arrays are allocated prior to reading and restored HVAC/leakage state is not overwritten.
+
+IF (RESTART .AND. HVAC_SOLVE) THEN
+   IF (MY_RANK==0) CALL INIT_DUCT_NODE
+   NODE_PROPERTIES = 0._EB
+   NODE_ZONE       = 0
+   DO NM=LOWER_MESH_INDEX,UPPER_MESH_INDEX
+      CALL HVAC_BC_IN(NM)
+   ENDDO
+   CALL STOP_CHECK(1)
+   IF (N_MPI_PROCESSES>1) CALL EXCHANGE_HVAC_BC
+   IF (MY_RANK==0) THEN
+      CALL COLLAPSE_HVAC_BC(T)
+      CALL SET_INIT_HVAC
+   ENDIF
+   CALL STOP_CHECK(1)
+ENDIF
+
 ! Potentially read data from a previous calculation
 
 IF (RESTART) THEN
@@ -537,7 +556,7 @@ ENDIF
 
 ! Initialize HVAC variables
 
-IF (HVAC_SOLVE) THEN
+IF (.NOT.RESTART .AND. HVAC_SOLVE) THEN
    IF (MY_RANK==0) CALL INIT_DUCT_NODE
    NODE_PROPERTIES = 0._EB
    NODE_ZONE       = 0
