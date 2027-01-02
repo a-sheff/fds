@@ -1953,6 +1953,246 @@ def safe_strip(val):
     return val.strip() if isinstance(val, str) else ""
 
 
+def _norm_cdf(z):
+    """Exact standard normal CDF Phi(z) = 0.5 * erfc(-z / sqrt(2)) using stdlib math.erfc."""
+    inv_sqrt2 = 0.7071067811865475  # 1 / sqrt(2)
+    z_arr = np.asarray(z, dtype=float)
+    if z_arr.ndim == 0:
+        return 0.5 * math.erfc(-float(z_arr) * inv_sqrt2)
+    out = np.empty_like(z_arr, dtype=float)
+    flat_in = z_arr.ravel()
+    flat_out = out.ravel()
+    for i in range(flat_in.size):
+        flat_out[i] = 0.5 * math.erfc(-float(flat_in[i]) * inv_sqrt2)
+    return out
+
+
+def compute_regressogram_weights(measured, n_bins=10, log_bins=False, normalized=True):
+    """
+    Compute regressogram bin weights for scatter-plot error statistics.
+
+    Parameters
+    ----------
+    measured : array_like
+        Strictly positive experimental measurement values.
+    n_bins : int, optional
+        Number of regressogram bins (default 10).
+    log_bins : bool, optional
+        When True, partition [min(measured), max(measured)] into n_bins
+        logarithmically spaced intervals (recommended for multi-decade log-log
+        scatter plots). When False (default), partition [0, max(measured)]
+        into n_bins linearly spaced intervals.
+    normalized : bool, optional
+        When True (default), each non-empty bin carries total weight 1.0
+        (w_i = 1 / n_b). When False, uses legacy scaling (w_i = N / n_b).
+
+    Returns
+    -------
+    weights : np.ndarray
+        Per-point weight array of shape (len(measured),).
+    """
+    meas = np.asarray(measured, dtype=float).ravel()
+    n_pts = meas.size
+    if n_pts == 0:
+        return np.array([], dtype=float)
+    if n_bins < 1:
+        raise ValueError("n_bins must be >= 1")
+    if np.any(~np.isfinite(meas)) or np.any(meas <= 0.0):
+        raise ValueError("Regressogram weights require finite strictly positive measured values.")
+
+    weights = np.zeros(n_pts, dtype=float)
+    scale = 1.0 if normalized else float(n_pts)
+
+    if log_bins:
+        lo_val = float(np.min(meas))
+        hi_val = float(np.max(meas))
+        if hi_val <= lo_val:
+            return np.full(n_pts, scale / n_pts, dtype=float)
+        edges = np.geomspace(lo_val, hi_val, n_bins + 1)
+        edges[0] = lo_val
+        edges[-1] = hi_val
+        for ib in range(n_bins):
+            if ib == 0:
+                mask = (meas >= edges[ib]) & (meas <= edges[ib + 1])
+            else:
+                mask = (meas > edges[ib]) & (meas <= edges[ib + 1])
+            cnt = int(np.count_nonzero(mask))
+            if cnt > 0:
+                weights[mask] = scale / cnt
+    else:
+        max_meas = float(np.max(meas))
+        bin_size = max_meas / float(n_bins)
+        for ib in range(n_bins):
+            lo = ib * bin_size
+            hi = max_meas if ib == n_bins - 1 else (ib + 1) * bin_size
+            mask = (meas > lo) & (meas <= hi)
+            cnt = int(np.count_nonzero(mask))
+            if cnt > 0:
+                weights[mask] = scale / cnt
+
+    return weights
+
+
+def compute_lognormal_stats(measured, predicted, sigma_e=0.0, weight_data=True,
+                            log_bins=False, n_bins=10, exact_lognormal=True):
+    """
+    Compute validation bias factor (delta) and model relative standard deviation
+    (sigma_M) using reliability-weighted log-ratio statistics.
+
+    Parameters
+    ----------
+    measured, predicted : array_like
+        Strictly positive paired experimental measurements (E) and model
+        predictions (M).
+    sigma_e : float, optional
+        Known experimental relative standard deviation (fraction, e.g. 0.07).
+        If <= 0, estimated from the combined variance as u / sqrt(2).
+    weight_data : bool, optional
+        Apply regressogram bin weighting (default True).
+    log_bins : bool, optional
+        Use logarithmically spaced regressogram bins (default False).
+    n_bins : int, optional
+        Number of regressogram bins (default 10).
+    exact_lognormal : bool, optional
+        When True (default), map relative standard deviations through the exact
+        log-normal identity sigma_ln^2 = ln(1 + sigma^2) so
+        delta = exp(mean(ln(M/E))) * sqrt((1 + sigma_M^2) / (1 + sigma_E^2)).
+        When False, use the delta-method approximation sigma_ln = sigma.
+
+    Returns
+    -------
+    stats : dict
+        Keys: 'delta', 'sigma_M', 'sigma_E', 'sigma_ln_M', 'sigma_ln_E', 'u',
+        'log_ratio_mean', 'weights'.
+    """
+    meas = np.asarray(measured, dtype=float).ravel()
+    pred = np.asarray(predicted, dtype=float).ravel()
+    if meas.size != pred.size or meas.size == 0:
+        raise ValueError("measured and predicted must be non-empty arrays of equal length.")
+    if np.any(meas <= 0.0) or np.any(pred <= 0.0) or not (np.all(np.isfinite(meas)) and np.all(np.isfinite(pred))):
+        raise ValueError("measured and predicted must be finite and strictly positive.")
+
+    if weight_data:
+        weights = compute_regressogram_weights(meas, n_bins=n_bins, log_bins=log_bins, normalized=True)
+    else:
+        weights = np.ones(meas.size, dtype=float)
+
+    v1 = float(np.sum(weights))
+    v2 = float(np.sum(weights ** 2))
+    log_ratio = np.log(pred) - np.log(meas)
+    log_ratio_mean = float(np.sum(log_ratio * weights) / v1) if v1 > 0.0 else 0.0
+
+    denom = v1 - (v2 / v1) if v1 > 0.0 else 0.0
+    if denom > 0.0:
+        u2 = float(np.sum(((log_ratio - log_ratio_mean) ** 2) * weights) / denom)
+    else:
+        u2 = 0.0
+    u = math.sqrt(max(0.0, u2))
+
+    if exact_lognormal:
+        if sigma_e > 0.0:
+            sigma_ln_e = min(u / math.sqrt(2.0), math.sqrt(math.log1p(sigma_e ** 2)))
+        else:
+            sigma_ln_e = u / math.sqrt(2.0)
+        sigma_ln_m = math.sqrt(max(0.0, u ** 2 - sigma_ln_e ** 2))
+        sigma_e_eff = math.sqrt(math.expm1(sigma_ln_e ** 2))
+        sigma_m = math.sqrt(math.expm1(sigma_ln_m ** 2))
+        delta = math.exp(log_ratio_mean + 0.5 * sigma_ln_m ** 2 - 0.5 * sigma_ln_e ** 2)
+    else:
+        if sigma_e > 0.0:
+            sigma_e_eff = min(u / math.sqrt(2.0), float(sigma_e))
+        else:
+            sigma_e_eff = u / math.sqrt(2.0)
+        sigma_m = math.sqrt(max(0.0, u ** 2 - sigma_e_eff ** 2))
+        sigma_ln_e = sigma_e_eff
+        sigma_ln_m = sigma_m
+        delta = math.exp(log_ratio_mean + 0.5 * sigma_m ** 2 - 0.5 * sigma_e_eff ** 2)
+
+    return {
+        "delta": delta,
+        "sigma_M": sigma_m,
+        "sigma_E": sigma_e_eff,
+        "sigma_ln_M": sigma_ln_m,
+        "sigma_ln_E": sigma_ln_e,
+        "u": u,
+        "log_ratio_mean": log_ratio_mean,
+        "weights": weights,
+    }
+
+
+def compute_jeffreys_exceedance(M, theta_c, delta, sigma_M, model="heteroscedastic_normal"):
+    """
+    Compute the posterior exceedance probability P(theta > theta_c | M) under
+    the scale-invariant Jeffreys prior p_J(theta) proportional to 1 / theta.
+
+    Parameters
+    ----------
+    M : float or array_like
+        Predicted quantity rise above baseline (strictly positive).
+    theta_c : float or array_like
+        Critical threshold rise above baseline (strictly positive).
+    delta : float or array_like
+        Model bias factor (> 0).
+    sigma_M : float or array_like
+        Model relative standard deviation (> 0).
+    model : str, optional
+        Posterior model selector:
+          - 'heteroscedastic_normal' (default): exact truncated-normal posterior
+            in u = M / (delta * theta) > 0 under M | theta ~ N(delta*theta,
+            (sigma_M*delta*theta)^2) and p_J(theta) ~ 1/theta.
+          - 'lognormal': exact log-normal posterior ln(theta) | M ~
+            N(ln(M/delta) + 0.5*sigma_ln^2, sigma_ln^2) with
+            sigma_ln^2 = ln(1 + sigma_M^2) and p_J(theta) ~ 1/theta.
+          - 'lognormal_delta': delta-method log-normal posterior with
+            sigma_ln = sigma_M and p_J(theta) ~ 1/theta.
+          - 'homoscedastic_plug_in': legacy Error_Chapter.tex plug-in normal
+            approximation theta | M ~ N(M/delta, (sigma_M * M/delta)^2).
+
+    Returns
+    -------
+    prob : float or np.ndarray
+        Exceedance probability P(theta > theta_c | M) in [0, 1].
+    """
+    is_scalar = all(np.ndim(x) == 0 for x in (M, theta_c, delta, sigma_M))
+    M_a, tc_a, d_a, s_a = np.broadcast_arrays(
+        np.asarray(M, dtype=float),
+        np.asarray(theta_c, dtype=float),
+        np.asarray(delta, dtype=float),
+        np.asarray(sigma_M, dtype=float),
+    )
+    for name, arr in (("M", M_a), ("theta_c", tc_a), ("delta", d_a), ("sigma_M", s_a)):
+        if np.any(~np.isfinite(arr)) or np.any(arr <= 0.0):
+            raise ValueError(f"{name} must be finite and strictly positive.")
+
+    key = str(model).strip().lower()
+    if key == "heteroscedastic_normal":
+        u_c = M_a / (d_a * tc_a)
+        phi_low = _norm_cdf(-1.0 / s_a)
+        phi_uc = _norm_cdf((u_c - 1.0) / s_a)
+        prob = (phi_uc - phi_low) / (1.0 - phi_low)
+    elif key == "lognormal":
+        sigma_ln = np.sqrt(np.log1p(s_a ** 2))
+        z = (np.log(d_a * tc_a / M_a) - 0.5 * sigma_ln ** 2) / sigma_ln
+        prob = _norm_cdf(-z)
+    elif key == "lognormal_delta":
+        sigma_ln = s_a
+        z = (np.log(d_a * tc_a / M_a) - 0.5 * sigma_ln ** 2) / sigma_ln
+        prob = _norm_cdf(-z)
+    elif key == "homoscedastic_plug_in":
+        mu = M_a / d_a
+        sig = s_a * mu
+        z = (tc_a - mu) / sig
+        prob = _norm_cdf(-z)
+    else:
+        raise ValueError(
+            f"Unknown model '{model}'. Expected one of: "
+            "'heteroscedastic_normal', 'lognormal', 'lognormal_delta', 'homoscedastic_plug_in'."
+        )
+
+    prob = np.clip(prob, 0.0, 1.0)
+    return float(prob) if is_scalar else prob
+
+
 def scatplot(saved_data, drange, **kwargs):
     """
     Generate scatter plots and compute validation/verification statistics.
@@ -1973,6 +2213,8 @@ def scatplot(saved_data, drange, **kwargs):
     Scatterplot_Dir = kwargs.get("Scatterplot_Dir", "")
     verbose = kwargs.get("verbose", True)
     model_prefix = kwargs.get("model_prefix", "FDS")
+    Log_Regressogram = kwargs.get("Log_Regressogram", False)
+    Exact_LogNormal = kwargs.get("Exact_LogNormal", False)
 
     plot_style = get_plot_style("fds")
     scat_figure_size = (plot_style["Scat_Paper_Width"],plot_style["Scat_Paper_Height"])
@@ -2242,58 +2484,78 @@ def scatplot(saved_data, drange, **kwargs):
 
         # MATLAB behavior: Weight_Data == 'yes' by default for validation
         Weight_Data = str(row.get("Weight_Data", "yes")).strip().lower()
+        use_log_bins = bool(Log_Regressogram) and str(Plot_Type).strip().lower() == "loglog"
 
-        if Weight_Data == "yes" and n_pts > 0:
-            max_meas = np.max(Measured_Values)
-            bin_size = max_meas / 10.0
+        if Exact_LogNormal or use_log_bins:
+            sigma_e_frac = Sigma_E_input / 100.0 if Sigma_E_input > 0 else 0.0
+            ln_stats = compute_lognormal_stats(
+                Measured_Values,
+                Predicted_Values,
+                sigma_e=sigma_e_frac,
+                weight_data=(Weight_Data == "yes"),
+                log_bins=use_log_bins,
+                n_bins=10,
+                exact_lognormal=bool(Exact_LogNormal),
+            )
+            weight = ln_stats["weights"]
+            u = ln_stats["u"]
+            Sigma_E = ln_stats["sigma_E"]
+            Sigma_M = ln_stats["sigma_M"]
+            delta = ln_stats["delta"]
+            sigma_band_e = ln_stats["sigma_ln_E"]
+            sigma_band_m = ln_stats["sigma_ln_M"]
+        else:
+            if Weight_Data == "yes" and n_pts > 0:
+                max_meas = np.max(Measured_Values)
+                bin_size = max_meas / 10.0
 
-            bin_weight = np.zeros(10)
+                bin_weight = np.zeros(10)
 
-            # Compute bin weights (n_pts / points in bin)
-            for ib in range(10):
-                lo = ib * bin_size
-                hi = (ib + 1) * bin_size
-                idx = np.where((Measured_Values > lo) & (Measured_Values <= hi))[0]
-                if len(idx) > 0:
-                    bin_weight[ib] = n_pts / len(idx)
-                else:
-                    bin_weight[ib] = 0.0
-
-            # Assign weights to each point
-            for iv in range(n_pts):
+                # Compute bin weights (n_pts / points in bin)
                 for ib in range(10):
                     lo = ib * bin_size
                     hi = (ib + 1) * bin_size
-                    if Measured_Values[iv] > lo and Measured_Values[iv] <= hi:
-                        weight[iv] = bin_weight[ib]
-                        break
+                    idx = np.where((Measured_Values > lo) & (Measured_Values <= hi))[0]
+                    if len(idx) > 0:
+                        bin_weight[ib] = n_pts / len(idx)
+                    else:
+                        bin_weight[ib] = 0.0
 
-        # Weighted log-means
-        log_E_bar = np.sum(np.log(Measured_Values) * weight) / np.sum(weight)
-        log_M_bar = np.sum(np.log(Predicted_Values) * weight) / np.sum(weight)
+                # Assign weights to each point
+                for iv in range(n_pts):
+                    for ib in range(10):
+                        lo = ib * bin_size
+                        hi = (ib + 1) * bin_size
+                        if Measured_Values[iv] > lo and Measured_Values[iv] <= hi:
+                            weight[iv] = bin_weight[ib]
+                            break
 
-        # Weighted variance
-        denom = np.sum(weight) - 1
-        if denom > 0:
-            u2 = np.sum(((np.log(Predicted_Values) - np.log(Measured_Values)
-                          - (log_M_bar - log_E_bar)) ** 2) * weight) / denom
-        else:
-            u2 = 0.0
+            # Weighted log-means
+            log_E_bar = np.sum(np.log(Measured_Values) * weight) / np.sum(weight)
+            log_M_bar = np.sum(np.log(Predicted_Values) * weight) / np.sum(weight)
 
-        u = np.sqrt(u2)
+            # Weighted variance
+            denom = np.sum(weight) - 1
+            if denom > 0:
+                u2 = np.sum(((np.log(Predicted_Values) - np.log(Measured_Values)
+                              - (log_M_bar - log_E_bar)) ** 2) * weight) / denom
+            else:
+                u2 = 0.0
+
+            u = np.sqrt(u2)
 
 
-        # Restore MATLAB logic:
-        # If no Sigma_E is supplied, experimental sigma = u/sqrt(2)
-        if Sigma_E_input > 0:
-            Sigma_E = Sigma_E_input / 100.0
-        else:
-            Sigma_E = u / np.sqrt(2)
+            # Restore MATLAB logic:
+            # If no Sigma_E is supplied, experimental sigma = u/sqrt(2)
+            if Sigma_E_input > 0:
+                Sigma_E = Sigma_E_input / 100.0
+            else:
+                Sigma_E = u / np.sqrt(2)
 
-        Sigma_E = min(u / np.sqrt(2), Sigma_E)
+            Sigma_E = min(u / np.sqrt(2), Sigma_E)
 
-        Sigma_M = np.sqrt(max(0.0, u**2 - Sigma_E**2))
-        delta = np.exp(log_M_bar - log_E_bar + 0.5 * Sigma_M**2 - 0.5 * Sigma_E**2)
+            Sigma_M = np.sqrt(max(0.0, u**2 - Sigma_E**2))
+            delta = np.exp(log_M_bar - log_E_bar + 0.5 * Sigma_M**2 - 0.5 * Sigma_E**2)
 
         # --- Scatter Plot ---
         fig = fdsplotlib.plot_to_fig(x_data=[-1], y_data=[-1],
@@ -2308,11 +2570,18 @@ def scatplot(saved_data, drange, **kwargs):
                                 legend_expand=row["Paper_Width_Factor"])
 
         fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=[Plot_Min, Plot_Max], line_style="k-", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * (1 + 2 * Sigma_E), line_style="k--", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) / (1 + 2 * Sigma_E), line_style="k--", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta, line_style="r-", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta * (1 + 2 * Sigma_M), line_style="r--", figure_handle=fig)
-        fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta / (1 + 2 * Sigma_M), line_style="r--", figure_handle=fig)
+        if Exact_LogNormal:
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * np.exp(2 * sigma_band_e), line_style="k--", figure_handle=fig)
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * np.exp(-2 * sigma_band_e), line_style="k--", figure_handle=fig)
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta, line_style="r-", figure_handle=fig)
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta * np.exp(2 * sigma_band_m), line_style="r--", figure_handle=fig)
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta * np.exp(-2 * sigma_band_m), line_style="r--", figure_handle=fig)
+        else:
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * (1 + 2 * Sigma_E), line_style="k--", figure_handle=fig)
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) / (1 + 2 * Sigma_E), line_style="k--", figure_handle=fig)
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta, line_style="r-", figure_handle=fig)
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta * (1 + 2 * Sigma_M), line_style="r--", figure_handle=fig)
+            fdsplotlib.plot_to_fig(x_data=[Plot_Min, Plot_Max], y_data=np.array([Plot_Min, Plot_Max]) * delta / (1 + 2 * Sigma_M), line_style="r--", figure_handle=fig)
 
         # --- Add statistics annotation ---
         ax = fig.gca()
