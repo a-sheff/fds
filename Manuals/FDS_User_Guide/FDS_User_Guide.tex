@@ -783,7 +783,7 @@ Table~\ref{tbl:namelistgroups} provides a quick reference to all the namelist pa
 \vspace{\baselineskip}
 \begin{table}[ht]
 \begin{center}
-\caption[Namelist Group Reference Table]{Namelist Group Reference Table}
+\caption[Namelist Group Reference Table]{Namelist Group Reference Table.}
 \label{tbl:namelistgroups}
 \begin{tabular}{|c|l|c|c|}
 \hline
@@ -854,7 +854,7 @@ An important \ct{MISC} parameter is called \ct{RESTART}. Normally, a simulation 
 There may be times when you want to save restart files periodically during a run as insurance against power outages or system crashes. If this is the case, at the start of the original run set \ct{DT_RESTART=50.} on the \ct{DUMP} line to save restart files every 50~s, for example. The default for \ct{DT_RESTART} is 1000000, meaning no restart files are created unless you gracefully stop a job by creating a dummy file called \ct{CHID.stop}.
 The control function feature (see Sec.~\ref{info:CTRL}) can be used to stop a calculation or dump a restart file when the computation reaches some measurable condition such as the first sprinkler activation. Each new set of restart files will overwrite the old files.
 
-Between job stops and restarts, major changes cannot be made in the calculation like adding or removing vents and obstructions. The changes are limited to those parameters that do not cause changes in the size of runtime arrays. For example, changing the output frequency of data sent to the heat release rate (\ct{*_hrr.csv}) would be permitted by setting the new frequency on the \ct{DUMP} line (see Table \ref{tbl:DUMP} for a complete list of output frequencies).  If no frequency is set on the new run, the frequency from the previous run is maintained.  However, this is not true of \ct{DT_RESTART}; if no \ct{DT_RESTART} is present for the new run, then no restart files will be written (this prevents overwrites of old restart files). An example that would not be allowed is adding an additional material layer to a \ct{SURF} input. Doing this would would change the array storage required for the surface, and the data needed by FDS would not be present in the restart files.
+Between job stops and restarts, major changes cannot be made in the calculation like adding or removing vents and obstructions. The changes are limited to those parameters that do not cause changes in the size of runtime arrays. For example, changing the output frequency of data sent to the heat release rate (\ct{*_hrr.csv}) would be permitted by setting the new frequency on the \ct{DUMP} line (see Table \ref{tbl:DUMP} for a complete list of output frequencies).  If no frequency is set on the new run, the frequency from the previous run is maintained.  However, this is not true of \ct{DT_RESTART}; if no \ct{DT_RESTART} is present for the new run, then no restart files will be written (this prevents overwrites of old restart files). An example that would not be allowed is adding an additional material layer to a \ct{SURF} input. Doing this would change the array storage required for the surface, and the data needed by FDS would not be present in the restart files.
 
 Since the restart capability has been used infrequently by the developers, it should be considered a fragile construct. Examine the output to ensure that no sudden or unexpected events occur during the stop and restart.
 
@@ -986,7 +986,7 @@ The default pressure solver in FDS employs Fast Fourier Transforms (FFTs) in the
 \subsection{Two-Dimensional and Axially-Symmetric Calculations}
 \label{info:2D}
 
-The governing equations solved in FDS are written in terms of a three-dimensional Cartesian coordinate system. However, a two-dimensional Cartesian or two-dimensional cylindrical (axially-symmetric) calculation can be performed by setting the \ct{J} in the \ct{IJK} triplet to 1 on the \ct{MESH} line. For axial symmetry, add \ct{CYLINDRICAL=T} to the \ct{MESH} line, and the coordinate $x$ is then interpreted as the radial coordinate $r$. If more than one mesh is used, all the meshes must be specified as 2-D or \ct{CYLINDRICAL}---you cannot mix 2-D, 3-D and cylindrical geometries. No boundary conditions should be set at the planes $y=\hbox{\tt YMIN=XB(3)}$ or $y=\hbox{\tt YMAX=XB(4)}$, nor at $r=\hbox{\tt XMIN=XB(1)}$ in an axially-symmetric calculation if $r=\hbox{XB(1)=0}$ (Note that \ct{XB(1)} does not have to be 0). For better visualizations, the difference between \ct{XB(4)} and \ct{XB(3)} should be small so that the Smokeview rendering appears to be in 2-D. An example of an axially-symmetric helium plume is given in Sec.~\ref{baroclinic_torque}.
+The governing equations solved in FDS are written in terms of a three-dimensional Cartesian coordinate system. However, a two-dimensional Cartesian or two-dimensional cylindrical (axially-symmetric) calculation can be performed by setting the \ct{J} in the \ct{IJK} triplet to 1 on the \ct{MESH} line. For axial symmetry, add \ct{CYLINDRICAL=T} to the \ct{MESH} line, and the coordinate $x$ is then interpreted as the radial coordinate $r$. If more than one mesh is used, all the meshes must be specified as 2-D or \ct{CYLINDRICAL}---you cannot mix 2-D, 3-D and cylindrical geometries. No boundary conditions should be set at the planes $y=\hbox{\texttt{YMIN=XB(3)}}$ or $y=\hbox{\texttt{YMAX=XB(4)}}$, nor at $r=\hbox{\texttt{XMIN=XB(1)}}$ in an axially-symmetric calculation if $r=\hbox{XB(1)=0}$ (Note that \ct{XB(1)} does not have to be 0). For better visualizations, the difference between \ct{XB(4)} and \ct{XB(3)} should be small so that the Smokeview rendering appears to be in 2-D. An example of an axially-symmetric helium plume is given in Sec.~\ref{baroclinic_torque}.
 
 When performing solid phase heat transfer while using a 2-D \ct{CYLINDRICAL} coordinate system, you must designate \ct{GEOMETRY='CYLINDRICAL'} on a surface (\ct{SURF} line) that is facing radially outward (positive $r$ direction) or \ct{GEOMETRY='INNER CYLINDRICAL'} on a surface that is facing radially inward (negative $r$ direction). In the latter instance, you must also specify the \ct{INNER_RADIUS} (m) of the cylinder. For the outer cylindrical boundary, specify an \ct{INNER_RADIUS} if appropriate. Its default value is 0~m. Because your inward and outward facing boundaries might occur at various radii, you must create separate \ct{SURF} lines for each with the appropriate values of \ct{GEOMETRY} and \ct{INNER_RADIUS}. For an obstruction (\ct{OBST}), use \ct{SURF_ID6} to assign individual \ct{SURF ID}s to each of the six faces. Because this is a 2-D simulation, the third and fourth entries representing the \ct{SURF ID}s in the $y$ or angular direction can just be designated \ct{'INERT'}.
 
@@ -1161,7 +1161,7 @@ Note that an \ct{ID} may be applied to a set of \ct{TRNX} lines and invoked usin
 The parameter \ct{CC} refers to the Computational Coordinate, $\xi$, located on the horizontal axis; \ct{PC} is the Physical Coordinate, $x$, located on the vertical axis.  The slopes of the line segments in the plot indicate whether the mesh is being stretched (slopes greater than 1) or shrunk (slopes less than 1). The tricky part about this process is that you usually have a desired shrinking/stretching strategy for the Physical Coordinate on the vertical axis, and must work backward to determine what the corresponding points should be for the Computational Coordinate on the horizontal axis. Note that the above transformation is applied to the second mesh in a multiple mesh job. It should be also noted that the start and endpoints should not be specified in this linear grid transformation.
 
 The second type of transformation is a polynomial function whose constraints are of the form
-\[ \frac{\d^n f(\hbox{\tt CC})}{\d\xi^n} = \hbox{\tt PC}   \]
+\[ \frac{\d^n f(\hbox{\texttt{CC}})}{\d\xi^n} = \hbox{\texttt{PC}}   \]
 Figure~\ref{fig:grid1} gives an example of a polynomial transformation, for which the parameters are specified:
 \begin{lstlisting}
 &MESH ..., TRNX_ID='my trnx' /
@@ -1732,7 +1732,7 @@ A \ct{VENT} must always be attached to a solid obstruction. Sometimes, a portion
 
 Also, a \ct{VENT} derives its orientation by having a solid cell on one side and a gas cell on the other. Do not extend a \ct{VENT} to have multiple orientations.
 
-An easy way to specify an entire external wall is to replace \ct{XB} with \ct{MB} (Mesh Boundary), a character string whose value is one of the following: \ct{'XMAX'}, \ct{'XMIN'}, \ct{'YMAX'}, \ct{'YMIN'}, \ct{'ZMAX'} or \ct{'ZMIN'} denoting the planes $x=\hbox{\tt XMAX}$, $x=\hbox{\tt XMIN}$, $y=\hbox{\tt YMAX}$, $y=\hbox{\tt YMIN}$, $z=\hbox{\tt ZMAX}$ or $z=\hbox{\tt ZMIN}$, respectively. Like an obstruction, the boundary condition index of a vent is specified with \ct{SURF_ID}, indicating which of the listed \ct{SURF} lines to apply. If the default boundary condition is desired, then \ct{SURF_ID} need not be set.
+An easy way to specify an entire external wall is to replace \ct{XB} with \ct{MB} (Mesh Boundary), a character string whose value is one of the following: \ct{'XMAX'}, \ct{'XMIN'}, \ct{'YMAX'}, \ct{'YMIN'}, \ct{'ZMAX'} or \ct{'ZMIN'} denoting the planes $x=\hbox{\texttt{XMAX}}$, $x=\hbox{\texttt{XMIN}}$, $y=\hbox{\texttt{YMAX}}$, $y=\hbox{\texttt{YMIN}}$, $z=\hbox{\texttt{ZMAX}}$ or $z=\hbox{\texttt{ZMIN}}$, respectively. Like an obstruction, the boundary condition index of a vent is specified with \ct{SURF_ID}, indicating which of the listed \ct{SURF} lines to apply. If the default boundary condition is desired, then \ct{SURF_ID} need not be set.
 
 Be careful when using the \ct{MB} shortcut when doing a multiple mesh simulation; that is, when more than one rectangular mesh is used. The plane designated by the character string \ct{MB} may be mistakenly applied to more than one mesh, possibly leading to confusion about whether a plane is a solid wall or an open boundary. Check the geometry in Smokeview to assure that the \ct{VENT}s are properly specified. Use color as much as possible to double-check the set-up.  More detail on color can be found in Sec.~\ref{info:colors} and Table \ref{tab:colors}. Also, the parameter \ct{OUTLINE=T} on the \ct{VENT} line causes the \ct{VENT} to be drawn as an outline in Smokeview.
 
@@ -1934,7 +1934,7 @@ For geometries that are spheres, the parameter \ct{TEXTURE_MAPPING='SPHERICAL'} 
 
 
 
-\section{Repeated Objects: The \texorpdfstring{{\tt MULT}}{MULT} Namelist Group (Table \ref{tbl:MULT})}
+\section{Repeated Objects: The \texorpdfstring{\texttt{MULT}}{MULT} Namelist Group (Table \ref{tbl:MULT})}
 \label{info:MULT}
 
 Sometimes obstructions, holes and vents are repeated over and over in the input file. This can be tedious to create and make the input file hard to read. However, if a particular set of objects repeats itself in a regular pattern, you can use a utility known as a multiplier. If you want to repeat an obstruction, for example, create a line in the input file as follows:
@@ -1944,12 +1944,12 @@ Sometimes obstructions, holes and vents are repeated over and over in the input 
     &OBST XB=x1,x2,y1,y2,z1,z2, MULT_ID='m1' /
 \end{lstlisting}
 This has the effect of making an array of obstructions according to the following formulae:
-\begin{eqnarray*}  \hbox{\tt x1'} = \hbox{\tt x1} + \hbox{\tt DX0} + i \; \hbox{\tt DX}  &;& \hbox{\tt I\_LOWER} \le i \le \hbox{\tt I\_UPPER} \\
-    \hbox{\tt x2'} = \hbox{\tt x2} + \hbox{\tt DX0} + i \; \hbox{\tt DX}  &;& \hbox{\tt I\_LOWER} \le i \le \hbox{\tt I\_UPPER} \\
-    \hbox{\tt y1'} = \hbox{\tt y1} + \hbox{\tt DY0} + j \; \hbox{\tt DY}  &;& \hbox{\tt J\_LOWER} \le j \le \hbox{\tt J\_UPPER} \\
-    \hbox{\tt y2'} = \hbox{\tt y2} + \hbox{\tt DY0} + j \; \hbox{\tt DY}  &;& \hbox{\tt J\_LOWER} \le j \le \hbox{\tt J\_UPPER} \\
-    \hbox{\tt z1'} = \hbox{\tt z1} + \hbox{\tt DZ0} + k \; \hbox{\tt DZ}  &;& \hbox{\tt K\_LOWER} \le k \le \hbox{\tt K\_UPPER} \\
-    \hbox{\tt z2'} = \hbox{\tt z2} + \hbox{\tt DZ0} + k \; \hbox{\tt DZ}  &;& \hbox{\tt K\_LOWER} \le k \le \hbox{\tt K\_UPPER}
+\begin{eqnarray*}  \hbox{\texttt{x1'}} = \hbox{\texttt{x1}} + \hbox{\texttt{DX0}} + i \; \hbox{\texttt{DX}}  &;& \hbox{\texttt{I\_LOWER}} \le i \le \hbox{\texttt{I\_UPPER}} \\
+    \hbox{\texttt{x2'}} = \hbox{\texttt{x2}} + \hbox{\texttt{DX0}} + i \; \hbox{\texttt{DX}}  &;& \hbox{\texttt{I\_LOWER}} \le i \le \hbox{\texttt{I\_UPPER}} \\
+    \hbox{\texttt{y1'}} = \hbox{\texttt{y1}} + \hbox{\texttt{DY0}} + j \; \hbox{\texttt{DY}}  &;& \hbox{\texttt{J\_LOWER}} \le j \le \hbox{\texttt{J\_UPPER}} \\
+    \hbox{\texttt{y2'}} = \hbox{\texttt{y2}} + \hbox{\texttt{DY0}} + j \; \hbox{\texttt{DY}}  &;& \hbox{\texttt{J\_LOWER}} \le j \le \hbox{\texttt{J\_UPPER}} \\
+    \hbox{\texttt{z1'}} = \hbox{\texttt{z1}} + \hbox{\texttt{DZ0}} + k \; \hbox{\texttt{DZ}}  &;& \hbox{\texttt{K\_LOWER}} \le k \le \hbox{\texttt{K\_UPPER}} \\
+    \hbox{\texttt{z2'}} = \hbox{\texttt{z2}} + \hbox{\texttt{DZ0}} + k \; \hbox{\texttt{DZ}}  &;& \hbox{\texttt{K\_LOWER}} \le k \le \hbox{\texttt{K\_UPPER}}
 \end{eqnarray*}
 In situations where the position of the obstruction needs shifting prior to the multiplication, use the parameters \ct{DX0}, \ct{DY0}, and \ct{DZ0}.
 
@@ -1960,8 +1960,8 @@ In situations where the position of the obstruction needs shifting prior to the 
 \end{figure}
 
 A variation of this idea is to replace the parameters, \ct{DX}, \ct{DY}, and \ct{DZ}, with a sextuplet called \ct{DXB}. The six entries in \ct{DXB} increment the respective values of the obstruction coordinates given by \ct{XB}. For example, the $x$ coordinates are transformed as follows:
-\begin{eqnarray*}  \hbox{\tt x1'} = \hbox{\tt x1} + \hbox{\tt DX0} + n \; \hbox{\tt DXB(1)}  &;& \hbox{\tt N\_LOWER} \le n \le \hbox{\tt N\_UPPER} \\
-    \hbox{\tt x2'} = \hbox{\tt x2} + \hbox{\tt DX0} + n \; \hbox{\tt DXB(2)}  &;& \hbox{\tt N\_LOWER} \le n \le \hbox{\tt N\_UPPER}
+\begin{eqnarray*}  \hbox{\texttt{x1'}} = \hbox{\texttt{x1}} + \hbox{\texttt{DX0}} + n \; \hbox{\texttt{DXB(1)}}  &;& \hbox{\texttt{N\_LOWER}} \le n \le \hbox{\texttt{N\_UPPER}} \\
+    \hbox{\texttt{x2'}} = \hbox{\texttt{x2}} + \hbox{\texttt{DX0}} + n \; \hbox{\texttt{DXB(2)}}  &;& \hbox{\texttt{N\_LOWER}} \le n \le \hbox{\texttt{N\_UPPER}}
 \end{eqnarray*}
 \ct{N_LOWER} and \ct{N_UPPER} is used to denote the range of \ct{N}. This more flexible input scheme allows you to create, for example, a slanted roof in which the individual roof segments shorten as they ascend to the top. This feature is demonstrated by the following short input file that creates a hollowed out pyramid using the four perimeter obstructions that form the outline of its base:
 \begin{lstlisting}
@@ -2276,7 +2276,7 @@ It may be useful to visualize which convective heat transfer correlation is bein
 
 \subsubsection{Specified Convective Heat Transfer Coefficient}
 
-To specify the convective heat transfer coefficient, set it to a constant using \ct{HEAT_TRANSFER_COEFFICIENT} on the \ct{SURF} line in units of \unit{W/(m^2.K)} with optional time dependent ramp using \ct{RAMP_HEAT_TRANSFER_COEFFICIENT}. If the back side of the solid obstruction faces the exterior of the computational domain and the solid conducts heat, the heat transfer coefficient of the back side may be specified using \ct{HEAT_TRANSFER_COEFFICIENT_BACK} with optional time dependent ramp ramp using \ct{RAMP_HEAT_TRANSFER_COEFFICIENT_BACK}. This back side condition is appropriate for a \ct{SURF} line with \ct{BACKING='VOID'} or if the solid obstruction backs to the exterior of the computational domain.
+To specify the convective heat transfer coefficient, set it to a constant using \ct{HEAT_TRANSFER_COEFFICIENT} on the \ct{SURF} line in units of \unit{W/(m^2.K)} with optional time dependent ramp using \ct{RAMP_HEAT_TRANSFER_COEFFICIENT}. If the back side of the solid obstruction faces the exterior of the computational domain and the solid conducts heat, the heat transfer coefficient of the back side may be specified using \ct{HEAT_TRANSFER_COEFFICIENT_BACK} with optional time dependent ramp using \ct{RAMP_HEAT_TRANSFER_COEFFICIENT_BACK}. This back side condition is appropriate for a \ct{SURF} line with \ct{BACKING='VOID'} or if the solid obstruction backs to the exterior of the computational domain.
 
 \subsubsection{Impinging Jet Heat Transfer Model}
 \label{info:impinging_jet}
@@ -2303,7 +2303,7 @@ Refer to the FDS Tech Guide \cite{FDS_Tech_Guide} for further details of the for
 
 If a surface is emitting (``blowing'') or removing (``sucking'') gas, the flow normal to the surface disrupts the thermal boundary layer. Blowing tends to decrease the heat transfer coefficient while sucking tends to increase it. Adding \ct{BLOWING=T} to the \ct{SURF} line will account for this effect, except for DNS simulations where empirical heat transfer correlations are not used. When \ct{BLOWING=T}, the heat transfer coefficient is adjusted as follows~\cite{Plate_blowing,Taylor&Krishna}:
 \begin{equation}
-    h_{\rm blowing} = \underbrace{\left[\frac{\Phi_h}{{\exp}(\Phi_h)-1}\right]}_{{\mbox{\scriptsize \tt BLOWING CORRECTION}}} h \quad ; \quad \Phi_h = \frac{\dot{m}'' c_p}{h}
+    h_{\rm blowing} = \underbrace{\left[\frac{\Phi_h}{{\exp}(\Phi_h)-1}\right]}_{{\mbox{\scriptsize\texttt{BLOWING CORRECTION}}}} h \quad ; \quad \Phi_h = \frac{\dot{m}'' c_p}{h}
 \end{equation}
 where $h$ is the unadjusted heat transfer coefficient, $\dot{m}''$ is the mass flow rate per unit area (positive for blowing), and $c_p$ is the specific heat of the gas.,
 
@@ -3649,7 +3649,7 @@ DFSEM is invoked on a \ct{VENT} by setting \ct{N_EDDY}~$>0$ together with a leng
 \begin{itemize}
 \item \ct{N_EDDY} is the number of synthetic eddies. Larger values improve statistical uniformity of the inlet fluctuations at greater cost.
 \item \ct{L_EDDY} is the characteristic eddy length scale (m). It is the major semi-axis of the ellipsoidal region over which an eddy contributes velocity, aligned with the major principal-stress direction; the two minor semi-axes are set from \ct{EDDY_GAMMA2} as described below.
-\item \ct{EDDY_GAMMA2} controls the eddy shape and is the square of the ratio of the major to minor eddy lengths. The default is 1, corresponding to spherical eddies. If spherical eddies cannot realize the prescribed Reynolds stress tensor, FDS automatically calculates the smallest compatible real value greater than 1. This automatic adjustment also applies when 1 is specified explicitly. Larger values give elongated eddies aligned with the major principal-stress direction. With $\gamma^2=\hbox{\tt EDDY\_GAMMA2}$, the lengths are $\sigma_1=\hbox{\tt L\_EDDY}$ and $\sigma_2=\sigma_3=\hbox{\tt L\_EDDY}/\gamma$. Specify a real value greater than 1 to prescribe an elongated shape explicitly; the value must satisfy the stress-compatibility condition below. FDS reports the selected value and the three principal eddy lengths for each turbulent vent section in the \ct{CHID.out} file.
+\item \ct{EDDY_GAMMA2} controls the eddy shape and is the square of the ratio of the major to minor eddy lengths. The default is 1, corresponding to spherical eddies. If spherical eddies cannot realize the prescribed Reynolds stress tensor, FDS automatically calculates the smallest compatible real value greater than 1. This automatic adjustment also applies when 1 is specified explicitly. Larger values give elongated eddies aligned with the major principal-stress direction. With $\gamma^2=\hbox{\texttt{EDDY\_GAMMA2}}$, the lengths are $\sigma_1=\hbox{\texttt{L\_EDDY}}$ and $\sigma_2=\sigma_3=\hbox{\texttt{L\_EDDY}}/\gamma$. Specify a real value greater than 1 to prescribe an elongated shape explicitly; the value must satisfy the stress-compatibility condition below. FDS reports the selected value and the three principal eddy lengths for each turbulent vent section in the \ct{CHID.out} file.
 \item \ct{TURBULENCE_INTENSITY} is the dimensionless intensity $I=u^\prime/U=v^\prime/U=w^\prime/U$, where $U$ is the \emph{local} mean speed at the eddy center. This produces isotropic fluctuations which are scaled by any velocity profiles on the \ct{VENT} face.
 \item \ct{REYNOLDS_STRESS(3,3)} is the dimensional covariance tensor $R_{ij}=\langle u'_i u'_j\rangle$ (\unit{m^2/s^2}) in global Cartesian coordinates. Use this instead of \ct{TURBULENCE_INTENSITY} when the fluctuations are anisotropic. Specify the lower triangular part; FDS copies it to the upper triangle, ignoring any upper triangular entries. Off-diagonal components may be positive, negative, or zero. The tensor must be positive semidefinite. The prescribed stresses are uniform over the \ct{VENT}, regardless of velocity profiles.
 \end{itemize}
@@ -4289,8 +4289,8 @@ interior of a tunnel, and a wind is blowing at one of the portals that affects t
 \end{lstlisting}
 The use of a {\em dynamic pressure} boundary affects the FDS algorithm as follows.  At \ct{OPEN} boundaries, the hydrodynamic pressure (head) $\cH$ is specified as
 \begin{align}
-    \cH &= \text{\tt{DYNAMIC\_PRESSURE}}/\rho_\infty + {|\mathbf{u}|^2}/2 && \text{(outgoing)} & \nonumber \\
-    \cH &= \text{\tt{DYNAMIC\_PRESSURE}}/\rho_\infty                      && \text{(incoming)} &
+    \cH &= \text{\texttt{DYNAMIC\_PRESSURE}}/\rho_\infty + {|\mathbf{u}|^2}/2 && \text{(outgoing)} & \nonumber \\
+    \cH &= \text{\texttt{DYNAMIC\_PRESSURE}}/\rho_\infty                      && \text{(incoming)} &
 \end{align}
 where $\rho_\infty$ is the ambient density and $\mathbf{u}$ is the most recent value of the velocity on the boundary.
 The \ct{PRESSURE_RAMP} allows for alteration of the pressure as a function of time. Note that you do not
@@ -4344,7 +4344,7 @@ where the ratio of specific heats, $\gamma=1.4$, volume flow rate, $\dot{V}=1$~\
 \begin{figure}[ht]
     \centering
     \includegraphics[width=3.2in]{SCRIPT_FIGURES/parabolic_profile}
-    \caption[Results of the \ct{parabolic_profile} test case]{Results of the \ct{parabolic_profile} test case}
+    \caption[Results of the \ct{parabolic_profile} test case]{Results of the \ct{parabolic_profile} test case.}
     \label{parabolic_profile_fig}
 \end{figure}
 
@@ -4459,7 +4459,7 @@ Note that for temperature ramps, as opposed to time ramps, the parameter \ct{F} 
 \section{Spatially-Dependent Velocity Profiles}
 \label{info:RAMP_Vel_Prof}
 
-Similar to using \ct{PROFILE=`ATMOSPHERIC'} on \ct{SURF}, it is possible to specify \ct{PROFILE=`RAMP'} to generate 1D or 2D profiles of the normal component of velocity on a surface.  The following code generates a $u(z)$ profile on the \ct{`XMIN'} boundary.
+Similar to using \ct{PROFILE='ATMOSPHERIC'} on \ct{SURF}, it is possible to specify \ct{PROFILE='RAMP'} to generate 1D or 2D profiles of the normal component of velocity on a surface.  The following code generates a $u(z)$ profile on the \ct{'XMIN'} boundary.
 
 \begin{lstlisting}
     &SURF ID='inlet', VEL=-7.72, PROFILE='RAMP', RAMP_V_Z='u_prof' /
@@ -4645,7 +4645,7 @@ where $c_p$ is the \ct{SPECIFIC_HEAT} (\unit{kJ/(kg.K)}) with optional temperatu
 
 If no input for $h(T_{\rm ref})$ is provided, then FDS will assume that the enthalpy at 0~K is 0~kJ/kg, i.e. if a constant \ct{SPECIFIC_HEAT} is given, then \ct{REFERENCE_ENTHALPY} will be set to $h(T_{\rm ref})=c_p T_{\rm ref}$. For \ct{RAMP_CP}, the \ct{RAMP} will be integrated from 0~K to $T_{\rm ref}$.
 
-If no input for specific specific heat is provided, then the specific heat of the gas will be calculated from its molecular weight using the relation:
+If no input for specific heat is provided, then the specific heat of the gas will be calculated from its molecular weight using the relation:
 \be
 c_{p,\alpha} = \frac{\gamma}{\gamma-1} \frac{\R}{W_\alpha}
 \ee
@@ -5660,7 +5660,7 @@ Some reactions require the presence of a specific molecule to stabilize the reac
 \begin{equation}\label{eq:catalyst}
     \mathrm{a \, X + b \, Y + \, Z \rightarrow X_aY_b + Z }
 \end{equation}
-A catalyst can be specified by listing the catalyst species twice in \ct{SPEC_ID_NU} and giving the \ct{NU} values for each side of the equation. The reaction will move forward in FDS using the net \ct{NU} and the default value for \ct{NU_S} will be the left-hand side stoichiometric coefficient. For a reverse reaction, the value or \ct{NU_S} for the catalyst will be the right-hand side stoichiometric coefficient.
+A catalyst can be specified by listing the catalyst species twice in \ct{SPEC_ID_NU} and giving the \ct{NU} values for each side of the equation. The reaction will move forward in FDS using the net \ct{NU} and the default value for \ct{NU_S} will be the left-hand side stoichiometric coefficient. For a reverse reaction, the value of \ct{NU_S} for the catalyst will be the right-hand side stoichiometric coefficient.
 
 \subsection{Chemical Time Integration}
 \label{info:chem_integration}
@@ -5811,7 +5811,7 @@ Condensation can occur in both gas cells and on wall cells. The heat transfer to
 {}
 \chapter{Radiation}
 
-\section{Basic Radiation Parameters: The \texorpdfstring{{\tt RADI}}{RADI} Namelist Group}
+\section{Basic Radiation Parameters: The \texorpdfstring{\texttt{RADI}}{RADI} Namelist Group}
 \label{info:RADI}
 \label{info:CHI_R}
 
@@ -5943,7 +5943,7 @@ The original version of RadCal included only absorption data for methane, which 
 
 To use the optional wide band (box) model, set \ct{WIDE_BAND_MODEL=T} on the \ct{RADI} line. It is recommended that this option only be used when the fuel is relatively non-sooting because it adds significantly to the cost of the calculation. Do not specify a \ct{RADIATIVE_FRACTION} because it will not be used.
 
-When using the wide band model, the electromagnetic spectrum is divided in a relatively small number of bands, and within each band, the absorption coefficient is assumed constant, thus the name 'box'. These values are calculated with RadCal. The default operation with  \ct{WIDE_BAND_MODEL=T} assumes six bands, and the sets of band limits have been pre-defined for the six bands of water, carbon dioxide, carbon monoxide, and a handful of fuel species. These fuels are \ct{'ETHANE'}, \ct{'ETHYLENE'}, \ct{'METHANE'}, \ct{'METHANOL'}, \ct{'N-HEPTANE}, \ct{'PROPANE'}, \ct{'PROPYLENE'}, and \ct{'TOLUENE'}.
+When using the wide band model, the electromagnetic spectrum is divided in a relatively small number of bands, and within each band, the absorption coefficient is assumed constant, thus the name 'box'. These values are calculated with RadCal. The default operation with  \ct{WIDE_BAND_MODEL=T} assumes six bands, and the sets of band limits have been pre-defined for the six bands of water, carbon dioxide, carbon monoxide, and a handful of fuel species. These fuels are \ct{'ETHANE'}, \ct{'ETHYLENE'}, \ct{'METHANE'}, \ct{'METHANOL'}, \ct{'N-HEPTANE'}, \ct{'PROPANE'}, \ct{'PROPYLENE'}, and \ct{'TOLUENE'}.
 
 It is possible to set your own band limits by specifying \ct{BAND_LIMITS} on the \ct{RADI} line. The limits should be given in ascending order, in units of microns ($\mu$m). The maximum number of bands is 9, in which case you would specify 10 real numbers separated by commas.
 
@@ -5962,7 +5962,7 @@ The absorption and scattering of thermal radiation by Lagrangian particles is in
 
 The radiative properties of the water and fuel particles (droplets) are determined automatically. For fuel, the properties of heptane are assumed. The heptane values can be overridden by specifying them on the \ct{PART} line.
 
-Other parameters affecting the computations of particle-radiation interaction are listed here. \ct{RADTMP} is the assumed radiative source temperature. It is used in the spectral weighting during the computation of the mean scattering and absorption cross sections. The default is 900~\unit{\degreeCelsius}. \ct{NMIEANG} is the number of angles in the numerical integration of the Mie-phase function. Increasing \ct{NMIEANG} improves the accuracy of the radiative properties of water droplets. The cost of the better accuracy is seen in the initialization phase, not during the actual simulation. The default value for \ct{NMIEANG} is 15. For each class of particles, the Mie coefficients are calculated for a wide range of droplet diameters to ensure that the all possible runtime situations can be covered. To speed up the initialization phase, the range of diameters can be limited by parameters \ct{MIE_MINIMUM_DIAMETER} and \ct{MIE_MAXIMUM_DIAMETER}. Also, the size of the Mie coefficient tables can be specified using \ct{MIE_NDG} parameter.
+Other parameters affecting the computations of particle-radiation interaction are listed here. \ct{RADTMP} is the assumed radiative source temperature. It is used in the spectral weighting during the computation of the mean scattering and absorption cross sections. The default is 900~\unit{\degreeCelsius}. \ct{NMIEANG} is the number of angles in the numerical integration of the Mie-phase function. Increasing \ct{NMIEANG} improves the accuracy of the radiative properties of water droplets. The cost of the better accuracy is seen in the initialization phase, not during the actual simulation. The default value for \ct{NMIEANG} is 15. For each class of particles, the Mie coefficients are calculated for a wide range of droplet diameters to ensure that all possible runtime situations can be covered. To speed up the initialization phase, the range of diameters can be limited by parameters \ct{MIE_MINIMUM_DIAMETER} and \ct{MIE_MAXIMUM_DIAMETER}. Also, the size of the Mie coefficient tables can be specified using \ct{MIE_NDG} parameter.
 
 
 
@@ -6093,7 +6093,7 @@ There might be other optional parameters listed on the \ct{PART} line, but these
 If the \ct{SPEC_ID} is not listed in Appendix~\ref{info:predefined_species} with a ``Y'' in the ``Liquid'' column, you must provide all of the following properties of the liquid on the \ct{SPEC} line:
 \begin{itemize}
     \item \ct{DENSITY_LIQUID} (\unit{kg/m^3}).
-    \item \ct{SPECIFIC_HEAT_LIQUID} (\unit{kJ/(kg.K})). If the specific heat of the liquid is a function of temperature, use \ct{RAMP_CP_L} to provide the function $c_p(T)$.
+    \item \ct{SPECIFIC_HEAT_LIQUID} (\unit{kJ/(kg.K)}). If the specific heat of the liquid is a function of temperature, use \ct{RAMP_CP_L} to provide the function $c_p(T)$.
     \item \ct{VAPORIZATION_TEMPERATURE} Boiling temperature of the liquid, $T_{\rm boil}$ (\unit{\degreeCelsius}).
     \item \ct{MELTING_TEMPERATURE} Melting (solidification) temperature of the liquid (\unit{\degreeCelsius}).
     \item \ct{ENTHALPY_OF_FORMATION} The heat of formation of the gas (kJ/mol); this is not needed if the gas species is listed in Appendix~\ref{info:predefined_species}.
@@ -6292,7 +6292,7 @@ The drag force exerted by moving or stationary particles is detailed in the FDS 
 
 \begin{table}[ht]
     \begin{center}
-        \caption[Drag laws available in FDS]{Drag laws available in FDS}
+        \caption[Drag laws available in FDS]{Drag laws available in FDS.}
         \label{tbl:draglaws}
         \begin{tabular}{|c|c|}
             \hline
@@ -8452,7 +8452,7 @@ There are sometimes circumstances when you might want to create or remove obstru
 
 
 
-\section{Advanced Control Functions: The \texorpdfstring{{\tt CTRL}}{CTRL} Namelist Group}
+\section{Advanced Control Functions: The \texorpdfstring{\texttt{CTRL}}{CTRL} Namelist Group}
 \label{info:CTRL}
 
 There are many systems whose functionality cannot be described by a simple device with a single ``setpoint.'' Consider for example, a typical HVAC system used for heat.  It is controlled by a thermostat that is given a temperature setpoint. The system turns on when the temperature goes below the setpoint by some amount and then turns off when the temperature rises above that same setpoint by some amount. This behavior cannot be defined by merely specifying a single setpoint. For a thermostat for heat you must also define the range or ``deadband'' around the setpoint and that it is a decreasing temperature activates the system.  In this example, crossing the lower edge of the deadband activates heating; crossing the upper edge deactivates heating.  These more complicated behaviors can be modeled in FDS using \ct{CTRL} inputs.  The following parameters dictate how a control function will behave:
@@ -8520,8 +8520,8 @@ The outputs \ct{QUANTITY='CONTROL'} and \ct{QUANTITY='CONTROL VALUE'} have the d
 
 The time dependent logical state of each \ct{CTRL} is written to the \ct{CHID_ctrl.csv} log file, see Sec.~\ref{out:CTRL}. Each state change of a \ct{CTRL} or \ct{DEVC} with a \ct{SETPOINT} is recorded to the \ct{CHID_devc_ctrl_log.csv} log file, see Sec.~\ref{out:DEVC_CTRL_log}.
 
-\subsection{Control Functions: \texorpdfstring{{\tt ANY}}{ANY}, \texorpdfstring{{\tt ALL}}{ALL}, \texorpdfstring{{\tt ONLY}}{ONLY}, and
-    \texorpdfstring{{\tt AT\_LEAST}}{AT\_LEAST}}
+\subsection{Control Functions: \texorpdfstring{\texttt{ANY}}{ANY}, \texorpdfstring{\texttt{ALL}}{ALL}, \texorpdfstring{\texttt{ONLY}}{ONLY}, and
+    \texorpdfstring{\texttt{AT\_LEAST}}{AT\_LEAST}}
 
 \label{info:FUNCTION_TYPE}
 
@@ -8554,7 +8554,7 @@ changes the state from \ct{F} to \ct{T} when \underline{at least} 3 detectors ac
 \end{lstlisting}
 changes the state from \ct{F} to \ct{T} when 3, and \underline{only} 3, detectors activate.
 
-\subsection{Control Function: \texorpdfstring{{\tt TIME\_DELAY}}{TIME\_DELAY}}
+\subsection{Control Function: \texorpdfstring{\texttt{TIME\_DELAY}}{TIME\_DELAY}}
 
 \label{info:TIME_DELAY}
 
@@ -8569,7 +8569,7 @@ The \ct{TIME_DELAY} control function starts a timer of length \ct{DELAY} when it
 This relationship between a sprinkler and its pipes means that the sprinkler spray is controlled (in this case delayed) by the \ct{'dry pipe'}, which adds 30~s to the activation time of \ct{Spk_29}, measured by  \ct{Spk_29_link}, before water can flow out of the head.
 
 
-\subsection{Control Function: \texorpdfstring{{\tt DEADBAND}}{DEADBAND}}
+\subsection{Control Function: \texorpdfstring{\texttt{DEADBAND}}{DEADBAND}}
 \label{info:DEADBAND}
 
 This control function behaves like an HVAC thermostat.  It can operate in one of two modes analogous to heating or cooling. The function is provided with an \ct{INPUT_ID} which is the \ct{DEVC} or \ct{CTRL} whose value is used by the function, an upper and lower \ct{SETPOINT}, and the mode of operation by \ct{ON_BOUND}.  If  \ct{ON_BOUND='LOWER'}, the function changes state from its \ct{INITIAL_STATE} when the value of the \ct{INPUT_ID} drops below the lower value in \ct{SETPOINT} and reverts when it increases past the upper value, i.e., like a heating system. The reverse will occur if \ct{ON_BOUND='UPPER'}, i.e., a cooling system.
@@ -8587,7 +8587,7 @@ Here, we want to control the \ct{VENT} that blows hot air into the room. A \ct{D
 Note that a deadband controller needs to have \ct{LATCH} set to \ct{F}
 
 
-\subsection{Control Function: \texorpdfstring{{\tt RESTART} and {\tt KILL}} {RESTARTKILL} }
+\subsection{Control Function: \texorpdfstring{\texttt{RESTART} and \texttt{KILL}} {RESTARTKILL} }
 
 There are times when you might only want to run a simulation until some goal is reached, or you might want to create some baseline condition and then run multiple permutations of that baseline. For example, you might want to run a series of simulations where different mitigation strategies are tested once a detector alarms. Using the \ct{RESTART} control function, you can cause a restart file to be created once a desired condition is met. The simulation can continue and the restart files can be copied to have the job identifying string, \ct{CHID}, of the various permutations (providing of course that the usual restrictions on the use of restart files are followed).  Using the \ct{KILL} control function stops FDS once a desired condition is met. If you want to both write restart files and stop FDS, then you would need to use both functions with the same \ct{INPUT_ID}. For example, the lines
 \begin{lstlisting}
@@ -8606,7 +8606,7 @@ will kill the job when the temperature at the given point rises above 1000~\unit
 \end{lstlisting}
 will kill the job when the temperature at the given point rises above 1000~\unit{\degreeCelsius} and also write restart files.
 
-\subsection{Control Function: \texorpdfstring{{\tt CUSTOM}}{CUSTOM} }
+\subsection{Control Function: \texorpdfstring{\texttt{CUSTOM}}{CUSTOM} }
 \label{info:CUSTOM}
 
 For most of the control function types, the logical (true/false) output of the devices and control functions and the time they last changed state are taken as inputs.  A \ct{CUSTOM} function uses the numerical value of its input as the dependent value for a \ct{RAMP} to determine the output of the function.  When the \ct{RAMP} output value is negative, the \ct{CTRL} will have the value of its \ct{INITIAL_STATE}.  When the \ct{RAMP} output value is positive, the \ct{CTRL} will have the opposite value of its \ct{INITIAL_STATE}. In the case below, the \ct{CUSTOM} control function uses the numerical output of a timer device as its input.  The function returns true (the default value for \ct{INITIAL_STATE} is \ct{F}) when output of the ramp specified with \ct{RAMP_ID} using the value \ct{TIMER} as its input is a positive value and false when the \ct{RAMP} output is negative. In this case, the control would start false and would switch to true when the value of \ct{TIMER} equals 60~s.  It would then stay in a true state until the value of \ct{TIMER} reaches 120~s and would then change back to false.
@@ -8656,7 +8656,7 @@ The control functions that perform simple math operations (\ct{SUM},  \ct{SUBTRA
 
 This group of control functions (\ct{GREATER THAN}, \ct{LESS THAN}, and \ct{EQUALS} compare the first two inputs and output \ct{T} if the comparison is true and \ct{F} if the comparison is false. Either of the inputs can have a constant value specified as one of their inputs. This is done by specifying one of the \ct{INPUT_ID}s as \ct{'CONSTANT'} and providing the value using the input \ct{CONSTANT}.
 
-\subsection{Control Function: \texorpdfstring{{\tt STEADY}}{STEADY}}
+\subsection{Control Function: \texorpdfstring{\texttt{STEADY}}{STEADY}}
 \label{info:CONTROL_STEADY}
 
 The \ct{STEADY} control function compares the value of the \ct{INPUT} for the current time step to the value from the prior time step. If the two are equal, the logical state of the function will be \ct{T}. For example, the following takes the maximum of a series of devices. During periods of time where the maximum changes the \ct{'NEW MAX'} function will be \ct{F} and the \ct{TIME DEVC} will update to the current simulation time. During periods of time where the maximum is the same the \ct{'NEW MAX'} function will be \ct{T} and the \ct{TIME DEVC} will stop updating.
@@ -8667,7 +8667,7 @@ The \ct{STEADY} control function compares the value of the \ct{INPUT} for the cu
     INPUT_ID='SPEED SENSOR','TEMPERATURE'/
 \end{lstlisting}
 
-\subsection{Control Function: \texorpdfstring{{\tt MEMORY}}{MEMORY}}
+\subsection{Control Function: \texorpdfstring{\texttt{MEMORY}}{MEMORY}}
 \label{info:CONTROL_MEMORY}
 
 The \ct{MEMORY} control function allows you to store a value. When the first \ct{INPUT} is \ct{T}, the function will store the value of the second \ct{INPUT}. The initial value stored in memory can be specified using \ct{CONSTANT}. For example, the following lines will store the velocity when the temperature exceeds 200 \unit{\degreeCelsius}.  In this case since the default value for \ct{LATCH} is \ct{T}, only one value will be stored. Setting \ct{LATCH=F} will cause the value to be updated every time the first \ct{INPUT} is \ct{T}. The logical state of this function takes on the state of the first \ct{INPUT}.
@@ -8714,7 +8714,7 @@ The PID controller can be used to adjust a mean momentum source term to achieve 
 At the predictor and corrector stages of every time step, the output of the PID function is subtracted from the force, which starts from \ct{FORCE_VECTOR(1)} (0 by default). The \ct{'CONTROL VALUE'} of the PID function is therefore the change of the force at each stage, not the force itself. The force is the same in every mesh, whatever the assignment of meshes to MPI processes, and it is saved in the restart files.
 
 
-\subsection{Control Function: \texorpdfstring{{\tt PERCENTILE}}{PERCENTILE} }
+\subsection{Control Function: \texorpdfstring{\texttt{PERCENTILE}}{PERCENTILE} }
 \label{info:PERCENTILE}
 
 Consider the cumulative distribution function, $F(x)$:
@@ -8852,7 +8852,7 @@ The simple test case called \ct{activate_vents} demonstrates several of the cont
 
 
 
-\section{Controlling a \texorpdfstring{{\tt RAMP}}{RAMP}}
+\section{Controlling a \texorpdfstring{\texttt{RAMP}}{RAMP}}
 
 \subsection{Changing the Independent Variable}
 \label{info:RAMPDEVC}
@@ -9030,7 +9030,7 @@ Table~\ref{tbl:SIMULATION_MODE} indicates the value of various parameters for ea
 
 \begin{table}[ht]
     \centering
-    \caption[Parameters effected by \ct{SIMULATION_MODE}]{Parameters effected by \ct{SIMULATION_MODE}.}
+    \caption[Parameters affected by \ct{SIMULATION_MODE}]{Parameters affected by \ct{SIMULATION_MODE}.}
     \label{tbl:SIMULATION_MODE}
     \begin{tabular}{|l|c|c|c|c|c|}
         \hline
@@ -9243,7 +9243,7 @@ Clipping of density and mass fractions violates mass conservation, so it is pref
 
 Typically, an FDS simulation begins at time $t=0$~s with ambient conditions. The air temperature is assumed constant with height, and the density and pressure decrease with height (the $z$ direction). This decrease is not noticed in most building scale calculations, but it is important in large outdoor simulations.
 
-There are some scenarios for which it is convenient to change the ambient conditions within rectangular regions of the domain using the namelist keyword \ct{INIT} (Table~\ref{tbl:INIT}). There can be multiple \ct{INIT} lines. If two more more rectangular regions defined by \ct{INIT} overlap, the last region takes precedence in the overlap.
+There are some scenarios for which it is convenient to change the ambient conditions within rectangular regions of the domain using the namelist keyword \ct{INIT} (Table~\ref{tbl:INIT}). There can be multiple \ct{INIT} lines. If two or more rectangular regions defined by \ct{INIT} overlap, the last region takes precedence in the overlap.
 
 \section{Gas Species}
 \label{info:init_species}
@@ -9838,7 +9838,7 @@ A few things to note:
 
 \newpage
 
-\section{Device Output: The \texorpdfstring{{\tt DEVC}}{DEVC} Namelist Group}
+\section{Device Output: The \texorpdfstring{\texttt{DEVC}}{DEVC} Namelist Group}
 \label{info:DEVC2}
 
 Every device (\ct{DEVC}) records a particular \ct{QUANTITY}. Usually this \ct{QUANTITY} is written out to a comma-delimited spreadsheet file with the suffix \ct{_devc.csv}. The quantities are listed in Tables~\ref{tab:gasoutputquantities} through \ref{tab:hvacoutputquantities}.
@@ -10183,7 +10183,7 @@ This input line specifies a linear array of 20 points starting at $\bx=(1,5,8)$ 
 It is possible to translate and/or rotate a linear array of devices using parameters on a \ct{MOVE} line (see Sec.~\ref{info:MOVE}). To specify these parameters, use the character string \ct{MOVE_ID} on the \ct{DEVC} line. Note that if a \ct{SPATIAL_STATISTIC} is specified, the spatial bounds, \ct{DX}, \ct{DY}, and/or \ct{DZ}, are not transformed.
 
 
-\section{In-Depth Profiles within Solids: The \texorpdfstring{{\tt PROF}}{PROF} Namelist Group}
+\section{In-Depth Profiles within Solids: The \texorpdfstring{\texttt{PROF}}{PROF} Namelist Group}
 \label{info:PROF}
 
 FDS uses a fine one-dimensional grid at each boundary cell to calculate the heat conduction and reactions within a solid. The solid can be a wall cell or a Lagrangian particle. In either case, use the \ct{PROF} output to record the properties of the solid in depth at discrete intervals of time. A \ct{PROF} can use any solid phase output \ct{QUANTITY} that takes a \ct{DEPTH}. These are identified with the file type ``Pr'' in Table~\ref{tab:solidoutputquantities}. Where appropriate, output can be limited to a single material by specifying \ct{MATL_ID}.
@@ -10210,7 +10210,7 @@ To choose your own discrete locations for where the data is recorded, add the pa
 There is a second optional format. If you specify \ct{FORMAT_INDEX=2} on the \ct{PROF} line, the resulting file will contain columns containing only the final set of node coordinates and quantity values. This is handy for displaying a steady-state temperature profile.
 
 
-\section{Animated Planar Slices: The \texorpdfstring{{\tt SLCF}}{SLCF} Namelist Group}
+\section{Animated Planar Slices: The \texorpdfstring{\texttt{SLCF}}{SLCF} Namelist Group}
 \label{info:SLCF}
 
 The \ct{SLCF} (``slice file'') namelist group parameters (Table~\ref{tbl:SLCF}) allows you to record various gas phase quantities at more than a single point. A ``slice'' refers to a subset of the whole domain. It can be a line, plane, or volume, depending on the values of \ct{XB}. The sextuplet \ct{XB} indicates the boundaries of the ``slice'' plane. \ct{XB} is prescribed as in the \ct{OBST} or \ct{VENT} groups, with the possibility that 0, 2, or 4 out of the 6 values be the same to indicate a volume, plane or line, respectively. A handy trick is to specify, for example, \ct{PBY=5.3} instead of \ct{XB} if it is desired that the entire plane $y=5.3$ slicing through the domain be saved. \ct{PBX} and \ct{PBZ} control planes perpendicular to the $x$ and $z$ axes, respectively.  An alternative way to specify a slice plane through the middle of the domain is using \ct{DB} with values of \ct{'XMID'}, \ct{'YMID'}, or \ct{'ZMID'}. You can limit a planar slice to a specific mesh with \ct{MESH_NUMBER}
@@ -10231,7 +10231,7 @@ By default, Smokeview will blank slice file data inside obstructions.  However, 
 
 You may add a name via \ct{ID} on the \ct{SLCF} as an identifier sent to Smokeview. It is only optional.
 
-\section{Animated Boundary Quantities: The \texorpdfstring{{\tt BNDF}}{BNDF} Namelist Group}
+\section{Animated Boundary Quantities: The \texorpdfstring{\texttt{BNDF}}{BNDF} Namelist Group}
 \label{info:BNDF}
 
 The \ct{BNDF} (``boundary file'') namelist group parameters allows you to record surface quantities at all solid obstructions and solid wall cells on the exterior boundary of the domain. As with the \ct{SLCF} group, each quantity is prescribed with a separate \ct{BNDF} line. The output files are of the form \ct{CHID_n.bf}. A \ct{BNDF} input does not have physical coordinates, it just has a \ct{QUANTITY}, see Table \ref{tab:solidoutputquantities} quantities with ``B'' for the file type. For certain output quantities, additional parameters need to be specified via the \ct{PROP} namelist group. In such cases, add the character string, \ct{PROP_ID}, to the \ct{BNDF} line to tell FDS where to find the necessary extra information.
@@ -10245,7 +10245,7 @@ Applying boundary files to complex geometries can be controlled with the \ct{BND
 Sometimes it is useful to render the \ct{QUANTITY} integrated over time. For example, a heat flux in units of \unit{kW/m^2} can be integrated in time producing the total energy absorbed by the surface in units of \unit{kJ/m^2}. To do this, set \ct{TEMPORAL_STATISTIC} equal to \ct{'TIME INTEGRAL'} on the \ct{BNDF} line. Note that there are no other options for \ct{TEMPORAL_STATISTIC} on a \ct{BNDF} line.
 
 
-\section{Animated Isosurfaces: The \texorpdfstring{{\tt ISOF}}{ISOF} Namelist Group}
+\section{Animated Isosurfaces: The \texorpdfstring{\texttt{ISOF}}{ISOF} Namelist Group}
 \label{info:ISOF}
 
 The \ct{ISOF} (``ISOsurface File'') namelist group creates three-dimensional animated contours of gas phase scalar quantities. Any output \ct{QUANTITY} listed in Table~\ref{tab:gasoutputquantities} with a filre type of `I'. For example, a 300~\unit{\degreeCelsius} temperature isosurface is a 3-D surface on which the gas temperature is 300~\unit{\degreeCelsius}. Up to ten different values of a \ct{QUANTITY} can be saved. For example, three different values of the temperature can be saved via the line:
@@ -11671,8 +11671,8 @@ Table~\ref{tab:solidoutputquantities} below lists solid phase output quantities.
 \hline \hline
 \endhead
 \ct{ADIABATIC SURFACE TEMPERATURE}             & Section~\ref{info:AST}                        & \unit{\degreeCelsius} & B,D          \\ \hline
-\ct{AMPUA}$^2$                                 & Section~\ref{bucket_test_1}                   & \unit{kg/m^2)}     & B,D          \\ \hline
-\ct{AMPUA_Z}$^1$                               & Section~\ref{bucket_test_1}                   & \unit{kg/m^2)}     & B,D          \\ \hline
+\ct{AMPUA}$^2$                                 & Section~\ref{bucket_test_1}                   & \unit{kg/m^2}      & B,D          \\ \hline
+\ct{AMPUA_Z}$^1$                               & Section~\ref{bucket_test_1}                   & \unit{kg/m^2}      & B,D          \\ \hline
 \ct{BACK WALL TEMPERATURE}                     & Section~\ref{info:BACK}                       & \unit{\degreeCelsius}  & B,D          \\ \hline
 \ct{BLOWING CORRECTION}                        & Section~\ref{info:blowing}                    &                    & B,D          \\ \hline
 \ct{BURNING RATE}                              & Mass loss rate of fuel                        & \unit{kg/(m^2.s)}  & B,D          \\ \hline
@@ -11701,8 +11701,8 @@ Table~\ref{tab:solidoutputquantities} below lists solid phase output quantities.
 \ct{LAYER DIVIDE DEPTH}                        & Section~\ref{info:LAYER_DIVIDE}               & m                  & B,D          \\ \hline
 \ct{MASS FLUX}$^{1,4}$                         & Section~\ref{info:wallflux}                   & \unit{kg/(m^2.s)}  & B,D          \\ \hline
 \ct{MASS FLUX WALL}$^1$                        & Section~\ref{info:wallflux}                   & \unit{kg/(m^2.s)}  & B,D          \\ \hline
-\ct{MPUA}$^2$                                  & Section~\ref{bucket_test_1}                   & \unit{kg/m^2)}     & B,D          \\ \hline
-\ct{MPUA_Z}$^1$                                & Section~\ref{bucket_test_1}                   & \unit{kg/m^2)}     & B,D          \\ \hline
+\ct{MPUA}$^2$                                  & Section~\ref{bucket_test_1}                   & \unit{kg/m^2}      & B,D          \\ \hline
+\ct{MPUA_Z}$^1$                                & Section~\ref{bucket_test_1}                   & \unit{kg/m^2}      & B,D          \\ \hline
 \ct{NORMAL VELOCITY}                           & Wall normal velocity                          & m/s                & B,D          \\ \hline
 \ct{NORMALIZED HEATING RATE}                   & Section~\ref{info:thermal_analysis_outputs}        & W/g                & D            \\ \hline
 \ct{NORMALIZED HEAT RELEASE RATE}              & Section~\ref{info:thermal_analysis_outputs}        & W/g                & D            \\ \hline
@@ -11719,8 +11719,8 @@ Table~\ref{tab:solidoutputquantities} below lists solid phase output quantities.
 \ct{SOLID MASS FRACTION}$^5$                   & Section~\ref{info:DEPTH}                      & \unit{kg/kg}       & D,Pr         \\ \hline
 \ct{SOLID SPECIFIC HEAT}$^4$                   & Section~\ref{info:DEPTH}                      & \unit{kJ/(kg.K)}   & D,Pr         \\ \hline
 \ct{SUBSTEPS}                                  & Section~\ref{info:solid_phase_stability}      &                    & B,D          \\ \hline
-\ct{SURFACE DENSITY}$^4$                       & Section~\ref{info:more_wall_outputs}          & \unit{kg/m^2)}     & B,D          \\ \hline
-\ct{SURFACE DEPOSITION}$^1$                    & Section~\ref{info:deposition}                 & \unit{kg/m^2)}     & B,D          \\ \hline
+\ct{SURFACE DENSITY}$^4$                       & Section~\ref{info:more_wall_outputs}          & \unit{kg/m^2}      & B,D          \\ \hline
+\ct{SURFACE DEPOSITION}$^1$                    & Section~\ref{info:deposition}                 & \unit{kg/m^2}      & B,D          \\ \hline
 \ct{TANGENTIAL VELOCITY}                       & Tangential velocity in the wall adjacent cell  & m/s                & B,D          \\ \hline
 \ct{TOTAL MASS FLUX WALL}$^1$                  & Section~\ref{info:wallflux}                   & \unit{kg/(m^2.s)}  & B,D          \\ \hline
 \ct{VELOCITY ERROR}                            & Section~\ref{info:PRES}                       & m/s                & B,D          \\ \hline
@@ -11969,7 +11969,7 @@ properties be specified as well. Simply prescribing as many properties as possib
 %--------------------------------------------------------------------
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt BACK}}{BACK} (Background species)}
+\section{\texorpdfstring{\texttt{BACK}}{BACK} (Background species)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Background species (\ct{BACK} namelist group)]{For more information see Section~\ref{info:BACKGROUND_SPECIES}.}
@@ -11985,8 +11985,8 @@ Keyword              & Type         & Description                               
 \hline
 Keyword              & Type         & Description                                & Units     & Default   \\ \hline \hline
 \endhead
-\ct{SPEC_ID}         & Char.~Array  & Section \ref{info:BACKGROUND_SPECIES}      &           &           \\ \hline
 \ct{MASS_FRACTION}   & Real Array   & Section \ref{info:BACKGROUND_SPECIES}      &           &           \\ \hline
+\ct{SPEC_ID}         & Char.~Array  & Section \ref{info:BACKGROUND_SPECIES}      &           &           \\ \hline
 \end{xltabular}
 
 
@@ -11994,7 +11994,7 @@ Keyword              & Type         & Description                               
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt BNDF}}{BNDF} (Boundary File Parameters)}
+\section{\texorpdfstring{\texttt{BNDF}}{BNDF} (Boundary File Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Boundary file parameters (\ct{BNDF} namelist group)]{For more information see Section~\ref{info:BNDF}.}
@@ -12024,7 +12024,7 @@ Keyword                        & Type        & Description                      
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt CATF}}{CATF} (Concatenate Input Files Parameters)}
+\section{\texorpdfstring{\texttt{CATF}}{CATF} (Concatenate Input Files Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Concatenate Input Files parameters (\ct{CATF} namelist group)]{For more information see Section~\ref{info:CATF}.}
@@ -12046,7 +12046,7 @@ Keyword             & Type     & Description                      & Units       
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt CLIP}}{CLIP} (Clipping Parameters)}
+\section{\texorpdfstring{\texttt{CLIP}}{CLIP} (Clipping Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Clipping parameters (\ct{CLIP} namelist group)]{For more information see Section~\ref{info:CLIP}.}
@@ -12072,7 +12072,7 @@ Keyword                           & Type           & Description                
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt COMB}}{COMB} (General Combustion Parameters)}
+\section{\texorpdfstring{\texttt{COMB}}{COMB} (General Combustion Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[General combustion parameters (\ct{COMB} namelist group)]{For more information see Chapter~\ref{info:COMB}.}
@@ -12102,9 +12102,9 @@ Keyword                                          & Type       & Description     
 \ct{MAX_EQUIV_RATIO}                             & Real       & Section~\ref{info:chem_integration}          &           & 10                  \\ \hline
 \ct{MIN_EQUIV_RATIO}                             & Real       & Section~\ref{info:chem_integration}          &           & 0.1                 \\ \hline
 \ct{N_FIXED_CHEMISTRY_SUBSTEPS}                  & Integer    & Section~\ref{info:chem_integration}          &           &                     \\ \hline
-\ct{ODE_SOLVER}                                  & Character  & Section~\ref{info:chem_integration}          &           &                     \\ \hline
 \ct{ODE_MIN_ATOL}                                & Real       & Section~\ref{info:chem_integration}          &           &                     \\ \hline
 \ct{ODE_REL_ERROR}                               & Real       & Section~\ref{info:chem_integration}          &           &                     \\ \hline
+\ct{ODE_SOLVER}                                  & Character  & Section~\ref{info:chem_integration}          &           &                     \\ \hline
 \ct{RAMP_ZETA_0}                                 & Character  & Section~\ref{info:turbulent_combustion}      &           &                     \\ \hline
 \ct{SUPPRESSION}                                 & Logical    & Section~\ref{info:extinction}                &           & \ct{T}              \\ \hline
 \ct{TAU_CHEM}                                    & Real       & Section~\ref{info:turbulent_combustion}      &           & \num{1e-5} \rule{0pt}{2.3ex} \\ \hline
@@ -12117,7 +12117,7 @@ Keyword                                          & Type       & Description     
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt CSVF}}{CSVF} (Comma Separated Velocity Files)}
+\section{\texorpdfstring{\texttt{CSVF}}{CSVF} (Comma Separated Velocity Files)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Comma separated velocity files (\ct{CSVF} namelist group)]{For more information see Section~\ref{info:CSVF}.}
@@ -12143,7 +12143,7 @@ Keyword              & Type           & Description                  & Units    
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt CTRL}}{CTRL} (Control Function Parameters)}
+\section{\texorpdfstring{\texttt{CTRL}}{CTRL} (Control Function Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Control function parameters (\ct{CTRL} namelist group)]{For more information see Section~\ref{info:CTRL}.}
@@ -12183,7 +12183,7 @@ Keyword                & Type          & Description                            
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt DEVC}}{DEVC} (Device Parameters)}
+\section{\texorpdfstring{\texttt{DEVC}}{DEVC} (Device Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{4.2cm}|X|X|l|X|}
 \caption[Device parameters (\ct{DEVC} namelist group)]{For more information see Section~\ref{info:DEVC}.}
@@ -12275,7 +12275,7 @@ Keyword                 & Type            & Description                         
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt DUMP}}{DUMP} (Output Parameters)}
+\section{\texorpdfstring{\texttt{DUMP}}{DUMP} (Output Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Output control parameters (\ct{DUMP} namelist group)]{For more information see Chapter~\ref{info:DUMP}.}
@@ -12316,7 +12316,6 @@ Keyword                           & Type         & Description                  
 \ct{DT_SL3D}                      & Real         & Section~\ref{info:DT_DUMP}             &  s        & $2 \Delta t$                  \\ \hline
 \ct{DT_SLCF}                      & Real         & Section~\ref{info:DT_DUMP}             &  s        & $\Delta t$\ct{/NFRAMES}       \\ \hline
 \ct{DT_SMOKE3D}                   & Real         & Section~\ref{info:DT_DUMP}             &  s        & $\Delta t$\ct{/NFRAMES}       \\ \hline
-\ct{SMV_PARALLEL_WRITE}           & Logical      & Section~\ref{info:DUMP}                &           & \ct{T}                        \\ \hline
 \ct{DT_SPEC}                      & Real         & Section~\ref{info:CSVF}                &  s        &                               \\ \hline
 \ct{DT_TMP}                       & Real         & Section~\ref{info:CSVF}                &  s        &                               \\ \hline
 \ct{DT_UVW}                       & Real         & Section~\ref{info:CSVF}                &  s        &                               \\ \hline
@@ -12354,7 +12353,8 @@ Keyword                           & Type         & Description                  
 \ct{SIG_FIGS}                     & Integer      & Section~\ref{info:SIG_FIGS}            &           & 8                             \\ \hline
 \ct{SIG_FIGS_EXP}                 & Integer      & Section~\ref{info:SIG_FIGS}            &           & 3                             \\ \hline
 \ct{SMOKE3D}                      & Logical      & Section~\ref{info:DT_DUMP}             &           & \ct{T}                        \\ \hline
-\ct{SMOKE3D_VERSION}              & Logical      & Section~\ref{out:SMOKE3D}              &           & 1                             \\ \hline
+\ct{SMOKE3D_VERSION}              & Integer      & Section~\ref{out:SMOKE3D}              &           & 1                             \\ \hline
+\ct{SMV_PARALLEL_WRITE}           & Logical      & Section~\ref{info:DUMP}                &           & \ct{T}                        \\ \hline
 \ct{STATUS_FILES}                 & Logical      & Section~\ref{info:DT_DUMP}             &           & \ct{F}                        \\ \hline
 \ct{SUPPRESS_DIAGNOSTICS}         & Logical      & Section~\ref{info:monitoring_progress} &           & \ct{F}                        \\ \hline
 \ct{TEMP_MAX_SMV}                 & Real         & Section~\ref{info:SMOKE3D}             & \unit{\degreeCelsius} & 2000                          \\ \hline
@@ -12372,7 +12372,7 @@ $\Delta t$=\ct{T_END-T_BEGIN}
 \ifcompgeom
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt GEOM}}{GEOM} (Unstructured Geometry Parameters)}
+\section{\texorpdfstring{\texttt{GEOM}}{GEOM} (Unstructured Geometry Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Unstructured geometry parameters (\ct{GEOM} namelist group)]{For more information see Section~\ref{info:GEOM}.}
@@ -12384,7 +12384,7 @@ Keyword                     & Type                      & Description           
 \endfirsthead
 \caption[]{Continued} \\
 \hline
-\multicolumn{5}{|c|}{{\tt GEOM} (Unstructured Geometry Parameters)} \\
+\multicolumn{5}{|c|}{\ct{GEOM} (Unstructured Geometry Parameters)} \\
 \hline
 Keyword                     & Type                      & Description                       & Units     & Default   \\ \hline  \hline
 \endhead
@@ -12393,12 +12393,12 @@ Keyword                     & Type                      & Description           
 \ct{CELL_BLOCK_IOR}         & Integer                   & Section~\ref{info:thin_geom}      &           &  0                    \\ \hline
 \ct{CELL_BLOCK_ORIENTATION} & Real Triplet              & Section~\ref{info:thin_geom}      &           &  0.0,0.0,0.0          \\ \hline
 \ct{COLOR}                  & Character                 & Section~\ref{info:colors}         &           &                       \\ \hline
-\ct{CYLINDER_LENGTH}        & Real                      & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
-\ct{CYLINDER_RADIUS}        & Real                      & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
-\ct{CYLINDER_ORIGIN}        & Real Triplet              & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
 \ct{CYLINDER_AXIS}          & Real Triplet              & Section~\ref{info:GEOM_cyls}      &           &                       \\ \hline
+\ct{CYLINDER_LENGTH}        & Real                      & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
 \ct{CYLINDER_NSEG_AXIS}     & Integer                   & Section~\ref{info:GEOM_cyls}      &           &                       \\ \hline
 \ct{CYLINDER_NSEG_THETA}    & Integer                   & Section~\ref{info:GEOM_cyls}      &           &                       \\ \hline
+\ct{CYLINDER_ORIGIN}        & Real Triplet              & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
+\ct{CYLINDER_RADIUS}        & Real                      & Section~\ref{info:GEOM_cyls}      &   m       &                       \\ \hline
 \ct{EXTEND_TERRAIN}         & Logical                   & Section~\ref{info:terrain_geom}   &           &  \ct{F}               \\ \hline
 \ct{EXTRUDE}                & Real                      & Section~\ref{info:extrpolys}      &   m       &                       \\ \hline
 \ct{FACES}                  & Array of Integer Triplets & Section~\ref{info:GEOM}           &           &                       \\ \hline
@@ -12455,7 +12455,7 @@ Keyword                     & Type                      & Description           
 \fi
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt HEAD}}{HEAD} (Header Parameters)}
+\section{\texorpdfstring{\texttt{HEAD}}{HEAD} (Header Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Header parameters (\ct{HEAD} namelist group)]{For more information see Section~\ref{info:HEAD}.}
@@ -12478,7 +12478,7 @@ Keyword        & Type        & Description                 & Units     & Default
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt HOLE}}{HOLE} (Obstruction Cutout Parameters)}
+\section{\texorpdfstring{\texttt{HOLE}}{HOLE} (Obstruction Cutout Parameters)}
 
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
@@ -12508,7 +12508,7 @@ Keyword           & Type              & Description                             
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt HVAC}}{HVAC} (HVAC System Definition)}
+\section{\texorpdfstring{\texttt{HVAC}}{HVAC} (HVAC System Definition)}
 
 
 \begin{xltabular}{\textwidth}{|p{5.5cm}|X|X|l|X|}
@@ -12566,13 +12566,13 @@ Keyword                      & Type          & Description                      
 \ct{RAMP_ID}                 & Character     & Sections ~\ref{info:HVACduct}, \ref{info:HVACfilter}, \ref{info:HVACfan} &                  &                \\ \hline
 \ct{RAMP_LOSS}               & Character     & Sections~\ref{info:HVACduct}, \ref{info:HVACdamper}                      &                  &                \\ \hline
 \ct{REVERSE}                 & Logical       & Section~\ref{info:HVACduct}                                              &                  & \ct{F}        \\ \hline
-\ct{ROUND}                   & Logical       & Section~\ref{info:HVACduct}                                              &                  & \ct{T}        \\ \hline
 \ct{ROUGHNESS}               & Real          & Section~\ref{info:HVACduct}                                              &  m               & 0              \\ \hline
-\ct{SPEC_ID}                 & Char.~Array   & Section ~\ref{info:HVACfilter}                                           &                  &                \\ \hline
-\ct{TAU_AC}                  & Real          & Section ~\ref{info:HVACaircoil}                                          & s                & 1              \\ \hline
-\ct{TAU_FAN}                 & Real          & Section ~\ref{info:HVACfan}                                              & s                & 1              \\ \hline
+\ct{ROUND}                   & Logical       & Section~\ref{info:HVACduct}                                              &                  & \ct{T}        \\ \hline
+\ct{SPEC_ID}                 & Char.~Array   & Section~\ref{info:HVACfilter}                                            &                  &                \\ \hline
+\ct{TAU_AC}                  & Real          & Section~\ref{info:HVACaircoil}                                           & s                & 1              \\ \hline
+\ct{TAU_FAN}                 & Real          & Section~\ref{info:HVACfan}                                               & s                & 1              \\ \hline
 \ct{TAU_VF}                  & Real          & Section~\ref{info:HVACduct}                                              & s                & 1              \\ \hline
-\ct{TRANSPORT_PARTICLES}     & Logical       & Section~\ref{info:local_leakage}                                         & s                & \ct{F}        \\ \hline
+\ct{TRANSPORT_PARTICLES}     & Logical       & Section~\ref{info:local_leakage}                                         &                  & \ct{F}        \\ \hline
 \ct{TYPE_ID}                 & Character     & Section~\ref{info:HVAC}                                                  &                  &                \\ \hline
 \ct{VENT_ID}                 & Character     & Section~\ref{info:HVACnode}                                              &                  &                \\ \hline
 \ct{VENT2_ID}                & Character     & Section~\ref{info:local_leakage}                                         &                  &                \\ \hline
@@ -12586,7 +12586,7 @@ Keyword                      & Type          & Description                      
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt INIT}}{INIT} (Initial Conditions)}
+\section{\texorpdfstring{\texttt{INIT}}{INIT} (Initial Conditions)}
 
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
@@ -12655,7 +12655,7 @@ Keyword                       & Type              & Description                 
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt ISOF}}{ISOF} (Isosurface Parameters)}
+\section{\texorpdfstring{\texttt{ISOF}}{ISOF} (Isosurface Parameters)}
 
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
@@ -12675,7 +12675,7 @@ Keyword                  & Type          & Description                          
 \ct{DELTA}               & Real          & Section~\ref{info:ISOF}                   &       &         \\ \hline
 \ct{QUANTITY}            & Character     & Section~\ref{info:ISOF}                   &       &         \\ \hline
 \ct{QUANTITY2}           & Character     & Section~\ref{info:ISOF}                   &       &         \\ \hline
-\ct{SKIP}                & Character     & Section~\ref{info:ISOF}                   &       &         \\ \hline
+\ct{SKIP}                & Integer       & Section~\ref{info:ISOF}                   &       &         \\ \hline
 \ct{SPEC_ID}             & Character     & Section~\ref{info:ISOF}                   &       &         \\ \hline
 \ct{SPEC_ID2}            & Character     & Section~\ref{info:ISOF}                   &       &         \\ \hline
 \ct{VALUE(:)}            & Real Array    & Section~\ref{info:ISOF}                   &       &         \\ \hline
@@ -12687,7 +12687,7 @@ Keyword                  & Type          & Description                          
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt MATL}}{MATL} (Material Properties)}
+\section{\texorpdfstring{\texttt{MATL}}{MATL} (Material Properties)}
 
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
@@ -12741,7 +12741,7 @@ Keyword                             & Type            & Description             
 \ct{SPECIFIC_HEAT_RAMP}             & Character       & Section~\ref{info:thermal_properties}         &                   &               \\ \hline
 \ct{SPEC_ID(:,:)}                   & Char.~Array     & Section~\ref{info:reaction_mechanism}         &                   &               \\ \hline
 \ct{SURFACE_OXIDATION_MODEL}        & Logical         & Section~\ref{veg_reaction_rates}              &                   & \ct{F}       \\ \hline
-\ct{X_O2_PYRO}                      & Logical         & Section~\ref{solid_phase_energy_conservation} &                   &        \\ \hline
+\ct{X_O2_PYRO}                      & Real            & Section~\ref{solid_phase_energy_conservation} &                   &        \\ \hline
 \end{xltabular}
 
 
@@ -12749,7 +12749,7 @@ Keyword                             & Type            & Description             
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt MESH}}{MESH} (Mesh Parameters)}
+\section{\texorpdfstring{\texttt{MESH}}{MESH} (Mesh Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Mesh parameters (\ct{MESH} namelist group)]{For more information see Section~\ref{info:MESH}.}
@@ -12784,7 +12784,7 @@ Keyword                           & Type                      & Description     
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt MISC}}{MISC} (Miscellaneous Parameters)}
+\section{\texorpdfstring{\texttt{MISC}}{MISC} (Miscellaneous Parameters)}
 
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
@@ -12821,7 +12821,7 @@ Keyword                                         & Type         & Description    
 \ct{DEPOSITION}                                 & Logical      & Section~\ref{info:deposition}           &              & \ct{T}           \\ \hline
 \ct{EXTERNAL_FILENAME}                          & Character    & Section~\ref{info:external_control}     &              &                   \\ \hline
 \ct{FIXED_LES_FILTER_WIDTH}                     & Real         & Section~\ref{info:LES}                  & m            &                   \\ \hline
-\ct{FLUX_LIMITER}                               & Integer      & Section~\ref{info:flux_limiters}        &              & 2                 \\ \hline
+\ct{FLUX_LIMITER}                               & Character    & Section~\ref{info:flux_limiters}        &              & \ct{'CHARM'}      \\ \hline
 \ct{FREEZE_VELOCITY}                            & Logical      & Section~\ref{info:freeze_velocity}      &              & \ct{F}           \\ \hline
 \ct{GAMMA}                                      & Real         & Section~\ref{gas_species_props}         &              & 1.4               \\ \hline
 \ct{GRAVITATIONAL_DEPOSITION}                   & Logical      & Section~\ref{info:deposition}           &              & \ct{T}           \\ \hline
@@ -12902,10 +12902,10 @@ Keyword                                         & Type         & Description    
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt MOVE}}{MOVE} (Coordinate Transformation Parameters)}
+\section{\texorpdfstring{\texttt{MOVE}}{MOVE} (Coordinate Transformation Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
-\caption[Coordinate transformation parameters (\ct{MULT} namelist group)]{For more information see Section~\ref{info:MOVE}.}
+\caption[Coordinate transformation parameters (\ct{MOVE} namelist group)]{For more information see Section~\ref{info:MOVE}.}
 \label{tbl:MOVE} \\
 \hline
 \multicolumn{5}{|c|}{\ct{MOVE} (Coordinate Transformation Parameters)} \\
@@ -12937,7 +12937,7 @@ Keyword              & Type             & Description                         & 
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt MULT}}{MULT} (Multiplier Function Parameters)}
+\section{\texorpdfstring{\texttt{MULT}}{MULT} (Multiplier Function Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Multiplier function parameters (\ct{MULT} namelist group)]{For more information see Section~\ref{info:MULT}.}
@@ -12984,7 +12984,7 @@ Keyword             & Type        & Description             & Units & Default   
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt OBST}}{OBST} (Obstruction Parameters)}
+\section{\texorpdfstring{\texttt{OBST}}{OBST} (Obstruction Parameters)}
 
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
@@ -13046,7 +13046,7 @@ Keyword                    & Type            & Description                      
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt PART}}{PART} (Lagrangian Particles/Droplets)}
+\section{\texorpdfstring{\texttt{PART}}{PART} (Lagrangian Particles/Droplets)}
 
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
@@ -13083,10 +13083,10 @@ Keyword                                    & Type        & Description          
 \ct{DRAG_COEFFICIENT(3)}                   & Real Array  & Section~\ref{info:particle_drag}                                &                   &                       \\ \hline
 \ct{DRAG_LAW}                              & Character   & Section~\ref{info:particle_drag}                                &                   & \ct{'SPHERE'}        \\ \hline
 \ct{DRIP_DIAMETER}                         & Real        & Section~\ref{info:surface_droplets}                             & \unit{\micro m}   &                      \\ \hline
-\ct{EVAP_MODEL}                            & Character   & Section~\ref{info:liquid_droplets}                              &                   & RM B-num             \\ \hline
 \ct{EMBER_DENSITY_THRESHOLD}               & Real        & Section~\ref{info:ember_generation_part}                        &                   &                       \\ \hline
 \ct{EMBER_PARTICLE}                        & Logical     & Section~\ref{info:ember_generation_part}                        &                   & \ct{F}               \\ \hline
 \ct{EMBER_VELOCITY_THRESHOLD}              & Real        & Section~\ref{info:ember_generation_part}                        &                   &                       \\ \hline
+\ct{EVAP_MODEL}                            & Character   & Section~\ref{info:liquid_droplets}                              &                   & RM B-num             \\ \hline
 \ct{FREE_AREA_FRACTION}                    & Real        & Section~\ref{info:particle_screen}                              &                   &                       \\ \hline
 \ct{GAMMA_D}                               & Real        & Section~\ref{info:particle_size}                                &                   & 2.4                   \\ \hline
 \ct{HEAT_OF_COMBUSTION}                    & Real        & Section~\ref{info:fuel_droplets}                                & kJ/kg             &                       \\ \hline
@@ -13106,12 +13106,12 @@ Keyword                                    & Type        & Description          
 \ct{ORIENTATION(1:3,:)}                    & Real Array  & Section~\ref{info:particle_orientation}                         &                   &                       \\ \hline
 \ct{PERMEABILITY(3)}                       & Real Array  & Section~\ref{info:porous_media}                                 &                   &                       \\ \hline
 \ct{POROUS_VOLUME_FRACTION}                & Real        & Section~\ref{info:porous_media}                                 &                   &                       \\ \hline
-\ct{PRIMARY_BREAKUP_LENGTH}                & Real        & Section~\ref{info:primary_breakup}                              & m                 &                       \\ \hline
 \ct{PRIMARY_BREAKUP_DRAG_REDUCTION_FACTOR} & Real        & Section~\ref{info:primary_breakup}                              &                   & 1.0                   \\ \hline
+\ct{PRIMARY_BREAKUP_LENGTH}                & Real        & Section~\ref{info:primary_breakup}                              & m                 &                       \\ \hline
 \ct{PROP_ID}                               & Character   & Section~\ref{info:PART_SURF}                                    &                   &                       \\ \hline
 \ct{QUANTITIES(10)}                        & Character   & Section~\ref{particle_colors}                                   &                   &                       \\ \hline
 \ct{QUANTITIES_SPEC_ID(10)}                & Character   & Section~\ref{particle_colors}                                   &                   &                       \\ \hline
-\ct{RADIATIVE_PROPERTY_TABLE}              & Real        & Section~\ref{radiative_part_props}                              &                   &                       \\ \hline
+\ct{RADIATIVE_PROPERTY_TABLE}              & Character   & Section~\ref{radiative_part_props}                              &                   &                       \\ \hline
 \ct{REAL_REFRACTIVE_INDEX}                 & Real        & Section~\ref{radiative_part_props}                              &                   & 1.33                  \\ \hline
 \ct{RGB(3)}                                & Integers    & Section~\ref{particle_colors}                                   &                   &                       \\ \hline
 \ct{RUNNING_AVERAGE_FACTOR}                & Real        & Section~\ref{radiative_part_props}                              &                   & 0 or 0.5              \\ \hline
@@ -13133,7 +13133,7 @@ Keyword                                    & Type        & Description          
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt PRES}}{PRES} (Pressure Solver Parameters)}
+\section{\texorpdfstring{\texttt{PRES}}{PRES} (Pressure Solver Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Pressure solver parameters (\ct{PRES} namelist group)]{For more information see Section~\ref{info:PRES}.}
@@ -13169,7 +13169,7 @@ Keyword                          & Type          & Description                  
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt PROF}}{PROF} (Wall Profile Parameters)}
+\section{\texorpdfstring{\texttt{PROF}}{PROF} (Wall Profile Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Wall profile parameters (\ct{PROF} namelist group)]{For more information see Section~\ref{info:PROF}.}
@@ -13190,7 +13190,7 @@ Keyword                   & Type              & Description                  & U
 \ct{FORMAT_INDEX}         & Integer           & Section~\ref{info:PROF}      &            & 1     \\ \hline
 \ct{ID}                   & Character         & Section~\ref{info:PROF}      &            &       \\ \hline
 \ct{INIT_ID}              & Character         & Section~\ref{info:PROF}      &            &       \\ \hline
-\ct{IOR}                  & Real              & Section~\ref{info:PROF}      &            &       \\ \hline
+\ct{IOR}                  & Integer           & Section~\ref{info:PROF}      &            &       \\ \hline
 \ct{LP_TAG}               & Integer           & Section~\ref{info:PROF}      &            &       \\ \hline
 \ct{MATL_ID}              & Character         & Section~\ref{info:PROF}      &            &       \\ \hline
 \ct{PART_ID}              & Character         & Section~\ref{info:PROF}      &            &       \\ \hline
@@ -13201,7 +13201,7 @@ Keyword                   & Type              & Description                  & U
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt PROP}}{PROP} (Device Properties)}
+\section{\texorpdfstring{\texttt{PROP}}{PROP} (Device Properties)}
 
 
 \begin{xltabular}{\textwidth}{|p{5cm}|X|X|l|X|}
@@ -13288,7 +13288,7 @@ Keyword                           & Type          & Description                 
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt RADF}}{RADF} (Radiation Output File Parameters)}
+\section{\texorpdfstring{\texttt{RADF}}{RADF} (Radiation Output File Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{5cm}|X|X|l|X|}
 \caption[Radiation output file parameters (\ct{RADF} namelist group)]{For more information see Section~\ref{info:RADF}.}
@@ -13314,7 +13314,7 @@ Keyword                           & Type                 & Description          
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt RADI}}{RADI} (Radiation Parameters)}
+\section{\texorpdfstring{\texttt{RADI}}{RADI} (Radiation Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Radiation parameters (\ct{RADI} namelist group)]{For more information see Section~\ref{info:RADI}.}
@@ -13338,8 +13338,8 @@ Keyword                            & Type         & Description                 
 \ct{INITIAL_RADIATION_ITERATIONS}  & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 3              \\ \hline
 \ct{KAPPA0}                        & Real         & Section~\ref{info:RADI_Gas_and_Soot} & 1/m             & 0              \\ \hline
 \ct{KBA_SWEEP}                     & Logical      & Section~\ref{info:RADI_Resolution}   &                 & \ct{T}\,(3D),\ct{F}\,(2D) \\ \hline
-\ct{MIE_MINIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 0.5            \\ \hline
 \ct{MIE_MAXIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 1.5$\times D$  \\ \hline
+\ct{MIE_MINIMUM_DIAMETER}          & Real         & Section~\ref{info:RADI_Two_Phase}    & \unit{\micro m} & 1.0            \\ \hline
 \ct{MIE_NDG}                       & Integer      & Section~\ref{info:RADI_Two_Phase}    &                 & 50             \\ \hline
 \ct{NMIEANG}                       & Integer      & Section~\ref{info:RADI_Two_Phase}    &                 & 15             \\ \hline
 \ct{NUMBER_RADIATION_ANGLES}       & Integer      & Section~\ref{info:RADI_Resolution}   &                 & 24\,(rotation),100\,(3D),60\,(2D) \\ \hline
@@ -13361,7 +13361,7 @@ Keyword                            & Type         & Description                 
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt RAMP}}{RAMP} (Ramp Function Parameters)}
+\section{\texorpdfstring{\texttt{RAMP}}{RAMP} (Ramp Function Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Ramp function parameters (\ct{RAMP} namelist group)]{For more information see Chapter~\ref{info:RAMP}.}
@@ -13395,7 +13395,7 @@ Keyword                            & Type          & Description                
 \vspace{\baselineskip}
 
 %\needspace{2.5in}
-\section{\texorpdfstring{{\tt REAC}}{REAC} (Reaction Parameters)}
+\section{\texorpdfstring{\texttt{REAC}}{REAC} (Reaction Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{5.5cm}|X|X|l|p{3.1cm}|}
 \caption[Reaction parameters (\ct{REAC} namelist group)]{For more information see Chapter~\ref{chap:combustion}.}
@@ -13440,6 +13440,7 @@ Keyword                                & Type           & Description           
 \ct{N_S(:)}                            & Real Array     & Section~\ref{info:finite}                    &                   &                   \\ \hline
 \ct{N_SIMPLE_CHEMISTRY_REACTIONS}      & Integer        & Section~\ref{info:two-step_simple_chemistry} &                   & 1                 \\ \hline
 \ct{N_T}                               & Real           & Section~\ref{info:finite}                    &                   &                   \\ \hline
+\ct{N_T_LOW_PR}                        & Real           & Section~\ref{info:falloff_reactions}         &                   & 0                 \\ \hline
 \ct{NU(:)}                             & Real Array     & Section~\ref{info:finite}                    &                   &                   \\ \hline
 \ct{PRIORITY}                          & Integer        & Section~\ref{info:priority}                  &                   & 1                 \\ \hline
 \ct{RADIATIVE_FRACTION}                & Real           & Section~\ref{info:CHI_R}                     &                   &                   \\ \hline
@@ -13462,7 +13463,7 @@ Keyword                                & Type           & Description           
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt SLCF}}{SLCF} (Slice File Parameters)}
+\section{\texorpdfstring{\texttt{SLCF}}{SLCF} (Slice File Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Slice file parameters (\ct{SLCF} namelist group)]{For more information see Section~\ref{info:SLCF}.}
@@ -13500,7 +13501,7 @@ Keyword               & Type              & Description                         
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt SM3D}}{SM3D} (Smoke3D Parameters)}
+\section{\texorpdfstring{\texttt{SM3D}}{SM3D} (Smoke3D Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Smoke3D parameters (\ct{SM3D} namelist group)]{For more information see Section~\ref{info:SMOKE3D}.}
@@ -13523,7 +13524,7 @@ Keyword         & Type        & Description                     & Units       & 
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt SPEC}}{SPEC} (Species Parameters)}
+\section{\texorpdfstring{\texttt{SPEC}}{SPEC} (Species Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|l|l|l|X|}
 \caption[Species parameters (\ct{SPEC} namelist group)]{For more information see Section~\ref{info:SPEC}.}
@@ -13606,7 +13607,7 @@ Keyword                          & Type              & Description              
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt SURF}}{SURF} (Surface Properties)}
+\section{\texorpdfstring{\texttt{SURF}}{SURF} (Surface Properties)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Surface properties (\ct{SURF} namelist group)]{For more information see Section~\ref{info:SURF}.}
@@ -13707,14 +13708,14 @@ Keyword                                               & Type            & Descri
 \ct{NUSSELT_M}                                        & Real            & Section~\ref{info:convection}             &                     &                         \\ \hline
 \ct{PARTICLE_EXTRACTION_VELOCITY}                     & Real            & Section~\ref{info:particle_removal}       & m/s                 &                         \\ \hline
 \ct{PARTICLE_MASS_FLUX}                               & Real            & Section~\ref{info:particle_flux}          & \unit{kg/(m^2.s)}   &   \rule{0pt}{2.3ex}     \\ \hline
-\ct{PARTICLE_SURFACE_DENSITY}                         & Real            & Section~\ref{info:particle_flux}          & \unit{kg/m^2)}      &  \rule{0pt}{2.3ex}      \\ \hline
+\ct{PARTICLE_SURFACE_DENSITY}                         & Real            & Section~\ref{info:particle_flux}          & \unit{kg/m^2}       &  \rule{0pt}{2.3ex}      \\ \hline
 \ct{PART_ID}                                          & Character       & Section~\ref{info:controlling_droplets}   &                     &                         \\ \hline
 \ct{PLE}                                              & Real            & Section~\ref{info:wall_of_wind}           &                     & 0.3                     \\ \hline
 \ct{PROFILE}                                          & Character       & Section~\ref{info:profiles}               &                     &                         \\ \hline
 \ct{RADIUS}                                           & Real            & Section~\ref{info:PART_GEOMETRY}          & m                   &                         \\ \hline
 \ct{RAMP_EF}                                          & Character       & Section~\ref{info:simulating_the_cone_calorimeter} &                     &                         \\ \hline
-\ct{RAMP_HEAT_TRANSFER_COEFFICIENT}                   & Real            & Section~\ref{info:convection}             &                     &                         \\ \hline
-\ct{RAMP_HEAT_TRANSFER_COEFFICIENT_BACK}              & Real            & Section~\ref{info:convection}             &                     &                         \\ \hline
+\ct{RAMP_HEAT_TRANSFER_COEFFICIENT}                   & Character       & Section~\ref{info:convection}             &                     &                         \\ \hline
+\ct{RAMP_HEAT_TRANSFER_COEFFICIENT_BACK}              & Character       & Section~\ref{info:convection}             &                     &                         \\ \hline
 \ct{RAMP_IHS}                                         & Character       & Section~\ref{info:INTERNAL_HEAT_SOURCE}   &                     &                         \\ \hline
 \ct{RAMP_MF(:)}                                       & Character       & Section~\ref{info:RAMP_Time}              &                     &                         \\ \hline
 \ct{RAMP_PART}                                        & Character       & Section~\ref{info:RAMP_Time}              &                     &                         \\ \hline
@@ -13760,8 +13761,8 @@ Keyword                                               & Type            & Descri
 \ct{TMP_BACK}                                         & Real            & Section~\ref{info:BACKING}                & \unit{\degreeCelsius} &                         \\ \hline
 \ct{TMP_FRONT}                                        & Real            & Section~\ref{info:specified_temperature}  & \unit{\degreeCelsius} & \ct{TMPA}                 \\ \hline
 \ct{TMP_FRONT_INITIAL}                                & Real            & Section~\ref{info:adiabatic}              & \unit{\degreeCelsius} &                         \\ \hline
-\ct{TMP_GAS_FRONT}                                    & Real            & Section~\ref{info:net_and_convective_heat_flux} & \unit{\degreeCelsius} &                         \\ \hline
 \ct{TMP_GAS_BACK}                                     & Real            & Section~\ref{info:BACKING}                & \unit{\degreeCelsius} &                         \\ \hline
+\ct{TMP_GAS_FRONT}                                    & Real            & Section~\ref{info:net_and_convective_heat_flux} & \unit{\degreeCelsius} &                         \\ \hline
 \ct{TMP_INNER}                                        & Real            & Section~\ref{info:TMP_INNER}              & \unit{\degreeCelsius} & \ct{TMPA}                 \\ \hline
 \ct{TRANSPARENCY}                                     & Real            & Section~\ref{info:TRANSPARENCY}           &                     & 1                       \\ \hline
 \ct{VARIABLE_THICKNESS}                               & Logical         & Section~\ref{info:ht1d}                   &                     & \ct{F}                 \\ \hline
@@ -13774,13 +13775,13 @@ Keyword                                               & Type            & Descri
 \ct{VEG_LSET_M1}                                      & Real            & Section~\ref{info:level_set}              &                     & 0.03                    \\ \hline
 \ct{VEG_LSET_M10}                                     & Real            & Section~\ref{info:level_set}              &                     & 0.04                    \\ \hline
 \ct{VEG_LSET_M100}                                    & Real            & Section~\ref{info:level_set}              &                     & 0.05                    \\ \hline
-\ct{VEG_LSET_MLW}                                     & Real            & Section~\ref{info:level_set}              &                     & 0.70                    \\ \hline
 \ct{VEG_LSET_MLH}                                     & Real            & Section~\ref{info:level_set}              &                     & 0.70                    \\ \hline
+\ct{VEG_LSET_MLW}                                     & Real            & Section~\ref{info:level_set}              &                     & 0.70                    \\ \hline
 \ct{VEG_LSET_QCON}                                    & Real            & Section~\ref{info:level_set}              & \unit{kW/m^2}       & 0. \rule{0pt}{2.3ex}    \\ \hline
 \ct{VEG_LSET_ROS_00}                                  & Real            & Section~\ref{info:level_set}              & m/s                 & 0                       \\ \hline
 \ct{VEG_LSET_ROS_FIXED}                               & Logical         & Section~\ref{info:level_set}              &                     & \ct{F}                  \\ \hline
 \ct{VEG_LSET_SIGMA}                                   & Real            & Section~\ref{info:level_set}              & 1/m                 & 5000                    \\ \hline
-\ct{VEG_LSET_SURF_LOAD}                               & Real            & Section~\ref{info:level_set}              & \unit{kg/m^2)}      & 1.0 \rule{0pt}{2.3ex}   \\ \hline
+\ct{VEG_LSET_SURF_LOAD}                               & Real            & Section~\ref{info:level_set}              & \unit{kg/m^2}       & 1.0 \rule{0pt}{2.3ex}   \\ \hline
 \ct{VEG_LSET_WIND_HEIGHT}                             & Real            & Section~\ref{info:custom_wind}            & m                   & 6.1                      \\ \hline
 \ct{VEG_LSET_WIND_RAMP}                               & Character       & Section~\ref{info:custom_wind}            &                     &                         \\ \hline
 \ct{VEL}                                              & Real            & Section~\ref{info:Velocity_BC}            & m/s                 &                         \\ \hline
@@ -13799,7 +13800,7 @@ Keyword                                               & Type            & Descri
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt TABL}}{TABL} (Table Parameters)}
+\section{\texorpdfstring{\texttt{TABL}}{TABL} (Table Parameters)}
 
 
 \begin{xltabular}{\textwidth}{|p{4cm}|X|X|l|X|}
@@ -13824,7 +13825,7 @@ Keyword               & Type        & Description                          & Uni
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt TIME}}{TIME} (Time Parameters)}
+\section{\texorpdfstring{\texttt{TIME}}{TIME} (Time Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[Time parameters (\ct{TIME} namelist group)]{For more information see Section~\ref{info:TIME}.}
@@ -13860,7 +13861,7 @@ Keyword                          & Type       & Description                     
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt TRNX, TRNY, TRNZ}}{TRNX, TRNY, TRNZ} (Mesh Transformations)}
+\section{\texorpdfstring{\texttt{TRNX, TRNY, TRNZ}}{TRNX, TRNY, TRNZ} (Mesh Transformations)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
 \caption[MESH transformation parameters (\ct{TRN*} namelist groups)]{For more information see Section~\ref{info:TRNX}.}
@@ -13887,7 +13888,7 @@ Keyword                & Type          & Description               & Units      
 % \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt VENT}}{VENT} (Vent Parameters)}
+\section{\texorpdfstring{\texttt{VENT}}{VENT} (Vent Parameters)}
 
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|l|X|}
@@ -13942,7 +13943,7 @@ Keyword                   & Type              & Description                     
 
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt WIND}}{WIND} (Wind and Atmospheric Parameters)}
+\section{\texorpdfstring{\texttt{WIND}}{WIND} (Wind and Atmospheric Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|l|l|X|X|}
 \caption[Wind and atmospheric parameters (\ct{WIND} namelist group)]{For more information see Section~\ref{info:WIND}.}
@@ -13992,7 +13993,7 @@ Keyword                                      & Type          & Description      
 \vspace{\baselineskip}
 
 \needspace{2.5in}
-\section{\texorpdfstring{{\tt ZONE}}{ZONE} (Pressure Zone Parameters)}
+\section{\texorpdfstring{\texttt{ZONE}}{ZONE} (Pressure Zone Parameters)}
 
 \begin{xltabular}{\textwidth}{|p{6cm}|X|X|X|X|}
 \caption[Pressure zone parameters (\ct{ZONE} namelist group)]{For more information see Section~\ref{info:ZONE}.}
@@ -14594,7 +14595,7 @@ Keyword             & Type     & Description                      & Units       
 1024 \> \ct{Output QUANTITY ... requires a positive CELL_L.} \> Section~\ref{info:hvacoutputquantities} \\
 1025 \> \ct{Output QUANTITY ... DUCT_ID ... requires pos. CELL_L.} \> Section~\ref{info:hvacoutputquantities} \\
 1026 \> \ct{Output QUANTITY ... DUCT_ID ... requires HVAC_MASS_TRAN.} \> Section~\ref{info:hvacoutputquantities} \\
-1027 \> \ct{Output QUANTITY ... requires a NODE_ID'} \> Section~\ref{info:hvacoutputquantities} \\
+1027 \> \ct{Output QUANTITY ... requires a NODE_ID.} \> Section~\ref{info:hvacoutputquantities} \\
 1028 \> \ct{Output QUANTITY ... NODE_ID ... not found.} \> Section~\ref{info:hvacoutputquantities} \\
 1029 \> \ct{HUMIDITY requires SPEC_ID WATER VAPOR.} \> Section~\ref{info:humidity} \\
 1030 \> \ct{DIFFUSIVITY requires a tracked SPEC_ID when using DNS.} \> Section~\ref{info:diffusivity} \\
@@ -14729,7 +14730,7 @@ The output from the code consists of the file \ct{CHID.out}, plus various data f
 
 Some FDS results are written to ``comma-separated value'' (\ct{.csv}) files. By default, the decimal point is represented by a period and the column separator by a comma. You can change this so that the decimal point is represented by a comma and the column separator by a semi-colon by setting \ct{DECIMAL_SPECIFIER='COMMA'} on the \ct{DUMP} line.
 
-\section{Diagnostic Output ({\tt .out})}
+\section{Diagnostic Output (\texttt{.out})}
 \label{out:file}
 
 The file \ct{CHID.out} contains diagnostic output, including an accounting of various important quantities, including CPU usage. Typically, diagnostic information is printed out every 100 time steps as follows:
@@ -14851,7 +14852,7 @@ The total mass of the various gas species at any instant in time is reported in 
 You must specifically ask that this file be generated, as it can potentially cost a fair amount of CPU time to generate. Set \ct{MASS_FILE=T} on the \ct{DUMP} line to create this output file.
 
 
-\section{Slice Files ({\tt .sf})}
+\section{Slice Files (\texttt{.sf})}
 \label{out:SLCF}
 
 The slice files defined under the namelist group \ct{SLCF} are named \ct{CHID_M_N.sf} where \ct{M} is the mesh index and \ct{N} is the quantity index. The files are unformatted and written from \ct{dump.f90} with the following lines:
@@ -14871,7 +14872,7 @@ WRITE(LUSF) (((QQ(I,J,K),I=I1,I2),J=J1,J2),K=K1,K2)
 
 There is a short Fortran 90 program provided, called \ct{fds2ascii.f90}, that can convert slice files into text files that can be read into a variety of graphics packages. The program combines multiple slice files corresponding to the same ``slice'' of the computational domain, time-averages the data, and writes the values into one file, consisting of a line of numbers for each node. Each line contains the physical coordinates of the node, and the time-averaged quantities corresponding to that node. In particular, the graphics package Tecplot reads this file and produces contour, streamline and/or vector plots. See Section~\ref{info:fds2ascii} for more details about the program \ct{fds2ascii}.
 
-\section{Plot3D Data ({\tt .xyz,.q})}
+\section{Plot3D Data (\texttt{.xyz,.q})}
 \label{out:PL3D}
 
 Quantities over the entire mesh can be output in a format used by the graphics package Plot3D. The Plot3D data sets are single precision (32 bit reals), whole and unformatted. Note that there is blanking, that is, blocked out data points are not plotted. If the statement \ct{WRITE_XYZ=T} is included on the \ct{DUMP} line, then the mesh data is written out to a file called \ct{CHID_M.xyz}
@@ -14895,7 +14896,7 @@ The five channels \ct{N=1,5} are by default the temperature (\unit{\degreeCelsiu
 Smokeview can display the Plot3D data. In addition, the Plot3D data sets can be read into some other graphics programs that accept the data format. This particular format is very convenient, and recognized by a number of graphics packages.
 
 
-\section{Boundary Files ({\tt .bf})}
+\section{Boundary Files (\texttt{.bf})}
 \label{out:BNDF}
 
 The boundary files defined under the namelist group \ct{BNDF} are named \ct{CHID_M_N.bf} where \ct{M} is the mesh index and \ct{N} is the quantity index. The files are unformatted and written from \ct{dump.f90} with the following lines:
@@ -14922,7 +14923,7 @@ WRITE(LUBF) (((QQ(I,J,K),I=11,I2),J=J1,J2),K=K1,K2)
 \ct{QUANTITY}, \ct{SHORT_NAME} and \ct{UNITS} are character strings of length 30. \ct{N_PATCH} is the number of planes (or ``patches'') that correspond to solid surfaces. The sextuplet (\ct{I1,I2,J1,J2,K1,K2}) defines the cell indices of each patch. For example, a patch on the lower $x$ boundary of the domain that spans cells 2 through 5 in the $y$ direction and 7 through 10 in the $z$ direction would have patch indices (0,0,1,5,6,10). Note that the boundary patches are 2-D; thus, one pair of cell indices is the same. \ct{IOR} is an integer indicating the orientation of the patch ($\pm 1,\pm 2,\pm 3$). \ct{OBST_INDEX} refers to the solid obstruction (\ct{OBST}) to which the patch is affixed. Its value is 0 if the patch is affixed to an external boundary. \ct{NM} is the number of the mesh within which the obstruction lies. It may be different than the mesh containing the boundary data; that is, \ct{NM} is not necessarily equal to the mesh index \ct{M} in the file name.   \ct{TIME_N} and \ct{QQ} are four-byte reals.
 
 
-\section{Particle Data ({\tt .prt5})}
+\section{Particle Data (\texttt{.prt5})}
 \label{out:PART}
 
 Coordinates and specified quantities related to tracer particles, sprinkler droplets, and other Lagrangian particles are written
@@ -14971,7 +14972,7 @@ WRITE(LU_PROF) T,NWP+1,(X_S(I),I=0,NWP),(Q(I),I=0,NWP)
 \end{lstlisting}
 After the time \ct{T}, the number of node points is given and then the node coordinates. These are written out at every time step because the wall thickness and the local solid phase mesh may change over time due to the solid phase reactions. Array \ct{Q} contains the values of the output quantity, which may be wall temperature, density or component density.
 
-\section{3-D Smoke Files ({\tt .s3d})}
+\section{3-D Smoke Files (\texttt{.s3d})}
 \label{out:SMOKE3D}
 
 3-D smoke files contain data used by Smokeview to render semi-transparent ``clouds'' representing smoke or gas concentration, flames, or temperature. FDS outputs Smoke3D data at fixed time intervals of \ct{DT_SMOKE3D}~s, which by default is \ct{T_END/NFRAMES}. For each of the Smoke3D outputs, there are two output files named:
@@ -15009,12 +15010,12 @@ The entry \ct{ONE} is a four byte integer 1 used by Smokeview as an endian flag,
 \item \ct{'DENSITY'}\footnote{Prior to FDS 6.11, smoke or gas concentration was represented by the expression $\exp(-K_{\rm m} \rho_\alpha \dx)$ where $K_{\rm m}$ is the mass-specific extinction coefficient, $\rho_\alpha$ is the density of gas species $\alpha$, and $\dx$ is the width of a grid cell. For FDS 6.11 forward, the density alone is conveyed via the Smoke3D file and the extinction coefficient is conveyed via the \ct{CHID.smv} file.} (\unit{kg/m^3}) of a gas species specified by \ct{SPEC_ID}. For example, smoke is given by \ct{SPEC_ID='SOOT'}. The real number, $\rho_\alpha$, is expressed as a one byte character representation of the nearest integer to $254 (\rho_\alpha / \rho_{\alpha , \max})$, where $\rho_{\alpha , \max}$ is simply the maximum of the density values output at that particular time step. For \ct{SMOKE3D_VERSION=2}, the parameter \ct{BOUND_1} is a four byte representation of 0 and \ct{BOUND_2} is a four byte 1.
 \item \ct{'EFFECTIVE FLAME TEMPERATURE'} (\unit{\degreeCelsius}) represents the adjusted temperature in the flaming region. Its four byte real value, $T$, is expressed as the one byte character representation of the integer truncation of $254 \, (T-T_{\min})/(T_{\max}-T_{\min})$. The values of $T_{\max}$ and $T_{\min}$ are 2000~\unit{\degreeCelsius} and 20~\unit{\degreeCelsius}, respectively, and can be specified via the parameters \ct{TEMP_MAX_SMV} and \ct{TEMP_MIN_SMV} on the \ct{DUMP} line. For \ct{SMOKE3D_VERSION=2}, the parameter \ct{BOUND_1} is a four byte representation of \ct{TEMP_MIN_SMV} and \ct{BOUND_2} is a four byte of \ct{TEMP_MAX_SMV}.
 \end{enumerate}
-The compressed data is contained in \ct{BUFFER_OUT}. Run-length encoding is a compression scheme where repeated ``runs'' of data are replaced with a number (number of repeats), and the value repeated. Four or more consecutive identical characters are represented by $\# n c$ where $\#$ is a special character denoting the beginning of a repeated sequence, $n$ is the number of repeats and $c$ is the character repeated.  $n$ can be up to 254 (255 is used to represent the {\em special}\ character). Characters not repeated four or more times are listed as is. For example, the character string {\tt aaaaaabbbbbcc} is encoded as {\tt \#6a\#5bcc}.
+The compressed data is contained in \ct{BUFFER_OUT}. Run-length encoding is a compression scheme where repeated ``runs'' of data are replaced with a number (number of repeats), and the value repeated. Four or more consecutive identical characters are represented by $\# n c$ where $\#$ is a special character denoting the beginning of a repeated sequence, $n$ is the number of repeats and $c$ is the character repeated.  $n$ can be up to 254 (255 is used to represent the {\em special}\ character). Characters not repeated four or more times are listed as is. For example, the character string \texttt{aaaaaabbbbbcc} is encoded as \texttt{\#6a\#5bcc}.
 
-\section{Iso-surface Triangulation Files ({\tt.iso})}
+\section{Iso-surface Triangulation Files (\texttt{.iso})}
 \label{out:ISO}
 
-Iso-surface files ({\tt .iso}) are used to store one or more surfaces where the specified \ct{QUANTITY} is a specified value. FDS outputs iso-surface data at fixed time intervals.  These surfaces are defined in terms of vertices and triangles.  A vertex consists of an $(x,y,z)$ coordinate. A triangle consists of 3 connected vertices.  These files are written out from \ct{smvv.f90} using lines equivalent to the following:
+Iso-surface files (\texttt{.iso}) are used to store one or more surfaces where the specified \ct{QUANTITY} is a specified value. FDS outputs iso-surface data at fixed time intervals.  These surfaces are defined in terms of vertices and triangles.  A vertex consists of an $(x,y,z)$ coordinate. A triangle consists of 3 connected vertices.  These files are written out from \ct{smvv.f90} using lines equivalent to the following:
 \begin{lstlisting}
 ! header
 
@@ -15049,10 +15050,10 @@ where:
 Data files associated with coloring iso-surfaces by a second \ct{QUANTITY2} are described in section~\ref{out:GEOMETRY_DATA}
 
 
-\section{Geometry Boundary, Unstructured Slice  Files ({\tt .gcf,.gsf})}
+\section{Geometry Boundary, Unstructured Slice  Files (\texttt{.gcf,.gsf})}
 \label{out:GEOMETRY_TRI}
 
-Immersed geometry surfaces and unstructured slices are stored using a file format described in this section. These surfaces are defined in terms of vertices and triangles. Surface polygonal patches (CFACEs) resulting from geometry triangulation intersection with the FDS grid are divided in triangles and used to plot geometry and boundary data ({\tt .gcf}). Unstructured slices ({\tt .gsf}) derive from the \ct{\&SLCF} namelist when the slice crosses geometries, and are also split in triangles. Data files associated with these slices are described in section~\ref{out:GEOMETRY_DATA}. These files are written out from \ct{dump.f90} using lines equivalent to the following:
+Immersed geometry surfaces and unstructured slices are stored using a file format described in this section. These surfaces are defined in terms of vertices and triangles. Surface polygonal patches (CFACEs) resulting from geometry triangulation intersection with the FDS grid are divided in triangles and used to plot geometry and boundary data (\texttt{.gcf}). Unstructured slices (\texttt{.gsf}) derive from the \ct{\&SLCF} namelist when the slice crosses geometries, and are also split in triangles. Data files associated with these slices are described in section~\ref{out:GEOMETRY_DATA}. These files are written out from \ct{dump.f90} using lines equivalent to the following:
 \begin{lstlisting}
 WRITE(LU_GEOM) ONE
 WRITE(LU_GEOM) VERSION
@@ -15078,19 +15079,19 @@ where:
 \item \ct{Xvert, Yvert, Zvert}\ are the vertex coordinates.
 \item \ct{FACE1, FACE2, FACE3}\ are the vertex indices for each triangle.  The indices are numbered relative to how vertices were written out earlier.
 \item \ct{LOCATION}\ Integers that define which edges of the triangles belong to polygonal patches boundaries.
-\item \ct{SURF_IND}\ are the SURF indices for each triangle. Only written in {\tt .gcf} files.
-\item \ct{GEOM_IND}\ are the geometry indices for each triangle, for geometries listed in the input file sequence. Only written in {\tt .gcf} files.
+\item \ct{SURF_IND}\ are the SURF indices for each triangle. Only written in \texttt{.gcf} files.
+\item \ct{GEOM_IND}\ are the geometry indices for each triangle, for geometries listed in the input file sequence. Only written in \texttt{.gcf} files.
 \item \ct{ZERO}\ Integer set to 0. Entry left for future use.
 \end{itemize}
 
-\section[Isosurface, Geometry and Unstructured Slice Data Files ({\tt .viso,.be})]{Isosurface, Geometry and Unstructured Slice Data Files
-\newline ({\tt .viso,.be})}
+\section[Isosurface, Geometry and Unstructured Slice Data Files (\texttt{.viso,.be})]{Isosurface, Geometry and Unstructured Slice Data Files
+\newline (\texttt{.viso,.be})}
 \label{out:GEOMETRY_DATA}
 
 Isosurface, geometry boundary and unstructured slice data files contain a description of data values computed by FDS on triangulations stemming
-either from isosurfaces ({\tt .viso}) or geometry boundary/unstructured slice ({\tt .be}) files. This files are analogous to boundary files.
+either from isosurfaces (\texttt{.viso}) or geometry boundary/unstructured slice (\texttt{.be}) files. These files are analogous to boundary files.
 The data written out to an unstructured data file must correspond to the triangulation written out
-in the corresponding geometry file ({\tt .iso} for {\tt .viso}; {\tt .gcf,.gsf} for {\tt .be}). These data files are written out from \ct{dump.f90} with lines
+in the corresponding geometry file (\texttt{.iso} for \texttt{.viso}; \texttt{.gcf,.gsf} for \texttt{.be}). These data files are written out from \ct{dump.f90} with lines
 equivalent to the following:
 \begin{lstlisting}
 WRITE(FUNIT_DATA) ONE
@@ -15112,7 +15113,7 @@ face or node data in a single file.
 \end{itemize}
 
 
-\section{Terrain Data Files ({\tt .ter})}
+\section{Terrain Data Files (\texttt{.ter})}
 \label{out:TERRAIN_DATA}
 
 For simulations involving outdoor terrain, files of the form \ct{CHID_M.ter} are created for each mesh, \ct{M}, with some terrain cutting through. The write statements are:
@@ -15126,7 +15127,7 @@ WRITE(LU_TERRAIN(NM)) ((Z_TERRAIN(I,J),J=0,M%JBAR),I=0,M%IBAR)
 \ct{NM} is the mesh number, \ct{M} is a pointer to the variables of the mesh \ct{NM}, \ct{ZS_MIN} is the lowest $z$ value of the entire domain, \ct{IBP1} and \ct{JBP1} are the number of horizontal grid cells in the mesh plus 1, \ct{XPLT} and \ct{YPLT} are the four byte (\ct{FB}) coordinates, and \ct{Z_TERRAIN(I,J)} is the elevation at the point with indices \ct{(I,J)}. All real numbers are four bytes. The elevations are defined at cell corners.
 
 
-\section{FDS GEOM I/O binary format ({\tt .bingeom})}
+\section{FDS GEOM I/O binary format (\texttt{.bingeom})}
 \label{inout:bingeom}
 
 The binary format for geometries read by FDS as described in section~\ref{subsec:readbin} is the following. Binary files read by the FDS released pre-compiled bundles must have \textit{little endian} endianness.
@@ -15149,10 +15150,10 @@ where:
 \end{itemize}
 
 
-\section{Unstructured Geometry ({\tt .ge,.ge2})}
+\section{Unstructured Geometry (\texttt{.ge,.ge2})}
 \label{out:GEOMETRY}
 
-Immersed geometric objects are stored for SMV reading using a file format with {\tt .ge} extension described below.
+Immersed geometric objects are stored for SMV reading using a file format with \texttt{.ge} extension described below.
 These objects are defined in terms of vertices and triangles.
 A vertex is represented as an $(x,y,z)$ coordinate (three floating point values).
 A triangle is represented as three vertex (integer) indices.
