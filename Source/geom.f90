@@ -27417,6 +27417,13 @@ IBNDINT_LOOP : DO IBNDINT=BNDINT_LOW,BNDINT_HIGH ! 1,2 refers to block boundary 
 
             ! Load Ordered nodes to CFELEM and geom properties:
             CF%CFELEM(1:NVERT+1,NFACE) = (/ NVERT, 1, 2, 3, 4 /)
+            ALLOCATE(CF%CEDGES(1:NVERT+1,1:NFACE),CF%EDGE_LIST(1:3,0:4))
+            CF%CEDGES(1:NVERT+1,NFACE) = (/ NVERT, 1, 2, 3, 4 /)
+            CF%EDGE_LIST(1:3,0) = CC_UNDEFINED
+            CF%EDGE_LIST(1:3,1) = (/ CC_ETYPE_RGGAS, LOW_IND,  KAXIS /)
+            CF%EDGE_LIST(1:3,2) = (/ CC_ETYPE_RGGAS, HIGH_IND, JAXIS /)
+            CF%EDGE_LIST(1:3,3) = (/ CC_ETYPE_RGGAS, HIGH_IND, KAXIS /)
+            CF%EDGE_LIST(1:3,4) = (/ CC_ETYPE_RGGAS, LOW_IND,  JAXIS /)
             CF%AREA(NFACE) = DYCELL(J)*DZCELL(K)
 
             ! Fields for cut-cell volume/centroid computation:
@@ -27495,6 +27502,13 @@ IBNDINT_LOOP : DO IBNDINT=BNDINT_LOW,BNDINT_HIGH ! 1,2 refers to block boundary 
 
             ! Load Ordered nodes to CFELEM and geom properties:
             CF%CFELEM(1:NVERT+1,NFACE) = (/ NVERT, 1, 2, 3, 4 /)
+            ALLOCATE(CF%CEDGES(1:NVERT+1,1:NFACE),CF%EDGE_LIST(1:3,0:4))
+            CF%CEDGES(1:NVERT+1,NFACE) = (/ NVERT, 1, 2, 3, 4 /)
+            CF%EDGE_LIST(1:3,0) = CC_UNDEFINED
+            CF%EDGE_LIST(1:3,1) = (/ CC_ETYPE_RGGAS, LOW_IND,  IAXIS /)
+            CF%EDGE_LIST(1:3,2) = (/ CC_ETYPE_RGGAS, HIGH_IND, KAXIS /)
+            CF%EDGE_LIST(1:3,3) = (/ CC_ETYPE_RGGAS, HIGH_IND, IAXIS /)
+            CF%EDGE_LIST(1:3,4) = (/ CC_ETYPE_RGGAS, LOW_IND,  KAXIS /)
             CF%AREA(NFACE) = DXCELL(I)*DZCELL(K)
 
             ! Fields for cut-cell volume/centroid computation:
@@ -27573,6 +27587,13 @@ IBNDINT_LOOP : DO IBNDINT=BNDINT_LOW,BNDINT_HIGH ! 1,2 refers to block boundary 
 
             ! Load Ordered nodes to CFELEM and geom properties:
             CF%CFELEM(1:NVERT+1,NFACE) = (/ NVERT, 1, 2, 3, 4 /)
+            ALLOCATE(CF%CEDGES(1:NVERT+1,1:NFACE),CF%EDGE_LIST(1:3,0:4))
+            CF%CEDGES(1:NVERT+1,NFACE) = (/ NVERT, 1, 2, 3, 4 /)
+            CF%EDGE_LIST(1:3,0) = CC_UNDEFINED
+            CF%EDGE_LIST(1:3,1) = (/ CC_ETYPE_RGGAS, LOW_IND,  JAXIS /)
+            CF%EDGE_LIST(1:3,2) = (/ CC_ETYPE_RGGAS, HIGH_IND, IAXIS /)
+            CF%EDGE_LIST(1:3,3) = (/ CC_ETYPE_RGGAS, HIGH_IND, JAXIS /)
+            CF%EDGE_LIST(1:3,4) = (/ CC_ETYPE_RGGAS, LOW_IND,  IAXIS /)
             CF%AREA(NFACE) = DXCELL(I)*DYCELL(J)
 
             ! Fields for cut-cell volume/centroid computation:
@@ -32714,6 +32735,13 @@ INTGC_FLG_LOOP : DO INTGC_FLG=LOW_IND,HIGH_IND
 
                   ! Connectivity:
                   CF%CFELEM(1:NVERTFACE,NFACE) = CFELEM(1:NVERTFACE,1)
+                  ALLOCATE(CF%CEDGES(1:NVERTFACE,1:NFACE),CF%EDGE_LIST(1:3,0:4))
+                  CF%CEDGES(1:NVERTFACE,NFACE) = CFELEM(1:NVERTFACE,1)
+                  CF%EDGE_LIST(1:3,0) = CC_UNDEFINED
+                  CF%EDGE_LIST(1:3,1) = (/ CC_ETYPE_RGGAS, LOW_IND,  X3AXIS /)
+                  CF%EDGE_LIST(1:3,2) = (/ CC_ETYPE_RGGAS, HIGH_IND, X2AXIS /)
+                  CF%EDGE_LIST(1:3,3) = (/ CC_ETYPE_RGGAS, HIGH_IND, X3AXIS /)
+                  CF%EDGE_LIST(1:3,4) = (/ CC_ETYPE_RGGAS, LOW_IND,  X2AXIS /)
                   ! Geom Properties:
                   CF%AREA(NFACE) = AREA(1)
                   CF%XYZCEN(IAXIS:KAXIS,NFACE) = XYZCEN( (/ XIAXIS, XJAXIS, XKAXIS /) ,1)
